@@ -1,0 +1,56 @@
+# 24hours
+
+Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench.
+
+## Philosophy
+
+- **5-State Kanban Only**: `inbox` -> `active` -> `review` -> `ready` -> `done` (plus `archived` boolean filter). No rigid 13-state FSM or mandatory plan ceremony.
+- **Persistent Interactive PTY Panes**: Real long-lived terminals (`dev`, `review`, `advisor`, or custom roles) powered by `node-pty` and `@xterm/xterm`. Never silently wipes agent context between tasks.
+- **Native Pane-to-Pane Handoffs**: Bounded review loop (`maxReviewRounds = 2` by default) with automatic escalation to the `advisor` pane, protected by a human-typing shield (`draftWaitMs = 15000`).
+- **Quiet-by-Default Patrols**: Background triggers record `quiet` vs `triggered` runs with output-hash deduplication so zero LLM tokens are spent when nothing changed.
+- **Worktree Isolation & SHA-Bound Merge Gate**: Automated coding stays isolated in Git worktrees with optional verify commands and explicit human SHA-bound merge approval. `24hours` never auto-pushes.
+
+## Monorepo Layout
+
+```
+packages/
+├── shared/    # @24hours/shared   — Domain types, constants, CLI presets, Squad templates, API & WS contracts, runtime validators
+├── daemon/    # @24hours/daemon   — Local HTTP/WS + node-pty + node:sqlite daemon (survives renderer reloads)
+├── cli/       # @24hours/cli      — `24h` CLI bridge for agents and humans
+├── renderer/  # @24hours/renderer — React 19 + Vite 8 + Tailwind CSS 4 + Zustand + xterm.js UI (works standalone or inside Electron)
+└── electron/  # @24hours/electron — Cross-platform Electron desktop shell (electron-vite + electron-builder)
+scripts/
+└── verify-toolchain.mjs           — Verifies node-pty + node:sqlite in BOTH plain Node and Electron
+```
+
+## Verified Toolchain & ABI Matrix
+
+Verified on Linux x64 (Arch/Omarchy, Wayland/XWayland):
+
+| Component | Verified Version | Notes |
+|---|---|---|
+| Node.js | `24.21.0` (ABI `137`, pinned in `.nvmrc`) | LTS runtime for daemon, CLI, and tooling |
+| pnpm | `12.11.2` | Workspace manager (`allowBuilds` configured in `pnpm-workspace.yaml`) |
+| Electron | `45.4.1` (Node `24.22.3`, ABI `150`) | Bundled Chromium desktop shell |
+| `node-pty` | `1.1.0` (`node-addon-api@7.1.1`) | **N-API native module** — single compiled `pty.node` runs in BOTH plain Node (ABI 137) and Electron (ABI 150) with zero ABI mismatch |
+| SQLite | Built-in `node:sqlite` (`DatabaseSync`) | Works natively in BOTH plain Node `24.21.0` and Electron `45.4.1` with WAL mode and zero C++ SQLite rebuilds |
+| `electron-vite` | `6.0.0` (Vite `8.3.8`) | Builds `main`, `preload`, and `packages/renderer` |
+| `electron-builder` | `26.18.0` | Configured in `electron-builder.yml` for Linux (`AppImage`, `deb`), macOS (`dmg`, `zip`), Windows (`nsis`, `zip`) |
+| UI Stack | React `19.3.1`, Tailwind `4.3.5`, Zustand `5.1.0`, `@xterm/xterm` `6.0.0` | Shared across Electron and standalone web viewer |
+| Testing | Vitest `5.1.1` | Fast unit & contract test runner |
+
+## Scripts
+
+```bash
+pnpm install             # Install workspace deps (use ELECTRON_MIRROR if behind slow GitHub link)
+pnpm smoke:toolchain     # Verify node-pty + node:sqlite in BOTH plain Node and Electron
+pnpm dev                 # Start daemon + Electron desktop app in dev mode
+pnpm dev:daemon          # Start local daemon only
+pnpm dev:renderer        # Start standalone web renderer (Vite)
+pnpm build               # Build all 5 workspace packages
+pnpm typecheck           # Type-check all packages
+pnpm test                # Run Vitest test suite
+pnpm package:linux       # Package Linux AppImage & deb
+pnpm package:win         # Package Windows NSIS installer & zip
+pnpm package:mac         # Package macOS dmg & zip
+```

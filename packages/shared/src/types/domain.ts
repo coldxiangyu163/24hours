@@ -1,0 +1,438 @@
+import type {
+  ALERT_KINDS,
+  ALERT_SEVERITIES,
+  HANDOFF_DELIVERY_STATUSES,
+  HANDOFF_KINDS,
+  KANBAN_COLUMNS,
+  MERGE_STRATEGIES,
+  PANE_PERMISSION_SCOPES,
+  PANE_ROLES,
+  PANE_STATUSES,
+  PATROL_KINDS,
+  PATROL_OUTCOMES,
+  STATUS_SIGNAL_SOURCES,
+  TASK_PRIORITIES,
+  TASK_SOURCES,
+} from '../constants.js';
+
+export type TaskStatus = (typeof KANBAN_COLUMNS)[number];
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+export type TaskSource = (typeof TASK_SOURCES)[number];
+
+export type PaneRole = (typeof PANE_ROLES)[number];
+export type PaneStatus = (typeof PANE_STATUSES)[number];
+export type StatusSignalSource = (typeof STATUS_SIGNAL_SOURCES)[number];
+export type PanePermissionScope = (typeof PANE_PERMISSION_SCOPES)[number];
+
+export type HandoffKind = (typeof HANDOFF_KINDS)[number];
+export type HandoffDeliveryStatus = (typeof HANDOFF_DELIVERY_STATUSES)[number];
+
+export type PatrolKind = (typeof PATROL_KINDS)[number];
+export type PatrolOutcome = (typeof PATROL_OUTCOMES)[number];
+
+export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
+export type AlertKind = (typeof ALERT_KINDS)[number];
+
+export type MergeStrategy = (typeof MERGE_STRATEGIES)[number];
+
+export type KnownAdapterId =
+  | 'claude'
+  | 'codex'
+  | 'opencode'
+  | 'agy'
+  | 'omp'
+  | 'pi'
+  | 'gemini'
+  | 'shell';
+
+export type AdapterId = KnownAdapterId | (string & {});
+
+/**
+ * CLI adapter definition for launching interactive agent sessions inside a PTY pane.
+ * Interactive PTY is the universal transport; hooks and OSC signals enrich status when available.
+ */
+export interface CliAdapterPreset {
+  id: AdapterId;
+  name: string;
+  description: string;
+  /** Executable name (resolved via PATH) or `'auto'` for the platform's default shell. */
+  command: string;
+  defaultArgs: string[];
+  /** CLI flag used to pass a model override, e.g. `--model` or `-m`. */
+  modelFlag?: string;
+  /** Optional arguments appended when resuming a previous persistent session. */
+  resumeArgs?: string[];
+  /** Optional CLI flag for passing an initial role/system prompt. */
+  systemPromptFlag?: string;
+  /** Optional CLI flags for read-only / sandboxed review or advisor panes. */
+  readOnlyArgs?: string[];
+  /** True when the CLI natively supports env-gated lifecycle hooks. */
+  supportsHooks: boolean;
+  /** True when the CLI or wrapper emits OSC 7501 status sequences. */
+  supportsOscStatus: boolean;
+  /** Delay (ms) between pasting multi-line text and sending CR for TUI prompts. */
+  promptSubmitDelayMs?: number;
+  recommendedRoles: PaneRole[];
+  env?: Record<string, string>;
+}
+
+/**
+ * Declarative configuration for a persistent interactive PTY pane inside a workspace.
+ */
+export interface PaneConfig {
+  id: string;
+  workspaceId: string;
+  name: string;
+  role: PaneRole;
+  adapterId: AdapterId;
+  /** Optional executable override instead of the adapter preset's default command. */
+  command?: string;
+  /** Optional extra or override arguments. */
+  args?: string[];
+  /** Optional configurable model identifier (e.g., `claude-sonnet-4-6`, `gpt-6-astra`). */
+  model?: string;
+  /** Optional working directory override; defaults to workspace worktree or repoPath. */
+  cwd?: string;
+  /** Extra pane-scoped environment variables (never mutates global user config). */
+  env?: Record<string, string>;
+  /** Short natural-language role instruction; optional, never forces rigid ceremony. */
+  systemPrompt?: string;
+  permissionScope: PanePermissionScope;
+  autoRestart: boolean;
+  /** Persistent long-lived session (default true — never wiped between tasks). */
+  persistent: boolean;
+  order: number;
+}
+
+/**
+ * Live runtime status of a PTY pane managed by the daemon.
+ */
+export interface PaneRuntimeState {
+  paneId: string;
+  workspaceId: string;
+  name: string;
+  role: PaneRole;
+  adapterId: AdapterId;
+  status: PaneStatus;
+  statusSource: StatusSignalSource;
+  pid?: number;
+  cwd: string;
+  cols: number;
+  rows: number;
+  startedAt?: string;
+  exitedAt?: string;
+  exitCode?: number | null;
+  lastOutputAt?: string;
+  /** Timestamp of last direct human keystroke in this pane (feeds human-typing shield). */
+  lastHumanInputAt?: string;
+  /** ISO timestamp until which automated sends are deferred by the human-typing shield. */
+  draftProtectedUntil?: string;
+  activeTaskId?: string;
+  restartCount: number;
+  stalled: boolean;
+  statusDetail?: string;
+}
+
+/**
+ * Optional deterministic verification step run in the task's isolated worktree.
+ */
+export interface VerifyCommandConfig {
+  id: string;
+  name: string;
+  command: string;
+  timeoutMs?: number;
+  optional?: boolean;
+}
+
+export interface VerifyStepResult {
+  commandId: string;
+  name: string;
+  command: string;
+  exitCode: number | null;
+  passed: boolean;
+  durationMs: number;
+  outputTail: string;
+  timedOut?: boolean;
+}
+
+export interface VerifyRunResult {
+  id: string;
+  taskId: string;
+  headSha: string;
+  passed: boolean;
+  steps: VerifyStepResult[];
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface ReviewVerdict {
+  round: number;
+  decision: 'approved' | 'changes_requested' | 'escalated';
+  reviewerPaneId: string;
+  headSha?: string;
+  summary: string;
+  createdAt: string;
+}
+
+/**
+ * Task item on the strictly 5-state Kanban board (+ `archived` flag).
+ */
+export interface Task {
+  id: string;
+  workspaceId: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  source: TaskSource;
+  sourceRef?: string;
+  labels: string[];
+  archived: boolean;
+  assignedPaneId?: string;
+  branchName?: string;
+  worktreePath?: string;
+  /** Number of review rounds completed for this task. */
+  reviewRound: number;
+  /** Maximum review rounds allowed before automatic Advisor escalation (default 2). */
+  maxReviewRounds: number;
+  /** Git HEAD SHA bound to the last passing verification run. */
+  verifiedSha?: string;
+  /** Git HEAD SHA bound to the last review approval. */
+  reviewedSha?: string;
+  /** Commit SHA created on the target branch after human-approved merge. */
+  mergedSha?: string;
+  lastVerifyResult?: VerifyRunResult;
+  lastReviewVerdict?: ReviewVerdict;
+  /** Optional dedup fingerprint for patrol-generated or webhook-generated tasks. */
+  fingerprint?: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TaskEventType =
+  | 'created'
+  | 'status_changed'
+  | 'assigned'
+  | 'handoff'
+  | 'verify_passed'
+  | 'verify_failed'
+  | 'review_recorded'
+  | 'escalated'
+  | 'merged'
+  | 'archived'
+  | 'unarchived'
+  | 'comment';
+
+export interface TaskEvent {
+  id: string;
+  taskId: string;
+  workspaceId: string;
+  type: TaskEventType;
+  actor: string;
+  summary: string;
+  payload?: Record<string, unknown>;
+  createdAt: string;
+}
+
+/**
+ * Native pane-to-pane handoff record.
+ * Tracks dev -> review -> dev loops, human-typing shield deferrals, and Advisor escalations.
+ */
+export interface HandoffEvent {
+  id: string;
+  workspaceId: string;
+  taskId?: string;
+  fromPaneId?: string;
+  fromRole?: PaneRole | 'human' | 'daemon' | 'patrol';
+  toPaneId: string;
+  toRole: PaneRole;
+  kind: HandoffKind;
+  message: string;
+  round?: number;
+  maxRounds?: number;
+  /** True when exceeding `maxRounds` automatically routed/copied escalation to Advisor. */
+  escalatedToAdvisor: boolean;
+  deliveryStatus: HandoffDeliveryStatus;
+  /** When true, delivery defers while human typing shield (`draftWaitMs`) is active. */
+  respectDraftShield: boolean;
+  waitForIdle?: boolean;
+  deliveredAt?: string;
+  error?: string;
+  createdAt: string;
+}
+
+/**
+ * Quiet-by-default background Patrol / Trigger configuration.
+ * Only wakes an agent pane or creates a task when output is non-empty and changed (output-hash dedup).
+ */
+export interface PatrolConfig {
+  id: string;
+  workspaceId: string;
+  name: string;
+  enabled: boolean;
+  kind: PatrolKind;
+  intervalSeconds: number;
+  command?: string;
+  url?: string;
+  /** Target pane to wake when triggered (usually the Advisor pane). */
+  targetPaneId?: string;
+  createTaskOnTrigger: boolean;
+  wakePaneOnTrigger: boolean;
+  promptTemplate?: string;
+  dedupWindowSeconds: number;
+  timeoutMs?: number;
+  lastRunAt?: string;
+  lastOutputHash?: string;
+  lastOutcome?: PatrolOutcome;
+}
+
+/**
+ * Execution record for a single Patrol tick.
+ * Records `quiet` vs `triggered` with output-hash dedup so zero LLM tokens are wasted on unchanged state.
+ */
+export interface PatrolRun {
+  id: string;
+  patrolId: string;
+  workspaceId: string;
+  outcome: PatrolOutcome;
+  outputHash?: string;
+  outputSnippet?: string;
+  exitCode?: number | null;
+  durationMs: number;
+  triggeredTaskId?: string;
+  triggeredHandoffId?: string;
+  error?: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+/**
+ * Human-visible alert generated by pane crash/stall watchdogs, escalations, or patrols.
+ */
+export interface Alert {
+  id: string;
+  workspaceId: string;
+  kind: AlertKind;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  paneId?: string;
+  taskId?: string;
+  patrolId?: string;
+  acknowledged: boolean;
+  fingerprint?: string;
+  createdAt: string;
+  acknowledgedAt?: string;
+}
+
+/**
+ * Preview returned before a human approves a SHA-bound merge from a task worktree.
+ */
+export interface MergeDiffFile {
+  path: string;
+  insertions: number;
+  deletions: number;
+  status: string;
+}
+
+export interface MergePreview {
+  taskId: string;
+  workspaceId: string;
+  sourceBranch: string;
+  targetBranch: string;
+  worktreePath: string;
+  /** Exact HEAD SHA of the task branch; human merge MUST bind to this SHA. */
+  headSha: string;
+  targetSha: string;
+  verifiedSha?: string;
+  reviewedSha?: string;
+  shaMatchesVerification: boolean;
+  shaMatchesReview: boolean;
+  hasWorktreeChanges: boolean;
+  hasMainRepoChanges: boolean;
+  aheadCount: number;
+  behindCount: number;
+  canFastForward: boolean;
+  conflictFiles: string[];
+  diffStat: string;
+  filesChanged: MergeDiffFile[];
+  warnings: string[];
+}
+
+/**
+ * Explicit human-approved merge request bound to a specific Git HEAD SHA.
+ * 24hours never auto-pushes to any remote.
+ */
+export interface MergeRequest {
+  expectedHeadSha: string;
+  strategy?: MergeStrategy;
+  commitMessage?: string;
+  cleanupWorktree?: boolean;
+  allowUnverified?: boolean;
+  /** Must be literally `true` to confirm explicit human approval. */
+  confirmHumanApproval: true;
+}
+
+export interface MergeResult {
+  ok: boolean;
+  taskId: string;
+  mergedSha?: string;
+  headSha: string;
+  targetBranch: string;
+  strategy: MergeStrategy;
+  /** Always false: 24hours never auto-pushes remote branches. */
+  pushed: false;
+  worktreeCleaned: boolean;
+  error?: string;
+  mergedAt: string;
+}
+
+/**
+ * Workspace (repository) configuration tying together panes, patrols, worktrees, and guardrails.
+ */
+export interface WorkspaceConfig {
+  id: string;
+  name: string;
+  /** Cross-platform absolute path to the Git repository root. */
+  repoPath: string;
+  defaultBranch: string;
+  worktreeBaseDir?: string;
+  worktreeEnabled: boolean;
+  maxReviewRounds: number;
+  draftWaitMs: number;
+  stallTimeoutMs: number;
+  verifyCommands: VerifyCommandConfig[];
+  panes: PaneConfig[];
+  patrols: PatrolConfig[];
+  autoStartPanes: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Reusable Squad preset (e.g., default 3-pane `dev` + `review` + `advisor`).
+ */
+export interface SquadTemplate {
+  id: string;
+  name: string;
+  description: string;
+  panes: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
+}
+
+/**
+ * Daemon health and runtime diagnostics returned by `GET /api/health`.
+ */
+export interface DaemonHealth {
+  ok: boolean;
+  version: string;
+  pid: number;
+  uptimeSeconds: number;
+  platform: string;
+  nodeVersion: string;
+  sqliteDriver: 'node:sqlite' | 'better-sqlite3' | 'sql.js';
+  ptyReady: boolean;
+  workspaceCount: number;
+  activePaneCount: number;
+  startedAt: string;
+}

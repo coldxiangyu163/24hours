@@ -1,0 +1,157 @@
+import type {
+  Alert,
+  HandoffEvent,
+  PaneRuntimeState,
+  PatrolRun,
+  Task,
+} from './domain.js';
+
+/**
+ * WebSocket protocol between the local 24hours daemon and clients (Electron renderer, web browser, CLI).
+ *
+ * Core event names:
+ * - Client -> Server: `pty:input`, `pty:resize`, `pty:subscribe`, `pty:unsubscribe`, `workspace:subscribe`, `ping`
+ * - Server -> Client: `pty:data`, `pty:status`, `board:updated`, `handoff:created`, `patrol:run`, `alert:created`, `pong`, `error`
+ */
+
+export interface WsPtyInputMessage {
+  type: 'pty:input';
+  paneId: string;
+  data: string;
+  /** Defaults to true for interactive UI keystrokes; activates the human-typing shield. */
+  fromHuman?: boolean;
+}
+
+export interface WsPtyResizeMessage {
+  type: 'pty:resize';
+  paneId: string;
+  cols: number;
+  rows: number;
+}
+
+export interface WsPtySubscribeMessage {
+  type: 'pty:subscribe';
+  paneId: string;
+  includeBuffer?: boolean;
+}
+
+export interface WsPtyUnsubscribeMessage {
+  type: 'pty:unsubscribe';
+  paneId: string;
+}
+
+export interface WsWorkspaceSubscribeMessage {
+  type: 'workspace:subscribe';
+  workspaceId: string;
+}
+
+export interface WsPingMessage {
+  type: 'ping';
+  ts: number;
+}
+
+export type WsClientMessage =
+  | WsPtyInputMessage
+  | WsPtyResizeMessage
+  | WsPtySubscribeMessage
+  | WsPtyUnsubscribeMessage
+  | WsWorkspaceSubscribeMessage
+  | WsPingMessage;
+
+export interface WsPtyDataEvent {
+  type: 'pty:data';
+  workspaceId: string;
+  paneId: string;
+  data: string;
+  seq: number;
+  ts: string;
+}
+
+export interface WsPtyStatusEvent {
+  type: 'pty:status';
+  workspaceId: string;
+  paneId: string;
+  state: PaneRuntimeState;
+  ts: string;
+}
+
+export type BoardUpdateReason =
+  | 'task_created'
+  | 'task_updated'
+  | 'task_deleted'
+  | 'task_merged'
+  | 'workspace_updated';
+
+export interface WsBoardUpdatedEvent {
+  type: 'board:updated';
+  workspaceId: string;
+  reason: BoardUpdateReason;
+  taskId?: string;
+  task?: Task;
+  ts: string;
+}
+
+export interface WsHandoffCreatedEvent {
+  type: 'handoff:created';
+  workspaceId: string;
+  handoff: HandoffEvent;
+  ts: string;
+}
+
+export interface WsPatrolRunEvent {
+  type: 'patrol:run';
+  workspaceId: string;
+  run: PatrolRun;
+  ts: string;
+}
+
+export interface WsAlertCreatedEvent {
+  type: 'alert:created';
+  workspaceId: string;
+  alert: Alert;
+  ts: string;
+}
+
+export interface WsPongEvent {
+  type: 'pong';
+  ts: number;
+}
+
+export interface WsErrorEvent {
+  type: 'error';
+  code: string;
+  message: string;
+}
+
+export type WsServerEvent =
+  | WsPtyDataEvent
+  | WsPtyStatusEvent
+  | WsBoardUpdatedEvent
+  | WsHandoffCreatedEvent
+  | WsPatrolRunEvent
+  | WsAlertCreatedEvent
+  | WsPongEvent
+  | WsErrorEvent;
+
+export type WsClientMessageType = WsClientMessage['type'];
+export type WsServerEventType = WsServerEvent['type'];
+
+export const WS_CLIENT_MESSAGE_TYPES: readonly WsClientMessageType[] = [
+  'pty:input',
+  'pty:resize',
+  'pty:subscribe',
+  'pty:unsubscribe',
+  'workspace:subscribe',
+  'ping',
+] as const;
+
+export const WS_SERVER_EVENT_TYPES: readonly WsServerEventType[] = [
+  'pty:data',
+  'pty:status',
+  'board:updated',
+  'handoff:created',
+  'patrol:run',
+  'alert:created',
+  'pong',
+  'error',
+] as const;

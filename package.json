@@ -1,0 +1,36 @@
+{
+  "name": "24hours",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench",
+  "type": "module",
+  "main": "packages/electron/out/main/index.js",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @24hours/shared build && pnpm --parallel --filter @24hours/daemon --filter @24hours/electron dev",
+    "dev:daemon": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/daemon dev",
+    "dev:renderer": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/renderer dev",
+    "dev:electron": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/electron dev",
+    "build": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/daemon build && pnpm --filter @24hours/cli build && pnpm --filter @24hours/renderer build && pnpm --filter @24hours/electron build",
+    "typecheck": "pnpm --filter @24hours/shared build && pnpm -r --if-present typecheck",
+    "test": "pnpm --filter @24hours/shared build && vitest run",
+    "smoke:toolchain": "node scripts/verify-toolchain.mjs",
+    "rebuild:electron": "electron-rebuild -m packages/daemon -w node-pty",
+    "package:linux": "pnpm build && electron-builder --config electron-builder.yml --linux",
+    "package:win": "pnpm build && electron-builder --config electron-builder.yml --win",
+    "package:mac": "pnpm build && electron-builder --config electron-builder.yml --mac",
+    "clean": "pnpm -r --if-present clean"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "@types/node": "^24.19.2",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.1"
+  }
+}
