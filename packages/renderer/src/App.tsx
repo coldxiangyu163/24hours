@@ -1,104 +1,170 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import {
-  API_ROUTES,
-  APP_NAME,
-  APP_VERSION,
-  DEFAULT_SQUAD_TEMPLATE,
-  KANBAN_COLUMN_META,
-  KANBAN_COLUMNS,
-  type DaemonHealth,
-} from '@24hours/shared';
+import { wsClient } from './api/ws';
 import { useAppStore } from './store/appStore';
+import { SidebarRail } from './components/layout/SidebarRail';
+import { TopBar } from './components/layout/TopBar';
+import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
+import { OnboardingEmptyState } from './components/layout/OnboardingEmptyState';
+import { AlertsPopover } from './components/layout/AlertsPopover';
+import { ToastContainer } from './components/layout/ToastContainer';
+import { PanesView } from './components/panes/PanesView';
+import { BoardView } from './components/board/BoardView';
+import { NewTaskModal } from './components/board/NewTaskModal';
+import { PatrolsView } from './components/patrols/PatrolsView';
+import { SettingsView } from './components/settings/SettingsView';
+import type { NavViewId } from './vite-env';
 
-// Re-export xterm constructors check to ensure toolchain bundling stays verified on skeleton builds.
 export const XTERM_PLUGINS_READY = Boolean(Terminal && FitAddon && WebLinksAddon);
 
-export function App() {
-  const daemonUrl = useAppStore((s) => s.daemonUrl);
-  const health = useAppStore((s) => s.health);
-  const setHealth = useAppStore((s) => s.setHealth);
+const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
+export function App() {
+  const activeView = useAppStore((s) => s.activeView);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const authToken = useAppStore((s) => s.authToken);
+  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const loadingWorkspaces = useAppStore((s) => s.loadingWorkspaces);
+
+  const fetchHealth = useAppStore((s) => s.fetchHealth);
+  const fetchAdapters = useAppStore((s) => s.fetchAdapters);
+  const fetchWorkspaces = useAppStore((s) => s.fetchWorkspaces);
+  const setWsStatus = useAppStore((s) => s.setWsStatus);
+  const handleWsEvent = useAppStore((s) => s.handleWsEvent);
+  const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
+
+  // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {
-    let cancelled = false;
-    fetch(`${daemonUrl}${API_ROUTES.HEALTH}`)
-      .then((res) => (res.ok ? (res.json() as Promise<DaemonHealth>) : null))
-      .then((data) => {
-        if (!cancelled) setHealth(data);
-      })
-      .catch(() => {
-        if (!cancelled) setHealth(null);
-      });
+    const bridge = window.twentyFourHours;
+    if (!bridge) return;
+
+    if (bridge.getDaemonInfo) {
+      void bridge
+        .getDaemonInfo()
+        .then((info) => {
+          const url = info?.daemonUrl || info?.url;
+          if (url && url !== useAppStore.getState().daemonUrl) {
+            void setDaemonTarget(url, info.authToken ?? '');
+          }
+        })
+        .catch(() => {
+          // ignore IPC errors
+        });
+    }
+
+    const unsubNav = bridge.onNavigate?.((view) => {
+      if (VALID_VIEWS.has(view)) {
+        setActiveView(view as NavViewId);
+      }
+    });
+
     return () => {
-      cancelled = true;
+      unsubNav?.();
     };
-  }, [daemonUrl, setHealth]);
+  }, [setActiveView, setDaemonTarget]);
+
+  // Global Cmd/Ctrl+1..4 navigation shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (e.key === '1') {
+        e.preventDefault();
+        setActiveView('panes');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        setActiveView('board');
+      } else if (e.key === '3') {
+        e.preventDefault();
+        setActiveView('patrols');
+      } else if (e.key === '4') {
+        e.preventDefault();
+        setActiveView('settings');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setActiveView]);
+
+  // Initial data bootstrap & WebSocket connection
+  useEffect(() => {
+    const unsubStatus = wsClient.onStatus(setWsStatus);
+    const unsubEvents = wsClient.onEvent(handleWsEvent);
+
+    wsClient.connect(daemonUrl, authToken);
+    void Promise.all([fetchHealth(), fetchAdapters(), fetchWorkspaces()]);
+
+    const healthInterval = window.setInterval(() => {
+      void fetchHealth();
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(healthInterval);
+      unsubStatus();
+      unsubEvents();
+    };
+  }, [daemonUrl, authToken, fetchHealth, fetchAdapters, fetchWorkspaces, setWsStatus, handleWsEvent]);
+
+  // 1-second lightweight tick for live Human-Typing Shield countdown badges
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const showOnboarding =
+    !loadingWorkspaces && workspaces.length === 0 && activeView !== 'settings';
 
   return (
-    <div className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      <header className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-        <div className="flex items-center gap-3">
-          <span className="text-base font-semibold tracking-tight">{APP_NAME}</span>
-          <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
-            v{APP_VERSION}
-          </span>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-zinc-400">
-          <span
-            className={`inline-block h-2 w-2 rounded-full ${
-              health?.ok ? 'bg-emerald-400' : 'bg-amber-400'
-            }`}
-          />
-          <span>{health?.ok ? `Daemon online (${daemonUrl})` : `Daemon offline (${daemonUrl})`}</span>
-        </div>
-      </header>
+    <div
+      data-testid="app-shell"
+      className="flex h-full w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
+    >
+      <SidebarRail />
 
-      <main className="flex flex-1 flex-col gap-6 p-6">
-        <section>
-          <h2 className="mb-3 text-xs font-medium uppercase tracking-wider text-zinc-400">
-            Default 3-Pane Squad
-          </h2>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {DEFAULT_SQUAD_TEMPLATE.panes.map((pane) => (
-              <div
-                key={pane.name}
-                className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-4"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-zinc-100">{pane.name}</span>
-                  <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">
-                    {pane.role} · {pane.adapterId}
-                  </span>
-                </div>
-                <p className="mt-2 text-xs text-zinc-400">{pane.permissionScope}</p>
-              </div>
-            ))}
-          </div>
-        </section>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <TopBar
+          nowMs={nowMs}
+          onQuickNewTask={() => {
+            setNewTaskModalOpen(true);
+          }}
+        />
 
-        <section className="flex-1">
-          <h2 className="mb-3 text-xs font-medium uppercase tracking-wider text-zinc-400">
-            5-State Kanban
-          </h2>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
-            {KANBAN_COLUMNS.map((col) => (
-              <div
-                key={col}
-                className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3"
-              >
-                <div className="text-sm font-medium text-zinc-200">
-                  {KANBAN_COLUMN_META[col].label}
-                </div>
-                <p className="mt-1 text-xs text-zinc-500">
-                  {KANBAN_COLUMN_META[col].description}
-                </p>
-              </div>
-            ))}
-          </div>
-        </section>
-      </main>
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {showOnboarding ? (
+            <OnboardingEmptyState />
+          ) : activeView === 'panes' ? (
+            <PanesView nowMs={nowMs} />
+          ) : activeView === 'board' ? (
+            <BoardView
+              newTaskModalOpen={newTaskModalOpen}
+              setNewTaskModalOpen={setNewTaskModalOpen}
+            />
+          ) : activeView === 'patrols' ? (
+            <PatrolsView />
+          ) : (
+            <SettingsView />
+          )}
+        </main>
+      </div>
+
+      {/* Global Modals & Overlays */}
+      <NewWorkspaceModal />
+      {activeView !== 'board' && activeWorkspace && (
+        <NewTaskModal
+          open={newTaskModalOpen}
+          onClose={() => setNewTaskModalOpen(false)}
+        />
+      )}
+      <AlertsPopover />
+      <ToastContainer />
     </div>
   );
 }

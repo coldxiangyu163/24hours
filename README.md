@@ -54,3 +54,30 @@ pnpm package:linux       # Package Linux AppImage & deb
 pnpm package:win         # Package Windows NSIS installer & zip
 pnpm package:mac         # Package macOS dmg & zip
 ```
+
+## Built-In `24h` Pane CLI
+
+Every 24hours-managed PTY pane automatically gets a cross-platform `24h` shim prepended to `PATH` along with scoped pane env vars (`TWENTYFOUR_API_URL`, `TWENTYFOUR_WORKSPACE_ID`, `TWENTYFOUR_PANE_ID`, `TWENTYFOUR_HOOK_TOKEN`). Humans can also run `24h` from any terminal with `--url`, `--workspace` (`-w`), `--token`, and `--json`.
+
+```bash
+24h status                                              # Live status of all panes in the workspace
+24h read dev --lines 80                                 # Read recent scrollback of another pane (by role, name, or ID)
+24h send review "Please check auth.ts" --if-idle        # Send text respecting the human-typing shield (--force overrides)
+24h handoff review "Ready for review" --task <id>       # Tracked handoff (auto-escalates to Advisor past maxReviewRounds)
+24h escalate "Deadlock on schema choice" --task <id>    # Escalate directly to the workspace Advisor pane
+24h tasks list                                          # 5-state Kanban CLI: list | show | create | move | verify | review
+24h tasks review <id> approved "All tests pass"         # Record review verdict (approved | changes_requested | escalated)
+24h hook Stop --detail "Finished build"                 # Scoped lifecycle hook (exits 0 silently outside 24hours panes)
+```
+
+## Remote Access & Cross-Device Usage
+
+Run the daemon 24/7 on a Linux/macOS/Windows host and control it from a MacBook, tablet, or remote browser:
+
+```bash
+# On the 24/7 host machine (after `pnpm build`):
+TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN="your-secret-token" node packages/daemon/dist/index.js
+```
+
+- **Browser access**: Open `http://<host>:24042` directly in any browser (the daemon serves the built SPA + WebSocket endpoint automatically) and enter your auth token in **Settings -> Daemon Connection**.
+- **Remote Electron desktop app**: Open **Settings -> Daemon Connection** in the 24hours desktop app (or launch with `TWENTYFOUR_REMOTE_URL=http://<host>:24042 TWENTYFOUR_AUTH_TOKEN="your-secret-token"`) to connect the desktop app to your remote 24/7 host; the target is persisted in `<userData>/desktop-config.json`.

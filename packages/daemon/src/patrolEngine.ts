@@ -1,0 +1,449 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import {
+  DEFAULT_PATROL_TIMEOUT_MS,
+  type Alert,
+  type PatrolConfig,
+  type PatrolRun,
+  type Task,
+  type WorkspaceConfig,
+} from '@24hours/shared';
+import { DaemonHttpError } from './errors.js';
+import { execFileCapture, runShellCommand } from './execUtil.js';
+import type { Orchestrator } from './orchestrator.js';
+import type { DaemonStore } from './store.js';
+
+export interface PatrolEngineCallbacks {
+  onPatrolRun?: (workspaceId: string, run: PatrolRun) => void;
+  onBoardUpdated?: (workspaceId: string, reason: 'task_created', task: Task) => void;
+  onAlertCreated?: (workspaceId: string, alert: Alert) => void;
+}
+
+interface PatrolProbeResult {
+  ok: boolean;
+  output: string;
+  exitCode: number | null;
+  error?: string;
+}
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function renderPrompt(
+  patrol: PatrolConfig,
+  outputSnippet: string,
+  taskId?: string,
+): string {
+  if (patrol.promptTemplate && patrol.promptTemplate.trim().length > 0) {
+    return patrol.promptTemplate
+      .replaceAll('{{name}}', patrol.name)
+      .replaceAll('{{output}}', outputSnippet)
+      .replaceAll('{{taskId}}', taskId ?? '');
+  }
+  const taskSuffix = taskId ? ` (task: ${taskId})` : '';
+  return `[Patrol: ${patrol.name}] New change detected${taskSuffix}:\n${outputSnippet}`;
+}
+
+export class PatrolEngine {
+  private readonly store: DaemonStore;
+  private readonly orchestrator: Orchestrator;
+  private readonly callbacks: PatrolEngineCallbacks;
+  private readonly schedulerEnabled: boolean;
+  private readonly timers = new Map<string, NodeJS.Timeout>();
+  private readonly inFlight = new Set<string>();
+  private stopped = false;
+
+  constructor(options: {
+    store: DaemonStore;
+    orchestrator: Orchestrator;
+    schedulerEnabled?: boolean;
+    callbacks?: PatrolEngineCallbacks;
+  }) {
+    this.store = options.store;
+    this.orchestrator = options.orchestrator;
+    this.schedulerEnabled = options.schedulerEnabled ?? true;
+    this.callbacks = options.callbacks ?? {};
+  }
+
+  start(): void {
+    this.stopped = false;
+    if (!this.schedulerEnabled) return;
+    const patrols = this.store.listAllEnabledPatrols();
+    for (const patrol of patrols) {
+      this.syncPatrol(patrol);
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const timer of this.timers.values()) {
+      clearInterval(timer);
+    }
+    this.timers.clear();
+  }
+
+  syncPatrol(patrol: PatrolConfig): void {
+    this.removePatrol(patrol.id);
+    if (this.stopped || !this.schedulerEnabled || !patrol.enabled) {
+      return;
+    }
+
+    const intervalMs = Math.max(10, patrol.intervalSeconds) * 1000;
+    const timer = setInterval(() => {
+      if (this.stopped) return;
+      void this.runPatrol(patrol.workspaceId, patrol.id).catch(() => {
+        // errors are persisted inside PatrolRun
+      });
+    }, intervalMs);
+    timer.unref();
+    this.timers.set(patrol.id, timer);
+  }
+
+  removePatrol(patrolId: string): void {
+    const existing = this.timers.get(patrolId);
+    if (existing) {
+      clearInterval(existing);
+      this.timers.delete(patrolId);
+    }
+  }
+
+  removeWorkspacePatrols(workspaceId: string): void {
+    for (const patrol of this.store.listPatrols(workspaceId)) {
+      this.removePatrol(patrol.id);
+    }
+  }
+
+  private async executeProbe(
+    workspace: WorkspaceConfig,
+    patrol: PatrolConfig,
+  ): Promise<PatrolProbeResult> {
+    const timeoutMs = patrol.timeoutMs ?? DEFAULT_PATROL_TIMEOUT_MS;
+    const cwd = existsSync(workspace.repoPath) ? workspace.repoPath : process.cwd();
+
+    if (patrol.kind === 'command') {
+      if (!patrol.command || !patrol.command.trim()) {
+        return { ok: false, output: '', exitCode: null, error: 'Patrol command is empty' };
+      }
+      const res = await runShellCommand(patrol.command, { cwd, timeoutMs });
+      if (res.timedOut) {
+        return {
+          ok: false,
+          output: res.combinedTail,
+          exitCode: res.exitCode,
+          error: `Patrol command timed out after ${timeoutMs}ms`,
+        };
+      }
+      if (res.exitCode !== 0) {
+        return {
+          ok: false,
+          output: res.combinedTail,
+          exitCode: res.exitCode,
+          error: `Patrol command exited with code ${res.exitCode}`,
+        };
+      }
+      return { ok: true, output: res.stdout, exitCode: 0 };
+    }
+
+    if (patrol.kind === 'git_status') {
+      const res = await execFileCapture('git', ['status', '--porcelain'], { cwd, timeoutMs });
+      if (res.exitCode !== 0) {
+        return {
+          ok: false,
+          output: res.stderr,
+          exitCode: res.exitCode,
+          error: res.stderr.trim() || 'git status failed',
+        };
+      }
+      return { ok: true, output: res.stdout, exitCode: 0 };
+    }
+
+    if (patrol.kind === 'http_poll') {
+      if (!patrol.url || !patrol.url.trim()) {
+        return { ok: false, output: '', exitCode: null, error: 'Patrol URL is empty' };
+      }
+      try {
+        const response = await fetch(patrol.url, {
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const body = await response.text();
+        if (!response.ok) {
+          return {
+            ok: false,
+            output: `HTTP ${response.status}: ${body.slice(0, 1000)}`,
+            exitCode: response.status,
+            error: `HTTP ${response.status} ${response.statusText}`,
+          };
+        }
+        return { ok: true, output: body, exitCode: response.status };
+      } catch (err) {
+        return {
+          ok: false,
+          output: '',
+          exitCode: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    // issue_poll (or custom fallback): run configured command or URL, else check unacked alerts
+    if (patrol.command && patrol.command.trim()) {
+      const res = await runShellCommand(patrol.command, { cwd, timeoutMs });
+      if (res.timedOut || res.exitCode !== 0) {
+        return {
+          ok: false,
+          output: res.combinedTail,
+          exitCode: res.exitCode,
+          error: res.timedOut
+            ? `Patrol timed out after ${timeoutMs}ms`
+            : `Patrol exited with code ${res.exitCode}`,
+        };
+      }
+      return { ok: true, output: res.stdout, exitCode: 0 };
+    }
+
+    if (patrol.url && patrol.url.trim()) {
+      try {
+        const response = await fetch(patrol.url, { signal: AbortSignal.timeout(timeoutMs) });
+        const body = await response.text();
+        return {
+          ok: response.ok,
+          output: body,
+          exitCode: response.status,
+          error: response.ok ? undefined : `HTTP ${response.status}`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          output: '',
+          exitCode: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    // Default lightweight local check: unacknowledged alerts needing Advisor triage
+    const alerts = this.store.listAlerts(workspace.id, { unacknowledgedOnly: true, limit: 20 });
+    const actionable = alerts.filter((a) => a.patrolId !== patrol.id);
+    if (actionable.length === 0) {
+      return { ok: true, output: '', exitCode: 0 };
+    }
+    const summary = actionable.map((a) => `[${a.severity}] ${a.kind}: ${a.title}`).join('\n');
+    return { ok: true, output: summary, exitCode: 0 };
+  }
+
+  /**
+   * Executes one patrol tick with quiet-by-default SHA-256 output-hash deduplication.
+   * Empty or unchanged output records `outcome: 'quiet'` with ZERO agent wake and ZERO tasks.
+   */
+  async runPatrol(workspaceId: string, patrolId: string): Promise<PatrolRun> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+
+    const patrol = this.store.getPatrolInWorkspace(workspaceId, patrolId);
+    if (!patrol) {
+      throw new DaemonHttpError(
+        404,
+        'PATROL_NOT_FOUND',
+        `Patrol ${patrolId} not found in workspace ${workspaceId}.`,
+      );
+    }
+
+    const startedAt = new Date().toISOString();
+    const startedMs = Date.now();
+
+    if (this.inFlight.has(patrolId)) {
+      const skipped = this.store.addPatrolRun({
+        patrolId,
+        workspaceId,
+        outcome: 'skipped',
+        durationMs: 0,
+        error: 'Previous patrol tick is still in progress',
+        startedAt,
+        finishedAt: new Date().toISOString(),
+      });
+      this.callbacks.onPatrolRun?.(workspaceId, skipped);
+      return skipped;
+    }
+
+    this.inFlight.add(patrolId);
+    try {
+      const probe = await this.executeProbe(workspace, patrol);
+      const finishedAt = new Date().toISOString();
+      const durationMs = Date.now() - startedMs;
+
+      if (!probe.ok) {
+        const run = this.store.addPatrolRun({
+          patrolId,
+          workspaceId,
+          outcome: 'error',
+          outputSnippet: probe.output.trim().slice(0, 1000) || undefined,
+          exitCode: probe.exitCode,
+          durationMs,
+          error: probe.error ?? 'Patrol probe failed',
+          startedAt,
+          finishedAt,
+        });
+        this.store.updatePatrolLastRun(patrolId, {
+          lastRunAt: finishedAt,
+          lastOutcome: 'error',
+        });
+        this.callbacks.onPatrolRun?.(workspaceId, run);
+        return run;
+      }
+
+      const normalizedOutput = probe.output.trim();
+
+      // Empty output => quiet (0 tokens, no wake)
+      if (normalizedOutput.length === 0) {
+        const run = this.store.addPatrolRun({
+          patrolId,
+          workspaceId,
+          outcome: 'quiet',
+          exitCode: probe.exitCode,
+          durationMs,
+          startedAt,
+          finishedAt,
+        });
+        this.store.updatePatrolLastRun(patrolId, {
+          lastRunAt: finishedAt,
+          lastOutcome: 'quiet',
+          lastOutputHash: null,
+        });
+        this.callbacks.onPatrolRun?.(workspaceId, run);
+        return run;
+      }
+
+      const outputHash = sha256(normalizedOutput);
+      const outputSnippet = normalizedOutput.slice(0, 1000);
+
+      // Unchanged output hash => quiet (0 tokens, no wake)
+      const sameAsLast = patrol.lastOutputHash === outputHash;
+      let suppressedByDedupWindow = false;
+      if (!sameAsLast && patrol.dedupWindowSeconds > 0) {
+        const windowStartIso = new Date(Date.now() - patrol.dedupWindowSeconds * 1000).toISOString();
+        const recentSame = this.store.findRecentTriggeredRunByHash(
+          patrolId,
+          outputHash,
+          windowStartIso,
+        );
+        suppressedByDedupWindow = Boolean(recentSame);
+      }
+
+      if (sameAsLast || suppressedByDedupWindow) {
+        const run = this.store.addPatrolRun({
+          patrolId,
+          workspaceId,
+          outcome: 'quiet',
+          outputHash,
+          outputSnippet,
+          exitCode: probe.exitCode,
+          durationMs,
+          startedAt,
+          finishedAt,
+        });
+        this.store.updatePatrolLastRun(patrolId, {
+          lastRunAt: finishedAt,
+          lastOutcome: 'quiet',
+          lastOutputHash: outputHash,
+        });
+        this.callbacks.onPatrolRun?.(workspaceId, run);
+        return run;
+      }
+
+      // Real change detected -> triggered!
+      let triggeredTaskId: string | undefined;
+      let triggeredHandoffId: string | undefined;
+
+      if (patrol.createTaskOnTrigger) {
+        const fingerprint = `patrol:${patrol.id}:${outputHash.slice(0, 16)}`;
+        const existingTask = this.store.findTaskByFingerprint(workspaceId, fingerprint);
+        if (existingTask) {
+          triggeredTaskId = existingTask.id;
+        } else {
+          const firstLine = normalizedOutput.split(/\r?\n/)[0]?.trim() || patrol.name;
+          const title = `[Patrol] ${patrol.name}: ${firstLine}`.slice(0, 140);
+          const createdTask = this.store.createTask(
+            workspaceId,
+            {
+              title,
+              description: outputSnippet,
+              status: 'inbox',
+              priority: 'medium',
+              source: 'patrol',
+              sourceRef: patrol.id,
+              fingerprint,
+            },
+            `patrol:${patrol.name}`,
+          );
+          if (createdTask) {
+            triggeredTaskId = createdTask.id;
+            this.callbacks.onBoardUpdated?.(workspaceId, 'task_created', createdTask);
+          }
+        }
+      }
+
+      if (patrol.wakePaneOnTrigger) {
+        const targetPane =
+          (patrol.targetPaneId
+            ? this.store.getPaneInWorkspace(workspaceId, patrol.targetPaneId)
+            : undefined) ?? this.store.findPaneByRole(workspaceId, 'advisor');
+
+        if (targetPane) {
+          const handoff = this.orchestrator.sendToPane(
+            workspaceId,
+            targetPane.id,
+            {
+              text: renderPrompt(patrol, outputSnippet, triggeredTaskId),
+              submit: true,
+              respectDraftShield: true,
+              kind: 'patrol_wake',
+              taskId: triggeredTaskId,
+            },
+            { fromRole: 'patrol' },
+          );
+          triggeredHandoffId = handoff.id;
+        }
+      }
+
+      const alert = this.store.createAlert({
+        workspaceId,
+        kind: 'patrol_triggered',
+        severity: 'info',
+        title: `Patrol triggered: ${patrol.name}`,
+        message: outputSnippet.slice(0, 300),
+        patrolId: patrol.id,
+        taskId: triggeredTaskId,
+        fingerprint: `patrol:${patrol.id}:${outputHash.slice(0, 16)}`,
+      });
+      this.callbacks.onAlertCreated?.(workspaceId, alert);
+
+      const run = this.store.addPatrolRun({
+        patrolId,
+        workspaceId,
+        outcome: 'triggered',
+        outputHash,
+        outputSnippet,
+        exitCode: probe.exitCode,
+        durationMs,
+        triggeredTaskId,
+        triggeredHandoffId,
+        startedAt,
+        finishedAt,
+      });
+
+      this.store.updatePatrolLastRun(patrolId, {
+        lastRunAt: finishedAt,
+        lastOutcome: 'triggered',
+        lastOutputHash: outputHash,
+      });
+
+      this.callbacks.onPatrolRun?.(workspaceId, run);
+      return run;
+    } finally {
+      this.inFlight.delete(patrolId);
+    }
+  }
+}

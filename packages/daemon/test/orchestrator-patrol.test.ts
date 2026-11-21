@@ -1,0 +1,377 @@
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import {
+  API_ROUTES,
+  type CreateHandoffResponse,
+  type PatrolRunResponse,
+  type RecordReviewResponse,
+  type TaskDetailResponse,
+  type WsServerEvent,
+} from '@24hours/shared';
+import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+
+const handles: DaemonServerHandle[] = [];
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function connectWs(url: string): Promise<{ ws: WebSocket; events: WsServerEvent[] }> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const events: WsServerEvent[] = [];
+    ws.on('message', (raw) => {
+      try {
+        events.push(JSON.parse(raw.toString()) as WsServerEvent);
+      } catch {
+        // ignore
+      }
+    });
+    ws.once('open', () => resolve({ ws, events }));
+    ws.once('error', reject);
+  });
+}
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    await handles.pop()!.stop();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('Handoff & review-round auto-escalation to Advisor', () => {
+  it('auto-escalates to Advisor when dev <-> review handoffs reach maxReviewRounds and broadcasts WS events', async () => {
+    const dataDir = makeTempDir('24h-orch-');
+    const repoDir = makeTempDir('24h-orch-repo-');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Escalation Squad',
+      repoPath: repoDir,
+      maxReviewRounds: 2,
+      worktreeEnabled: false,
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+
+    const { ws: socket, events } = await connectWs(
+      daemon.url.replace(/^http/, 'ws') + API_ROUTES.WS,
+    );
+    socket.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    const task = daemon.store.createTask(ws.id, { title: 'Fix token refresh race' })!;
+
+    // Round 1: dev -> review (moves task to review, not escalated)
+    const r1Submit = (await (
+      await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fromPaneId: devPane.id,
+          toPaneId: reviewPane.id,
+          kind: 'review_request',
+          message: 'Ready for review round 1',
+        }),
+      })
+    ).json()) as CreateHandoffResponse;
+    expect(r1Submit.escalated).toBe(false);
+    expect(r1Submit.task.status).toBe('review');
+    expect(r1Submit.handoff.toPaneId).toBe(reviewPane.id);
+
+    // Round 1 bounce: review -> dev (reviewRound becomes 1 < 2, moves task to active)
+    const r1Bounce = (await (
+      await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fromPaneId: reviewPane.id,
+          toPaneId: devPane.id,
+          kind: 'review_feedback',
+          message: 'Missing concurrency lock',
+        }),
+      })
+    ).json()) as CreateHandoffResponse;
+    expect(r1Bounce.escalated).toBe(false);
+    expect(r1Bounce.task.reviewRound).toBe(1);
+    expect(r1Bounce.task.status).toBe('active');
+
+    // Round 2: dev -> review (still allowed, round 2)
+    const r2Submit = (await (
+      await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fromPaneId: devPane.id,
+          toPaneId: reviewPane.id,
+          kind: 'review_request',
+          message: 'Added lock, please re-review',
+        }),
+      })
+    ).json()) as CreateHandoffResponse;
+    expect(r2Submit.escalated).toBe(false);
+    expect(r2Submit.task.status).toBe('review');
+
+    // Round 2 bounce: review -> dev hits maxReviewRounds (2) -> AUTO-ESCALATES TO ADVISOR!
+    const r2Bounce = (await (
+      await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fromPaneId: reviewPane.id,
+          toPaneId: devPane.id,
+          kind: 'review_feedback',
+          message: 'Still deadlocking under retry',
+        }),
+      })
+    ).json()) as CreateHandoffResponse;
+    expect(r2Bounce.escalated).toBe(true);
+    expect(r2Bounce.handoff.escalatedToAdvisor).toBe(true);
+    expect(r2Bounce.handoff.toPaneId).toBe(advisorPane.id);
+    expect(r2Bounce.handoff.toRole).toBe('advisor');
+    expect(r2Bounce.handoff.kind).toBe('advisor_escalation');
+    expect(r2Bounce.task.reviewRound).toBe(2);
+    expect(r2Bounce.task.status).toBe('review');
+
+    // Verify TaskEvent + warning Alert + WS events
+    const detail = (await (
+      await fetch(`${daemon.url}${API_ROUTES.task(ws.id, task.id)}`)
+    ).json()) as TaskDetailResponse;
+    expect(detail.events.some((e) => e.type === 'escalated')).toBe(true);
+
+    const alerts = daemon.store.listAlerts(ws.id);
+    expect(alerts.some((a) => a.kind === 'review_escalated' && a.severity === 'warning')).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(events.some((e) => e.type === 'handoff:created' && e.handoff.escalatedToAdvisor)).toBe(
+      true,
+    );
+    expect(events.some((e) => e.type === 'board:updated' && e.taskId === task.id)).toBe(true);
+    expect(events.some((e) => e.type === 'alert:created' && e.alert.kind === 'review_escalated')).toBe(
+      true,
+    );
+
+    socket.close();
+  });
+
+  it('auto-escalates on 2nd changes_requested review verdict and moves approved task to ready', async () => {
+    const dataDir = makeTempDir('24h-rev-');
+    const repoDir = makeTempDir('24h-rev-repo-');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Review Verdict Squad',
+      repoPath: repoDir,
+      maxReviewRounds: 2,
+      worktreeEnabled: false,
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+
+    const task1 = daemon.store.createTask(ws.id, { title: 'Task with 2 rejections' })!;
+
+    const v1 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task1.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewerPaneId: reviewPane.id,
+          decision: 'changes_requested',
+          summary: 'Round 1 issues',
+          notifyPaneId: devPane.id,
+        }),
+      })
+    ).json()) as RecordReviewResponse;
+    expect(v1.escalated).toBe(false);
+    expect(v1.task.status).toBe('active');
+    expect(v1.handoff?.toPaneId).toBe(devPane.id);
+
+    const v2 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task1.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewerPaneId: reviewPane.id,
+          decision: 'changes_requested',
+          summary: 'Round 2 still broken',
+        }),
+      })
+    ).json()) as RecordReviewResponse;
+    expect(v2.escalated).toBe(true);
+    expect(v2.handoff?.toPaneId).toBe(advisorPane.id);
+    expect(v2.handoff?.escalatedToAdvisor).toBe(true);
+    expect(v2.task.status).toBe('review');
+
+    // Approved verdict moves task to ready with reviewedSha
+    const task2 = daemon.store.createTask(ws.id, { title: 'Clean PR' })!;
+    const approved = (await (
+      await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task2.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewerPaneId: reviewPane.id,
+          decision: 'approved',
+          summary: 'Looks great!',
+          headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        }),
+      })
+    ).json()) as RecordReviewResponse;
+    expect(approved.escalated).toBe(false);
+    expect(approved.task.status).toBe('ready');
+    expect(approved.task.reviewedSha).toBe('abcdef1234567890abcdef1234567890abcdef12');
+  });
+});
+
+describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
+  it('stays quiet on empty or unchanged output and wakes only on real change', async () => {
+    const dataDir = makeTempDir('24h-patrol-');
+    const repoDir = makeTempDir('24h-patrol-repo-');
+    const signalFile = join(repoDir, 'signal.txt');
+    writeFileSync(signalFile, '', 'utf8');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Patrol WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+
+    const patrolRes = await fetch(`${daemon.url}${API_ROUTES.patrols(ws.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Signal File Watcher',
+        kind: 'command',
+        command: `cat "${signalFile}"`,
+        intervalSeconds: 60,
+        targetPaneId: advisorPane.id,
+        createTaskOnTrigger: true,
+        wakePaneOnTrigger: true,
+        dedupWindowSeconds: 600,
+      }),
+    });
+    expect(patrolRes.status).toBe(201);
+    const { patrol } = (await patrolRes.json()) as { patrol: { id: string } };
+
+    // 1. Empty output -> quiet, 0 tasks, 0 handoffs
+    const run1 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.patrolRun(ws.id, patrol.id)}`, { method: 'POST' })
+    ).json()) as PatrolRunResponse;
+    expect(run1.run.outcome).toBe('quiet');
+    expect(daemon.store.listTasks(ws.id)).toHaveLength(0);
+    expect(daemon.store.listHandoffs(ws.id)).toHaveLength(0);
+
+    // 2. First non-empty output -> triggered, 1 inbox task, 1 wake handoff
+    writeFileSync(signalFile, 'ERROR: disk usage 92%\n', 'utf8');
+    const run2 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.patrolRun(ws.id, patrol.id)}`, { method: 'POST' })
+    ).json()) as PatrolRunResponse;
+    expect(run2.run.outcome).toBe('triggered');
+    expect(run2.run.outputHash).toBeTruthy();
+    expect(run2.run.triggeredTaskId).toBeTruthy();
+    expect(run2.run.triggeredHandoffId).toBeTruthy();
+    expect(daemon.store.listTasks(ws.id)).toHaveLength(1);
+    expect(daemon.store.listHandoffs(ws.id)).toHaveLength(1);
+
+    // 3. Unchanged output -> quiet (0 new tasks, 0 new handoffs!)
+    const run3 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.patrolRun(ws.id, patrol.id)}`, { method: 'POST' })
+    ).json()) as PatrolRunResponse;
+    expect(run3.run.outcome).toBe('quiet');
+    expect(run3.run.outputHash).toBe(run2.run.outputHash);
+    expect(daemon.store.listTasks(ws.id)).toHaveLength(1);
+    expect(daemon.store.listHandoffs(ws.id)).toHaveLength(1);
+
+    // 4. Changed output -> triggers again!
+    writeFileSync(signalFile, 'ERROR: disk usage 97%\n', 'utf8');
+    const run4 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.patrolRun(ws.id, patrol.id)}`, { method: 'POST' })
+    ).json()) as PatrolRunResponse;
+    expect(run4.run.outcome).toBe('triggered');
+    expect(run4.run.outputHash).not.toBe(run2.run.outputHash);
+    expect(daemon.store.listTasks(ws.id)).toHaveLength(2);
+    expect(daemon.store.listHandoffs(ws.id)).toHaveLength(2);
+  });
+
+  it('supports http_poll patrols with hash deduplication', async () => {
+    let payload = 'status: ok';
+    const mockHttp = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(payload);
+    });
+    await new Promise<void>((resolve) => mockHttp.listen(0, '127.0.0.1', resolve));
+    const addr = mockHttp.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      const dataDir = makeTempDir('24h-http-patrol-');
+      const repoDir = makeTempDir('24h-http-repo-');
+      const daemon = await startDaemonServer({
+        port: 0,
+        dataDir,
+        dbPath: ':memory:',
+        enablePatrolScheduler: false,
+      });
+      handles.push(daemon);
+
+      const ws = daemon.store.createWorkspace({
+        name: 'HTTP Patrol WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+      });
+      const patrol = daemon.store.createPatrol(ws.id, {
+        name: 'Health Endpoint',
+        kind: 'http_poll',
+        url: `http://127.0.0.1:${port}/status`,
+        intervalSeconds: 60,
+        createTaskOnTrigger: false,
+        wakePaneOnTrigger: false,
+      })!;
+
+      const r1 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+      expect(r1.outcome).toBe('triggered');
+
+      const r2 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+      expect(r2.outcome).toBe('quiet');
+
+      payload = 'status: degraded';
+      const r3 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+      expect(r3.outcome).toBe('triggered');
+    } finally {
+      await new Promise<void>((resolve) => mockHttp.close(() => resolve()));
+    }
+  });
+});

@@ -16,6 +16,9 @@ export default defineConfig({
   },
   preload: {
     build: {
+      externalizeDeps: {
+        exclude: ['@24hours/shared'],
+      },
       outDir: 'out/preload',
       rollupOptions: {
         input: resolve(__dirname, 'src/preload/index.ts'),

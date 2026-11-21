@@ -1,48 +1,274 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { homedir } from 'node:os';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   API_ROUTES,
   APP_VERSION,
-  CLI_ADAPTER_LIST,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   SQUAD_TEMPLATES,
+  isPaneStatus,
+  isTaskStatus,
   parseWsClientMessage,
+  resolveDefaultDataDir,
+  validateCreateHandoffRequest,
+  validateCreatePaneRequest,
+  validateCreatePatrolRequest,
+  validateCreateTaskRequest,
+  validateCreateWorkspaceRequest,
+  validateMergeRequest,
+  validateRecordReviewRequest,
+  validateSendPaneMessageRequest,
+  validateUpdateTaskRequest,
+  type Alert,
+  type ApiErrorResponse,
+  type BoardUpdateReason,
   type DaemonHealth,
   type GetAdaptersResponse,
+  type HandoffEvent,
+  type HookEventPayload,
+  type PatrolRun,
+  type ReportPaneStatusRequest,
+  type Task,
+  type UpdatePaneRequest,
+  type UpdatePatrolRequest,
+  type UpdateWorkspaceRequest,
+  type WorkspaceSnapshotResponse,
   type WsServerEvent,
 } from '@24hours/shared';
 import { openDaemonDatabase, type DaemonDatabase } from './db.js';
+import { DaemonHttpError } from './errors.js';
+import { GitManager } from './gitManager.js';
+import { Orchestrator } from './orchestrator.js';
+import { PatrolEngine } from './patrolEngine.js';
+import { PtyManager } from './ptyManager.js';
+import { CliScanner } from './scanner.js';
+import { DaemonStore } from './store.js';
 
 export interface DaemonServerOptions {
   host?: string;
   port?: number;
   dbPath?: string;
+  dataDir?: string;
+  authToken?: string;
+  staticDir?: string;
+  cliEntryPath?: string;
+  silenceIdleMs?: number;
+  stallCheckIntervalMs?: number;
+  restartBackoffBaseMs?: number;
+  enablePatrolScheduler?: boolean;
 }
 
 export interface DaemonServerHandle {
   server: Server;
   wss: WebSocketServer;
   database: DaemonDatabase;
+  store: DaemonStore;
+  scanner: CliScanner;
+  ptyManager: PtyManager;
+  gitManager: GitManager;
+  orchestrator: Orchestrator;
+  patrolEngine: PatrolEngine;
+  dataDir: string;
   host: string;
   port: number;
   url: string;
   stop(): Promise<void>;
 }
 
+interface WsClientState {
+  ws: WebSocket;
+  workspaceSubs: Set<string>;
+  paneSubs: Set<string>;
+}
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function corsHeaders(): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hook-Token',
+  };
+}
+
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    ...corsHeaders(),
   });
   res.end(JSON.stringify(body));
+}
+
+function sendError(
+  res: ServerResponse,
+  statusCode: number,
+  code: string,
+  message: string,
+  details?: unknown,
+): void {
+  const payload: ApiErrorResponse = {
+    error: {
+      code,
+      message,
+      ...(details !== undefined ? { details } : {}),
+    },
+  };
+  sendJson(res, statusCode, payload);
 }
 
 function sendWs(ws: WebSocket, event: WsServerEvent): void {
   if (ws.readyState === ws.OPEN) {
     ws.send(JSON.stringify(event));
+  }
+}
+
+function safeTokenEquals(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function extractBearerToken(req: IncomingMessage, url: URL): string | undefined {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  const queryToken = url.searchParams.get('token');
+  return queryToken ? queryToken.trim() : undefined;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new DaemonHttpError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 2MB limit.');
+    }
+    chunks.push(buf);
+  }
+
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new DaemonHttpError(
+      400,
+      'INVALID_JSON',
+      `Invalid JSON request body: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+function resolveStaticDir(explicit?: string): string | undefined {
+  const candidates = [
+    explicit,
+    process.env.TWENTYFOUR_STATIC_DIR,
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../renderer/dist'),
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../../renderer/dist'),
+  ].filter((c): c is string => typeof c === 'string' && c.trim().length > 0);
+
+  for (const dir of candidates) {
+    const resolved = resolve(dir);
+    if (existsSync(join(resolved, 'index.html'))) {
+      return resolved;
+    }
+  }
+  return undefined;
+}
+
+function tryServeStaticSpa(
+  staticRoot: string | undefined,
+  method: string,
+  pathname: string,
+  res: ServerResponse,
+): boolean {
+  if (!staticRoot || (method !== 'GET' && method !== 'HEAD')) {
+    return false;
+  }
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+
+  const normalizedRel = decodedPath.replace(/^\/+/, '');
+  const rootWithSep = staticRoot.endsWith(sep) ? staticRoot : `${staticRoot}${sep}`;
+  const candidate = resolve(staticRoot, normalizedRel || 'index.html');
+
+  // Strict path traversal guard
+  if (candidate !== staticRoot && !candidate.startsWith(rootWithSep)) {
+    sendError(res, 403, 'FORBIDDEN', 'Invalid static asset path.');
+    return true;
+  }
+
+  let fileToServe: string | undefined;
+  if (existsSync(candidate) && statSync(candidate).isFile()) {
+    fileToServe = candidate;
+  } else if (!extname(normalizedRel)) {
+    const indexPath = join(staticRoot, 'index.html');
+    if (existsSync(indexPath) && statSync(indexPath).isFile()) {
+      fileToServe = indexPath;
+    }
+  }
+
+  if (!fileToServe) {
+    return false;
+  }
+
+  const ext = extname(fileToServe).toLowerCase();
+  const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+  const body = readFileSync(fileToServe);
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': String(body.length),
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+  });
+  if (method === 'HEAD') {
+    res.end();
+  } else {
+    res.end(body);
+  }
+  return true;
+}
+
+function decodeSegment(seg: string): string {
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
   }
 }
 
@@ -52,25 +278,189 @@ export async function startDaemonServer(
   const host = options.host ?? process.env.TWENTYFOUR_HOST ?? DEFAULT_DAEMON_HOST;
   const requestedPort =
     options.port ?? Number(process.env.TWENTYFOUR_PORT ?? DEFAULT_DAEMON_PORT);
+  const dataDir =
+    options.dataDir ??
+    resolveDefaultDataDir(process.platform, process.env, homedir());
   const dbPath = options.dbPath ?? ':memory:';
+  const authToken = options.authToken ?? process.env.TWENTYFOUR_AUTH_TOKEN;
+  const staticDir = resolveStaticDir(options.staticDir);
 
   const startedAt = new Date().toISOString();
   const database = openDaemonDatabase(dbPath);
+  const store = new DaemonStore(database);
+  const scanner = new CliScanner();
 
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      });
-      res.end();
-      return;
+  const clients = new Set<WsClientState>();
+
+  const broadcastWorkspace = (workspaceId: string, event: WsServerEvent): void => {
+    for (const client of clients) {
+      if (client.workspaceSubs.has(workspaceId) || client.workspaceSubs.has('*')) {
+        sendWs(client.ws, event);
+      }
     }
+  };
 
-    const url = new URL(req.url ?? '/', `http://${host}`);
+  const broadcastBoardUpdated = (
+    workspaceId: string,
+    reason: BoardUpdateReason,
+    task?: Task,
+  ): void => {
+    broadcastWorkspace(workspaceId, {
+      type: 'board:updated',
+      workspaceId,
+      reason,
+      taskId: task?.id,
+      task,
+      ts: new Date().toISOString(),
+    });
+  };
 
-    if (req.method === 'GET' && url.pathname === API_ROUTES.HEALTH) {
+  const broadcastAlert = (workspaceId: string, alert: Alert): void => {
+    broadcastWorkspace(workspaceId, {
+      type: 'alert:created',
+      workspaceId,
+      alert,
+      ts: new Date().toISOString(),
+    });
+  };
+
+  const broadcastHandoff = (workspaceId: string, handoff: HandoffEvent): void => {
+    broadcastWorkspace(workspaceId, {
+      type: 'handoff:created',
+      workspaceId,
+      handoff,
+      ts: new Date().toISOString(),
+    });
+  };
+
+  const broadcastPatrolRun = (workspaceId: string, run: PatrolRun): void => {
+    broadcastWorkspace(workspaceId, {
+      type: 'patrol:run',
+      workspaceId,
+      run,
+      ts: new Date().toISOString(),
+    });
+  };
+
+  const ptyManager = new PtyManager({
+    store,
+    scanner,
+    dataDir,
+    daemonUrl: `http://${host}:${requestedPort}`,
+    authToken,
+    cliEntryPath: options.cliEntryPath,
+    silenceIdleMs: options.silenceIdleMs,
+    stallCheckIntervalMs: options.stallCheckIntervalMs,
+    restartBackoffBaseMs: options.restartBackoffBaseMs,
+    callbacks: {
+      onData: (ev) => {
+        const wsEvent: WsServerEvent = {
+          type: 'pty:data',
+          workspaceId: ev.workspaceId,
+          paneId: ev.paneId,
+          data: ev.data,
+          seq: ev.seq,
+          ts: ev.ts,
+        };
+        for (const client of clients) {
+          if (client.paneSubs.has(ev.paneId)) {
+            sendWs(client.ws, wsEvent);
+          }
+        }
+      },
+      onStatus: (ev) => {
+        const wsEvent: WsServerEvent = {
+          type: 'pty:status',
+          workspaceId: ev.workspaceId,
+          paneId: ev.paneId,
+          state: ev.state,
+          ts: ev.ts,
+        };
+        for (const client of clients) {
+          if (
+            client.paneSubs.has(ev.paneId) ||
+            client.workspaceSubs.has(ev.workspaceId) ||
+            client.workspaceSubs.has('*')
+          ) {
+            sendWs(client.ws, wsEvent);
+          }
+        }
+      },
+      onUnexpectedExit: (info) => {
+        const alert = store.createAlert({
+          workspaceId: info.workspaceId,
+          kind: 'pane_exited',
+          severity: info.exitCode && info.exitCode !== 0 ? 'error' : 'warning',
+          title: `Pane exited unexpectedly: ${info.paneName}`,
+          message: `Pane "${info.paneName}" exited with code ${info.exitCode ?? 'unknown'}.${
+            info.autoRestart ? ` Auto-restarting (attempt #${info.restartCount + 1}).` : ''
+          }`,
+          paneId: info.paneId,
+        });
+        broadcastAlert(info.workspaceId, alert);
+      },
+      onStalled: (info) => {
+        const alert = store.createAlert({
+          workspaceId: info.workspaceId,
+          kind: 'pane_stalled',
+          severity: 'warning',
+          title: `Pane stalled: ${info.paneName}`,
+          message: `Pane "${info.paneName}" has been working with no output for ${Math.round(info.stalledMs / 1000)}s.`,
+          paneId: info.paneId,
+        });
+        broadcastAlert(info.workspaceId, alert);
+      },
+      onPermissionRequest: (info) => {
+        const alert = store.createAlert({
+          workspaceId: info.workspaceId,
+          kind: 'human_input_needed',
+          severity: 'warning',
+          title: `Input requested: ${info.paneName}`,
+          message: info.detail || `Pane "${info.paneName}" requested permission/input.`,
+          paneId: info.paneId,
+        });
+        broadcastAlert(info.workspaceId, alert);
+      },
+    },
+  });
+
+  const gitManager = new GitManager(store, {
+    onBoardUpdated: (workspaceId, reason, task) => broadcastBoardUpdated(workspaceId, reason, task),
+    onAlertCreated: (workspaceId, alert) => broadcastAlert(workspaceId, alert),
+  });
+
+  const orchestrator = new Orchestrator({
+    store,
+    ptyManager,
+    gitManager,
+    callbacks: {
+      onBoardUpdated: (workspaceId, reason, task) => broadcastBoardUpdated(workspaceId, reason, task),
+      onHandoffCreated: (workspaceId, handoff) => broadcastHandoff(workspaceId, handoff),
+      onAlertCreated: (workspaceId, alert) => broadcastAlert(workspaceId, alert),
+    },
+  });
+
+  const patrolEngine = new PatrolEngine({
+    store,
+    orchestrator,
+    schedulerEnabled: options.enablePatrolScheduler ?? true,
+    callbacks: {
+      onPatrolRun: (workspaceId, run) => broadcastPatrolRun(workspaceId, run),
+      onBoardUpdated: (workspaceId, reason, task) => broadcastBoardUpdated(workspaceId, reason, task),
+      onAlertCreated: (workspaceId, alert) => broadcastAlert(workspaceId, alert),
+    },
+  });
+
+  const handleApiRequest = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+  ): Promise<void> => {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const pathname = url.pathname;
+
+    // 1. Health (unauthenticated liveness probe)
+    if (method === 'GET' && pathname === API_ROUTES.HEALTH) {
       const health: DaemonHealth = {
         ok: true,
         version: APP_VERSION,
@@ -80,34 +470,574 @@ export async function startDaemonServer(
         nodeVersion: process.version,
         sqliteDriver: 'node:sqlite',
         ptyReady: true,
-        workspaceCount: 0,
-        activePaneCount: 0,
+        workspaceCount: store.listWorkspaces().length,
+        activePaneCount: ptyManager.getActivePaneCount(),
         startedAt,
       };
       sendJson(res, 200, health);
       return;
     }
 
-    if (req.method === 'GET' && url.pathname === API_ROUTES.ADAPTERS) {
+    // 2. Scoped CLI hook event (authenticates via per-pane hookToken OR daemon authToken)
+    if (method === 'POST' && pathname === API_ROUTES.HOOK_EVENT) {
+      const body = (await readJsonBody(req)) as Partial<HookEventPayload>;
+      if (
+        typeof body.workspaceId !== 'string' ||
+        typeof body.paneId !== 'string' ||
+        typeof body.event !== 'string'
+      ) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'workspaceId, paneId, and event are required strings.',
+        );
+        return;
+      }
+
+      const headerHookToken =
+        typeof req.headers['x-hook-token'] === 'string'
+          ? req.headers['x-hook-token'].trim()
+          : undefined;
+      const providedToken = body.hookToken ?? headerHookToken ?? extractBearerToken(req, url);
+
+      const paneExists = store.getPaneInWorkspace(body.workspaceId, body.paneId);
+      if (!paneExists) {
+        sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${body.paneId} not found.`);
+        return;
+      }
+
+      const validPaneHook = ptyManager.verifyHookToken(body.paneId, providedToken);
+      const validDaemonAuth = authToken ? safeTokenEquals(providedToken, authToken) : false;
+
+      if (!validPaneHook && !validDaemonAuth) {
+        sendError(res, 401, 'UNAUTHORIZED', 'Invalid or missing hook token.');
+        return;
+      }
+
+      const result = ptyManager.handleHookEvent(body as HookEventPayload);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // 3. Optional bearer authToken gate for all remaining /api/* endpoints
+    if (authToken) {
+      const token = extractBearerToken(req, url);
+      if (!safeTokenEquals(token, authToken)) {
+        sendError(res, 401, 'UNAUTHORIZED', 'Missing or invalid Bearer token.');
+        return;
+      }
+    }
+
+    // 4. Adapters catalog & rescan
+    if (
+      (method === 'GET' && pathname === API_ROUTES.ADAPTERS) ||
+      (method === 'POST' && pathname === `${API_ROUTES.ADAPTERS}/rescan`)
+    ) {
+      const refresh =
+        method === 'POST' ||
+        url.searchParams.get('refresh') === '1' ||
+        url.searchParams.get('refresh') === 'true';
+      const adapters = await scanner.scan({ refresh });
       const payload: GetAdaptersResponse = {
-        adapters: [...CLI_ADAPTER_LIST],
+        adapters,
         templates: [...SQUAD_TEMPLATES],
       };
       sendJson(res, 200, payload);
       return;
     }
 
-    sendJson(res, 404, {
-      error: {
-        code: 'NOT_FOUND',
-        message: `Route ${req.method ?? 'GET'} ${url.pathname} not implemented in scaffold skeleton.`,
-      },
+    // 5. Workspaces collection
+    if (pathname === API_ROUTES.WORKSPACES) {
+      if (method === 'GET') {
+        sendJson(res, 200, { workspaces: store.listWorkspaces() });
+        return;
+      }
+      if (method === 'POST') {
+        const raw = await readJsonBody(req);
+        const validated = validateCreateWorkspaceRequest(raw);
+        if (!validated.ok) {
+          sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+          return;
+        }
+        const workspace = store.createWorkspace(validated.data);
+        for (const patrol of workspace.patrols) {
+          patrolEngine.syncPatrol(patrol);
+        }
+        if (workspace.autoStartPanes) {
+          for (const pane of workspace.panes) {
+            try {
+              ptyManager.startPane(workspace.id, pane.id);
+            } catch {
+              // keep creation non-fatal if a pane CLI isn't installed
+            }
+          }
+        }
+        sendJson(res, 201, { workspace });
+        return;
+      }
+    }
+
+    // 6. Workspace-scoped routes: /api/workspaces/:wid/...
+    const parts = pathname.split('/').filter(Boolean).map(decodeSegment);
+    if (parts[0] === 'api' && parts[1] === 'workspaces' && parts.length >= 3) {
+      const workspaceId = parts[2];
+      const workspace = store.getWorkspace(workspaceId);
+      if (!workspace) {
+        sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+        return;
+      }
+
+      // /api/workspaces/:wid
+      if (parts.length === 3) {
+        if (method === 'GET') {
+          const snapshot: WorkspaceSnapshotResponse = {
+            workspace,
+            panes: ptyManager.listWorkspacePaneStates(workspaceId),
+            tasks: store.listTasks(workspaceId, {
+              includeArchived: url.searchParams.get('includeArchived') === 'true',
+            }),
+            handoffs: store.listHandoffs(workspaceId, { limit: 100 }),
+            patrols: store.listPatrols(workspaceId),
+            recentPatrolRuns: store.listPatrolRuns(workspaceId, 50),
+            alerts: store.listAlerts(workspaceId, { limit: 100 }),
+          };
+          sendJson(res, 200, snapshot);
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = (await readJsonBody(req)) as UpdateWorkspaceRequest;
+          const updated = store.updateWorkspace(workspaceId, body);
+          if (!updated) {
+            sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+            return;
+          }
+          broadcastBoardUpdated(workspaceId, 'workspace_updated');
+          sendJson(res, 200, { workspace: updated });
+          return;
+        }
+        if (method === 'DELETE') {
+          patrolEngine.removeWorkspacePatrols(workspaceId);
+          ptyManager.stopWorkspacePanes(workspaceId);
+          const deleted = store.deleteWorkspace(workspaceId);
+          sendJson(res, 200, { deleted });
+          return;
+        }
+      }
+
+      const section = parts[3];
+
+      // --- PANES ---
+      if (section === 'panes') {
+        if (parts.length === 4) {
+          if (method === 'GET') {
+            sendJson(res, 200, { panes: ptyManager.listWorkspacePaneStates(workspaceId) });
+            return;
+          }
+          if (method === 'POST') {
+            const raw = await readJsonBody(req);
+            const validated = validateCreatePaneRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const pane = store.createPane(workspaceId, validated.data);
+            if (!pane) {
+              sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+              return;
+            }
+            const runtime = validated.data.startImmediately
+              ? ptyManager.startPane(workspaceId, pane.id)
+              : ptyManager.getPaneState(pane);
+            broadcastBoardUpdated(workspaceId, 'workspace_updated');
+            sendJson(res, 201, { pane, runtime });
+            return;
+          }
+        }
+
+        const paneId = parts[4];
+        if (!paneId) {
+          sendError(res, 404, 'NOT_FOUND', 'Pane ID required.');
+          return;
+        }
+
+        const pane = store.getPaneInWorkspace(workspaceId, paneId);
+        if (!pane) {
+          sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${paneId} not found.`);
+          return;
+        }
+
+        if (parts.length === 5) {
+          if (method === 'GET') {
+            sendJson(res, 200, { pane, runtime: ptyManager.getPaneState(pane) });
+            return;
+          }
+          if (method === 'PATCH') {
+            const body = (await readJsonBody(req)) as UpdatePaneRequest;
+            const updated = store.updatePane(workspaceId, paneId, body);
+            if (!updated) {
+              sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${paneId} not found.`);
+              return;
+            }
+            broadcastBoardUpdated(workspaceId, 'workspace_updated');
+            sendJson(res, 200, { pane: updated, runtime: ptyManager.getPaneState(updated) });
+            return;
+          }
+          if (method === 'DELETE') {
+            ptyManager.removePaneSession(workspaceId, paneId);
+            const deleted = store.deletePane(workspaceId, paneId);
+            broadcastBoardUpdated(workspaceId, 'workspace_updated');
+            sendJson(res, 200, { deleted });
+            return;
+          }
+        }
+
+        if (parts.length === 6) {
+          const action = parts[5];
+          if (action === 'start' && method === 'POST') {
+            const runtime = ptyManager.startPane(workspaceId, paneId);
+            sendJson(res, 200, { runtime });
+            return;
+          }
+          if (action === 'stop' && method === 'POST') {
+            const runtime = ptyManager.stopPane(workspaceId, paneId);
+            sendJson(res, 200, { runtime });
+            return;
+          }
+          if (action === 'restart' && method === 'POST') {
+            const runtime = ptyManager.restartPane(workspaceId, paneId);
+            sendJson(res, 200, { runtime });
+            return;
+          }
+          if (action === 'interrupt' && method === 'POST') {
+            const runtime = ptyManager.interruptPane(workspaceId, paneId);
+            sendJson(res, 200, { runtime });
+            return;
+          }
+          if (action === 'buffer' && method === 'GET') {
+            const linesParam = url.searchParams.get('lines');
+            const lines = linesParam ? Number.parseInt(linesParam, 10) : undefined;
+            sendJson(res, 200, ptyManager.getPaneBuffer(paneId, lines));
+            return;
+          }
+          if (action === 'send' && method === 'POST') {
+            const raw = await readJsonBody(req);
+            const validated = validateSendPaneMessageRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const handoff = orchestrator.sendToPane(workspaceId, paneId, validated.data);
+            sendJson(res, 200, { handoff });
+            return;
+          }
+          if (action === 'status' && method === 'POST') {
+            const body = (await readJsonBody(req)) as Partial<ReportPaneStatusRequest>;
+            if (!isPaneStatus(body.status)) {
+              sendError(res, 400, 'VALIDATION_ERROR', 'Invalid pane status.');
+              return;
+            }
+            const runtime = ptyManager.reportStatus(
+              workspaceId,
+              paneId,
+              body.status,
+              body.source ?? 'manual',
+              body.detail,
+            );
+            sendJson(res, 200, { runtime });
+            return;
+          }
+        }
+      }
+
+      // --- TASKS ---
+      if (section === 'tasks') {
+        if (parts.length === 4) {
+          if (method === 'GET') {
+            const includeArchived = url.searchParams.get('includeArchived') === 'true';
+            const statusParam = url.searchParams.get('status');
+            const status = statusParam && isTaskStatus(statusParam) ? statusParam : undefined;
+            sendJson(res, 200, { tasks: store.listTasks(workspaceId, { includeArchived, status }) });
+            return;
+          }
+          if (method === 'POST') {
+            const raw = await readJsonBody(req);
+            const validated = validateCreateTaskRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const task = store.createTask(workspaceId, validated.data);
+            if (!task) {
+              sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+              return;
+            }
+            broadcastBoardUpdated(workspaceId, 'task_created', task);
+            sendJson(res, 201, { task });
+            return;
+          }
+        }
+
+        const taskId = parts[4];
+        if (!taskId) {
+          sendError(res, 404, 'NOT_FOUND', 'Task ID required.');
+          return;
+        }
+        const task = store.getTaskInWorkspace(workspaceId, taskId);
+        if (!task) {
+          sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+          return;
+        }
+
+        if (parts.length === 5) {
+          if (method === 'GET') {
+            sendJson(res, 200, {
+              task,
+              events: store.listTaskEvents(taskId),
+              handoffs: store.listHandoffs(workspaceId, { taskId }),
+            });
+            return;
+          }
+          if (method === 'PATCH') {
+            const raw = await readJsonBody(req);
+            const validated = validateUpdateTaskRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const updated = store.updateTask(workspaceId, taskId, validated.data);
+            if (!updated) {
+              sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+              return;
+            }
+            broadcastBoardUpdated(workspaceId, 'task_updated', updated);
+            sendJson(res, 200, { task: updated });
+            return;
+          }
+          if (method === 'DELETE') {
+            const deleted = store.deleteTask(workspaceId, taskId);
+            broadcastBoardUpdated(workspaceId, 'task_deleted', task);
+            sendJson(res, 200, { deleted });
+            return;
+          }
+        }
+
+        if (parts.length === 6) {
+          const action = parts[5];
+          if (action === 'handoff' && method === 'POST') {
+            const raw = await readJsonBody(req);
+            const validated = validateCreateHandoffRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const result = await orchestrator.handoffTask(workspaceId, taskId, validated.data);
+            sendJson(res, 200, result);
+            return;
+          }
+          if (action === 'verify' && method === 'POST') {
+            const result = await gitManager.verifyTask(workspace, task);
+            sendJson(res, 200, result);
+            return;
+          }
+          if (action === 'review' && method === 'POST') {
+            const raw = await readJsonBody(req);
+            const validated = validateRecordReviewRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const result = await orchestrator.recordReview(workspaceId, taskId, validated.data);
+            sendJson(res, 200, result);
+            return;
+          }
+          if (action === 'merge-preview' && method === 'GET') {
+            const preview = await gitManager.getMergePreview(workspace, task);
+            sendJson(res, 200, { preview });
+            return;
+          }
+          if (action === 'merge' && method === 'POST') {
+            const raw = await readJsonBody(req);
+            const validated = validateMergeRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const result = await gitManager.mergeTask(workspace, task, validated.data);
+            sendJson(res, 200, result);
+            return;
+          }
+        }
+      }
+
+      // --- HANDOFFS ---
+      if (section === 'handoffs' && parts.length === 4 && method === 'GET') {
+        const taskId = url.searchParams.get('taskId') ?? undefined;
+        const limitParam = url.searchParams.get('limit');
+        const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+        sendJson(res, 200, { handoffs: store.listHandoffs(workspaceId, { taskId, limit }) });
+        return;
+      }
+
+      // --- PATROLS ---
+      if (section === 'patrols') {
+        if (parts.length === 4) {
+          if (method === 'GET') {
+            sendJson(res, 200, {
+              patrols: store.listPatrols(workspaceId),
+              recentRuns: store.listPatrolRuns(workspaceId, 50),
+            });
+            return;
+          }
+          if (method === 'POST') {
+            const raw = await readJsonBody(req);
+            const validated = validateCreatePatrolRequest(raw);
+            if (!validated.ok) {
+              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              return;
+            }
+            const patrol = store.createPatrol(workspaceId, validated.data);
+            if (!patrol) {
+              sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+              return;
+            }
+            patrolEngine.syncPatrol(patrol);
+            sendJson(res, 201, { patrol });
+            return;
+          }
+        }
+
+        const patrolId = parts[4];
+        if (!patrolId) {
+          sendError(res, 404, 'NOT_FOUND', 'Patrol ID required.');
+          return;
+        }
+        const existingPatrol = store.getPatrolInWorkspace(workspaceId, patrolId);
+        if (!existingPatrol) {
+          sendError(res, 404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} not found.`);
+          return;
+        }
+
+        if (parts.length === 5) {
+          if (method === 'PATCH') {
+            const body = (await readJsonBody(req)) as UpdatePatrolRequest;
+            const updated = store.updatePatrol(workspaceId, patrolId, body);
+            if (!updated) {
+              sendError(res, 404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} not found.`);
+              return;
+            }
+            patrolEngine.syncPatrol(updated);
+            sendJson(res, 200, { patrol: updated });
+            return;
+          }
+          if (method === 'DELETE') {
+            patrolEngine.removePatrol(patrolId);
+            const deleted = store.deletePatrol(workspaceId, patrolId);
+            sendJson(res, 200, { deleted });
+            return;
+          }
+        }
+
+        if (parts.length === 6 && parts[5] === 'run' && method === 'POST') {
+          const run = await patrolEngine.runPatrol(workspaceId, patrolId);
+          sendJson(res, 200, { run });
+          return;
+        }
+      }
+
+      // --- ALERTS ---
+      if (section === 'alerts') {
+        if (parts.length === 4 && method === 'GET') {
+          const unacknowledgedOnly = url.searchParams.get('unacknowledged') === 'true';
+          const limitParam = url.searchParams.get('limit');
+          const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+          sendJson(res, 200, {
+            alerts: store.listAlerts(workspaceId, { unacknowledgedOnly, limit }),
+          });
+          return;
+        }
+        if (parts.length === 6 && parts[5] === 'ack' && method === 'POST') {
+          const alertId = parts[4];
+          const alert = store.acknowledgeAlert(workspaceId, alertId);
+          if (!alert) {
+            sendError(res, 404, 'ALERT_NOT_FOUND', `Alert ${alertId} not found.`);
+            return;
+          }
+          sendJson(res, 200, { alert });
+          return;
+        }
+      }
+    }
+
+    sendError(res, 404, 'NOT_FOUND', `Route ${method} ${pathname} not found.`);
+  };
+
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders());
+      res.end();
+      return;
+    }
+
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? host}`);
+
+    // Serve static SPA assets for non-/api and non-/ws requests
+    if (!url.pathname.startsWith('/api') && url.pathname !== API_ROUTES.WS) {
+      if (tryServeStaticSpa(staticDir, method, url.pathname, res)) {
+        return;
+      }
+      sendError(res, 404, 'NOT_FOUND', `Path ${url.pathname} not found.`);
+      return;
+    }
+
+    handleApiRequest(req, res, url).catch((err: unknown) => {
+      if (err instanceof DaemonHttpError) {
+        sendError(res, err.statusCode, err.code, err.message, err.details);
+        return;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      sendError(res, 500, 'INTERNAL_ERROR', message);
     });
   });
 
-  const wss = new WebSocketServer({ server, path: API_ROUTES.WS });
+  const wss = new WebSocketServer({
+    noServer: true,
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? host}`);
+    if (url.pathname !== API_ROUTES.WS) {
+      socket.destroy();
+      return;
+    }
+
+    if (authToken) {
+      const provided = extractBearerToken(req, url);
+      if (!safeTokenEquals(provided, authToken)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
 
   wss.on('connection', (ws) => {
+    const clientState: WsClientState = {
+      ws,
+      workspaceSubs: new Set(),
+      paneSubs: new Set(),
+    };
+    clients.add(clientState);
+
+    ws.on('close', () => {
+      clients.delete(clientState);
+    });
+
     ws.on('message', (raw) => {
       const parsed = parseWsClientMessage(raw.toString());
       if (!parsed.ok) {
@@ -119,37 +1049,121 @@ export async function startDaemonServer(
         return;
       }
 
-      if (parsed.data.type === 'ping') {
-        sendWs(ws, { type: 'pong', ts: parsed.data.ts });
+      const msg = parsed.data;
+      switch (msg.type) {
+        case 'ping':
+          sendWs(ws, { type: 'pong', ts: msg.ts });
+          break;
+
+        case 'workspace:subscribe': {
+          clientState.workspaceSubs.add(msg.workspaceId);
+          if (msg.workspaceId !== '*') {
+            const states = ptyManager.listWorkspacePaneStates(msg.workspaceId);
+            const ts = new Date().toISOString();
+            for (const state of states) {
+              sendWs(ws, {
+                type: 'pty:status',
+                workspaceId: msg.workspaceId,
+                paneId: state.paneId,
+                state,
+                ts,
+              });
+            }
+          }
+          break;
+        }
+
+        case 'pty:subscribe': {
+          clientState.paneSubs.add(msg.paneId);
+          const pane = store.getPane(msg.paneId);
+          if (pane) {
+            const state = ptyManager.getPaneState(pane);
+            const ts = new Date().toISOString();
+            if (msg.includeBuffer !== false) {
+              const buf = ptyManager.getPaneBuffer(msg.paneId);
+              if (buf.raw.length > 0) {
+                sendWs(ws, {
+                  type: 'pty:data',
+                  workspaceId: pane.workspaceId,
+                  paneId: pane.id,
+                  data: buf.raw,
+                  seq: 0,
+                  ts,
+                });
+              }
+            }
+            sendWs(ws, {
+              type: 'pty:status',
+              workspaceId: pane.workspaceId,
+              paneId: pane.id,
+              state,
+              ts,
+            });
+          }
+          break;
+        }
+
+        case 'pty:unsubscribe':
+          clientState.paneSubs.delete(msg.paneId);
+          break;
+
+        case 'pty:input':
+          ptyManager.writeInput(msg.paneId, msg.data, msg.fromHuman !== false);
+          break;
+
+        case 'pty:resize':
+          ptyManager.resize(msg.paneId, msg.cols, msg.rows);
+          break;
       }
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
     server.listen(requestedPort, host, () => {
-      server.off('error', reject);
-      resolve();
+      server.off('error', rejectListen);
+      resolveListen();
     });
   });
 
   const address = server.address();
   const actualPort =
     typeof address === 'object' && address !== null ? address.port : requestedPort;
+  const actualUrl = `http://${host}:${actualPort}`;
+  ptyManager.setDaemonUrl(actualUrl);
+  patrolEngine.start();
 
   return {
     server,
     wss,
     database,
+    store,
+    scanner,
+    ptyManager,
+    gitManager,
+    orchestrator,
+    patrolEngine,
+    dataDir,
     host,
     port: actualPort,
-    url: `http://${host}:${actualPort}`,
+    url: actualUrl,
     async stop() {
-      await new Promise<void>((resolve) => {
+      patrolEngine.stop();
+      ptyManager.stopAll();
+      for (const client of clients) {
+        try {
+          client.ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      clients.clear();
+
+      await new Promise<void>((resolveClose) => {
         wss.close(() => {
           server.close(() => {
             database.close();
-            resolve();
+            resolveClose();
           });
         });
       });

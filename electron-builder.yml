@@ -8,16 +8,75 @@ directories:
 
 files:
   - packages/electron/out/**/*
+  - packages/electron/package.json
   - packages/daemon/dist/**/*
+  - packages/daemon/package.json
+  - packages/cli/dist/**/*
+  - packages/cli/package.json
   - packages/shared/dist/**/*
+  - packages/shared/package.json
   - package.json
+  # Root package.json is a pnpm workspace host with no direct dependencies, so map
+  # the exact runtime packages explicitly into app.asar's node_modules/ tree.
+  # Note: `from` must always be a directory in electron-builder FileSet entries.
+  - from: packages/shared
+    to: node_modules/@24hours/shared
+    filter:
+      - 'package.json'
+      - 'dist/**/*'
+      - '!**/*.map'
+      - '!**/*.d.ts'
+  - from: packages/daemon
+    to: node_modules/@24hours/daemon
+    filter:
+      - 'package.json'
+      - 'dist/**/*'
+      - '!**/*.map'
+      - '!**/*.d.ts'
+  - from: packages/daemon/node_modules/ws
+    to: node_modules/ws
+    filter:
+      - 'package.json'
+      - 'index.js'
+      - 'wrapper.mjs'
+      - 'lib/**/*'
+  - from: packages/daemon/node_modules/node-pty
+    to: node_modules/node-pty
+    filter:
+      - 'package.json'
+      - 'lib/**/*'
+      - 'build/Release/**/*'
+      - 'prebuilds/**/*'
   - '!**/*.map'
+  - '!**/*.tsbuildinfo'
   - '!**/test/**'
 
+# Unpack native PTY binaries and CLI runtime so node-pty + 24h shim execute cleanly outside app.asar.
 asar: true
 asarUnpack:
+  - 'node_modules/node-pty/**'
   - '**/node-pty/**'
+  - '**/spawn-helper'
   - '**/*.node'
+  - 'packages/cli/dist/**/*'
+
+# Bundle standalone `24h` CLI + its `@24hours/shared` runtime in resources/cli/
+# so both ELECTRON_RUN_AS_NODE=1 and plain Node shims work on Linux, macOS, and Windows.
+extraResources:
+  - from: packages/cli
+    to: cli
+    filter:
+      - 'package.json'
+      - 'dist/**/*'
+      - '!**/*.map'
+      - '!**/*.d.ts'
+  - from: packages/shared
+    to: cli/node_modules/@24hours/shared
+    filter:
+      - 'package.json'
+      - 'dist/**/*'
+      - '!**/*.map'
+      - '!**/*.d.ts'
 
 extraMetadata:
   main: packages/electron/out/main/index.js
@@ -34,14 +93,18 @@ linux:
         - arm64
   category: Development
   maintainer: 24hours <dev@24hours.local>
+  artifactName: '${productName}-${version}-linux-${arch}.${ext}'
   desktop:
     entry:
       Name: 24hours
       Comment: Cross-platform multi-agent persistent pane workbench
       Categories: Development;Utility;
+      StartupWMClass: 24hours
 
 mac:
   category: public.app-category.developer-tools
+  darkModeSupport: true
+  artifactName: '${productName}-${version}-mac-${arch}.${ext}'
   target:
     - target: dmg
       arch:
@@ -54,6 +117,7 @@ mac:
   hardenedRuntime: false
 
 win:
+  artifactName: '${productName}-${version}-win-${arch}.${ext}'
   target:
     - target: nsis
       arch:

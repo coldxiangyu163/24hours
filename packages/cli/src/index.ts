@@ -1,76 +1,704 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   API_ROUTES,
   APP_VERSION,
-  DEFAULT_DAEMON_URL,
+  HANDOFF_KINDS,
   HOOK_ENV_VARS,
+  KANBAN_COLUMNS,
+  TASK_PRIORITIES,
+  isHandoffKind,
+  isTaskPriority,
+  isTaskStatus,
+  type CreateHandoffRequest,
+  type CreateHandoffResponse,
+  type CreateTaskRequest,
+  type CreateWorkspaceRequest,
   type DaemonHealth,
   type GetAdaptersResponse,
+  type HandoffKind,
+  type HookEventPayload,
+  type HookEventResponse,
+  type ListTasksResponse,
+  type ListWorkspacesResponse,
+  type PaneBufferResponse,
+  type PaneRuntimeState,
+  type RecordReviewRequest,
+  type RecordReviewResponse,
+  type SendPaneMessageRequest,
+  type SendPaneMessageResponse,
+  type TaskDetailResponse,
+  type TaskResponse,
+  type UpdateTaskRequest,
+  type VerifyTaskResponse,
+  type WorkspaceResponse,
 } from '@24hours/shared';
+import {
+  CliUsageError,
+  getBoolOption,
+  getPositiveIntOption,
+  getStringListOption,
+  getStringOption,
+  parseCliArgs,
+} from './args.js';
+import {
+  DaemonApiError,
+  DaemonClient,
+  resolveAuthToken,
+  resolveDaemonUrl,
+  resolvePaneTarget,
+  type FetchLike,
+} from './client.js';
+import {
+  formatAdapters,
+  formatHandoffSummary,
+  formatHealth,
+  formatPaneStatus,
+  formatReviewResult,
+  formatTaskDetail,
+  formatTasksList,
+  formatVerifyResult,
+  formatWorkspaces,
+  type EnrichedAdapter,
+} from './format.js';
 
-export function getDaemonUrl(): string {
-  return (process.env[HOOK_ENV_VARS.DAEMON_URL] || DEFAULT_DAEMON_URL).replace(/\/+$/, '');
+export { parseCliArgs, CliUsageError } from './args.js';
+export {
+  DaemonApiError,
+  DaemonClient,
+  resolveAuthToken,
+  resolveDaemonUrl,
+  resolvePaneTarget,
+} from './client.js';
+
+export interface CliRuntimeOptions {
+  env?: NodeJS.ProcessEnv;
+  stdout?: (chunk: string) => void;
+  stderr?: (chunk: string) => void;
+  fetchImpl?: FetchLike;
 }
 
-export async function runCli(argv: string[]): Promise<number> {
-  const [command] = argv;
-  const baseUrl = getDaemonUrl();
-
-  if (!command || command === 'help' || command === '--help' || command === '-h') {
-    console.log(
-      [
-        `24h CLI v${APP_VERSION} (daemon: ${baseUrl})`,
-        '',
-        'Usage:',
-        '  24h health       Check local daemon health',
-        '  24h adapters     List configured CLI adapters & squad templates',
-        '  24h --version    Print CLI version',
-      ].join('\n'),
-    );
-    return 0;
-  }
-
-  if (command === '--version' || command === '-v') {
-    console.log(APP_VERSION);
-    return 0;
-  }
-
-  if (command === 'health') {
-    const res = await fetch(`${baseUrl}${API_ROUTES.HEALTH}`);
-    if (!res.ok) {
-      console.error(`Daemon returned HTTP ${res.status}`);
-      return 1;
-    }
-    const health = (await res.json()) as DaemonHealth;
-    console.log(JSON.stringify(health, null, 2));
-    return 0;
-  }
-
-  if (command === 'adapters') {
-    const res = await fetch(`${baseUrl}${API_ROUTES.ADAPTERS}`);
-    if (!res.ok) {
-      console.error(`Daemon returned HTTP ${res.status}`);
-      return 1;
-    }
-    const data = (await res.json()) as GetAdaptersResponse;
-    console.log(JSON.stringify(data, null, 2));
-    return 0;
-  }
-
-  console.error(`Unknown command: ${command}. Run "24h --help" for usage.`);
-  return 1;
+export function getDaemonUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return resolveDaemonUrl(undefined, env);
 }
 
-const isDirectRun =
-  typeof process.argv[1] === 'string' &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
+export function buildHelpText(baseUrl: string): string {
+  return [
+    `24h CLI v${APP_VERSION} — Pane-native multi-agent control CLI (daemon: ${baseUrl})`,
+    '',
+    'Global Options:',
+    '  --url <url>             Override daemon URL (env: TWENTYFOUR_API_URL / TWENTYFOUR_DAEMON_URL)',
+    '  --workspace, -w <id>    Target workspace ID (env: TWENTYFOUR_WORKSPACE_ID)',
+    '  --token <token>         Bearer auth token for remote daemon (env: TWENTYFOUR_AUTH_TOKEN)',
+    '  --json                  Output raw JSON',
+    '  -h, --help              Show this help',
+    '  -v, --version           Print version',
+    '',
+    'Commands:',
+    '  24h health',
+    '      Check daemon health, uptime, SQLite/PTY status.',
+    '  24h adapters',
+    '      List detected local Agent CLIs and squad templates.',
+    '  24h workspaces [list | create <name> <repoPath>]',
+    '      List workspaces or create a new workspace (--branch, --template, --no-worktree, --auto-start).',
+    '  24h status',
+    '      Show live status of all panes in the workspace.',
+    '  24h read <role-or-pane-id> [--lines 80]',
+    '      Read recent scrollback lines from another pane (e.g. "24h read dev --lines 80").',
+    '  24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit]',
+    '      Send text to another pane (respects human typing shield unless --force).',
+    '  24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <kind>] [--if-idle]',
+    '      Send a tracked handoff (enforces review-round cap & Advisor escalation via daemon).',
+    '  24h escalate <reason...> [--task <id>]',
+    '      Escalate directly to the workspace Advisor pane.',
+    '  24h tasks [list | show <id> | create <title> | move <id> <status> | verify <id> | review <id> <decision> <summary...>]',
+    '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
+    '      create: --desc <text> --priority <low|medium|high|urgent> --status <col> --label <l>',
+    '      review: <decision> is approved | changes_requested | escalated (--reviewer <id> --sha <sha>)',
+    '  24h hook <event> [--detail <text>]',
+    '      Scoped lifecycle hook reporter (silent no-op outside 24hours-managed panes).',
+    '  24h help',
+    '      Display this usage guide.',
+  ].join('\n');
+}
 
-if (isDirectRun) {
+function inferHandoffKind(
+  toPane: PaneRuntimeState,
+  fromRole?: string,
+): HandoffKind {
+  if (toPane.role === 'advisor') return 'advisor_escalation';
+  if (toPane.role === 'review') return 'review_request';
+  if (fromRole === 'review') return 'review_feedback';
+  if (fromRole === 'advisor') return 'advisor_guidance';
+  return 'assign';
+}
+
+export async function runCli(
+  argv: string[],
+  runtime: CliRuntimeOptions = {},
+): Promise<number> {
+  const env = runtime.env ?? process.env;
+  const writeOut = runtime.stdout ?? ((s: string) => process.stdout.write(`${s}\n`));
+  const writeErr = runtime.stderr ?? ((s: string) => process.stderr.write(`${s}\n`));
+
+  const printOutput = (jsonMode: boolean, data: unknown, formatted: string): void => {
+    if (jsonMode) {
+      writeOut(JSON.stringify(data, null, 2));
+    } else {
+      writeOut(formatted);
+    }
+  };
+
+  try {
+    const parsed = parseCliArgs(argv);
+    const { globals, positionals, options } = parsed;
+    const baseUrl = resolveDaemonUrl(globals, env);
+    const authToken = resolveAuthToken(globals, env);
+    const [command, ...rest] = positionals;
+
+    if (globals.version) {
+      writeOut(APP_VERSION);
+      return 0;
+    }
+
+    if (!command || command === 'help' || globals.help) {
+      writeOut(buildHelpText(baseUrl));
+      return 0;
+    }
+
+    const client = new DaemonClient({
+      baseUrl,
+      authToken,
+      fetchImpl: runtime.fetchImpl,
+    });
+
+    // --- 24h hook <event> [--detail <text>] ---
+    // MUST stay 100% inert (exit 0 silently, zero network calls) outside 24hours-managed panes.
+    if (command === 'hook') {
+      const paneId = env[HOOK_ENV_VARS.PANE_ID]?.trim();
+      const hookToken = env[HOOK_ENV_VARS.HOOK_TOKEN]?.trim();
+      const workspaceId = globals.workspace?.trim() || env[HOOK_ENV_VARS.WORKSPACE_ID]?.trim();
+      if (!paneId || !hookToken || !workspaceId) {
+        return 0;
+      }
+
+      const eventName = rest[0]?.trim();
+      if (!eventName) {
+        return 0;
+      }
+
+      const payload: HookEventPayload = {
+        workspaceId,
+        paneId,
+        hookToken,
+        adapterId: getStringOption(options, 'adapter') || env.TWENTYFOUR_ADAPTER_ID,
+        event: eventName,
+        detail: getStringOption(options, 'detail'),
+        ts: new Date().toISOString(),
+      };
+
+      try {
+        const res = await client.request<HookEventResponse>(
+          'POST',
+          API_ROUTES.HOOK_EVENT,
+          payload,
+          { timeoutMs: 3000 },
+        );
+        if (globals.json) {
+          writeOut(JSON.stringify(res, null, 2));
+        }
+      } catch {
+        // Hooks must never disrupt agent CLI execution if daemon is offline or restarting.
+      }
+      return 0;
+    }
+
+    // --- 24h health ---
+    if (command === 'health') {
+      const health = await client.request<DaemonHealth>('GET', API_ROUTES.HEALTH);
+      printOutput(globals.json, health, formatHealth(health, baseUrl));
+      return health.ok ? 0 : 1;
+    }
+
+    // --- 24h adapters ---
+    if (command === 'adapters') {
+      const data = await client.request<GetAdaptersResponse>('GET', API_ROUTES.ADAPTERS);
+      printOutput(
+        globals.json,
+        data,
+        formatAdapters(data.adapters as EnrichedAdapter[], data.templates),
+      );
+      return 0;
+    }
+
+    // --- 24h workspaces [list|create <name> <repoPath>] ---
+    if (command === 'workspaces') {
+      const sub = rest[0] ?? 'list';
+      if (sub === 'list') {
+        const data = await client.request<ListWorkspacesResponse>('GET', API_ROUTES.WORKSPACES);
+        printOutput(globals.json, data, formatWorkspaces(data.workspaces));
+        return 0;
+      }
+
+      if (sub === 'create') {
+        const name = rest[1];
+        const repoPathArg = rest[2];
+        if (!name || !repoPathArg) {
+          throw new CliUsageError('Usage: 24h workspaces create <name> <repoPath>');
+        }
+        const body: CreateWorkspaceRequest = {
+          name,
+          repoPath: resolve(repoPathArg),
+          defaultBranch: getStringOption(options, 'branch'),
+          squadTemplateId: getStringOption(options, 'template'),
+          worktreeEnabled: getBoolOption(options, 'no-worktree') ? false : undefined,
+          maxReviewRounds: getPositiveIntOption(options, 'max-review-rounds'),
+          autoStartPanes: getBoolOption(options, 'auto-start') ? true : undefined,
+        };
+        const data = await client.request<WorkspaceResponse>('POST', API_ROUTES.WORKSPACES, body);
+        printOutput(
+          globals.json,
+          data,
+          `Created workspace ${data.workspace.id} (${data.workspace.name}) -> ${data.workspace.repoPath}`,
+        );
+        return 0;
+      }
+
+      throw new CliUsageError(
+        `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | create <name> <repoPath>]`,
+      );
+    }
+
+    // --- 24h status ---
+    if (command === 'status') {
+      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const panes = await client.listPanes(workspaceId);
+      printOutput(globals.json, { workspaceId, panes }, formatPaneStatus(panes));
+      return 0;
+    }
+
+    // --- 24h read <role-or-pane-id> [--lines 80] ---
+    if (command === 'read') {
+      const selector = rest[0];
+      if (!selector) {
+        throw new CliUsageError('Usage: 24h read <role-or-pane-id> [--lines 80]');
+      }
+      const linesCount = getPositiveIntOption(options, 'lines', 80)!;
+      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const panes = await client.listPanes(workspaceId);
+      const target = resolvePaneTarget(panes, selector);
+      const data = await client.request<PaneBufferResponse>(
+        'GET',
+        `${API_ROUTES.paneBuffer(workspaceId, target.paneId)}?lines=${linesCount}`,
+      );
+      const text =
+        Array.isArray(data.lines) && data.lines.length > 0
+          ? data.lines.join('\n')
+          : (data.raw ?? '');
+      printOutput(globals.json, data, text);
+      return 0;
+    }
+
+    // --- 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] ---
+    if (command === 'send') {
+      const [selector, ...messageParts] = rest;
+      const text = messageParts.join(' ').trim();
+      if (!selector || !text) {
+        throw new CliUsageError(
+          'Usage: 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit]',
+        );
+      }
+
+      const kindRaw = getStringOption(options, 'kind');
+      if (kindRaw !== undefined && !isHandoffKind(kindRaw)) {
+        throw new CliUsageError(
+          `Invalid --kind "${kindRaw}". Valid kinds: ${HANDOFF_KINDS.join(', ')}`,
+        );
+      }
+
+      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const panes = await client.listPanes(workspaceId);
+      const target = resolvePaneTarget(panes, selector);
+
+      const payload: SendPaneMessageRequest = {
+        text,
+        submit: !getBoolOption(options, 'no-submit'),
+        respectDraftShield: !getBoolOption(options, 'force'),
+        waitForIdle: getBoolOption(options, 'if-idle'),
+        fromPaneId: getStringOption(options, 'from') || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined,
+        kind: kindRaw,
+        taskId: getStringOption(options, 'task'),
+      };
+
+      const data = await client.request<SendPaneMessageResponse>(
+        'POST',
+        API_ROUTES.paneSend(workspaceId, target.paneId),
+        payload,
+      );
+      printOutput(globals.json, data, formatHandoffSummary(data.handoff));
+      return 0;
+    }
+
+    // --- 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle] ---
+    if (command === 'handoff') {
+      const [selector, ...messageParts] = rest;
+      const message = messageParts.join(' ').trim();
+      if (!selector || !message) {
+        throw new CliUsageError(
+          'Usage: 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle]',
+        );
+      }
+
+      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const panes = await client.listPanes(workspaceId);
+      const target = resolvePaneTarget(panes, selector);
+
+      const fromPaneId =
+        getStringOption(options, 'from') || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined;
+      const fromPane = fromPaneId ? panes.find((p) => p.paneId === fromPaneId) : undefined;
+      const fromRole = env[HOOK_ENV_VARS.PANE_ROLE]?.trim() || fromPane?.role;
+
+      const kindRaw = getStringOption(options, 'kind');
+      if (kindRaw !== undefined && !isHandoffKind(kindRaw)) {
+        throw new CliUsageError(
+          `Invalid --kind "${kindRaw}". Valid kinds: ${HANDOFF_KINDS.join(', ')}`,
+        );
+      }
+      const kind: HandoffKind = kindRaw ?? inferHandoffKind(target, fromRole);
+
+      const taskId = getStringOption(options, 'task') || fromPane?.activeTaskId;
+      const respectDraftShield = !getBoolOption(options, 'force');
+      const waitForIdle = getBoolOption(options, 'if-idle');
+
+      if (taskId) {
+        const body: CreateHandoffRequest = {
+          fromPaneId,
+          toPaneId: target.paneId,
+          kind,
+          message,
+          respectDraftShield,
+          waitForIdle,
+        };
+        const data = await client.request<CreateHandoffResponse>(
+          'POST',
+          API_ROUTES.taskHandoff(workspaceId, taskId),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          formatHandoffSummary(data.handoff, {
+            escalated: data.escalated,
+            taskStatus: data.task.status,
+          }),
+        );
+        return 0;
+      }
+
+      const body: SendPaneMessageRequest = {
+        text: message,
+        submit: true,
+        respectDraftShield,
+        waitForIdle,
+        fromPaneId,
+        kind,
+      };
+      const data = await client.request<SendPaneMessageResponse>(
+        'POST',
+        API_ROUTES.paneSend(workspaceId, target.paneId),
+        body,
+      );
+      printOutput(globals.json, data, formatHandoffSummary(data.handoff));
+      return 0;
+    }
+
+    // --- 24h escalate <reason...> [--task <id>] ---
+    if (command === 'escalate') {
+      const reason = rest.join(' ').trim();
+      if (!reason) {
+        throw new CliUsageError('Usage: 24h escalate <reason...> [--task <id>]');
+      }
+
+      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const panes = await client.listPanes(workspaceId);
+      const advisorPane = panes.find((p) => p.role === 'advisor');
+      if (!advisorPane) {
+        throw new CliUsageError(
+          `Workspace "${workspaceId}" has no advisor pane configured. Add a pane with role "advisor" first.`,
+        );
+      }
+
+      const fromPaneId =
+        getStringOption(options, 'from') || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined;
+      const fromPane = fromPaneId ? panes.find((p) => p.paneId === fromPaneId) : undefined;
+      const taskId = getStringOption(options, 'task') || fromPane?.activeTaskId;
+      const respectDraftShield = !getBoolOption(options, 'force');
+      const waitForIdle = getBoolOption(options, 'if-idle');
+
+      if (taskId) {
+        const body: CreateHandoffRequest = {
+          fromPaneId,
+          toPaneId: advisorPane.paneId,
+          kind: 'advisor_escalation',
+          message: reason,
+          respectDraftShield,
+          waitForIdle,
+        };
+        const data = await client.request<CreateHandoffResponse>(
+          'POST',
+          API_ROUTES.taskHandoff(workspaceId, taskId),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          formatHandoffSummary(data.handoff, {
+            escalated: true,
+            taskStatus: data.task.status,
+          }),
+        );
+        return 0;
+      }
+
+      const body: SendPaneMessageRequest = {
+        text: reason,
+        submit: true,
+        respectDraftShield,
+        waitForIdle,
+        fromPaneId,
+        kind: 'advisor_escalation',
+      };
+      const data = await client.request<SendPaneMessageResponse>(
+        'POST',
+        API_ROUTES.paneSend(workspaceId, advisorPane.paneId),
+        body,
+      );
+      printOutput(globals.json, data, formatHandoffSummary(data.handoff, { escalated: true }));
+      return 0;
+    }
+
+    // --- 24h tasks [...] ---
+    if (command === 'tasks') {
+      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const sub = rest[0] ?? 'list';
+
+      if (sub === 'list') {
+        const includeArchived = getBoolOption(options, 'all') || getBoolOption(options, 'archived');
+        const statusFilter = getStringOption(options, 'status');
+        if (statusFilter !== undefined && !isTaskStatus(statusFilter)) {
+          throw new CliUsageError(
+            `Invalid --status "${statusFilter}". Valid Kanban columns: ${KANBAN_COLUMNS.join(', ')}`,
+          );
+        }
+        const query = new URLSearchParams();
+        if (includeArchived) query.set('includeArchived', 'true');
+        if (statusFilter) query.set('status', statusFilter);
+        const qs = query.toString();
+        const data = await client.request<ListTasksResponse>(
+          'GET',
+          `${API_ROUTES.tasks(workspaceId)}${qs ? `?${qs}` : ''}`,
+        );
+        const filtered = data.tasks.filter((t) => {
+          if (!includeArchived && t.archived) return false;
+          if (statusFilter && t.status !== statusFilter) return false;
+          return true;
+        });
+        printOutput(globals.json, { tasks: filtered }, formatTasksList(filtered));
+        return 0;
+      }
+
+      if (sub === 'show') {
+        const taskId = rest[1];
+        if (!taskId) {
+          throw new CliUsageError('Usage: 24h tasks show <id>');
+        }
+        const data = await client.request<TaskDetailResponse | TaskResponse>(
+          'GET',
+          API_ROUTES.task(workspaceId, taskId),
+        );
+        const events = 'events' in data ? data.events : [];
+        const handoffs = 'handoffs' in data ? data.handoffs : [];
+        printOutput(globals.json, data, formatTaskDetail(data.task, events, handoffs));
+        return 0;
+      }
+
+      if (sub === 'create') {
+        const title = rest.slice(1).join(' ').trim();
+        if (!title) {
+          throw new CliUsageError(
+            'Usage: 24h tasks create <title> [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>]',
+          );
+        }
+        const statusRaw = getStringOption(options, 'status');
+        if (statusRaw !== undefined && !isTaskStatus(statusRaw)) {
+          throw new CliUsageError(
+            `Invalid --status "${statusRaw}". Valid Kanban columns: ${KANBAN_COLUMNS.join(', ')}`,
+          );
+        }
+        const priorityRaw = getStringOption(options, 'priority');
+        if (priorityRaw !== undefined && !isTaskPriority(priorityRaw)) {
+          throw new CliUsageError(
+            `Invalid --priority "${priorityRaw}". Valid priorities: ${TASK_PRIORITIES.join(', ')}`,
+          );
+        }
+        const body: CreateTaskRequest = {
+          title,
+          description:
+            getStringOption(options, 'desc') ?? getStringOption(options, 'description') ?? '',
+          status: statusRaw,
+          priority: priorityRaw,
+          source: 'cli',
+          labels: getStringListOption(options, 'label'),
+          branchName: getStringOption(options, 'branch'),
+          maxReviewRounds: getPositiveIntOption(options, 'max-review-rounds'),
+        };
+        const data = await client.request<TaskResponse>('POST', API_ROUTES.tasks(workspaceId), body);
+        printOutput(
+          globals.json,
+          data,
+          `Created task ${data.task.id} [${data.task.status}] ${data.task.title}`,
+        );
+        return 0;
+      }
+
+      if (sub === 'move') {
+        const taskId = rest[1];
+        const nextStatus = rest[2];
+        if (!taskId || !nextStatus) {
+          throw new CliUsageError(
+            `Usage: 24h tasks move <id> <${KANBAN_COLUMNS.join('|')}>`,
+          );
+        }
+        if (!isTaskStatus(nextStatus)) {
+          throw new CliUsageError(
+            `Invalid status "${nextStatus}". Valid Kanban columns: ${KANBAN_COLUMNS.join(', ')}`,
+          );
+        }
+        const body: UpdateTaskRequest = { status: nextStatus };
+        const data = await client.request<TaskResponse>(
+          'PATCH',
+          API_ROUTES.task(workspaceId, taskId),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Moved task ${data.task.id} -> ${data.task.status} (${data.task.title})`,
+        );
+        return 0;
+      }
+
+      if (sub === 'verify') {
+        const taskId = rest[1];
+        if (!taskId) {
+          throw new CliUsageError('Usage: 24h tasks verify <id>');
+        }
+        const data = await client.request<VerifyTaskResponse>(
+          'POST',
+          API_ROUTES.taskVerify(workspaceId, taskId),
+          {},
+        );
+        printOutput(globals.json, data, formatVerifyResult(data.result, data.task));
+        return data.result.passed ? 0 : 1;
+      }
+
+      if (sub === 'review') {
+        const taskId = rest[1];
+        const decision = rest[2];
+        const summary = rest.slice(3).join(' ').trim();
+        if (!taskId || !decision || !summary) {
+          throw new CliUsageError(
+            'Usage: 24h tasks review <id> <approved|changes_requested|escalated> <summary...>',
+          );
+        }
+        if (
+          decision !== 'approved' &&
+          decision !== 'changes_requested' &&
+          decision !== 'escalated'
+        ) {
+          throw new CliUsageError(
+            `Invalid review decision "${decision}". Must be one of: approved, changes_requested, escalated.`,
+          );
+        }
+
+        const reviewerArg = getStringOption(options, 'reviewer');
+        const notifyArg = getStringOption(options, 'notify');
+        let reviewerPaneId = env[HOOK_ENV_VARS.PANE_ID]?.trim();
+        let notifyPaneId: string | undefined;
+
+        if (reviewerArg || notifyArg || !reviewerPaneId) {
+          const panes = await client.listPanes(workspaceId).catch(() => [] as PaneRuntimeState[]);
+          if (reviewerArg) {
+            reviewerPaneId =
+              panes.length > 0 ? resolvePaneTarget(panes, reviewerArg).paneId : reviewerArg;
+          } else if (!reviewerPaneId) {
+            reviewerPaneId = panes.find((p) => p.role === 'review')?.paneId ?? 'cli';
+          }
+          if (notifyArg) {
+            notifyPaneId =
+              panes.length > 0 ? resolvePaneTarget(panes, notifyArg).paneId : notifyArg;
+          }
+        }
+
+        const body: RecordReviewRequest = {
+          reviewerPaneId: reviewerPaneId || 'cli',
+          decision,
+          summary,
+          headSha: getStringOption(options, 'sha'),
+          notifyPaneId,
+        };
+        const data = await client.request<RecordReviewResponse>(
+          'POST',
+          API_ROUTES.taskReview(workspaceId, taskId),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          formatReviewResult(data.verdict, data.task, data.escalated, data.handoff),
+        );
+        return 0;
+      }
+
+      throw new CliUsageError(
+        `Unknown tasks subcommand "${sub}". Use: list | show | create | move | verify | review`,
+      );
+    }
+
+    throw new CliUsageError(`Unknown command: "${command}". Run "24h help" for usage.`);
+  } catch (err) {
+    if (err instanceof CliUsageError) {
+      writeErr(`[24h] ${err.message}`);
+      return 2;
+    }
+    if (err instanceof DaemonApiError) {
+      writeErr(`[24h] ${err.message}`);
+      return 1;
+    }
+    writeErr(`[24h] ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+}
+
+function isExecutedDirectly(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return import.meta.url === pathToFileURL(resolve(entry)).href;
+  }
+}
+
+if (isExecutedDirectly()) {
   runCli(process.argv.slice(2))
     .then((code) => process.exit(code))
     .catch((err) => {
-      console.error('[24h] error:', err instanceof Error ? err.message : String(err));
+      process.stderr.write(
+        `[24h] fatal error: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
       process.exit(1);
     });
 }

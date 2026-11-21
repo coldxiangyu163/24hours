@@ -1,0 +1,301 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_CLI_ADAPTERS } from '@24hours/shared';
+import {
+  CliScanner,
+  DaemonStore,
+  buildSearchDirectories,
+  buildShellSpawnSpec,
+  ensureCliShim,
+  mergeEnvWithPrependedPath,
+  openDaemonDatabase,
+  resolveExecutablePath,
+  resolvePtySpawnCommand,
+} from '../src/index.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('SQLite DaemonStore CRUD & persistence', () => {
+  it('persists all 8 tables across reopen in WAL mode and enforces 5-state Kanban + archived', () => {
+    const dir = makeTempDir('24h-store-');
+    const dbPath = join(dir, 'state.db');
+    const repoDir = join(dir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+
+    const db1 = openDaemonDatabase(dbPath);
+    const store1 = new DaemonStore(db1);
+
+    const ws = store1.createWorkspace({
+      name: 'Demo Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      maxReviewRounds: 2,
+      draftWaitMs: 5000,
+    });
+    expect(ws.panes).toHaveLength(3);
+    expect(ws.panes.map((p) => p.role)).toEqual(['dev', 'review', 'advisor']);
+
+    const customPane = store1.createPane(ws.id, {
+      name: 'Ops',
+      role: 'custom',
+      adapterId: 'shell',
+    });
+    expect(customPane?.role).toBe('custom');
+
+    const task = store1.createTask(ws.id, {
+      title: 'Add health metrics',
+      description: 'Expose metrics endpoint',
+      priority: 'high',
+      labels: ['backend'],
+    })!;
+    expect(task.status).toBe('inbox');
+    expect(task.archived).toBe(false);
+
+    const moved = store1.updateTask(ws.id, task.id, {
+      status: 'active',
+      assignedPaneId: ws.panes[0].id,
+    })!;
+    expect(moved.status).toBe('active');
+
+    const events = store1.listTaskEvents(task.id);
+    expect(events.map((e) => e.type)).toEqual(['created', 'status_changed', 'assigned']);
+
+    const archived = store1.updateTask(ws.id, task.id, { status: 'done', archived: true })!;
+    expect(archived.archived).toBe(true);
+    expect(store1.listTasks(ws.id)).toHaveLength(0);
+    expect(store1.listTasks(ws.id, { includeArchived: true })).toHaveLength(1);
+
+    const handoff = store1.createHandoff({
+      workspaceId: ws.id,
+      taskId: task.id,
+      fromPaneId: ws.panes[0].id,
+      fromRole: 'dev',
+      toPaneId: ws.panes[1].id,
+      toRole: 'review',
+      kind: 'review_request',
+      message: 'Please review changes',
+    });
+    expect(handoff.deliveryStatus).toBe('queued');
+
+    const patrol = store1.createPatrol(ws.id, {
+      name: 'Check status',
+      kind: 'command',
+      command: 'echo ok',
+      intervalSeconds: 30,
+    })!;
+    const run = store1.addPatrolRun({
+      patrolId: patrol.id,
+      workspaceId: ws.id,
+      outcome: 'quiet',
+      durationMs: 12,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+    });
+    expect(run.outcome).toBe('quiet');
+
+    const alert = store1.createAlert({
+      workspaceId: ws.id,
+      kind: 'pane_stalled',
+      severity: 'warning',
+      title: 'Dev stalled',
+      message: 'No output',
+      paneId: ws.panes[0].id,
+    });
+    expect(alert.acknowledged).toBe(false);
+    const acked = store1.acknowledgeAlert(ws.id, alert.id)!;
+    expect(acked.acknowledged).toBe(true);
+    expect(acked.acknowledgedAt).toBeTruthy();
+
+    db1.close();
+
+    // Reopen database from disk and verify persistence
+    const db2 = openDaemonDatabase(dbPath);
+    const store2 = new DaemonStore(db2);
+    const reloadedWs = store2.getWorkspace(ws.id)!;
+    expect(reloadedWs.name).toBe('Demo Repo');
+    expect(reloadedWs.panes).toHaveLength(4);
+    expect(store2.listTasks(ws.id, { includeArchived: true })).toHaveLength(1);
+    expect(store2.listHandoffs(ws.id)).toHaveLength(1);
+    expect(store2.listPatrols(ws.id)).toHaveLength(1);
+    expect(store2.listPatrolRuns(ws.id)).toHaveLength(1);
+    expect(store2.listAlerts(ws.id)[0]?.acknowledged).toBe(true);
+
+    // Cascade delete workspace
+    expect(store2.deleteWorkspace(ws.id)).toBe(true);
+    expect(store2.getWorkspace(ws.id)).toBeUndefined();
+    expect(store2.listTasks(ws.id, { includeArchived: true })).toHaveLength(0);
+    expect(store2.listAlerts(ws.id)).toHaveLength(0);
+    db2.close();
+  });
+
+  it('loads defaults from .24hours/workspace.json and only syncs back when file opts in', () => {
+    const dir = makeTempDir('24h-wsjson-');
+    const repoDir = join(dir, 'repo');
+    const cfgDir = join(repoDir, '.24hours');
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(
+      join(cfgDir, 'workspace.json'),
+      JSON.stringify({
+        defaultBranch: 'develop',
+        maxReviewRounds: 3,
+        verifyCommands: [{ id: 'v1', name: 'Echo', command: 'echo ok' }],
+      }),
+      'utf8',
+    );
+
+    const db = openDaemonDatabase(':memory:');
+    const store = new DaemonStore(db);
+
+    const ws = store.createWorkspace({
+      name: 'Configured Repo',
+      repoPath: repoDir,
+    });
+    expect(ws.defaultBranch).toBe('develop');
+    expect(ws.maxReviewRounds).toBe(3);
+    expect(ws.verifyCommands).toHaveLength(1);
+
+    store.updateWorkspace(ws.id, { maxReviewRounds: 4 });
+    const synced = JSON.parse(readFileSync(join(cfgDir, 'workspace.json'), 'utf8')) as {
+      maxReviewRounds: number;
+    };
+    expect(synced.maxReviewRounds).toBe(4);
+
+    // Repo without .24hours/workspace.json is NOT polluted on create/update
+    const cleanRepo = join(dir, 'clean-repo');
+    mkdirSync(cleanRepo, { recursive: true });
+    const cleanWs = store.createWorkspace({ name: 'Clean', repoPath: cleanRepo });
+    store.updateWorkspace(cleanWs.id, { draftWaitMs: 9000 });
+    expect(existsSync(join(cleanRepo, '.24hours', 'workspace.json'))).toBe(false);
+
+    db.close();
+  });
+});
+
+describe('Cross-platform CLI scanner & 24h CLI shim', () => {
+  it('builds platform-specific search directories for Linux, macOS, and Windows', () => {
+    const linuxDirs = buildSearchDirectories('linux', { PATH: '/custom/bin' }, '/home/alice');
+    expect(linuxDirs).toContain('/custom/bin');
+    expect(linuxDirs).toContain('/home/alice/.local/bin');
+    expect(linuxDirs).toContain('/home/alice/.local/share/mise/shims');
+
+    const macDirs = buildSearchDirectories('darwin', { PATH: '' }, '/Users/alice');
+    expect(macDirs).toContain('/opt/homebrew/bin');
+
+    const winDirs = buildSearchDirectories(
+      'win32',
+      {
+        Path: 'C:\\Tools\\bin;D:\\Custom Tools',
+        APPDATA: 'C:\\Users\\alice\\AppData\\Roaming',
+        LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+      },
+      'C:\\Users\\alice',
+    );
+    expect(winDirs).toContain('C:\\Tools\\bin');
+    expect(winDirs).toContain('D:\\Custom Tools');
+    expect(winDirs).toContain('C:\\Users\\alice\\AppData\\Roaming\\npm');
+    expect(winDirs).toContain('C:\\Users\\alice\\.local\\bin');
+  });
+
+  it('resolves local executables via pure Node fs and probes all DEFAULT_CLI_ADAPTERS with caching', async () => {
+    const binDir = makeTempDir('24h-bin-');
+    const fakeBin = join(binDir, 'fake-agent-cli');
+    writeFileSync(fakeBin, '#!/bin/sh\necho "fake-agent 1.2.3"\n', 'utf8');
+    chmodSync(fakeBin, 0o755);
+
+    const found = resolveExecutablePath('fake-agent-cli', {
+      platform: 'linux',
+      searchDirs: [binDir],
+    });
+    expect(found).toBe(fakeBin);
+
+    const scanner = new CliScanner({ cacheTtlMs: 30_000, probeTimeoutMs: 1_500 });
+    const first = await scanner.scan();
+    expect(first).toHaveLength(Object.keys(DEFAULT_CLI_ADAPTERS).length);
+    const shellAdapter = first.find((a) => a.id === 'shell');
+    expect(shellAdapter?.available).toBe(true);
+    expect(shellAdapter?.detected).toBe(true);
+    expect(shellAdapter?.resolvedPath).toBeTruthy();
+
+    // Cached call returns identical reference
+    const second = await scanner.scan();
+    expect(second).toBe(first);
+
+    // Refresh bypasses cache
+    const refreshed = await scanner.scan({ refresh: true });
+    expect(refreshed).not.toBe(first);
+  });
+
+  it('generates POSIX 24h (0755) and Windows 24h.cmd shims with ELECTRON_RUN_AS_NODE and batch escaping', () => {
+    const dataDir = makeTempDir('24h-shim-');
+    const cliEntry = join(dataDir, '100%_cli.js');
+    writeFileSync(cliEntry, 'console.log("ok");\n', 'utf8');
+
+    const electronShim = ensureCliShim(dataDir, cliEntry, {
+      isElectron: true,
+      execPath: 'C:\\Program Files\\24hours%App\\electron.exe',
+    });
+    const posixText = readFileSync(electronShim.posixShimPath, 'utf8');
+    const winText = readFileSync(electronShim.windowsShimPath, 'utf8');
+
+    expect(posixText).toContain('export ELECTRON_RUN_AS_NODE=1');
+    expect(posixText).toContain('C:\\Program Files\\24hours%App\\electron.exe');
+    expect(winText).toContain('set "ELECTRON_RUN_AS_NODE=1"');
+    expect(winText).toContain('"C:\\Program Files\\24hours%%App\\electron.exe"');
+    expect(winText).toContain('100%%_cli.js');
+    if (process.platform !== 'win32') {
+      const mode = statSync(electronShim.posixShimPath).mode & 0o777;
+      expect(mode & 0o111).toBeGreaterThan(0);
+    }
+  });
+
+  it('handles Windows ConPTY .cmd/.bat wrapping, verbatim cmd.exe shell args, and case-insensitive Path merging', () => {
+    const wrapped = resolvePtySpawnCommand(
+      'C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\claude.cmd',
+      ['--model', 'claude-sonnet-4-6', '--append-system-prompt', 'You are Dev'],
+      'win32',
+      { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' },
+    );
+    expect(wrapped.file).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(wrapped.args).toBe(
+      '/d /s /c ""C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\claude.cmd" --model claude-sonnet-4-6 --append-system-prompt "You are Dev""',
+    );
+
+    const directExe = resolvePtySpawnCommand('C:\\Program Files\\Git\\bin\\bash.exe', ['-l'], 'win32');
+    expect(directExe.file).toBe('C:\\Program Files\\Git\\bin\\bash.exe');
+    expect(directExe.args).toEqual(['-l']);
+
+    const winShell = buildShellSpawnSpec('node -e "console.log(1)"', 'win32', {
+      COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
+    });
+    expect(winShell).toEqual({
+      shell: 'C:\\Windows\\System32\\cmd.exe',
+      shellArgs: ['/d', '/s', '/c', '"node -e "console.log(1)""'],
+      windowsVerbatimArguments: true,
+    });
+
+    const mergedWin = mergeEnvWithPrependedPath(
+      { Path: 'C:\\Windows\\System32', ComSpec: 'cmd.exe' },
+      [{ PATH: 'C:\\Custom\\Bin;C:\\Windows\\System32' }, { path: 'D:\\Pane\\Bin' }],
+      'C:\\Users\\alice\\AppData\\Local\\24hours\\bin',
+      'win32',
+    );
+    const pathKeys = Object.keys(mergedWin).filter((k) => k.toLowerCase() === 'path');
+    expect(pathKeys).toEqual(['Path']);
+    expect(mergedWin.Path).toBe('C:\\Users\\alice\\AppData\\Local\\24hours\\bin;D:\\Pane\\Bin');
+  });
+});

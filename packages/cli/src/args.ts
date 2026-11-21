@@ -1,0 +1,233 @@
+export interface GlobalFlags {
+  url?: string;
+  workspace?: string;
+  token?: string;
+  json: boolean;
+  help: boolean;
+  version: boolean;
+}
+
+export interface ParsedArgs {
+  globals: GlobalFlags;
+  positionals: string[];
+  options: Record<string, string | string[] | boolean>;
+}
+
+const GLOBAL_VALUE_FLAGS: Readonly<Record<string, keyof Pick<GlobalFlags, 'url' | 'workspace' | 'token'>>> = {
+  '--url': 'url',
+  '--workspace': 'workspace',
+  '-w': 'workspace',
+  '--token': 'token',
+};
+
+const COMMAND_VALUE_FLAGS = new Set([
+  '--lines',
+  '-n',
+  '--task',
+  '--kind',
+  '--from',
+  '--desc',
+  '--description',
+  '--priority',
+  '--status',
+  '--label',
+  '--branch',
+  '--template',
+  '--max-review-rounds',
+  '--reviewer',
+  '--sha',
+  '--notify',
+  '--detail',
+  '--adapter',
+]);
+
+const COMMAND_MULTI_VALUE_FLAGS = new Set(['--label']);
+
+const COMMAND_BOOLEAN_FLAGS = new Set([
+  '--if-idle',
+  '--force',
+  '--no-submit',
+  '--all',
+  '--archived',
+  '--no-worktree',
+  '--auto-start',
+]);
+
+const SHORT_FLAG_ALIASES: Readonly<Record<string, string>> = {
+  '-n': '--lines',
+  '-d': '--desc',
+  '-p': '--priority',
+  '-s': '--status',
+  '-t': '--task',
+  '-k': '--kind',
+};
+
+export class CliUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CliUsageError';
+  }
+}
+
+function normalizeFlagName(flag: string): string {
+  return SHORT_FLAG_ALIASES[flag] ?? flag;
+}
+
+function setOption(
+  options: Record<string, string | string[] | boolean>,
+  flag: string,
+  value: string | boolean,
+): void {
+  const key = flag.replace(/^--?/, '');
+  if (typeof value === 'boolean') {
+    options[key] = value;
+    return;
+  }
+
+  if (COMMAND_MULTI_VALUE_FLAGS.has(flag)) {
+    const existing = options[key];
+    if (Array.isArray(existing)) {
+      existing.push(value);
+    } else if (typeof existing === 'string') {
+      options[key] = [existing, value];
+    } else {
+      options[key] = [value];
+    }
+    return;
+  }
+
+  options[key] = value;
+}
+
+/**
+ * Parses CLI arguments supporting global flags anywhere before `--`,
+ * `--flag=value` and `--flag value` syntax, and multi-word trailing messages.
+ */
+export function parseCliArgs(argv: readonly string[]): ParsedArgs {
+  const globals: GlobalFlags = {
+    json: false,
+    help: false,
+    version: false,
+  };
+  const positionals: string[] = [];
+  const options: Record<string, string | string[] | boolean> = {};
+
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const raw = argv[i]!;
+
+    if (afterDoubleDash) {
+      positionals.push(raw);
+      continue;
+    }
+
+    if (raw === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+
+    if (raw === '--json') {
+      globals.json = true;
+      continue;
+    }
+    if (raw === '--help' || raw === '-h') {
+      globals.help = true;
+      continue;
+    }
+    if (raw === '--version' || raw === '-v') {
+      globals.version = true;
+      continue;
+    }
+
+    // Handle --flag=value syntax
+    const eqIndex = raw.indexOf('=');
+    if (raw.startsWith('--') && eqIndex > 2) {
+      const flag = raw.slice(0, eqIndex);
+      const val = raw.slice(eqIndex + 1);
+      const globalKey = GLOBAL_VALUE_FLAGS[flag];
+      if (globalKey) {
+        globals[globalKey] = val;
+        continue;
+      }
+      if (COMMAND_VALUE_FLAGS.has(flag)) {
+        setOption(options, flag, val);
+        continue;
+      }
+      throw new CliUsageError(`Unknown option: ${flag}`);
+    }
+
+    const globalKey = GLOBAL_VALUE_FLAGS[raw];
+    if (globalKey) {
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new CliUsageError(`Option ${raw} requires a value.`);
+      }
+      globals[globalKey] = next;
+      i += 1;
+      continue;
+    }
+
+    const normalized = normalizeFlagName(raw);
+    if (COMMAND_BOOLEAN_FLAGS.has(normalized)) {
+      setOption(options, normalized, true);
+      continue;
+    }
+
+    if (COMMAND_VALUE_FLAGS.has(normalized)) {
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new CliUsageError(`Option ${raw} requires a value.`);
+      }
+      setOption(options, normalized, next);
+      i += 1;
+      continue;
+    }
+
+    if (raw.startsWith('-') && raw.length > 1) {
+      throw new CliUsageError(`Unknown option: ${raw}`);
+    }
+
+    positionals.push(raw);
+  }
+
+  return { globals, positionals, options };
+}
+
+export function getStringOption(
+  options: ParsedArgs['options'],
+  key: string,
+): string | undefined {
+  const value = options[key];
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && value.length > 0) return value[value.length - 1];
+  return undefined;
+}
+
+export function getStringListOption(
+  options: ParsedArgs['options'],
+  key: string,
+): string[] | undefined {
+  const value = options[key];
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') return [value];
+  return undefined;
+}
+
+export function getBoolOption(options: ParsedArgs['options'], key: string): boolean {
+  return options[key] === true;
+}
+
+export function getPositiveIntOption(
+  options: ParsedArgs['options'],
+  key: string,
+  fallback?: number,
+): number | undefined {
+  const raw = getStringOption(options, key);
+  if (raw === undefined) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed) || parsed <= 0 || String(parsed) !== raw.trim()) {
+    throw new CliUsageError(`Option --${key} must be a positive integer (got "${raw}").`);
+  }
+  return parsed;
+}

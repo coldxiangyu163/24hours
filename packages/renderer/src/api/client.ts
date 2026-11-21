@@ -1,0 +1,394 @@
+import {
+  API_ROUTES,
+  type AlertResponse,
+  type ApiErrorResponse,
+  type CreateHandoffRequest,
+  type CreateHandoffResponse,
+  type CreatePaneRequest,
+  type CreatePaneResponse,
+  type CreatePatrolRequest,
+  type CreateTaskRequest,
+  type CreateWorkspaceRequest,
+  type DaemonHealth,
+  type DeleteResponse,
+  type ListAlertsResponse,
+  type ListHandoffsResponse,
+  type ListPanesResponse,
+  type ListPatrolsResponse,
+  type ListTasksResponse,
+  type ListWorkspacesResponse,
+  type MergePreviewResponse,
+  type MergeTaskRequest,
+  type MergeTaskResponse,
+  type PaneBufferResponse,
+  type PaneRuntimeResponse,
+  type PatrolResponse,
+  type PatrolRunResponse,
+  type RecordReviewRequest,
+  type RecordReviewResponse,
+  type SendPaneMessageRequest,
+  type SendPaneMessageResponse,
+  type SquadTemplate,
+  type TaskDetailResponse,
+  type TaskResponse,
+  type UpdatePaneRequest,
+  type UpdatePatrolRequest,
+  type UpdateTaskRequest,
+  type UpdateWorkspaceRequest,
+  type VerifyTaskResponse,
+  type WorkspaceConfig,
+  type WorkspaceResponse,
+  type WorkspaceSnapshotResponse,
+} from '@24hours/shared';
+import { normalizeAdapters, type DetectedAdapter } from '../utils/format';
+
+export class ApiClientError extends Error {
+  status: number;
+  code: string;
+  details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface AdaptersCatalogResult {
+  adapters: DetectedAdapter[];
+  templates: SquadTemplate[];
+}
+
+export class DaemonApiClient {
+  private baseUrl: string;
+  private authToken: string;
+
+  constructor(baseUrl: string, authToken = '') {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.authToken = authToken;
+  }
+
+  setConfig(baseUrl: string, authToken = ''): void {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.authToken = authToken;
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (init.body !== undefined && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (this.authToken.trim().length > 0) {
+      headers.set('Authorization', `Bearer ${this.authToken.trim()}`);
+    }
+
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+    });
+
+    const contentType = res.headers.get('content-type') ?? '';
+    const isJson = contentType.includes('application/json');
+    const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '');
+
+    if (!res.ok) {
+      const errBody = data as ApiErrorResponse | null;
+      const code = errBody?.error?.code ?? `HTTP_${res.status}`;
+      const message =
+        errBody?.error?.message ??
+        (typeof data === 'string' && data.trim() ? data.trim() : res.statusText || 'Request failed');
+      throw new ApiClientError(res.status, code, message, errBody?.error?.details);
+    }
+
+    return data as T;
+  }
+
+  // --- Health & Adapters ---
+
+  getHealth(): Promise<DaemonHealth> {
+    return this.request<DaemonHealth>(API_ROUTES.HEALTH);
+  }
+
+  async getAdapters(refresh = false): Promise<AdaptersCatalogResult> {
+    const qs = refresh ? '?refresh=1' : '';
+    const raw = await this.request<Record<string, unknown>>(`${API_ROUTES.ADAPTERS}${qs}`);
+    const adapters = normalizeAdapters(raw);
+    const templates = Array.isArray(raw.templates) ? (raw.templates as SquadTemplate[]) : [];
+    return { adapters, templates };
+  }
+
+  // --- Workspaces ---
+
+  listWorkspaces(): Promise<ListWorkspacesResponse> {
+    return this.request<ListWorkspacesResponse>(API_ROUTES.WORKSPACES);
+  }
+
+  async createWorkspace(payload: CreateWorkspaceRequest): Promise<WorkspaceConfig> {
+    const res = await this.request<WorkspaceResponse | WorkspaceConfig>(API_ROUTES.WORKSPACES, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return 'workspace' in res ? res.workspace : res;
+  }
+
+  async getWorkspaceSnapshot(workspaceId: string): Promise<WorkspaceSnapshotResponse> {
+    const raw = await this.request<Partial<WorkspaceSnapshotResponse>>(
+      `${API_ROUTES.workspace(workspaceId)}?includeArchived=true`,
+    );
+    const workspace = raw.workspace as WorkspaceConfig;
+
+    // Fetch any missing slices defensively if daemon returns a partial workspace response
+    const [panesRes, tasksRes, handoffsRes, patrolsRes, alertsRes] = await Promise.all([
+      raw.panes
+        ? Promise.resolve({ panes: raw.panes })
+        : this.listPanes(workspaceId).catch(() => ({ panes: [] })),
+      raw.tasks
+        ? Promise.resolve({ tasks: raw.tasks })
+        : this.listTasks(workspaceId, true).catch(() => ({ tasks: [] })),
+      raw.handoffs
+        ? Promise.resolve({ handoffs: raw.handoffs })
+        : this.listHandoffs(workspaceId).catch(() => ({ handoffs: [] })),
+      raw.patrols && raw.recentPatrolRuns
+        ? Promise.resolve({ patrols: raw.patrols, recentRuns: raw.recentPatrolRuns })
+        : this.listPatrols(workspaceId).catch(() => ({ patrols: [], recentRuns: [] })),
+      raw.alerts
+        ? Promise.resolve({ alerts: raw.alerts })
+        : this.listAlerts(workspaceId).catch(() => ({ alerts: [] })),
+    ]);
+
+    return {
+      workspace,
+      panes: panesRes.panes,
+      tasks: tasksRes.tasks,
+      handoffs: handoffsRes.handoffs,
+      patrols: patrolsRes.patrols,
+      recentPatrolRuns: patrolsRes.recentRuns,
+      alerts: alertsRes.alerts,
+    };
+  }
+
+  updateWorkspace(
+    workspaceId: string,
+    payload: UpdateWorkspaceRequest,
+  ): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>(API_ROUTES.workspace(workspaceId), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteWorkspace(workspaceId: string): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>(API_ROUTES.workspace(workspaceId), {
+      method: 'DELETE',
+    });
+  }
+
+  // --- Panes ---
+
+  listPanes(workspaceId: string): Promise<ListPanesResponse> {
+    return this.request<ListPanesResponse>(API_ROUTES.panes(workspaceId));
+  }
+
+  createPane(workspaceId: string, payload: CreatePaneRequest): Promise<CreatePaneResponse> {
+    return this.request<CreatePaneResponse>(API_ROUTES.panes(workspaceId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  updatePane(
+    workspaceId: string,
+    paneId: string,
+    payload: UpdatePaneRequest,
+  ): Promise<{ pane?: unknown; runtime?: unknown }> {
+    return this.request(API_ROUTES.pane(workspaceId, paneId), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deletePane(workspaceId: string, paneId: string): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>(API_ROUTES.pane(workspaceId, paneId), {
+      method: 'DELETE',
+    });
+  }
+
+  startPane(workspaceId: string, paneId: string): Promise<PaneRuntimeResponse> {
+    return this.request<PaneRuntimeResponse>(API_ROUTES.paneStart(workspaceId, paneId), {
+      method: 'POST',
+    });
+  }
+
+  stopPane(workspaceId: string, paneId: string): Promise<PaneRuntimeResponse> {
+    return this.request<PaneRuntimeResponse>(API_ROUTES.paneStop(workspaceId, paneId), {
+      method: 'POST',
+    });
+  }
+
+  restartPane(workspaceId: string, paneId: string): Promise<PaneRuntimeResponse> {
+    return this.request<PaneRuntimeResponse>(API_ROUTES.paneRestart(workspaceId, paneId), {
+      method: 'POST',
+    });
+  }
+
+  interruptPane(workspaceId: string, paneId: string): Promise<PaneRuntimeResponse> {
+    return this.request<PaneRuntimeResponse>(API_ROUTES.paneInterrupt(workspaceId, paneId), {
+      method: 'POST',
+    });
+  }
+
+  sendPaneMessage(
+    workspaceId: string,
+    paneId: string,
+    payload: SendPaneMessageRequest,
+  ): Promise<SendPaneMessageResponse> {
+    return this.request<SendPaneMessageResponse>(API_ROUTES.paneSend(workspaceId, paneId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getPaneBuffer(workspaceId: string, paneId: string, lines = 500): Promise<PaneBufferResponse> {
+    return this.request<PaneBufferResponse>(
+      `${API_ROUTES.paneBuffer(workspaceId, paneId)}?lines=${lines}`,
+    );
+  }
+
+  // --- Tasks & Handoffs ---
+
+  listTasks(workspaceId: string, includeArchived = true): Promise<ListTasksResponse> {
+    const qs = includeArchived ? '?includeArchived=true' : '';
+    return this.request<ListTasksResponse>(`${API_ROUTES.tasks(workspaceId)}${qs}`);
+  }
+
+  createTask(workspaceId: string, payload: CreateTaskRequest): Promise<TaskResponse> {
+    return this.request<TaskResponse>(API_ROUTES.tasks(workspaceId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getTaskDetail(workspaceId: string, taskId: string): Promise<TaskDetailResponse> {
+    return this.request<TaskDetailResponse>(API_ROUTES.task(workspaceId, taskId));
+  }
+
+  updateTask(
+    workspaceId: string,
+    taskId: string,
+    payload: UpdateTaskRequest,
+  ): Promise<TaskResponse> {
+    return this.request<TaskResponse>(API_ROUTES.task(workspaceId, taskId), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteTask(workspaceId: string, taskId: string): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>(API_ROUTES.task(workspaceId, taskId), {
+      method: 'DELETE',
+    });
+  }
+
+  handoffTask(
+    workspaceId: string,
+    taskId: string,
+    payload: CreateHandoffRequest,
+  ): Promise<CreateHandoffResponse> {
+    return this.request<CreateHandoffResponse>(API_ROUTES.taskHandoff(workspaceId, taskId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  verifyTask(workspaceId: string, taskId: string): Promise<VerifyTaskResponse> {
+    return this.request<VerifyTaskResponse>(API_ROUTES.taskVerify(workspaceId, taskId), {
+      method: 'POST',
+    });
+  }
+
+  recordReview(
+    workspaceId: string,
+    taskId: string,
+    payload: RecordReviewRequest,
+  ): Promise<RecordReviewResponse> {
+    return this.request<RecordReviewResponse>(API_ROUTES.taskReview(workspaceId, taskId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getMergePreview(workspaceId: string, taskId: string): Promise<MergePreviewResponse> {
+    return this.request<MergePreviewResponse>(API_ROUTES.taskMergePreview(workspaceId, taskId));
+  }
+
+  mergeTask(
+    workspaceId: string,
+    taskId: string,
+    payload: MergeTaskRequest,
+  ): Promise<MergeTaskResponse> {
+    return this.request<MergeTaskResponse>(API_ROUTES.taskMerge(workspaceId, taskId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  listHandoffs(workspaceId: string): Promise<ListHandoffsResponse> {
+    return this.request<ListHandoffsResponse>(API_ROUTES.handoffs(workspaceId));
+  }
+
+  // --- Patrols ---
+
+  listPatrols(workspaceId: string): Promise<ListPatrolsResponse> {
+    return this.request<ListPatrolsResponse>(API_ROUTES.patrols(workspaceId));
+  }
+
+  createPatrol(workspaceId: string, payload: CreatePatrolRequest): Promise<PatrolResponse> {
+    return this.request<PatrolResponse>(API_ROUTES.patrols(workspaceId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  updatePatrol(
+    workspaceId: string,
+    patrolId: string,
+    payload: UpdatePatrolRequest,
+  ): Promise<PatrolResponse> {
+    return this.request<PatrolResponse>(API_ROUTES.patrol(workspaceId, patrolId), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deletePatrol(workspaceId: string, patrolId: string): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>(API_ROUTES.patrol(workspaceId, patrolId), {
+      method: 'DELETE',
+    });
+  }
+
+  runPatrolNow(workspaceId: string, patrolId: string): Promise<PatrolRunResponse> {
+    return this.request<PatrolRunResponse>(API_ROUTES.patrolRun(workspaceId, patrolId), {
+      method: 'POST',
+    });
+  }
+
+  // --- Alerts ---
+
+  listAlerts(workspaceId: string): Promise<ListAlertsResponse> {
+    return this.request<ListAlertsResponse>(API_ROUTES.alerts(workspaceId));
+  }
+
+  ackAlert(workspaceId: string, alertId: string): Promise<AlertResponse> {
+    return this.request<AlertResponse>(API_ROUTES.alertAck(workspaceId, alertId), {
+      method: 'POST',
+    });
+  }
+}
+
+export const apiClient = new DaemonApiClient('');

@@ -1,0 +1,233 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export function newId(prefix?: string): string {
+  const raw = randomUUID().replace(/-/g, '').slice(0, 12);
+  return prefix ? `${prefix}_${raw}` : raw;
+}
+
+export function randomToken(bytes = 24): string {
+  return randomBytes(bytes).toString('hex');
+}
+
+export function slugify(input: string, maxLen = 32): string {
+  const slug = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxLen)
+    .replace(/-+$/, '');
+  return slug || 'task';
+}
+
+export interface ExecFileCaptureResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+export async function execFileCapture(
+  file: string,
+  args: string[],
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    timeoutMs?: number;
+    maxBuffer?: number;
+    windowsVerbatimArguments?: boolean;
+  } = {},
+): Promise<ExecFileCaptureResult> {
+  try {
+    const { stdout, stderr } = await execFileAsync(file, args, {
+      cwd: options.cwd,
+      env: options.env,
+      timeout: options.timeoutMs ?? 30_000,
+      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
+      windowsHide: true,
+      windowsVerbatimArguments: options.windowsVerbatimArguments,
+    });
+    return {
+      stdout: String(stdout ?? ''),
+      stderr: String(stderr ?? ''),
+      exitCode: 0,
+    };
+  } catch (err: unknown) {
+    const e = err as {
+      stdout?: string | Buffer;
+      stderr?: string | Buffer;
+      code?: number | string;
+      message?: string;
+    };
+    const exitCode = typeof e.code === 'number' ? e.code : 1;
+    return {
+      stdout: e.stdout ? String(e.stdout) : '',
+      stderr: e.stderr ? String(e.stderr) : e.message ?? String(err),
+      exitCode,
+    };
+  }
+}
+
+export interface ShellCommandResult {
+  stdout: string;
+  stderr: string;
+  combinedTail: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+}
+
+/**
+ * Kills a child process and its entire descendant process tree cross-platform:
+ * - POSIX: negative PGID (`-pid`) on a detached process group
+ * - Windows: `taskkill /PID <pid> /T /F`
+ */
+export function killProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+      // ignore errors if process already exited
+    });
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function buildShellSpawnSpec(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): {
+  shell: string;
+  shellArgs: string[];
+  windowsVerbatimArguments: boolean;
+} {
+  if (platform === 'win32') {
+    return {
+      shell: env.COMSPEC || 'cmd.exe',
+      // With `/s /c` + `windowsVerbatimArguments: true`, cmd.exe strips only the outer quotes
+      // and executes `command` verbatim without Node/libuv backslash-escaping inner quotes.
+      shellArgs: ['/d', '/s', '/c', `"${command}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return {
+    shell: '/bin/sh',
+    shellArgs: ['-c', command],
+    windowsVerbatimArguments: false,
+  };
+}
+
+/**
+ * Executes a shell command string with cross-platform process-tree timeout enforcement
+ * and bounded output capture.
+ */
+export function runShellCommand(
+  command: string,
+  options: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    maxCaptureBytes?: number;
+  },
+): Promise<ShellCommandResult> {
+  const startedMs = Date.now();
+  const maxCapture = options.maxCaptureBytes ?? 64 * 1024;
+
+  return new Promise((resolve) => {
+    const isWin = process.platform === 'win32';
+    const { shell, shellArgs, windowsVerbatimArguments } = buildShellSpawnSpec(
+      command,
+      process.platform,
+      options.env ?? process.env,
+    );
+
+    const child = spawn(shell, shellArgs, {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      detached: !isWin,
+      windowsHide: true,
+      windowsVerbatimArguments,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let combined = '';
+    let timedOut = false;
+    let settled = false;
+
+    const appendBounded = (prev: string, chunk: string): string => {
+      const next = prev + chunk;
+      return next.length > maxCapture ? next.slice(next.length - maxCapture) : next;
+    };
+
+    child.stdout?.on('data', (buf: Buffer | string) => {
+      const text = buf.toString();
+      stdout = appendBounded(stdout, text);
+      combined = appendBounded(combined, text);
+    });
+
+    child.stderr?.on('data', (buf: Buffer | string) => {
+      const text = buf.toString();
+      stderr = appendBounded(stderr, text);
+      combined = appendBounded(combined, text);
+    });
+
+    const finish = (exitCode: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        stdout,
+        stderr,
+        combinedTail: combined.slice(-8192),
+        exitCode,
+        timedOut,
+        durationMs: Date.now() - startedMs,
+      });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child);
+      // Fallback in case close event is delayed after SIGKILL
+      setTimeout(() => finish(null), 500).unref();
+    }, Math.max(100, options.timeoutMs));
+
+    child.on('error', (err) => {
+      stderr = appendBounded(stderr, err.message);
+      combined = appendBounded(combined, err.message);
+      finish(null);
+    });
+
+    child.on('close', (code) => {
+      finish(code);
+    });
+  });
+}

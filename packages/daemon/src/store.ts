@@ -1,0 +1,1263 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+  DEFAULT_DRAFT_WAIT_MS,
+  DEFAULT_MAX_REVIEW_ROUNDS,
+  DEFAULT_PATROL_DEDUP_SECONDS,
+  DEFAULT_SQUAD_TEMPLATE,
+  DEFAULT_STALL_TIMEOUT_MS,
+  getSquadTemplate,
+  isTaskStatus,
+  type Alert,
+  type AlertKind,
+  type AlertSeverity,
+  type CreatePaneRequest,
+  type CreatePatrolRequest,
+  type CreateTaskRequest,
+  type CreateWorkspaceRequest,
+  type HandoffDeliveryStatus,
+  type HandoffEvent,
+  type HandoffKind,
+  type PaneConfig,
+  type PanePermissionScope,
+  type PaneRole,
+  type PatrolConfig,
+  type PatrolKind,
+  type PatrolOutcome,
+  type PatrolRun,
+  type ReviewVerdict,
+  type Task,
+  type TaskEvent,
+  type TaskEventType,
+  type TaskPriority,
+  type TaskSource,
+  type TaskStatus,
+  type UpdatePaneRequest,
+  type UpdatePatrolRequest,
+  type UpdateTaskRequest,
+  type UpdateWorkspaceRequest,
+  type VerifyCommandConfig,
+  type VerifyRunResult,
+  type WorkspaceConfig,
+} from '@24hours/shared';
+import type { DaemonDatabase } from './db.js';
+import { newId } from './execUtil.js';
+
+type Row = Record<string, unknown>;
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || raw.length === 0) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function asOptionalString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+function asOptionalNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
+}
+
+function toBool(v: unknown): boolean {
+  return v === 1 || v === true;
+}
+
+export interface RepoWorkspaceFile {
+  name?: string;
+  defaultBranch?: string;
+  worktreeBaseDir?: string;
+  worktreeEnabled?: boolean;
+  maxReviewRounds?: number;
+  draftWaitMs?: number;
+  stallTimeoutMs?: number;
+  verifyCommands?: VerifyCommandConfig[];
+  autoStartPanes?: boolean;
+  panes?: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
+  patrols?: Array<CreatePatrolRequest>;
+}
+
+export interface CreateHandoffRecordInput {
+  workspaceId: string;
+  taskId?: string;
+  fromPaneId?: string;
+  fromRole?: PaneRole | 'human' | 'daemon' | 'patrol';
+  toPaneId: string;
+  toRole: PaneRole;
+  kind: HandoffKind;
+  message: string;
+  round?: number;
+  maxRounds?: number;
+  escalatedToAdvisor?: boolean;
+  deliveryStatus?: HandoffDeliveryStatus;
+  respectDraftShield?: boolean;
+  waitForIdle?: boolean;
+  deliveredAt?: string;
+  error?: string;
+}
+
+export interface CreateAlertRecordInput {
+  workspaceId: string;
+  kind: AlertKind;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  paneId?: string;
+  taskId?: string;
+  patrolId?: string;
+  fingerprint?: string;
+}
+
+export interface InternalTaskUpdatePatch extends UpdateTaskRequest {
+  reviewRound?: number;
+  verifiedSha?: string | null;
+  reviewedSha?: string | null;
+  mergedSha?: string | null;
+  lastVerifyResult?: VerifyRunResult | null;
+  lastReviewVerdict?: ReviewVerdict | null;
+}
+
+export class DaemonStore {
+  private readonly database: DaemonDatabase;
+
+  constructor(database: DaemonDatabase) {
+    this.database = database;
+  }
+
+  private get db() {
+    return this.database.db;
+  }
+
+  private runInTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    }
+  }
+
+  // --- Optional `.24hours/workspace.json` load / sync ---
+
+  loadRepoWorkspaceConfig(repoPath: string): RepoWorkspaceFile | null {
+    const filePath = join(resolve(repoPath), '.24hours', 'workspace.json');
+    if (!existsSync(filePath)) return null;
+    try {
+      const raw = readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return null;
+      }
+      return parsed as RepoWorkspaceFile;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Syncs workspace settings to `<repoPath>/.24hours/workspace.json`.
+   * Only writes if the file already exists (opt-in) or `force` is true, so clean Git
+   * checkouts are never dirtied unexpectedly with untracked files.
+   */
+  syncRepoWorkspaceConfig(workspace: WorkspaceConfig, force = false): boolean {
+    const dirPath = join(resolve(workspace.repoPath), '.24hours');
+    const filePath = join(dirPath, 'workspace.json');
+    if (!force && !existsSync(filePath)) return false;
+
+    try {
+      mkdirSync(dirPath, { recursive: true });
+      const payload: RepoWorkspaceFile = {
+        name: workspace.name,
+        defaultBranch: workspace.defaultBranch,
+        worktreeBaseDir: workspace.worktreeBaseDir,
+        worktreeEnabled: workspace.worktreeEnabled,
+        maxReviewRounds: workspace.maxReviewRounds,
+        draftWaitMs: workspace.draftWaitMs,
+        stallTimeoutMs: workspace.stallTimeoutMs,
+        verifyCommands: workspace.verifyCommands,
+        autoStartPanes: workspace.autoStartPanes,
+        panes: workspace.panes.map(({ id: _id, workspaceId: _wid, ...rest }) => rest),
+      };
+      writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // --- Row Mappers ---
+
+  private mapPane(row: Row): PaneConfig {
+    return {
+      id: String(row.id),
+      workspaceId: String(row.workspace_id),
+      name: String(row.name),
+      role: String(row.role) as PaneRole,
+      adapterId: String(row.adapter_id),
+      command: asOptionalString(row.command),
+      args: row.args_json ? parseJson<string[] | undefined>(row.args_json, undefined) : undefined,
+      model: asOptionalString(row.model),
+      cwd: asOptionalString(row.cwd),
+      env: row.env_json
+        ? parseJson<Record<string, string> | undefined>(row.env_json, undefined)
+        : undefined,
+      systemPrompt: asOptionalString(row.system_prompt),
+      permissionScope: String(row.permission_scope) as PanePermissionScope,
+      autoRestart: toBool(row.auto_restart),
+      persistent: toBool(row.persistent),
+      order: Number(row.sort_order ?? 0),
+    };
+  }
+
+  private mapPatrol(row: Row): PatrolConfig {
+    return {
+      id: String(row.id),
+      workspaceId: String(row.workspace_id),
+      name: String(row.name),
+      enabled: toBool(row.enabled),
+      kind: String(row.kind) as PatrolKind,
+      intervalSeconds: Number(row.interval_seconds),
+      command: asOptionalString(row.command),
+      url: asOptionalString(row.url),
+      targetPaneId: asOptionalString(row.target_pane_id),
+      createTaskOnTrigger: toBool(row.create_task_on_trigger),
+      wakePaneOnTrigger: toBool(row.wake_pane_on_trigger),
+      promptTemplate: asOptionalString(row.prompt_template),
+      dedupWindowSeconds: Number(row.dedup_window_seconds ?? DEFAULT_PATROL_DEDUP_SECONDS),
+      timeoutMs: asOptionalNumber(row.timeout_ms),
+      lastRunAt: asOptionalString(row.last_run_at),
+      lastOutputHash: asOptionalString(row.last_output_hash),
+      lastOutcome: asOptionalString(row.last_outcome) as PatrolOutcome | undefined,
+    };
+  }
+
+  private mapWorkspace(row: Row): WorkspaceConfig {
+    const id = String(row.id);
+    return {
+      id,
+      name: String(row.name),
+      repoPath: String(row.repo_path),
+      defaultBranch: String(row.default_branch),
+      worktreeBaseDir: asOptionalString(row.worktree_base_dir),
+      worktreeEnabled: toBool(row.worktree_enabled),
+      maxReviewRounds: Number(row.max_review_rounds),
+      draftWaitMs: Number(row.draft_wait_ms),
+      stallTimeoutMs: Number(row.stall_timeout_ms),
+      verifyCommands: parseJson<VerifyCommandConfig[]>(row.verify_commands_json, []),
+      panes: this.listPanes(id),
+      patrols: this.listPatrols(id),
+      autoStartPanes: toBool(row.auto_start_panes),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private mapTask(row: Row): Task {
+    const statusRaw = String(row.status);
+    const status: TaskStatus = isTaskStatus(statusRaw) ? statusRaw : 'inbox';
+    return {
+      id: String(row.id),
+      workspaceId: String(row.workspace_id),
+      title: String(row.title),
+      description: String(row.description ?? ''),
+      status,
+      priority: String(row.priority) as TaskPriority,
+      source: String(row.source) as TaskSource,
+      sourceRef: asOptionalString(row.source_ref),
+      labels: parseJson<string[]>(row.labels_json, []),
+      archived: toBool(row.archived),
+      assignedPaneId: asOptionalString(row.assigned_pane_id),
+      branchName: asOptionalString(row.branch_name),
+      worktreePath: asOptionalString(row.worktree_path),
+      reviewRound: Number(row.review_round ?? 0),
+      maxReviewRounds: Number(row.max_review_rounds ?? DEFAULT_MAX_REVIEW_ROUNDS),
+      verifiedSha: asOptionalString(row.verified_sha),
+      reviewedSha: asOptionalString(row.reviewed_sha),
+      mergedSha: asOptionalString(row.merged_sha),
+      lastVerifyResult: row.last_verify_result_json
+        ? parseJson<VerifyRunResult | undefined>(row.last_verify_result_json, undefined)
+        : undefined,
+      lastReviewVerdict: row.last_review_verdict_json
+        ? parseJson<ReviewVerdict | undefined>(row.last_review_verdict_json, undefined)
+        : undefined,
+      fingerprint: asOptionalString(row.fingerprint),
+      metadata: row.metadata_json
+        ? parseJson<Record<string, unknown> | undefined>(row.metadata_json, undefined)
+        : undefined,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private mapTaskEvent(row: Row): TaskEvent {
+    return {
+      id: String(row.id),
+      taskId: String(row.task_id),
+      workspaceId: String(row.workspace_id),
+      type: String(row.type) as TaskEventType,
+      actor: String(row.actor),
+      summary: String(row.summary),
+      payload: row.payload_json
+        ? parseJson<Record<string, unknown> | undefined>(row.payload_json, undefined)
+        : undefined,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private mapHandoff(row: Row): HandoffEvent {
+    return {
+      id: String(row.id),
+      workspaceId: String(row.workspace_id),
+      taskId: asOptionalString(row.task_id),
+      fromPaneId: asOptionalString(row.from_pane_id),
+      fromRole: asOptionalString(row.from_role) as HandoffEvent['fromRole'],
+      toPaneId: String(row.to_pane_id),
+      toRole: String(row.to_role) as PaneRole,
+      kind: String(row.kind) as HandoffKind,
+      message: String(row.message),
+      round: asOptionalNumber(row.round),
+      maxRounds: asOptionalNumber(row.max_rounds),
+      escalatedToAdvisor: toBool(row.escalated_to_advisor),
+      deliveryStatus: String(row.delivery_status) as HandoffDeliveryStatus,
+      respectDraftShield: toBool(row.respect_draft_shield),
+      waitForIdle: toBool(row.wait_for_idle),
+      deliveredAt: asOptionalString(row.delivered_at),
+      error: asOptionalString(row.error),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private mapPatrolRun(row: Row): PatrolRun {
+    return {
+      id: String(row.id),
+      patrolId: String(row.patrol_id),
+      workspaceId: String(row.workspace_id),
+      outcome: String(row.outcome) as PatrolOutcome,
+      outputHash: asOptionalString(row.output_hash),
+      outputSnippet: asOptionalString(row.output_snippet),
+      exitCode: typeof row.exit_code === 'number' ? row.exit_code : null,
+      durationMs: Number(row.duration_ms ?? 0),
+      triggeredTaskId: asOptionalString(row.triggered_task_id),
+      triggeredHandoffId: asOptionalString(row.triggered_handoff_id),
+      error: asOptionalString(row.error),
+      startedAt: String(row.started_at),
+      finishedAt: String(row.finished_at),
+    };
+  }
+
+  private mapAlert(row: Row): Alert {
+    return {
+      id: String(row.id),
+      workspaceId: String(row.workspace_id),
+      kind: String(row.kind) as AlertKind,
+      severity: String(row.severity) as AlertSeverity,
+      title: String(row.title),
+      message: String(row.message),
+      paneId: asOptionalString(row.pane_id),
+      taskId: asOptionalString(row.task_id),
+      patrolId: asOptionalString(row.patrol_id),
+      acknowledged: toBool(row.acknowledged),
+      fingerprint: asOptionalString(row.fingerprint),
+      createdAt: String(row.created_at),
+      acknowledgedAt: asOptionalString(row.acknowledged_at),
+    };
+  }
+
+  // --- Workspaces ---
+
+  listWorkspaces(): WorkspaceConfig[] {
+    const rows = this.db
+      .prepare('SELECT * FROM workspaces ORDER BY created_at DESC')
+      .all() as Row[];
+    return rows.map((row) => this.mapWorkspace(row));
+  }
+
+  getWorkspace(id: string): WorkspaceConfig | undefined {
+    const row = this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(id) as
+      | Row
+      | undefined;
+    return row ? this.mapWorkspace(row) : undefined;
+  }
+
+  createWorkspace(req: CreateWorkspaceRequest): WorkspaceConfig {
+    const repoPath = resolve(req.repoPath.trim());
+    const repoCfg = this.loadRepoWorkspaceConfig(repoPath);
+
+    const id = newId('ws');
+    const now = new Date().toISOString();
+    const defaultBranch = req.defaultBranch?.trim() || repoCfg?.defaultBranch || 'main';
+    const worktreeBaseDir = req.worktreeBaseDir ?? repoCfg?.worktreeBaseDir;
+    const worktreeEnabled = req.worktreeEnabled ?? repoCfg?.worktreeEnabled ?? true;
+    const maxReviewRounds =
+      req.maxReviewRounds ?? repoCfg?.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+    const draftWaitMs = req.draftWaitMs ?? repoCfg?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
+    const stallTimeoutMs =
+      req.stallTimeoutMs ?? repoCfg?.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
+    const verifyCommands = req.verifyCommands ?? repoCfg?.verifyCommands ?? [];
+    const autoStartPanes = req.autoStartPanes ?? repoCfg?.autoStartPanes ?? false;
+
+    let initialPanes: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
+    if (req.panes !== undefined) {
+      initialPanes = req.panes;
+    } else if (req.squadTemplateId) {
+      const tpl = getSquadTemplate(req.squadTemplateId) ?? DEFAULT_SQUAD_TEMPLATE;
+      initialPanes = [...tpl.panes];
+    } else if (repoCfg?.panes && repoCfg.panes.length > 0) {
+      initialPanes = repoCfg.panes;
+    } else {
+      initialPanes = [...DEFAULT_SQUAD_TEMPLATE.panes];
+    }
+
+    const created = this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO workspaces (
+            id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
+            max_review_rounds, draft_wait_ms, stall_timeout_ms, verify_commands_json,
+            auto_start_panes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          req.name.trim(),
+          repoPath,
+          defaultBranch,
+          worktreeBaseDir ?? null,
+          worktreeEnabled ? 1 : 0,
+          maxReviewRounds,
+          draftWaitMs,
+          stallTimeoutMs,
+          JSON.stringify(verifyCommands),
+          autoStartPanes ? 1 : 0,
+          now,
+          now,
+        );
+
+      initialPanes.forEach((pane, idx) => {
+        this.insertPaneRow(id, {
+          ...pane,
+          order: pane.order ?? idx,
+        });
+      });
+
+      if (repoCfg?.patrols && repoCfg.patrols.length > 0) {
+        for (const p of repoCfg.patrols) {
+          this.insertPatrolRow(id, p);
+        }
+      }
+
+      return this.getWorkspace(id)!;
+    });
+
+    this.syncRepoWorkspaceConfig(created, false);
+    return created;
+  }
+
+  updateWorkspace(id: string, req: UpdateWorkspaceRequest): WorkspaceConfig | undefined {
+    const existing = this.getWorkspace(id);
+    if (!existing) return undefined;
+
+    const now = new Date().toISOString();
+    const name = req.name !== undefined ? req.name.trim() : existing.name;
+    const defaultBranch =
+      req.defaultBranch !== undefined ? req.defaultBranch.trim() : existing.defaultBranch;
+    const worktreeBaseDir =
+      req.worktreeBaseDir !== undefined ? req.worktreeBaseDir : existing.worktreeBaseDir;
+    const worktreeEnabled = req.worktreeEnabled ?? existing.worktreeEnabled;
+    const maxReviewRounds = req.maxReviewRounds ?? existing.maxReviewRounds;
+    const draftWaitMs = req.draftWaitMs ?? existing.draftWaitMs;
+    const stallTimeoutMs = req.stallTimeoutMs ?? existing.stallTimeoutMs;
+    const verifyCommands = req.verifyCommands ?? existing.verifyCommands;
+    const autoStartPanes = req.autoStartPanes ?? existing.autoStartPanes;
+
+    this.db
+      .prepare(
+        `UPDATE workspaces SET
+          name = ?, default_branch = ?, worktree_base_dir = ?, worktree_enabled = ?,
+          max_review_rounds = ?, draft_wait_ms = ?, stall_timeout_ms = ?,
+          verify_commands_json = ?, auto_start_panes = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        name,
+        defaultBranch,
+        worktreeBaseDir ?? null,
+        worktreeEnabled ? 1 : 0,
+        maxReviewRounds,
+        draftWaitMs,
+        stallTimeoutMs,
+        JSON.stringify(verifyCommands),
+        autoStartPanes ? 1 : 0,
+        now,
+        id,
+      );
+
+    const updated = this.getWorkspace(id)!;
+    this.syncRepoWorkspaceConfig(updated, false);
+    return updated;
+  }
+
+  deleteWorkspace(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  // --- Panes ---
+
+  private insertPaneRow(workspaceId: string, req: CreatePaneRequest): PaneConfig {
+    const id = newId('pane');
+    const now = new Date().toISOString();
+    const existingCountRow = this.db
+      .prepare('SELECT COUNT(*) as cnt FROM panes WHERE workspace_id = ?')
+      .get(workspaceId) as Row | undefined;
+    const defaultOrder = Number(existingCountRow?.cnt ?? 0);
+
+    this.db
+      .prepare(
+        `INSERT INTO panes (
+          id, workspace_id, name, role, adapter_id, command, args_json, model, cwd,
+          env_json, system_prompt, permission_scope, auto_restart, persistent, sort_order,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        workspaceId,
+        req.name.trim(),
+        req.role,
+        req.adapterId,
+        req.command ?? null,
+        req.args ? JSON.stringify(req.args) : null,
+        req.model ?? null,
+        req.cwd ?? null,
+        req.env ? JSON.stringify(req.env) : null,
+        req.systemPrompt ?? null,
+        req.permissionScope ?? (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write'),
+        (req.autoRestart ?? true) ? 1 : 0,
+        (req.persistent ?? true) ? 1 : 0,
+        req.order ?? defaultOrder,
+        now,
+        now,
+      );
+
+    return this.getPane(id)!;
+  }
+
+  listPanes(workspaceId: string): PaneConfig[] {
+    const rows = this.db
+      .prepare('SELECT * FROM panes WHERE workspace_id = ? ORDER BY sort_order ASC, created_at ASC')
+      .all(workspaceId) as Row[];
+    return rows.map((row) => this.mapPane(row));
+  }
+
+  getPane(paneId: string): PaneConfig | undefined {
+    const row = this.db.prepare('SELECT * FROM panes WHERE id = ?').get(paneId) as Row | undefined;
+    return row ? this.mapPane(row) : undefined;
+  }
+
+  getPaneInWorkspace(workspaceId: string, paneId: string): PaneConfig | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM panes WHERE workspace_id = ? AND id = ?')
+      .get(workspaceId, paneId) as Row | undefined;
+    return row ? this.mapPane(row) : undefined;
+  }
+
+  findPaneByRole(workspaceId: string, role: PaneRole): PaneConfig | undefined {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM panes WHERE workspace_id = ? AND role = ? ORDER BY sort_order ASC LIMIT 1',
+      )
+      .get(workspaceId, role) as Row | undefined;
+    return row ? this.mapPane(row) : undefined;
+  }
+
+  createPane(workspaceId: string, req: CreatePaneRequest): PaneConfig | undefined {
+    const ws = this.getWorkspace(workspaceId);
+    if (!ws) return undefined;
+    const pane = this.insertPaneRow(workspaceId, req);
+    const updatedWs = this.getWorkspace(workspaceId);
+    if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
+    return pane;
+  }
+
+  updatePane(workspaceId: string, paneId: string, req: UpdatePaneRequest): PaneConfig | undefined {
+    const existing = this.getPaneInWorkspace(workspaceId, paneId);
+    if (!existing) return undefined;
+
+    const now = new Date().toISOString();
+    const name = req.name !== undefined ? req.name.trim() : existing.name;
+    const adapterId = req.adapterId ?? existing.adapterId;
+    const command = req.command !== undefined ? req.command : existing.command;
+    const args = req.args !== undefined ? req.args : existing.args;
+    const model = req.model !== undefined ? req.model : existing.model;
+    const cwd = req.cwd !== undefined ? req.cwd : existing.cwd;
+    const env = req.env !== undefined ? req.env : existing.env;
+    const systemPrompt = req.systemPrompt !== undefined ? req.systemPrompt : existing.systemPrompt;
+    const permissionScope = req.permissionScope ?? existing.permissionScope;
+    const autoRestart = req.autoRestart ?? existing.autoRestart;
+    const persistent = req.persistent ?? existing.persistent;
+    const order = req.order ?? existing.order;
+
+    this.db
+      .prepare(
+        `UPDATE panes SET
+          name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
+          env_json = ?, system_prompt = ?, permission_scope = ?, auto_restart = ?,
+          persistent = ?, sort_order = ?, updated_at = ?
+         WHERE workspace_id = ? AND id = ?`,
+      )
+      .run(
+        name,
+        adapterId,
+        command ?? null,
+        args ? JSON.stringify(args) : null,
+        model ?? null,
+        cwd ?? null,
+        env ? JSON.stringify(env) : null,
+        systemPrompt ?? null,
+        permissionScope,
+        autoRestart ? 1 : 0,
+        persistent ? 1 : 0,
+        order,
+        now,
+        workspaceId,
+        paneId,
+      );
+
+    const updated = this.getPane(paneId)!;
+    const updatedWs = this.getWorkspace(workspaceId);
+    if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
+    return updated;
+  }
+
+  deletePane(workspaceId: string, paneId: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM panes WHERE workspace_id = ? AND id = ?')
+      .run(workspaceId, paneId);
+    const deleted = Number(res.changes ?? 0) > 0;
+    if (deleted) {
+      const updatedWs = this.getWorkspace(workspaceId);
+      if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
+    }
+    return deleted;
+  }
+
+  // --- Tasks & Task Events ---
+
+  listTasks(
+    workspaceId: string,
+    opts: { includeArchived?: boolean; status?: TaskStatus } = {},
+  ): Task[] {
+    const clauses = ['workspace_id = ?'];
+    const params: Array<string | number> = [workspaceId];
+
+    if (!opts.includeArchived) {
+      clauses.push('archived = 0');
+    }
+    if (opts.status) {
+      clauses.push('status = ?');
+      params.push(opts.status);
+    }
+
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`)
+      .all(...params) as Row[];
+    return rows.map((row) => this.mapTask(row));
+  }
+
+  getTask(taskId: string): Task | undefined {
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Row | undefined;
+    return row ? this.mapTask(row) : undefined;
+  }
+
+  getTaskInWorkspace(workspaceId: string, taskId: string): Task | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM tasks WHERE workspace_id = ? AND id = ?')
+      .get(workspaceId, taskId) as Row | undefined;
+    return row ? this.mapTask(row) : undefined;
+  }
+
+  findTaskByFingerprint(workspaceId: string, fingerprint: string): Task | undefined {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM tasks WHERE workspace_id = ? AND fingerprint = ? AND archived = 0 ORDER BY created_at DESC LIMIT 1',
+      )
+      .get(workspaceId, fingerprint) as Row | undefined;
+    return row ? this.mapTask(row) : undefined;
+  }
+
+  createTask(workspaceId: string, req: CreateTaskRequest, actor = 'user'): Task | undefined {
+    const ws = this.getWorkspace(workspaceId);
+    if (!ws) return undefined;
+
+    const id = newId('task');
+    const now = new Date().toISOString();
+    const status: TaskStatus = req.status && isTaskStatus(req.status) ? req.status : 'inbox';
+    const maxReviewRounds = req.maxReviewRounds ?? ws.maxReviewRounds;
+
+    return this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO tasks (
+            id, workspace_id, title, description, status, priority, source, source_ref,
+            labels_json, archived, assigned_pane_id, branch_name, worktree_path,
+            review_round, max_review_rounds, fingerprint, metadata_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          workspaceId,
+          req.title.trim(),
+          req.description ?? '',
+          status,
+          req.priority ?? 'medium',
+          req.source ?? 'manual',
+          req.sourceRef ?? null,
+          JSON.stringify(req.labels ?? []),
+          req.assignedPaneId ?? null,
+          req.branchName ?? null,
+          maxReviewRounds,
+          req.fingerprint ?? null,
+          req.metadata ? JSON.stringify(req.metadata) : null,
+          now,
+          now,
+        );
+
+      this.addTaskEvent({
+        taskId: id,
+        workspaceId,
+        type: 'created',
+        actor,
+        summary: `Task created in ${status}`,
+      });
+
+      return this.getTask(id)!;
+    });
+  }
+
+  updateTask(
+    workspaceId: string,
+    taskId: string,
+    patch: InternalTaskUpdatePatch,
+    actor = 'user',
+  ): Task | undefined {
+    const existing = this.getTaskInWorkspace(workspaceId, taskId);
+    if (!existing) return undefined;
+
+    const now = new Date().toISOString();
+    const title = patch.title !== undefined ? patch.title.trim() : existing.title;
+    const description = patch.description !== undefined ? patch.description : existing.description;
+    const status = patch.status !== undefined ? patch.status : existing.status;
+    const priority = patch.priority !== undefined ? patch.priority : existing.priority;
+    const labels = patch.labels !== undefined ? patch.labels : existing.labels;
+    const archived = patch.archived !== undefined ? patch.archived : existing.archived;
+    const assignedPaneId =
+      patch.assignedPaneId !== undefined ? patch.assignedPaneId ?? undefined : existing.assignedPaneId;
+    const branchName =
+      patch.branchName !== undefined ? patch.branchName ?? undefined : existing.branchName;
+    const worktreePath =
+      patch.worktreePath !== undefined ? patch.worktreePath ?? undefined : existing.worktreePath;
+    const reviewRound = patch.reviewRound !== undefined ? patch.reviewRound : existing.reviewRound;
+    const maxReviewRounds =
+      patch.maxReviewRounds !== undefined ? patch.maxReviewRounds : existing.maxReviewRounds;
+    const verifiedSha =
+      patch.verifiedSha !== undefined ? patch.verifiedSha ?? undefined : existing.verifiedSha;
+    const reviewedSha =
+      patch.reviewedSha !== undefined ? patch.reviewedSha ?? undefined : existing.reviewedSha;
+    const mergedSha =
+      patch.mergedSha !== undefined ? patch.mergedSha ?? undefined : existing.mergedSha;
+    const lastVerifyResult =
+      patch.lastVerifyResult !== undefined
+        ? patch.lastVerifyResult ?? undefined
+        : existing.lastVerifyResult;
+    const lastReviewVerdict =
+      patch.lastReviewVerdict !== undefined
+        ? patch.lastReviewVerdict ?? undefined
+        : existing.lastReviewVerdict;
+    const metadata = patch.metadata !== undefined ? patch.metadata : existing.metadata;
+
+    return this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `UPDATE tasks SET
+            title = ?, description = ?, status = ?, priority = ?, labels_json = ?,
+            archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
+            review_round = ?, max_review_rounds = ?, verified_sha = ?, reviewed_sha = ?,
+            merged_sha = ?, last_verify_result_json = ?, last_review_verdict_json = ?,
+            metadata_json = ?, updated_at = ?
+           WHERE workspace_id = ? AND id = ?`,
+        )
+        .run(
+          title,
+          description,
+          status,
+          priority,
+          JSON.stringify(labels),
+          archived ? 1 : 0,
+          assignedPaneId ?? null,
+          branchName ?? null,
+          worktreePath ?? null,
+          reviewRound,
+          maxReviewRounds,
+          verifiedSha ?? null,
+          reviewedSha ?? null,
+          mergedSha ?? null,
+          lastVerifyResult ? JSON.stringify(lastVerifyResult) : null,
+          lastReviewVerdict ? JSON.stringify(lastReviewVerdict) : null,
+          metadata ? JSON.stringify(metadata) : null,
+          now,
+          workspaceId,
+          taskId,
+        );
+
+      if (status !== existing.status) {
+        this.addTaskEvent({
+          taskId,
+          workspaceId,
+          type: 'status_changed',
+          actor,
+          summary: `Moved from ${existing.status} to ${status}`,
+          payload: { from: existing.status, to: status },
+        });
+      }
+      if (archived !== existing.archived) {
+        this.addTaskEvent({
+          taskId,
+          workspaceId,
+          type: archived ? 'archived' : 'unarchived',
+          actor,
+          summary: archived ? 'Task archived' : 'Task unarchived',
+        });
+      }
+      if (assignedPaneId !== existing.assignedPaneId && assignedPaneId) {
+        this.addTaskEvent({
+          taskId,
+          workspaceId,
+          type: 'assigned',
+          actor,
+          summary: `Assigned to pane ${assignedPaneId}`,
+          payload: { assignedPaneId },
+        });
+      }
+
+      return this.getTask(taskId)!;
+    });
+  }
+
+  deleteTask(workspaceId: string, taskId: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM tasks WHERE workspace_id = ? AND id = ?')
+      .run(workspaceId, taskId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  addTaskEvent(input: {
+    taskId: string;
+    workspaceId: string;
+    type: TaskEventType;
+    actor: string;
+    summary: string;
+    payload?: Record<string, unknown>;
+  }): TaskEvent {
+    const id = newId('evt');
+    const createdAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO task_events (id, task_id, workspace_id, type, actor, summary, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.taskId,
+        input.workspaceId,
+        input.type,
+        input.actor,
+        input.summary,
+        input.payload ? JSON.stringify(input.payload) : null,
+        createdAt,
+      );
+
+    return {
+      id,
+      taskId: input.taskId,
+      workspaceId: input.workspaceId,
+      type: input.type,
+      actor: input.actor,
+      summary: input.summary,
+      payload: input.payload,
+      createdAt,
+    };
+  }
+
+  listTaskEvents(taskId: string, limit = 100): TaskEvent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT ?')
+      .all(taskId, limit) as Row[];
+    return rows.map((row) => this.mapTaskEvent(row));
+  }
+
+  // --- Handoffs ---
+
+  createHandoff(input: CreateHandoffRecordInput): HandoffEvent {
+    const id = newId('hof');
+    const createdAt = new Date().toISOString();
+    const deliveryStatus: HandoffDeliveryStatus = input.deliveryStatus ?? 'queued';
+
+    this.db
+      .prepare(
+        `INSERT INTO handoffs (
+          id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
+          kind, message, round, max_rounds, escalated_to_advisor, delivery_status,
+          respect_draft_shield, wait_for_idle, delivered_at, error, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.workspaceId,
+        input.taskId ?? null,
+        input.fromPaneId ?? null,
+        input.fromRole ?? null,
+        input.toPaneId,
+        input.toRole,
+        input.kind,
+        input.message,
+        input.round ?? null,
+        input.maxRounds ?? null,
+        input.escalatedToAdvisor ? 1 : 0,
+        deliveryStatus,
+        (input.respectDraftShield ?? true) ? 1 : 0,
+        (input.waitForIdle ?? false) ? 1 : 0,
+        input.deliveredAt ?? null,
+        input.error ?? null,
+        createdAt,
+      );
+
+    return this.getHandoff(id)!;
+  }
+
+  getHandoff(id: string): HandoffEvent | undefined {
+    const row = this.db.prepare('SELECT * FROM handoffs WHERE id = ?').get(id) as Row | undefined;
+    return row ? this.mapHandoff(row) : undefined;
+  }
+
+  updateHandoff(
+    id: string,
+    patch: {
+      deliveryStatus?: HandoffDeliveryStatus;
+      deliveredAt?: string;
+      error?: string;
+    },
+  ): HandoffEvent | undefined {
+    const existing = this.getHandoff(id);
+    if (!existing) return undefined;
+
+    this.db
+      .prepare(
+        `UPDATE handoffs SET delivery_status = ?, delivered_at = ?, error = ? WHERE id = ?`,
+      )
+      .run(
+        patch.deliveryStatus ?? existing.deliveryStatus,
+        patch.deliveredAt !== undefined ? patch.deliveredAt : existing.deliveredAt ?? null,
+        patch.error !== undefined ? patch.error : existing.error ?? null,
+        id,
+      );
+
+    return this.getHandoff(id)!;
+  }
+
+  listHandoffs(
+    workspaceId: string,
+    opts: { taskId?: string; limit?: number } = {},
+  ): HandoffEvent[] {
+    const limit = opts.limit ?? 100;
+    if (opts.taskId) {
+      const rows = this.db
+        .prepare(
+          'SELECT * FROM handoffs WHERE workspace_id = ? AND task_id = ? ORDER BY created_at DESC LIMIT ?',
+        )
+        .all(workspaceId, opts.taskId, limit) as Row[];
+      return rows.map((row) => this.mapHandoff(row));
+    }
+    const rows = this.db
+      .prepare('SELECT * FROM handoffs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(workspaceId, limit) as Row[];
+    return rows.map((row) => this.mapHandoff(row));
+  }
+
+  // --- Patrols & Patrol Runs ---
+
+  private insertPatrolRow(workspaceId: string, req: CreatePatrolRequest): PatrolConfig {
+    const id = newId('pat');
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO patrols (
+          id, workspace_id, name, enabled, kind, interval_seconds, command, url,
+          target_pane_id, create_task_on_trigger, wake_pane_on_trigger, prompt_template,
+          dedup_window_seconds, timeout_ms, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        workspaceId,
+        req.name.trim(),
+        (req.enabled ?? true) ? 1 : 0,
+        req.kind,
+        req.intervalSeconds,
+        req.command ?? null,
+        req.url ?? null,
+        req.targetPaneId ?? null,
+        (req.createTaskOnTrigger ?? true) ? 1 : 0,
+        (req.wakePaneOnTrigger ?? true) ? 1 : 0,
+        req.promptTemplate ?? null,
+        req.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS,
+        req.timeoutMs ?? null,
+        now,
+        now,
+      );
+    return this.getPatrol(id)!;
+  }
+
+  listPatrols(workspaceId: string): PatrolConfig[] {
+    const rows = this.db
+      .prepare('SELECT * FROM patrols WHERE workspace_id = ? ORDER BY created_at ASC')
+      .all(workspaceId) as Row[];
+    return rows.map((row) => this.mapPatrol(row));
+  }
+
+  listAllEnabledPatrols(): PatrolConfig[] {
+    const rows = this.db
+      .prepare('SELECT * FROM patrols WHERE enabled = 1 ORDER BY created_at ASC')
+      .all() as Row[];
+    return rows.map((row) => this.mapPatrol(row));
+  }
+
+  getPatrol(patrolId: string): PatrolConfig | undefined {
+    const row = this.db.prepare('SELECT * FROM patrols WHERE id = ?').get(patrolId) as
+      | Row
+      | undefined;
+    return row ? this.mapPatrol(row) : undefined;
+  }
+
+  getPatrolInWorkspace(workspaceId: string, patrolId: string): PatrolConfig | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM patrols WHERE workspace_id = ? AND id = ?')
+      .get(workspaceId, patrolId) as Row | undefined;
+    return row ? this.mapPatrol(row) : undefined;
+  }
+
+  createPatrol(workspaceId: string, req: CreatePatrolRequest): PatrolConfig | undefined {
+    if (!this.getWorkspace(workspaceId)) return undefined;
+    return this.insertPatrolRow(workspaceId, req);
+  }
+
+  updatePatrol(
+    workspaceId: string,
+    patrolId: string,
+    req: UpdatePatrolRequest,
+  ): PatrolConfig | undefined {
+    const existing = this.getPatrolInWorkspace(workspaceId, patrolId);
+    if (!existing) return undefined;
+
+    const now = new Date().toISOString();
+    const name = req.name !== undefined ? req.name.trim() : existing.name;
+    const enabled = req.enabled ?? existing.enabled;
+    const intervalSeconds = req.intervalSeconds ?? existing.intervalSeconds;
+    const command = req.command !== undefined ? req.command : existing.command;
+    const url = req.url !== undefined ? req.url : existing.url;
+    const targetPaneId =
+      req.targetPaneId !== undefined ? req.targetPaneId ?? undefined : existing.targetPaneId;
+    const createTaskOnTrigger = req.createTaskOnTrigger ?? existing.createTaskOnTrigger;
+    const wakePaneOnTrigger = req.wakePaneOnTrigger ?? existing.wakePaneOnTrigger;
+    const promptTemplate =
+      req.promptTemplate !== undefined ? req.promptTemplate : existing.promptTemplate;
+    const dedupWindowSeconds = req.dedupWindowSeconds ?? existing.dedupWindowSeconds;
+    const timeoutMs = req.timeoutMs !== undefined ? req.timeoutMs : existing.timeoutMs;
+
+    this.db
+      .prepare(
+        `UPDATE patrols SET
+          name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
+          target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
+          prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, updated_at = ?
+         WHERE workspace_id = ? AND id = ?`,
+      )
+      .run(
+        name,
+        enabled ? 1 : 0,
+        intervalSeconds,
+        command ?? null,
+        url ?? null,
+        targetPaneId ?? null,
+        createTaskOnTrigger ? 1 : 0,
+        wakePaneOnTrigger ? 1 : 0,
+        promptTemplate ?? null,
+        dedupWindowSeconds,
+        timeoutMs ?? null,
+        now,
+        workspaceId,
+        patrolId,
+      );
+
+    return this.getPatrol(patrolId)!;
+  }
+
+  updatePatrolLastRun(
+    patrolId: string,
+    patch: {
+      lastRunAt: string;
+      lastOutcome: PatrolOutcome;
+      lastOutputHash?: string | null;
+    },
+  ): PatrolConfig | undefined {
+    const existing = this.getPatrol(patrolId);
+    if (!existing) return undefined;
+
+    const nextHash =
+      patch.lastOutputHash !== undefined
+        ? patch.lastOutputHash
+        : existing.lastOutputHash ?? null;
+
+    this.db
+      .prepare(
+        `UPDATE patrols SET last_run_at = ?, last_outcome = ?, last_output_hash = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(patch.lastRunAt, patch.lastOutcome, nextHash, new Date().toISOString(), patrolId);
+
+    return this.getPatrol(patrolId)!;
+  }
+
+  deletePatrol(workspaceId: string, patrolId: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM patrols WHERE workspace_id = ? AND id = ?')
+      .run(workspaceId, patrolId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  addPatrolRun(run: Omit<PatrolRun, 'id'>): PatrolRun {
+    const id = newId('prun');
+    this.db
+      .prepare(
+        `INSERT INTO patrol_runs (
+          id, patrol_id, workspace_id, outcome, output_hash, output_snippet,
+          exit_code, duration_ms, triggered_task_id, triggered_handoff_id,
+          error, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        run.patrolId,
+        run.workspaceId,
+        run.outcome,
+        run.outputHash ?? null,
+        run.outputSnippet ?? null,
+        run.exitCode ?? null,
+        run.durationMs,
+        run.triggeredTaskId ?? null,
+        run.triggeredHandoffId ?? null,
+        run.error ?? null,
+        run.startedAt,
+        run.finishedAt,
+      );
+
+    return { id, ...run };
+  }
+
+  listPatrolRuns(workspaceId: string, limit = 50): PatrolRun[] {
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM patrol_runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?',
+      )
+      .all(workspaceId, limit) as Row[];
+    return rows.map((row) => this.mapPatrolRun(row));
+  }
+
+  findRecentTriggeredRunByHash(
+    patrolId: string,
+    outputHash: string,
+    sinceIso: string,
+  ): PatrolRun | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM patrol_runs
+         WHERE patrol_id = ? AND outcome = 'triggered' AND output_hash = ? AND started_at >= ?
+         ORDER BY started_at DESC LIMIT 1`,
+      )
+      .get(patrolId, outputHash, sinceIso) as Row | undefined;
+    return row ? this.mapPatrolRun(row) : undefined;
+  }
+
+  // --- Alerts ---
+
+  createAlert(input: CreateAlertRecordInput): Alert {
+    const id = newId('alt');
+    const createdAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO alerts (
+          id, workspace_id, kind, severity, title, message, pane_id, task_id, patrol_id,
+          acknowledged, fingerprint, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      )
+      .run(
+        id,
+        input.workspaceId,
+        input.kind,
+        input.severity,
+        input.title,
+        input.message,
+        input.paneId ?? null,
+        input.taskId ?? null,
+        input.patrolId ?? null,
+        input.fingerprint ?? null,
+        createdAt,
+      );
+
+    return this.getAlert(id)!;
+  }
+
+  getAlert(alertId: string): Alert | undefined {
+    const row = this.db.prepare('SELECT * FROM alerts WHERE id = ?').get(alertId) as
+      | Row
+      | undefined;
+    return row ? this.mapAlert(row) : undefined;
+  }
+
+  listAlerts(
+    workspaceId: string,
+    opts: { unacknowledgedOnly?: boolean; limit?: number } = {},
+  ): Alert[] {
+    const limit = opts.limit ?? 100;
+    const sql = opts.unacknowledgedOnly
+      ? 'SELECT * FROM alerts WHERE workspace_id = ? AND acknowledged = 0 ORDER BY created_at DESC LIMIT ?'
+      : 'SELECT * FROM alerts WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?';
+    const rows = this.db.prepare(sql).all(workspaceId, limit) as Row[];
+    return rows.map((row) => this.mapAlert(row));
+  }
+
+  acknowledgeAlert(workspaceId: string, alertId: string): Alert | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM alerts WHERE workspace_id = ? AND id = ?')
+      .get(workspaceId, alertId) as Row | undefined;
+    if (!row) return undefined;
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        'UPDATE alerts SET acknowledged = 1, acknowledged_at = ? WHERE workspace_id = ? AND id = ?',
+      )
+      .run(now, workspaceId, alertId);
+    return this.getAlert(alertId)!;
+  }
+}

@@ -5,6 +5,29 @@ import { resolveDefaultDataDir } from '@24hours/shared';
 import { startDaemonServer } from './server.js';
 
 export { openDaemonDatabase, type DaemonDatabase } from './db.js';
+export { DaemonHttpError } from './errors.js';
+export { DaemonStore, type RepoWorkspaceFile } from './store.js';
+export {
+  CliScanner,
+  buildSearchDirectories,
+  resolveExecutablePath,
+  type DetectedCliAdapter,
+} from './scanner.js';
+export { buildShellSpawnSpec } from './execUtil.js';
+export {
+  PtyManager,
+  OscStreamParser,
+  ScrollbackBuffer,
+  ensureCliShim,
+  resolvePtySpawnCommand,
+  mergeEnvWithPrependedPath,
+  type PtyManagerOptions,
+  type PtyManagerCallbacks,
+  type OscStatusSignal,
+} from './ptyManager.js';
+export { GitManager } from './gitManager.js';
+export { Orchestrator } from './orchestrator.js';
+export { PatrolEngine } from './patrolEngine.js';
 export {
   startDaemonServer,
   type DaemonServerHandle,
@@ -14,7 +37,7 @@ export {
 async function main(): Promise<void> {
   const dataDir = resolveDefaultDataDir(process.platform, process.env, homedir());
   const dbPath = process.env.TWENTYFOUR_DB_PATH ?? join(dataDir, '24hours.db');
-  const handle = await startDaemonServer({ dbPath });
+  const handle = await startDaemonServer({ dataDir, dbPath });
   console.log(`[24hours-daemon] listening on ${handle.url} (db: ${dbPath})`);
 
   const shutdown = async () => {

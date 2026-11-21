@@ -1,0 +1,75 @@
+export const IPC_CHANNELS = {
+  DIALOG_PICK_DIRECTORY: 'dialog:pickDirectory',
+  DAEMON_GET_INFO: 'daemon:getInfo',
+  DAEMON_SET_TARGET: 'daemon:setTarget',
+  SHELL_OPEN_EXTERNAL: 'shell:openExternal',
+  NOTIFY_SHOW: 'notify:show',
+  APP_GET_INFO: 'app:getInfo',
+  NAVIGATE_EVENT: 'app:navigate',
+} as const;
+
+export type NavigateView = 'panes' | 'board' | 'patrols' | 'settings';
+
+export type DaemonConnectionMode = 'embedded' | 'attached' | 'remote';
+
+export interface DaemonTargetConfig {
+  mode: 'local' | 'remote';
+  url?: string;
+  authToken?: string;
+  host?: string;
+  port?: number;
+}
+
+export interface DaemonInfo {
+  url: string;
+  mode: DaemonConnectionMode;
+  embedded: boolean;
+  connected: boolean;
+  authToken?: string;
+  dataDir: string;
+  dbPath: string;
+  cliEntryPath?: string;
+  staticDir?: string;
+  error?: string;
+}
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: NodeJS.Platform;
+  arch: string;
+  isPackaged: boolean;
+  userDataDir: string;
+  configPath: string;
+  versions: {
+    electron: string;
+    chrome: string;
+    node: string;
+  };
+}
+
+export interface PickDirectoryOptions {
+  title?: string;
+  defaultPath?: string;
+}
+
+export interface TwentyFourHoursBridge {
+  readonly daemonUrl: string;
+  readonly authToken: string | undefined;
+  readonly platform: NodeJS.Platform;
+  readonly version: string;
+  readonly isElectron: true;
+  readonly versions: {
+    electron: string;
+    chrome: string;
+    node: string;
+  };
+  getDaemonUrl(): string;
+  pickDirectory(options?: PickDirectoryOptions): Promise<string | null>;
+  getDaemonInfo(): Promise<DaemonInfo>;
+  setDaemonTarget(config: DaemonTargetConfig): Promise<DaemonInfo>;
+  openExternal(url: string): Promise<boolean>;
+  showNotification(title: string, body: string): Promise<boolean>;
+  getAppInfo(): Promise<AppInfo>;
+  onNavigate(callback: (view: NavigateView) => void): () => void;
+}
