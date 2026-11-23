@@ -1,16 +1,22 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowRight,
+  Check,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   ExternalLink,
+  FolderGit2,
+  GitBranch,
+  Plus,
   Save,
   Send,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
   X,
   XCircle,
@@ -27,6 +33,7 @@ import {
 import { apiClient } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
 import {
+  copyToClipboard,
   formatDurationMs,
   formatRelativeTime,
   HANDOFF_DELIVERY_META,
@@ -35,27 +42,40 @@ import {
   shortSha,
   TASK_STATUS_LABELS,
 } from '../../utils/format';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard } from './MergeGateCard';
 
 interface TaskDetailDrawerProps {
   task: Task;
+  scrollToMergeGate?: boolean;
+  onMergeGateScrolled?: () => void;
   onClose: () => void;
 }
 
-export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
+export function TaskDetailDrawer({
+  task,
+  scrollToMergeGate = false,
+  onMergeGateScrolled,
+  onClose,
+}: TaskDetailDrawerProps) {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateTask = useAppStore((s) => s.updateTask);
   const deleteTask = useAppStore((s) => s.deleteTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
   const recordReview = useAppStore((s) => s.recordReview);
-  const focusPane = useAppStore((s) => s.focusPane);
+  const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [status, setStatus] = useState<TaskStatus>(task.status);
+  const [newLabelInput, setNewLabelInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [copiedWorktree, setCopiedWorktree] = useState(false);
+
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [taskHandoffs, setTaskHandoffs] = useState<HandoffEvent[]>([]);
@@ -74,6 +94,8 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
   const [advisorPrompt, setAdvisorPrompt] = useState('');
 
+  const mergeGateSectionRef = useRef<HTMLDivElement>(null);
+
   const panes = activeWorkspace?.panes ?? [];
   const devPane = panes.find((p) => p.role === 'dev');
   const reviewPane = panes.find((p) => p.role === 'review');
@@ -85,6 +107,12 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
     setPriority(task.priority);
     setStatus(task.status);
   }, [task.id, task.title, task.description, task.priority, task.status]);
+
+  useEffect(() => {
+    setCopiedWorktree(false);
+    setConfirmDeleteOpen(false);
+    setNewLabelInput('');
+  }, [task.id]);
 
   useEffect(() => {
     if (!reviewerPaneId) {
@@ -111,20 +139,27 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
   }, [loadDetail, task.updatedAt]);
 
   useEffect(() => {
+    if (!scrollToMergeGate) return;
+    const frame = window.requestAnimationFrame(() => {
+      mergeGateSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      onMergeGateScrolled?.();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [scrollToMergeGate, task.id, onMergeGateScrolled]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !confirmDeleteOpen) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, confirmDeleteOpen]);
 
   if (!activeWorkspace) return null;
 
-  const isDirty =
-    title.trim() !== task.title ||
-    description !== task.description ||
-    priority !== task.priority ||
-    status !== task.status;
+  const isDirty = title.trim() !== task.title || description !== task.description;
 
   const escalated =
     task.lastReviewVerdict?.decision === 'escalated' ||
@@ -137,8 +172,6 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
       const updated = await updateTask(task.id, {
         title: title.trim(),
         description,
-        priority,
-        status,
       });
       if (updated) {
         pushToast({ title: 'Task saved', tone: 'success' });
@@ -146,6 +179,66 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleStatusChange = async (nextStatus: TaskStatus) => {
+    setStatus(nextStatus);
+    const updated = await updateTask(task.id, { status: nextStatus });
+    if (updated) {
+      await loadDetail();
+    } else {
+      setStatus(task.status);
+    }
+  };
+
+  const handlePriorityChange = async (nextPriority: TaskPriority) => {
+    setPriority(nextPriority);
+    const updated = await updateTask(task.id, { priority: nextPriority });
+    if (!updated) {
+      setPriority(task.priority);
+    }
+  };
+
+  const handleAddLabel = async () => {
+    const candidates = newLabelInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (candidates.length === 0) return;
+
+    const merged = Array.from(new Set([...task.labels, ...candidates]));
+    setNewLabelInput('');
+    if (merged.length === task.labels.length) return;
+    await updateTask(task.id, { labels: merged });
+  };
+
+  const handleRemoveLabel = async (labelToRemove: string) => {
+    const nextLabels = task.labels.filter((l) => l !== labelToRemove);
+    await updateTask(task.id, { labels: nextLabels });
+  };
+
+  const handleCopyWorktree = async () => {
+    if (!task.worktreePath) return;
+    const ok = await copyToClipboard(task.worktreePath);
+    if (ok) {
+      setCopiedWorktree(true);
+      pushToast({
+        title: 'Copied worktree path',
+        description: task.worktreePath,
+        tone: 'info',
+      });
+      window.setTimeout(() => setCopiedWorktree(false), 2000);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    setDeleting(true);
+    try {
+      await deleteTask(task.id);
+      setConfirmDeleteOpen(false);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -278,11 +371,11 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
       data-testid="task-detail-drawer"
       className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[1px]"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !confirmDeleteOpen) onClose();
       }}
     >
       <aside className="flex h-full w-full max-w-xl flex-col border-l border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-        {/* Drawer Header */}
+        {/* Drawer Header (Delete moved to bottom Danger Zone away from Close button) */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3">
           <div className="flex items-center gap-2">
             <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
@@ -318,17 +411,9 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
             </button>
             <button
               type="button"
-              data-testid="task-delete-button"
-              onClick={() => void deleteTask(task.id)}
-              className="rounded p-1.5 text-[var(--text-muted)] hover:bg-rose-500/15 hover:text-rose-500"
-              title="Delete task"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
               data-testid="close-task-drawer"
               onClick={onClose}
+              aria-label="Close task drawer"
               className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
@@ -351,7 +436,7 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
                     key={p.id}
                     type="button"
                     onClick={() => {
-                      focusPane(p.id, true);
+                      jumpToPane(p.id);
                       onClose();
                     }}
                     className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-85 ${roleMeta.badgeClass}`}
@@ -361,6 +446,54 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {/* Branch & Worktree Path Strip */}
+          {(task.branchName || task.worktreePath) && (
+            <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2 text-[11px]">
+              {task.branchName && (
+                <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <GitBranch className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  <span className="text-[var(--text-muted)]">Branch:</span>
+                  <code className="font-mono-code truncate font-medium text-[var(--text-primary)]">
+                    {task.branchName}
+                  </code>
+                </div>
+              )}
+              {task.worktreePath && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    <span className="shrink-0 text-[var(--text-muted)]">Worktree:</span>
+                    <code
+                      className="font-mono-code truncate text-[var(--text-primary)]"
+                      title={task.worktreePath}
+                    >
+                      {task.worktreePath}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="copy-worktree-path"
+                    onClick={() => void handleCopyWorktree()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    title="Copy worktree path"
+                  >
+                    {copiedWorktree ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-500" />
+                        <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -382,6 +515,21 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
               className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs leading-relaxed text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
             />
 
+            {isDirty && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  data-testid="drawer-save-button"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
@@ -390,7 +538,7 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
                 <select
                   data-testid="drawer-status-select"
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as TaskStatus)}
+                  onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
                   className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                 >
                   {KANBAN_COLUMNS.map((col) => (
@@ -407,7 +555,7 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
                 <select
                   data-testid="drawer-priority-select"
                   value={priority}
-                  onChange={(e) => setPriority(e.target.value as TaskPriority)}
+                  onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
                   className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                 >
                   <option value="low">Low</option>
@@ -418,20 +566,59 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
               </div>
             </div>
 
-            {isDirty && (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  data-testid="drawer-save-button"
-                  disabled={saving}
-                  onClick={() => void handleSave()}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>{saving ? 'Saving...' : 'Save Changes'}</span>
-                </button>
+            {/* Labels Editor (saves immediately) */}
+            <div className="space-y-1.5">
+              <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+                <Tag className="h-3 w-3" />
+                <span>Labels</span>
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {task.labels.map((label) => (
+                  <span
+                    key={label}
+                    data-testid={`drawer-label-chip-${label}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
+                  >
+                    <span>#{label}</span>
+                    <button
+                      type="button"
+                      data-testid={`remove-label-${label}`}
+                      onClick={() => void handleRemoveLabel(label)}
+                      aria-label={`Remove label ${label}`}
+                      className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-500"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                ))}
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    type="text"
+                    data-testid="drawer-label-input"
+                    value={newLabelInput}
+                    onChange={(e) => setNewLabelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleAddLabel();
+                      }
+                    }}
+                    placeholder="Add label..."
+                    className="w-28 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="drawer-label-add"
+                    disabled={!newLabelInput.trim()}
+                    onClick={() => void handleAddLabel()}
+                    className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add</span>
+                  </button>
+                </div>
               </div>
-            )}
+            </div>
           </div>
 
           {/* 1-Click Workflow Actions */}
@@ -652,16 +839,18 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
           </section>
 
           {/* SHA-Bound Human Merge Gate */}
-          <MergeGateCard
-            workspaceId={activeWorkspace.id}
-            task={task}
-            onMerged={(mergedTask) => {
-              useAppStore.setState((s) => ({
-                tasks: s.tasks.map((t) => (t.id === mergedTask.id ? mergedTask : t)),
-              }));
-              void loadDetail();
-            }}
-          />
+          <div ref={mergeGateSectionRef}>
+            <MergeGateCard
+              workspaceId={activeWorkspace.id}
+              task={task}
+              onMerged={(mergedTask) => {
+                useAppStore.setState((s) => ({
+                  tasks: s.tasks.map((t) => (t.id === mergedTask.id ? mergedTask : t)),
+                }));
+                void loadDetail();
+              }}
+            />
+          </div>
 
           {/* Chronological Timeline */}
           <section className="space-y-2">
@@ -716,8 +905,42 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
               </div>
             )}
           </section>
+
+          {/* Danger Zone (clearly separated from top-right close button) */}
+          <section
+            data-testid="task-danger-zone"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/30 bg-rose-500/[0.04] p-3.5"
+          >
+            <div>
+              <h4 className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                Danger Zone
+              </h4>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                Permanently remove this task and its event history from the board.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="task-delete-button"
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-600 hover:text-white dark:text-rose-300 dark:hover:text-white"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete Task</span>
+            </button>
+          </section>
         </div>
       </aside>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Delete Task"
+        description={`Are you sure you want to permanently delete "${task.title}"? This action cannot be undone.`}
+        confirmLabel="Delete Task"
+        busy={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
     </div>
   );
 }

@@ -10,15 +10,18 @@ import {
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
   PANE_STATUSES,
+  WS_SERVER_EVENT_TYPES,
   getDraftShieldRemainingMs,
   isDraftShieldActive,
   isWsClientMessage,
   isWsServerEvent,
+  parseWsServerEvent,
   resolveDefaultDataDir,
   resolvePlatformShell,
   shouldEscalateReview,
   stripAnsi,
   validateCreateHandoffRequest,
+  validateCreatePaneRequest,
   validateCreatePatrolRequest,
   validateCreateTaskRequest,
   validateCreateWorkspaceRequest,
@@ -30,7 +33,11 @@ import {
   validateUpdatePatrolRequest,
   validateUpdateTaskRequest,
   validateUpdateWorkspaceRequest,
+  type PaneConfig,
   type PaneRuntimeState,
+  type WsAlertUpdatedEvent,
+  type WsPatrolUpdatedEvent,
+  type WsServerEvent,
 } from '../src/index.js';
 
 describe('@24hours/shared contracts', () => {
@@ -604,6 +611,262 @@ describe('@24hours/shared contracts', () => {
         message: 'Take this task',
         queueIfStopped: 'yes',
       }).ok,
+    ).toBe(false);
+  });
+
+  it('validates optional pane tab across create, workspace panes, and update requests', () => {
+    const exactMaxTab = 'a'.repeat(64);
+    const overlongTab = 'a'.repeat(65);
+
+    const paneWithTab: PaneConfig = {
+      id: 'pane_1',
+      workspaceId: 'ws_1',
+      name: 'Dev',
+      role: 'dev',
+      adapterId: 'claude',
+      tab: 'Frontend',
+      permissionScope: 'workspace-write',
+      autoRestart: true,
+      persistent: true,
+      order: 0,
+    };
+    expect(paneWithTab.tab).toBe('Frontend');
+
+    // validateCreatePaneRequest
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: '  Backend  ',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: exactMaxTab,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: '',
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: '   ',
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: overlongTab,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: 123,
+      }).ok,
+    ).toBe(false);
+
+    // validateWorkspacePanes (via validateCreateWorkspaceRequest)
+    const baseWs = { name: 'My Repo', repoPath: '/tmp/repo' };
+    expect(
+      validateCreateWorkspaceRequest({
+        ...baseWs,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', tab: exactMaxTab }],
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...baseWs,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', tab: '   ' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...baseWs,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', tab: overlongTab }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...baseWs,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', tab: null }],
+      }).ok,
+    ).toBe(false);
+
+    // validateUpdatePaneRequest (supports null clear + 64-char limit)
+    expect(validateUpdatePaneRequest({ tab: 'QA' }).ok).toBe(true);
+    expect(validateUpdatePaneRequest({ tab: exactMaxTab }).ok).toBe(true);
+    expect(validateUpdatePaneRequest({ tab: null }).ok).toBe(true);
+    expect(validateUpdatePaneRequest({ tab: '' }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ tab: '   ' }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ tab: overlongTab }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ tab: 42 }).ok).toBe(false);
+  });
+
+  it('validates patrol:updated and alert:updated WebSocket server events', () => {
+    expect(WS_SERVER_EVENT_TYPES).toContain('patrol:updated');
+    expect(WS_SERVER_EVENT_TYPES).toContain('alert:updated');
+
+    const ts = new Date().toISOString();
+    const patrolCreated: WsPatrolUpdatedEvent = {
+      type: 'patrol:updated',
+      workspaceId: 'ws_1',
+      patrolId: 'patrol_1',
+      action: 'created',
+      patrol: {
+        id: 'patrol_1',
+        workspaceId: 'ws_1',
+        name: 'Git status watch',
+        enabled: true,
+        kind: 'git_status',
+        intervalSeconds: 60,
+        createTaskOnTrigger: false,
+        wakePaneOnTrigger: true,
+        dedupWindowSeconds: 600,
+      },
+      ts,
+    };
+    const patrolDeleted: WsPatrolUpdatedEvent = {
+      type: 'patrol:updated',
+      workspaceId: 'ws_1',
+      patrolId: 'patrol_1',
+      action: 'deleted',
+      ts,
+    };
+    const alertUpdated: WsAlertUpdatedEvent = {
+      type: 'alert:updated',
+      workspaceId: 'ws_1',
+      alert: {
+        id: 'alert_1',
+        workspaceId: 'ws_1',
+        kind: 'pane_stalled',
+        severity: 'warning',
+        title: 'Dev pane stalled',
+        message: 'No activity for 10m',
+        acknowledged: true,
+        createdAt: ts,
+        acknowledgedAt: ts,
+      },
+      ts,
+    };
+
+    const events: WsServerEvent[] = [patrolCreated, patrolDeleted, alertUpdated];
+    for (const ev of events) {
+      expect(isWsServerEvent(ev)).toBe(true);
+      expect(parseWsServerEvent(JSON.stringify(ev)).ok).toBe(true);
+    }
+
+    expect(
+      isWsServerEvent({
+        type: 'patrol:updated',
+        workspaceId: 'ws_1',
+        patrolId: 'patrol_1',
+        action: 'updated',
+        ts,
+      }),
+    ).toBe(true);
+
+    // Reject malformed patrol:updated payloads
+    expect(
+      isWsServerEvent({
+        type: 'patrol:updated',
+        workspaceId: '',
+        patrolId: 'patrol_1',
+        action: 'created',
+        ts,
+      }),
+    ).toBe(false);
+    expect(
+      isWsServerEvent({
+        type: 'patrol:updated',
+        workspaceId: 'ws_1',
+        patrolId: '',
+        action: 'created',
+        ts,
+      }),
+    ).toBe(false);
+    expect(
+      isWsServerEvent({
+        type: 'patrol:updated',
+        workspaceId: 'ws_1',
+        patrolId: 'patrol_1',
+        action: 'archived',
+        ts,
+      }),
+    ).toBe(false);
+    expect(
+      isWsServerEvent({
+        type: 'patrol:updated',
+        workspaceId: 'ws_1',
+        patrolId: 'patrol_1',
+        action: 'updated',
+        patrol: null,
+        ts,
+      }),
+    ).toBe(false);
+    expect(
+      isWsServerEvent({
+        type: 'patrol:updated',
+        workspaceId: 'ws_1',
+        patrolId: 'patrol_1',
+        action: 'deleted',
+      }),
+    ).toBe(false);
+
+    // Reject malformed alert:updated payloads
+    expect(
+      isWsServerEvent({
+        type: 'alert:updated',
+        workspaceId: 'ws_1',
+        alert: null,
+        ts,
+      }),
+    ).toBe(false);
+    expect(
+      isWsServerEvent({
+        type: 'alert:updated',
+        workspaceId: '',
+        alert: alertUpdated.alert,
+        ts,
+      }),
+    ).toBe(false);
+    expect(
+      isWsServerEvent({
+        type: 'alert:updated',
+        workspaceId: 'ws_1',
+        alert: alertUpdated.alert,
+      }),
     ).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Pencil, Plus, Save, Trash2, Users, X } from 'lucide-react';
+import { FolderOpen, Layers, Pencil, Plus, Save, Trash2, Users, X } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
@@ -8,7 +8,14 @@ import {
   type PaneRole,
 } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
+import {
+  formatEnvRecord,
+  formatShellArgs,
+  parseEnvText,
+  parseShellArgs,
+} from '../../utils/args';
 import { PANE_STATUS_META, ROLE_META } from '../../utils/format';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
 
 interface PaneFormState {
   name: string;
@@ -18,6 +25,8 @@ interface PaneFormState {
   argsText: string;
   model: string;
   cwd: string;
+  tab: string;
+  envText: string;
   permissionScope: PanePermissionScope;
   autoRestart: boolean;
   persistent: boolean;
@@ -32,6 +41,8 @@ const EMPTY_FORM: PaneFormState = {
   argsText: '',
   model: '',
   cwd: '',
+  tab: '',
+  envText: '',
   permissionScope: 'workspace-write',
   autoRestart: true,
   persistent: true,
@@ -48,13 +59,18 @@ export function SquadSection() {
 
   const [editingPaneId, setEditingPaneId] = useState<string | 'new' | null>(null);
   const [form, setForm] = useState<PaneFormState>(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const [pendingDeletePane, setPendingDeletePane] = useState<PaneConfig | null>(null);
+  const [deletingPane, setDeletingPane] = useState(false);
 
   if (!activeWorkspace) return null;
 
   const orderedPanes = activeWorkspace.panes.slice().sort((a, b) => a.order - b.order);
 
   const openNew = () => {
+    setFormError(null);
     setEditingPaneId('new');
     setForm({
       ...EMPTY_FORM,
@@ -63,15 +79,18 @@ export function SquadSection() {
   };
 
   const openEdit = (pane: PaneConfig) => {
+    setFormError(null);
     setEditingPaneId(pane.id);
     setForm({
       name: pane.name,
       role: pane.role,
       adapterId: pane.adapterId,
       command: pane.command ?? '',
-      argsText: (pane.args ?? []).join(' '),
+      argsText: formatShellArgs(pane.args ?? []),
       model: pane.model ?? '',
       cwd: pane.cwd ?? '',
+      tab: pane.tab ?? '',
+      envText: formatEnvRecord(pane.env),
       permissionScope: pane.permissionScope,
       autoRestart: pane.autoRestart,
       persistent: pane.persistent,
@@ -81,14 +100,22 @@ export function SquadSection() {
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     if (!form.name.trim()) return;
+
+    const { env: parsedEnv, errors: envErrors } = parseEnvText(form.envText);
+    if (envErrors.length > 0) {
+      setFormError(envErrors[0]);
+      return;
+    }
+
+    const parsedArgs = parseShellArgs(form.argsText);
+    const trimmedTab = form.tab.trim();
+    const trimmedCwd = form.cwd.trim();
+    const hasEnv = Object.keys(parsedEnv).length > 0;
+
     setSaving(true);
     try {
-      const parsedArgs = form.argsText
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
-
       if (editingPaneId === 'new') {
         await createPane({
           name: form.name.trim(),
@@ -97,7 +124,9 @@ export function SquadSection() {
           command: form.command.trim() || undefined,
           args: parsedArgs.length > 0 ? parsedArgs : undefined,
           model: form.model.trim() || undefined,
-          cwd: form.cwd.trim() || undefined,
+          cwd: trimmedCwd || undefined,
+          tab: trimmedTab || undefined,
+          env: hasEnv ? parsedEnv : undefined,
           permissionScope: form.permissionScope,
           autoRestart: form.autoRestart,
           persistent: form.persistent,
@@ -112,7 +141,9 @@ export function SquadSection() {
           command: form.command.trim() || null,
           args: parsedArgs.length > 0 ? parsedArgs : null,
           model: form.model.trim() || null,
-          cwd: form.cwd.trim() || null,
+          cwd: trimmedCwd || null,
+          tab: trimmedTab || null,
+          env: hasEnv ? parsedEnv : null,
           permissionScope: form.permissionScope,
           autoRestart: form.autoRestart,
           persistent: form.persistent,
@@ -122,6 +153,20 @@ export function SquadSection() {
       setEditingPaneId(null);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConfirmDeletePane = async () => {
+    if (!pendingDeletePane) return;
+    setDeletingPane(true);
+    try {
+      if (editingPaneId === pendingDeletePane.id) {
+        setEditingPaneId(null);
+      }
+      await deletePane(pendingDeletePane.id);
+      setPendingDeletePane(null);
+    } finally {
+      setDeletingPane(false);
     }
   };
 
@@ -141,7 +186,8 @@ export function SquadSection() {
             </span>
           </h3>
           <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-            Configure heterogeneous CLI/model roles and natural-language prompts for{' '}
+            Configure heterogeneous CLI/model roles, optional tab groups, working directories, and
+            pane-scoped environment variables for{' '}
             <strong className="text-[var(--text-primary)]">{activeWorkspace.name}</strong>.
           </p>
         </div>
@@ -164,6 +210,7 @@ export function SquadSection() {
           const rt = runtimePanes.find((p) => p.paneId === pane.id);
           const statusMeta = PANE_STATUS_META[rt?.status ?? 'exited'];
           const isEditing = editingPaneId === pane.id;
+          const envCount = pane.env ? Object.keys(pane.env).length : 0;
 
           return (
             <div
@@ -189,11 +236,28 @@ export function SquadSection() {
                     <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                       {pane.permissionScope}
                     </span>
+                    {pane.tab && (
+                      <span className="inline-flex items-center gap-1 rounded bg-cyan-500/12 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300">
+                        <Layers className="h-2.5 w-2.5" />
+                        <span>Tab: {pane.tab}</span>
+                      </span>
+                    )}
+                    {envCount > 0 && (
+                      <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                        {envCount} env
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1 text-[10px]">
                       <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`} />
                       <span className={statusMeta.textClass}>{statusMeta.label}</span>
                     </span>
                   </div>
+                  {pane.cwd && (
+                    <div className="font-mono-code flex items-center gap-1 truncate text-[10px] text-[var(--text-muted)]">
+                      <FolderOpen className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{pane.cwd}</span>
+                    </div>
+                  )}
                   {pane.systemPrompt && (
                     <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
                       {pane.systemPrompt}
@@ -214,7 +278,7 @@ export function SquadSection() {
                   <button
                     type="button"
                     data-testid={`delete-pane-${pane.id}`}
-                    onClick={() => void deletePane(pane.id)}
+                    onClick={() => setPendingDeletePane(pane)}
                     className="rounded p-1.5 text-[var(--text-muted)] hover:bg-rose-500/15 hover:text-rose-500"
                     title="Delete pane"
                   >
@@ -246,6 +310,15 @@ export function SquadSection() {
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          {formError && (
+            <div
+              data-testid="pane-form-error"
+              className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
+            >
+              {formError}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
@@ -330,14 +403,46 @@ export function SquadSection() {
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                Extra Args (space-separated)
+                Extra Args (shell-quoted)
               </label>
               <input
                 type="text"
+                data-testid="pane-form-args"
                 value={form.argsText}
                 onChange={(e) => setForm({ ...form, argsText: e.target.value })}
-                placeholder="e.g. --sandbox"
+                placeholder='e.g. --sandbox --prompt "focus on tests"'
                 className="font-mono-code w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Working Directory Override (cwd, optional)
+              </label>
+              <input
+                type="text"
+                data-testid="pane-form-cwd"
+                value={form.cwd}
+                onChange={(e) => setForm({ ...form, cwd: e.target.value })}
+                placeholder="Defaults to workspace repo or isolated task worktree"
+                className="font-mono-code w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Tab Group (optional)
+              </label>
+              <input
+                type="text"
+                maxLength={64}
+                data-testid="pane-form-tab"
+                value={form.tab}
+                onChange={(e) => setForm({ ...form, tab: e.target.value })}
+                placeholder="Default (leave blank to clear)"
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>
           </div>
@@ -362,7 +467,7 @@ export function SquadSection() {
               </select>
             </div>
 
-            <div className="sm:col-span-2 flex flex-wrap items-end gap-4 pb-1.5 text-xs text-[var(--text-primary)]">
+            <div className="flex flex-wrap items-end gap-4 pb-1.5 text-xs text-[var(--text-primary)] sm:col-span-2">
               <label className="flex cursor-pointer items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -382,6 +487,20 @@ export function SquadSection() {
                 <span>Persistent session (never reset between tasks)</span>
               </label>
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+              Pane Environment Variables (KEY=VALUE, one per line)
+            </label>
+            <textarea
+              rows={3}
+              data-testid="pane-form-env"
+              value={form.envText}
+              onChange={(e) => setForm({ ...form, envText: e.target.value })}
+              placeholder={'NODE_ENV=development\nDEBUG=app:*'}
+              className="font-mono-code w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--text-primary)]"
+            />
           </div>
 
           <div>
@@ -418,6 +537,20 @@ export function SquadSection() {
           </div>
         </form>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeletePane)}
+        title="Remove Pane"
+        description={
+          pendingDeletePane
+            ? `Are you sure you want to remove the "${pendingDeletePane.name}" (${pendingDeletePane.role}) pane from this squad? Its active PTY session will be stopped.`
+            : ''
+        }
+        confirmLabel="Remove Pane"
+        busy={deletingPane}
+        onConfirm={handleConfirmDeletePane}
+        onCancel={() => setPendingDeletePane(null)}
+      />
     </section>
   );
 }

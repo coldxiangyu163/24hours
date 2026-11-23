@@ -39,6 +39,7 @@ const DEFAULT_SILENCE_IDLE_MS = 3_000;
 const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
 const EXPLICIT_STATUS_GRACE_MS = 400;
+const DRAFT_STATUS_THROTTLE_MS = 1_000;
 
 export interface OscStatusSignal {
   status: PaneStatus;
@@ -468,8 +469,9 @@ interface PaneSession {
   activeBranchName?: string;
   lastExplicitStatusAtMs: number;
   lastPromptSubmitAtMs: number;
+  lastDraftStatusBroadcastAt: number;
   silenceTimer?: NodeJS.Timeout;
-  draftExpiryTimer?: NodeJS.Timeout;
+  draftShieldTimer?: NodeJS.Timeout;
   restartTimer?: NodeJS.Timeout;
   stoppedQueueFlushTimer?: NodeJS.Timeout;
   pendingDeliveries: Set<PendingDelivery>;
@@ -943,6 +945,7 @@ export class PtyManager {
         worktreePath: null,
         lastExplicitStatusAtMs: 0,
         lastPromptSubmitAtMs: 0,
+        lastDraftStatusBroadcastAt: 0,
         pendingDeliveries: new Set(),
         stoppedQueue: [],
       };
@@ -1659,6 +1662,10 @@ export class PtyManager {
       clearTimeout(session.silenceTimer);
       session.silenceTimer = undefined;
     }
+    if (session.draftShieldTimer) {
+      clearTimeout(session.draftShieldTimer);
+      session.draftShieldTimer = undefined;
+    }
     if (session.stoppedQueueFlushTimer) {
       clearTimeout(session.stoppedQueueFlushTimer);
       session.stoppedQueueFlushTimer = undefined;
@@ -1666,7 +1673,9 @@ export class PtyManager {
 
     session.ptyProcess = undefined;
     session.bracketedPaste.reset();
+    session.lastDraftStatusBroadcastAt = 0;
     session.state.pid = undefined;
+    session.state.draftProtectedUntil = undefined;
     session.state.exitedAt = new Date().toISOString();
     session.state.exitCode = exitCode;
     session.state.stalled = false;
@@ -1730,10 +1739,12 @@ export class PtyManager {
       clearTimeout(session.silenceTimer);
       session.silenceTimer = undefined;
     }
-    if (session.draftExpiryTimer) {
-      clearTimeout(session.draftExpiryTimer);
-      session.draftExpiryTimer = undefined;
+    if (session.draftShieldTimer) {
+      clearTimeout(session.draftShieldTimer);
+      session.draftShieldTimer = undefined;
     }
+    session.lastDraftStatusBroadcastAt = 0;
+    session.state.draftProtectedUntil = undefined;
     if (session.stoppedQueueFlushTimer) {
       clearTimeout(session.stoppedQueueFlushTimer);
       session.stoppedQueueFlushTimer = undefined;
@@ -1781,7 +1792,10 @@ export class PtyManager {
     session.manualStop = true;
     if (session.restartTimer) clearTimeout(session.restartTimer);
     if (session.silenceTimer) clearTimeout(session.silenceTimer);
-    if (session.draftExpiryTimer) clearTimeout(session.draftExpiryTimer);
+    if (session.draftShieldTimer) {
+      clearTimeout(session.draftShieldTimer);
+      session.draftShieldTimer = undefined;
+    }
     if (session.stoppedQueueFlushTimer) clearTimeout(session.stoppedQueueFlushTimer);
     this.cancelPendingDeliveries(session, 'Pane deleted');
     this.cancelStoppedQueue(session, 'Pane deleted');
@@ -1850,22 +1864,65 @@ export class PtyManager {
       const ws = this.store.getWorkspace(session.workspaceId);
       const draftWaitMs = ws?.draftWaitMs ?? 15_000;
       const nowMs = Date.now();
+      const wasDraftActive =
+        draftWaitMs > 0 &&
+        (isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs, nowMs) ||
+          (typeof session.state.draftProtectedUntil === 'string' &&
+            Date.parse(session.state.draftProtectedUntil) > nowMs));
+
       session.state.lastHumanInputAt = new Date(nowMs).toISOString();
+
       if (draftWaitMs > 0) {
         session.state.draftProtectedUntil = new Date(nowMs + draftWaitMs).toISOString();
-        if (session.draftExpiryTimer) {
-          clearTimeout(session.draftExpiryTimer);
-        }
-        session.draftExpiryTimer = setTimeout(() => {
-          session.draftExpiryTimer = undefined;
-          if (!isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs)) {
-            session.state.draftProtectedUntil = undefined;
-            this.emitStatus(session);
+
+        const scheduleExpiry = (delayMs: number) => {
+          if (session.draftShieldTimer) {
+            clearTimeout(session.draftShieldTimer);
           }
-        }, draftWaitMs + 25);
-        session.draftExpiryTimer.unref();
+          session.draftShieldTimer = setTimeout(() => {
+            session.draftShieldTimer = undefined;
+            if (this.stopped || !session.ptyProcess || session.state.status === 'exited') {
+              return;
+            }
+            const currentWs = this.store.getWorkspace(session.workspaceId);
+            const currentDraftWaitMs = currentWs?.draftWaitMs ?? draftWaitMs;
+            const remainingMs = getDraftShieldRemainingMs(
+              session.state.lastHumanInputAt,
+              currentDraftWaitMs,
+            );
+            if (remainingMs > 0) {
+              scheduleExpiry(remainingMs);
+              return;
+            }
+            if (session.state.draftProtectedUntil !== undefined) {
+              session.state.draftProtectedUntil = undefined;
+              session.lastDraftStatusBroadcastAt = 0;
+              this.emitStatus(session);
+            }
+          }, Math.max(1, delayMs));
+          session.draftShieldTimer.unref();
+        };
+
+        scheduleExpiry(draftWaitMs);
+
+        if (
+          !wasDraftActive ||
+          nowMs - session.lastDraftStatusBroadcastAt >= DRAFT_STATUS_THROTTLE_MS
+        ) {
+          session.lastDraftStatusBroadcastAt = nowMs;
+          this.emitStatus(session);
+        }
+      } else {
+        if (session.draftShieldTimer) {
+          clearTimeout(session.draftShieldTimer);
+          session.draftShieldTimer = undefined;
+        }
+        if (session.state.draftProtectedUntil !== undefined) {
+          session.state.draftProtectedUntil = undefined;
+          session.lastDraftStatusBroadcastAt = 0;
+          this.emitStatus(session);
+        }
       }
-      this.emitStatus(session);
     }
 
     session.ptyProcess.write(data);

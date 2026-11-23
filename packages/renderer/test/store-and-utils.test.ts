@@ -1,0 +1,497 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  KANBAN_COLUMNS,
+  type Alert,
+  type HandoffEvent,
+  type PaneConfig,
+  type PatrolConfig,
+  type Task,
+  type WorkspaceConfig,
+  type WorkspaceSnapshotResponse,
+} from '@24hours/shared';
+import { apiClient } from '../src/api/client';
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  useAppStore,
+} from '../src/store/appStore';
+import {
+  formatEnvRecord,
+  formatShellArgs,
+  parseEnvText,
+  parseShellArgs,
+} from '../src/utils/args';
+import {
+  getAdapterBadges,
+  normalizeAdapters,
+  TASK_STATUS_LABELS,
+} from '../src/utils/format';
+
+function makePane(overrides: Partial<PaneConfig> & { id: string; name: string }): PaneConfig {
+  return {
+    workspaceId: 'ws-1',
+    role: 'dev',
+    adapterId: 'claude',
+    permissionScope: 'workspace-write',
+    autoRestart: true,
+    persistent: true,
+    order: 0,
+    ...overrides,
+  };
+}
+
+function makeWorkspace(panes: PaneConfig[]): WorkspaceConfig {
+  return {
+    id: 'ws-1',
+    name: 'demo-repo',
+    repoPath: '/tmp/demo-repo',
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    panes,
+    patrols: [],
+    autoStartPanes: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function makePatrol(overrides: Partial<PatrolConfig> & { id: string; name: string }): PatrolConfig {
+  return {
+    workspaceId: 'ws-1',
+    enabled: true,
+    kind: 'command',
+    intervalSeconds: 300,
+    command: 'echo ok',
+    createTaskOnTrigger: false,
+    wakePaneOnTrigger: true,
+    dedupWindowSeconds: 600,
+    ...overrides,
+  };
+}
+
+function makeAlert(overrides: Partial<Alert> & { id: string }): Alert {
+  return {
+    workspaceId: 'ws-1',
+    kind: 'pane_stalled',
+    severity: 'warning',
+    title: 'Pane stalled',
+    message: 'No output for 10m',
+    acknowledged: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function resetStore() {
+  useAppStore.setState({
+    activeView: 'board',
+    activePaneTab: null,
+    terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+    focusedPaneId: null,
+    maximizedPaneId: null,
+    wsStatus: 'disconnected',
+    _wsNeedsResync: false,
+    activeWorkspaceId: null,
+    activeWorkspace: null,
+    workspaces: [],
+    panes: [],
+    tasks: [],
+    handoffs: [],
+    patrols: [],
+    recentPatrolRuns: [],
+    alerts: [],
+    toasts: [],
+  });
+}
+
+describe('parseShellArgs & formatShellArgs', () => {
+  it('handles empty and whitespace-only inputs', () => {
+    expect(parseShellArgs('')).toEqual([]);
+    expect(parseShellArgs('   \t\n  ')).toEqual([]);
+  });
+
+  it('parses unquoted, single-quoted, double-quoted, and escaped arguments', () => {
+    expect(parseShellArgs('--sandbox --model claude-sonnet')).toEqual([
+      '--sandbox',
+      '--model',
+      'claude-sonnet',
+    ]);
+    expect(parseShellArgs('--prompt "hello world" --note \'keep "double" quotes\'')).toEqual([
+      '--prompt',
+      'hello world',
+      '--note',
+      'keep "double" quotes',
+    ]);
+    expect(parseShellArgs('path\\ with\\ spaces "escaped \\"quote\\" and \\\\slash"')).toEqual([
+      'path with spaces',
+      'escaped "quote" and \\slash',
+    ]);
+    expect(parseShellArgs('--flag="value with spaces" --empty ""')).toEqual([
+      '--flag=value with spaces',
+      '--empty',
+      '',
+    ]);
+  });
+
+  it('formats and round-trips complex arguments losslessly', () => {
+    const original = [
+      '--sandbox',
+      'arg with spaces',
+      'has "quotes" and \\backslash',
+      "has 'single' quotes",
+      '',
+    ];
+    const formatted = formatShellArgs(original);
+    expect(formatted).toContain('"arg with spaces"');
+    expect(parseShellArgs(formatted)).toEqual(original);
+  });
+
+  it('parses and formats multiline KEY=VALUE env records', () => {
+    const parsed = parseEnvText('# comment\n\nFOO=bar\nNODE_OPTIONS=--max-old-space-size=4096\n');
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.env).toEqual({
+      FOO: 'bar',
+      NODE_OPTIONS: '--max-old-space-size=4096',
+    });
+    expect(formatEnvRecord(parsed.env)).toBe(
+      'FOO=bar\nNODE_OPTIONS=--max-old-space-size=4096',
+    );
+
+    const invalid = parseEnvText('VALID=1\nBROKEN_LINE\n');
+    expect(invalid.errors.length).toBe(1);
+    expect(invalid.env).toEqual({ VALID: '1' });
+  });
+});
+
+describe('format.ts English copy & adapter capability badges', () => {
+  it('provides clean English-only status labels with zero slash/CJK mix', () => {
+    for (const col of KANBAN_COLUMNS) {
+      const label = TASK_STATUS_LABELS[col];
+      expect(label).toBeTruthy();
+      expect(label).not.toContain('/');
+      expect(label).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    expect(TASK_STATUS_LABELS).toEqual({
+      inbox: 'Inbox',
+      active: 'In Progress',
+      review: 'Review',
+      ready: 'Ready to Merge',
+      done: 'Done',
+    });
+  });
+
+  it('does not emit a misleading worktree badge on individual adapters', () => {
+    const adapters = normalizeAdapters({
+      adapters: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          description: 'Claude CLI',
+          command: 'claude',
+          defaultArgs: [],
+          supportsHooks: true,
+          supportsOscStatus: false,
+          resumeArgs: ['--continue'],
+          readOnlyArgs: ['--permission-mode', 'plan'],
+          recommendedRoles: ['dev'],
+          detected: true,
+          capabilities: { worktree: true, hooks: true, resume: true, readOnly: true, osc: false },
+        },
+        {
+          id: 'codex',
+          name: 'Codex CLI',
+          description: 'Codex CLI',
+          command: 'codex',
+          defaultArgs: [],
+          supportsHooks: false,
+          supportsOscStatus: true,
+          recommendedRoles: ['review'],
+          detected: true,
+        },
+        {
+          id: 'agy',
+          name: 'Antigravity CLI',
+          description: 'AGY CLI',
+          command: 'agy',
+          defaultArgs: [],
+          supportsHooks: true,
+          supportsOscStatus: false,
+          recommendedRoles: ['advisor'],
+          detected: true,
+        },
+      ],
+    });
+
+    for (const adapter of adapters) {
+      const badges = getAdapterBadges(adapter);
+      expect(badges.some((b) => b.label.toLowerCase().includes('worktree'))).toBe(false);
+    }
+
+    const claudeLabels = getAdapterBadges(adapters[0]).map((b) => b.label);
+    expect(claudeLabels).toEqual(['hooks', 'resume', 'read-only']);
+
+    const codexLabels = getAdapterBadges(adapters[1]).map((b) => b.label);
+    expect(codexLabels).toEqual(['osc-7501']);
+  });
+});
+
+describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font size', () => {
+  beforeEach(() => {
+    resetStore();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('auto-refreshes active workspace when WS transitions from reconnecting/disconnected to connected', async () => {
+    const ws = makeWorkspace([makePane({ id: 'p-dev', name: 'Dev', role: 'dev' })]);
+    const snapshot: WorkspaceSnapshotResponse = {
+      workspace: ws,
+      panes: [],
+      tasks: [],
+      handoffs: [],
+      patrols: [],
+      recentPatrolRuns: [],
+      alerts: [],
+    };
+    const spy = vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValue(snapshot);
+
+    // 1. Initial boot (disconnected -> connecting -> connected) does NOT redundantly refresh
+    useAppStore.setState({ activeWorkspaceId: ws.id, activeWorkspace: ws, wsStatus: 'disconnected', _wsNeedsResync: false });
+    useAppStore.getState().setWsStatus('connecting');
+    useAppStore.getState().setWsStatus('connected');
+    expect(spy).not.toHaveBeenCalled();
+
+    // 2. Reconnecting -> connected triggers refreshActiveWorkspace
+    useAppStore.getState().setWsStatus('reconnecting');
+    useAppStore.getState().setWsStatus('connected');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(ws.id);
+
+    // 3. Connected -> disconnected -> connecting -> connected triggers refreshActiveWorkspace
+    useAppStore.getState().setWsStatus('disconnected');
+    useAppStore.getState().setWsStatus('connecting');
+    useAppStore.getState().setWsStatus('connected');
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // 4. Direct disconnected -> connected triggers refreshActiveWorkspace
+    useAppStore.setState({ wsStatus: 'disconnected', _wsNeedsResync: false });
+    useAppStore.getState().setWsStatus('connected');
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    // 5. No refresh when activeWorkspaceId is null
+    useAppStore.setState({ activeWorkspaceId: null, wsStatus: 'reconnecting' });
+    useAppStore.getState().setWsStatus('connected');
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it('handles patrol:updated (created/updated/deleted) and alert:updated WS events in place', () => {
+    const p1 = makePatrol({ id: 'pat-1', name: 'Git Watch' });
+    const p2 = makePatrol({ id: 'pat-2', name: 'Health Poll', enabled: false });
+    const a1 = makeAlert({ id: 'al-1', acknowledged: false });
+
+    useAppStore.setState({
+      activeWorkspaceId: 'ws-1',
+      patrols: [p1],
+      alerts: [a1],
+    });
+
+    // patrol:updated created
+    useAppStore.getState().handleWsEvent({
+      type: 'patrol:updated',
+      workspaceId: 'ws-1',
+      patrolId: p2.id,
+      action: 'created',
+      patrol: p2,
+      ts: '2026-01-01T00:01:00.000Z',
+    });
+    expect(useAppStore.getState().patrols.map((p) => p.id)).toEqual(['pat-1', 'pat-2']);
+
+    // patrol:updated updated
+    useAppStore.getState().handleWsEvent({
+      type: 'patrol:updated',
+      workspaceId: 'ws-1',
+      patrolId: p2.id,
+      action: 'updated',
+      patrol: { ...p2, enabled: true, name: 'Health Poll v2' },
+      ts: '2026-01-01T00:02:00.000Z',
+    });
+    expect(useAppStore.getState().patrols.find((p) => p.id === 'pat-2')).toMatchObject({
+      enabled: true,
+      name: 'Health Poll v2',
+    });
+
+    // patrol:updated deleted
+    useAppStore.getState().handleWsEvent({
+      type: 'patrol:updated',
+      workspaceId: 'ws-1',
+      patrolId: p1.id,
+      action: 'deleted',
+      ts: '2026-01-01T00:03:00.000Z',
+    });
+    expect(useAppStore.getState().patrols.map((p) => p.id)).toEqual(['pat-2']);
+
+    // patrol:updated for another workspace is ignored
+    useAppStore.getState().handleWsEvent({
+      type: 'patrol:updated',
+      workspaceId: 'ws-other',
+      patrolId: p2.id,
+      action: 'deleted',
+      ts: '2026-01-01T00:04:00.000Z',
+    });
+    expect(useAppStore.getState().patrols.map((p) => p.id)).toEqual(['pat-2']);
+
+    // alert:updated updates matching alert live
+    useAppStore.getState().handleWsEvent({
+      type: 'alert:updated',
+      workspaceId: 'ws-1',
+      alert: { ...a1, acknowledged: true, acknowledgedAt: '2026-01-01T00:05:00.000Z' },
+      ts: '2026-01-01T00:05:00.000Z',
+    });
+    expect(useAppStore.getState().alerts[0]).toMatchObject({
+      id: 'al-1',
+      acknowledged: true,
+    });
+  });
+
+  it('jumpToPane switches view, switches activePaneTab for multi-tab workspaces, and clears unrelated maximizedPaneId', () => {
+    const devPane = makePane({ id: 'p-dev', name: 'Dev', role: 'dev', tab: 'Backend', order: 0 });
+    const revPane = makePane({ id: 'p-rev', name: 'Review', role: 'review', tab: 'Frontend', order: 1 });
+    const advPane = makePane({ id: 'p-adv', name: 'Advisor', role: 'advisor', order: 2 });
+    const multiTabWs = makeWorkspace([devPane, revPane, advPane]);
+
+    useAppStore.setState({
+      activeView: 'board',
+      activeWorkspaceId: multiTabWs.id,
+      activeWorkspace: multiTabWs,
+      activePaneTab: 'Backend',
+      focusedPaneId: 'p-dev',
+      maximizedPaneId: 'p-dev',
+    });
+
+    // Jumping to a pane in another tab clears unrelated maximizedPaneId and switches tab
+    useAppStore.getState().jumpToPane('p-rev');
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'panes',
+      focusedPaneId: 'p-rev',
+      activePaneTab: 'Frontend',
+      maximizedPaneId: null,
+    });
+
+    // Jumping to a pane without explicit tab selects 'Default' when >1 tab groups exist
+    useAppStore.getState().jumpToPane('p-adv');
+    expect(useAppStore.getState()).toMatchObject({
+      focusedPaneId: 'p-adv',
+      activePaneTab: 'Default',
+    });
+
+    // Jumping to the already-maximized pane keeps it maximized
+    useAppStore.setState({ maximizedPaneId: 'p-adv', activeView: 'settings' });
+    useAppStore.getState().jumpToPane('p-adv');
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'panes',
+      focusedPaneId: 'p-adv',
+      maximizedPaneId: 'p-adv',
+    });
+
+    // Single-tab workspace leaves activePaneTab null
+    const singleTabWs = makeWorkspace([
+      makePane({ id: 'p-1', name: 'Dev', role: 'dev', order: 0 }),
+      makePane({ id: 'p-2', name: 'Review', role: 'review', order: 1 }),
+    ]);
+    useAppStore.setState({
+      activeWorkspace: singleTabWs,
+      activePaneTab: null,
+      maximizedPaneId: 'p-1',
+    });
+    useAppStore.getState().jumpToPane('p-2');
+    expect(useAppStore.getState()).toMatchObject({
+      focusedPaneId: 'p-2',
+      activePaneTab: null,
+      maximizedPaneId: null,
+    });
+  });
+
+  it('clamps and resets terminalFontSize and forwards queueIfStopped/deliveryMode on send & handoff', async () => {
+    useAppStore.getState().setTerminalFontSize(99);
+    expect(useAppStore.getState().terminalFontSize).toBe(MAX_TERMINAL_FONT_SIZE);
+
+    useAppStore.getState().setTerminalFontSize(4);
+    expect(useAppStore.getState().terminalFontSize).toBe(MIN_TERMINAL_FONT_SIZE);
+
+    useAppStore.getState().adjustTerminalFontSize(2);
+    expect(useAppStore.getState().terminalFontSize).toBe(MIN_TERMINAL_FONT_SIZE + 2);
+
+    useAppStore.getState().resetTerminalFontSize();
+    expect(useAppStore.getState().terminalFontSize).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+
+    const fakeHandoff: HandoffEvent = {
+      id: 'ho-1',
+      workspaceId: 'ws-1',
+      toPaneId: 'p-dev',
+      toRole: 'dev',
+      kind: 'human_note',
+      message: 'queued msg',
+      escalatedToAdvisor: false,
+      deliveryStatus: 'queued',
+      respectDraftShield: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const fakeTask: Task = {
+      id: 't-1',
+      workspaceId: 'ws-1',
+      title: 'Test Task',
+      description: '',
+      status: 'active',
+      priority: 'medium',
+      source: 'manual',
+      labels: [],
+      archived: false,
+      reviewRound: 0,
+      maxReviewRounds: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const sendSpy = vi
+      .spyOn(apiClient, 'sendPaneMessage')
+      .mockResolvedValue({ handoff: fakeHandoff });
+    const handoffSpy = vi
+      .spyOn(apiClient, 'handoffTask')
+      .mockResolvedValue({ handoff: fakeHandoff, task: fakeTask, escalated: false });
+
+    useAppStore.setState({ activeWorkspaceId: 'ws-1', tasks: [fakeTask] });
+
+    await useAppStore.getState().sendPaneMessage('p-dev', {
+      text: 'queued msg',
+      queueIfStopped: true,
+      deliveryMode: 'queue_if_stopped',
+    });
+    expect(sendSpy).toHaveBeenCalledWith('ws-1', 'p-dev', {
+      text: 'queued msg',
+      queueIfStopped: true,
+      deliveryMode: 'queue_if_stopped',
+    });
+
+    await useAppStore.getState().handoffTask('t-1', {
+      toPaneId: 'p-dev',
+      kind: 'assign',
+      message: 'queued handoff',
+      queueIfStopped: true,
+      deliveryMode: 'queue_if_stopped',
+    });
+    expect(handoffSpy).toHaveBeenCalledWith('ws-1', 't-1', {
+      toPaneId: 'p-dev',
+      kind: 'assign',
+      message: 'queued handoff',
+      queueIfStopped: true,
+      deliveryMode: 'queue_if_stopped',
+    });
+  });
+});

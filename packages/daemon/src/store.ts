@@ -60,6 +60,12 @@ function asOptionalString(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
+function asTrimmedOptionalString(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function asOptionalNumber(v: unknown): number | undefined {
   return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
 }
@@ -258,6 +264,19 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
     };
   }
 
+  if (Array.isArray(parsed.panes)) {
+    parsed = {
+      ...parsed,
+      panes: parsed.panes.map((pane) => {
+        if (!pane || typeof pane !== 'object') return pane;
+        const rawPane = pane as Omit<PaneConfig, 'id' | 'workspaceId'> & { tab?: unknown };
+        const normalizedTab = asTrimmedOptionalString(rawPane.tab);
+        const { tab: _rawTab, ...rest } = rawPane;
+        return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
+      }),
+    };
+  }
+
   const verifyCommandCount = Array.isArray(parsed.verifyCommands)
     ? parsed.verifyCommands.length
     : 0;
@@ -390,7 +409,10 @@ export class DaemonStore {
         stallTimeoutMs: workspace.stallTimeoutMs,
         verifyCommands: workspace.verifyCommands,
         autoStartPanes: workspace.autoStartPanes,
-        panes: workspace.panes.map(({ id: _id, workspaceId: _wid, ...rest }) => rest),
+        panes: workspace.panes.map(({ id: _id, workspaceId: _wid, tab, ...rest }) => {
+          const normalizedTab = asTrimmedOptionalString(tab);
+          return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
+        }),
       };
       writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
       return true;
@@ -416,6 +438,7 @@ export class DaemonStore {
         ? parseJson<Record<string, string> | undefined>(row.env_json, undefined)
         : undefined,
       systemPrompt: asOptionalString(row.system_prompt),
+      tab: asTrimmedOptionalString(row.tab),
       permissionScope: String(row.permission_scope) as PanePermissionScope,
       autoRestart: toBool(row.auto_restart),
       persistent: toBool(row.persistent),
@@ -913,14 +936,15 @@ export class DaemonStore {
       .prepare('SELECT COUNT(*) as cnt FROM panes WHERE workspace_id = ?')
       .get(workspaceId) as Row | undefined;
     const defaultOrder = Number(existingCountRow?.cnt ?? 0);
+    const tab = asTrimmedOptionalString(req.tab);
 
     this.db
       .prepare(
         `INSERT INTO panes (
           id, workspace_id, name, role, adapter_id, command, args_json, model, cwd,
-          env_json, system_prompt, permission_scope, auto_restart, persistent, sort_order,
+          env_json, system_prompt, tab, permission_scope, auto_restart, persistent, sort_order,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -934,6 +958,7 @@ export class DaemonStore {
         req.cwd ?? null,
         req.env ? JSON.stringify(req.env) : null,
         req.systemPrompt ?? null,
+        tab ?? null,
         req.permissionScope ??
           (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write'),
         (req.autoRestart ?? true) ? 1 : 0,
@@ -996,6 +1021,7 @@ export class DaemonStore {
     const cwd = resolveNullableString(req.cwd, existing.cwd, { trim: true });
     const env = req.env === undefined ? existing.env : (req.env ?? undefined);
     const systemPrompt = resolveNullableString(req.systemPrompt, existing.systemPrompt);
+    const tab = resolveNullableString(req.tab, existing.tab, { trim: true });
     const permissionScope = req.permissionScope ?? existing.permissionScope;
     const autoRestart = req.autoRestart ?? existing.autoRestart;
     const persistent = req.persistent ?? existing.persistent;
@@ -1005,7 +1031,7 @@ export class DaemonStore {
       .prepare(
         `UPDATE panes SET
           name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
-          env_json = ?, system_prompt = ?, permission_scope = ?, auto_restart = ?,
+          env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_restart = ?,
           persistent = ?, sort_order = ?, updated_at = ?
          WHERE workspace_id = ? AND id = ?`,
       )
@@ -1018,6 +1044,7 @@ export class DaemonStore {
         cwd ?? null,
         env ? JSON.stringify(env) : null,
         systemPrompt ?? null,
+        tab ?? null,
         permissionScope,
         autoRestart ? 1 : 0,
         persistent ? 1 : 0,

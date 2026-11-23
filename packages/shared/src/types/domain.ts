@@ -126,6 +126,8 @@ export interface PaneConfig {
   env?: Record<string, string>;
   /** Short natural-language role instruction; optional, never forces rigid ceremony. */
   systemPrompt?: string;
+  /** Optional pane tab group; absent or empty belongs to the default group. */
+  tab?: string;
   permissionScope: PanePermissionScope;
   autoRestart: boolean;
   /** Persistent long-lived session (default true — never wiped between tasks). */

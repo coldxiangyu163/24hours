@@ -36,7 +36,9 @@ import {
   type GetAdaptersResponse,
   type HandoffEvent,
   type HookEventPayload,
+  type PatrolConfig,
   type PatrolRun,
+  type PatrolUpdateAction,
   type ReportPaneStatusRequest,
   type Task,
   type WorkspaceSnapshotResponse,
@@ -514,6 +516,15 @@ export async function startDaemonServer(
     });
   };
 
+  const broadcastAlertUpdated = (workspaceId: string, alert: Alert): void => {
+    broadcastWorkspace(workspaceId, {
+      type: 'alert:updated',
+      workspaceId,
+      alert,
+      ts: new Date().toISOString(),
+    });
+  };
+
   const broadcastHandoff = (workspaceId: string, handoff: HandoffEvent): void => {
     broadcastWorkspace(workspaceId, {
       type: 'handoff:created',
@@ -528,6 +539,22 @@ export async function startDaemonServer(
       type: 'patrol:run',
       workspaceId,
       run,
+      ts: new Date().toISOString(),
+    });
+  };
+
+  const broadcastPatrolUpdated = (
+    workspaceId: string,
+    patrolId: string,
+    action: PatrolUpdateAction,
+    patrol?: PatrolConfig,
+  ): void => {
+    broadcastWorkspace(workspaceId, {
+      type: 'patrol:updated',
+      workspaceId,
+      patrolId,
+      action,
+      ...(patrol !== undefined ? { patrol } : {}),
       ts: new Date().toISOString(),
     });
   };
@@ -940,6 +967,7 @@ export async function startDaemonServer(
         }
         for (const patrol of result.appliedPatrols) {
           patrolEngine.syncPatrol(patrol);
+          broadcastPatrolUpdated(workspaceId, patrol.id, 'created', patrol);
         }
         broadcastBoardUpdated(workspaceId, 'workspace_updated');
         sendJson(res, 200, { workspace: result.workspace }, corsHeaders);
@@ -1365,6 +1393,7 @@ export async function startDaemonServer(
               return;
             }
             patrolEngine.syncPatrol(patrol);
+            broadcastPatrolUpdated(workspaceId, patrol.id, 'created', patrol);
             sendJson(res, 201, { patrol }, corsHeaders);
             return;
           }
@@ -1441,12 +1470,16 @@ export async function startDaemonServer(
               return;
             }
             patrolEngine.syncPatrol(updated);
+            broadcastPatrolUpdated(workspaceId, updated.id, 'updated', updated);
             sendJson(res, 200, { patrol: updated }, corsHeaders);
             return;
           }
           if (method === 'DELETE') {
             patrolEngine.removePatrol(patrolId);
             const deleted = store.deletePatrol(workspaceId, patrolId);
+            if (deleted) {
+              broadcastPatrolUpdated(workspaceId, patrolId, 'deleted');
+            }
             sendJson(res, 200, { deleted }, corsHeaders);
             return;
           }
@@ -1489,6 +1522,7 @@ export async function startDaemonServer(
             );
             return;
           }
+          broadcastAlertUpdated(workspaceId, alert);
           sendJson(res, 200, { alert }, corsHeaders);
           return;
         }

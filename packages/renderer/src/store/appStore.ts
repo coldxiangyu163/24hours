@@ -52,7 +52,45 @@ const STORAGE_KEYS = {
   activeWorkspaceId: '24hours:activeWorkspaceId',
   paneLayout: '24hours:paneLayout',
   railCollapsed: '24hours:railCollapsed',
+  terminalFontSize: '24hours:terminalFontSize',
 } as const;
+
+export const DEFAULT_TERMINAL_FONT_SIZE = 13;
+export const MIN_TERMINAL_FONT_SIZE = 10;
+export const MAX_TERMINAL_FONT_SIZE = 22;
+
+function clampTerminalFontSize(size: number): number {
+  if (!Number.isFinite(size)) return DEFAULT_TERMINAL_FONT_SIZE;
+  return Math.max(MIN_TERMINAL_FONT_SIZE, Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(size)));
+}
+
+function getPaneTabName(tab?: string | null): string {
+  const trimmed = tab?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : 'Default';
+}
+
+function resolveActiveTabAfterWorkspaceSync(
+  workspace: WorkspaceConfig | null,
+  currentActiveTab: string | null,
+): string | null {
+  if (!workspace || !currentActiveTab) return null;
+  const groups = new Set((workspace.panes ?? []).map((p) => getPaneTabName(p.tab)));
+  if (groups.size <= 1) return null;
+  return groups.has(currentActiveTab) ? currentActiveTab : null;
+}
+
+function resolveTabForPaneJump(
+  workspace: WorkspaceConfig | null,
+  paneId: string,
+  currentActiveTab: string | null,
+): string | null {
+  if (!workspace) return currentActiveTab;
+  const panes = workspace.panes ?? [];
+  const groups = new Set(panes.map((p) => getPaneTabName(p.tab)));
+  if (groups.size <= 1) return null;
+  const target = panes.find((p) => p.id === paneId);
+  return target ? getPaneTabName(target.tab) : currentActiveTab;
+}
 
 function readStorage(key: string): string | null {
   try {
@@ -124,6 +162,12 @@ function resolveInitialTheme(): ThemeMode {
   return saved === 'light' ? 'light' : 'dark';
 }
 
+function resolveInitialTerminalFontSize(): number {
+  const saved = readStorage(STORAGE_KEYS.terminalFontSize);
+  if (!saved) return DEFAULT_TERMINAL_FONT_SIZE;
+  return clampTerminalFontSize(Number(saved));
+}
+
 function applyThemeToDocument(theme: ThemeMode): void {
   if (typeof document === 'undefined') return;
   document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -135,6 +179,8 @@ export interface AppState {
   activeView: NavViewId;
   railCollapsed: boolean;
   paneLayout: PaneLayoutMode;
+  activePaneTab: string | null;
+  terminalFontSize: number;
   focusedPaneId: string | null;
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
@@ -148,6 +194,8 @@ export interface AppState {
   authToken: string;
   health: DaemonHealth | null;
   wsStatus: WsConnectionStatus;
+  /** Internal flag tracking whether WS disconnected/reconnected and needs a workspace resync on connect. */
+  _wsNeedsResync: boolean;
   adapters: DetectedAdapter[];
   adaptersLoading: boolean;
   templates: SquadTemplate[];
@@ -171,6 +219,11 @@ export interface AppState {
   setActiveView: (view: NavViewId) => void;
   toggleRailCollapsed: () => void;
   setPaneLayout: (layout: PaneLayoutMode) => void;
+  setActivePaneTab: (tab: string | null) => void;
+  setTerminalFontSize: (size: number) => void;
+  adjustTerminalFontSize: (delta: number) => void;
+  resetTerminalFontSize: () => void;
+  jumpToPane: (paneId: string) => void;
   focusPane: (paneId: string, switchView?: boolean) => void;
   toggleMaximizePane: (paneId: string) => void;
   setSelectedTaskId: (taskId: string | null) => void;
@@ -312,6 +365,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeView: 'panes',
   railCollapsed: readStorage(STORAGE_KEYS.railCollapsed) === '1',
   paneLayout: (readStorage(STORAGE_KEYS.paneLayout) as PaneLayoutMode) || 'autopilot',
+  activePaneTab: null,
+  terminalFontSize: resolveInitialTerminalFontSize(),
   focusedPaneId: null,
   maximizedPaneId: null,
   selectedTaskId: null,
@@ -324,6 +379,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   authToken: initialAuthToken,
   health: null,
   wsStatus: 'disconnected',
+  _wsNeedsResync: false,
   adapters: [],
   adaptersLoading: false,
   templates: [...SQUAD_TEMPLATES],
@@ -364,13 +420,48 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ paneLayout, maximizedPaneId: null });
   },
 
-  focusPane: (paneId, switchView = true) => {
+  setActivePaneTab: (activePaneTab) => set({ activePaneTab }),
+
+  setTerminalFontSize: (size) => {
+    const clamped = clampTerminalFontSize(size);
+    writeStorage(STORAGE_KEYS.terminalFontSize, String(clamped));
+    set({ terminalFontSize: clamped });
+  },
+
+  adjustTerminalFontSize: (delta) => {
+    get().setTerminalFontSize(get().terminalFontSize + delta);
+  },
+
+  resetTerminalFontSize: () => {
+    get().setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
+  },
+
+  jumpToPane: (paneId) => {
     set((state) => ({
+      activeView: 'panes',
       focusedPaneId: paneId,
-      activeView: switchView ? 'panes' : state.activeView,
+      activePaneTab: resolveTabForPaneJump(
+        state.activeWorkspace,
+        paneId,
+        state.activePaneTab,
+      ),
       maximizedPaneId:
         state.maximizedPaneId && state.maximizedPaneId !== paneId
-          ? paneId
+          ? null
+          : state.maximizedPaneId,
+    }));
+  },
+
+  focusPane: (paneId, switchView = true) => {
+    if (switchView) {
+      get().jumpToPane(paneId);
+      return;
+    }
+    set((state) => ({
+      focusedPaneId: paneId,
+      maximizedPaneId:
+        state.maximizedPaneId && state.maximizedPaneId !== paneId
+          ? null
           : state.maximizedPaneId,
     }));
   },
@@ -453,7 +544,41 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setWsStatus: (wsStatus) => set({ wsStatus }),
+  setWsStatus: (wsStatus) => {
+    const prevStatus = get().wsStatus;
+    const prevNeedsResync = get()._wsNeedsResync;
+    const hasWorkspace = Boolean(get().activeWorkspaceId);
+
+    if (wsStatus === 'reconnecting') {
+      set({ wsStatus, _wsNeedsResync: true });
+      return;
+    }
+
+    if (wsStatus === 'disconnected') {
+      const leavingConnected = prevStatus === 'connected';
+      set({ wsStatus, _wsNeedsResync: prevNeedsResync || leavingConnected });
+      return;
+    }
+
+    if (wsStatus === 'connecting') {
+      set({ wsStatus });
+      return;
+    }
+
+    // wsStatus === 'connected'
+    const shouldRefresh =
+      hasWorkspace &&
+      prevStatus !== 'connected' &&
+      (prevStatus === 'reconnecting' ||
+        prevStatus === 'disconnected' ||
+        prevNeedsResync);
+
+    set({ wsStatus, _wsNeedsResync: false });
+
+    if (shouldRefresh) {
+      void get().refreshActiveWorkspace();
+    }
+  },
 
   fetchHealth: async () => {
     try {
@@ -542,6 +667,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         selectedTaskId: null,
         focusedPaneId: null,
         maximizedPaneId: null,
+        activePaneTab: null,
       });
       return;
     }
@@ -552,6 +678,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       loadingSnapshot: true,
       selectedTaskId: null,
       maximizedPaneId: null,
+      activePaneTab: null,
     });
     wsClient.subscribeWorkspace(workspaceId);
 
@@ -595,6 +722,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         patrols: snap.patrols,
         recentPatrolRuns: snap.recentPatrolRuns,
         alerts: snap.alerts,
+        activePaneTab: resolveActiveTabAfterWorkspaceSync(snap.workspace, state.activePaneTab),
       }));
     } catch {
       // silent background refresh error
@@ -677,6 +805,28 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       }
 
+      case 'patrol:updated': {
+        if (activeId && event.workspaceId !== activeId) return;
+        if (event.action === 'deleted') {
+          set((state) => ({
+            patrols: state.patrols.filter((p) => p.id !== event.patrolId),
+          }));
+        } else if (event.patrol) {
+          const updatedPatrol = event.patrol;
+          set((state) => {
+            const exists = state.patrols.some((p) => p.id === updatedPatrol.id);
+            return {
+              patrols: exists
+                ? state.patrols.map((p) => (p.id === updatedPatrol.id ? updatedPatrol : p))
+                : [...state.patrols, updatedPatrol],
+            };
+          });
+        } else {
+          void get().refreshActiveWorkspace();
+        }
+        break;
+      }
+
       case 'alert:created': {
         if (activeId && event.workspaceId !== activeId) return;
         const alert = event.alert;
@@ -710,6 +860,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         ) {
           void window.twentyFourHours.showNotification(alert.title, alert.message);
         }
+        break;
+      }
+
+      case 'alert:updated': {
+        if (activeId && event.workspaceId !== activeId) return;
+        const updatedAlert = event.alert;
+        set((state) => {
+          const exists = state.alerts.some((a) => a.id === updatedAlert.id);
+          return {
+            alerts: exists
+              ? state.alerts.map((a) => (a.id === updatedAlert.id ? updatedAlert : a))
+              : [updatedAlert, ...state.alerts].slice(0, 100),
+          };
+        });
         break;
       }
 

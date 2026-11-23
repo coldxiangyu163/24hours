@@ -1,5 +1,6 @@
 import { CheckCircle2, Cpu, RefreshCw, Terminal, XCircle } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
+import { getAdapterBadges } from '../../utils/format';
 
 export function AdaptersSection() {
   const adapters = useAppStore((s) => s.adapters);
@@ -102,31 +103,14 @@ export function AdaptersSection() {
 
             {/* Capabilities */}
             <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)]/70 pt-2">
-              {adapter.capabilities.hooks && (
-                <span className="rounded bg-cyan-500/12 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300">
-                  hooks
+              {getAdapterBadges(adapter).map((badge) => (
+                <span
+                  key={badge.id}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
+                >
+                  {badge.label}
                 </span>
-              )}
-              {adapter.capabilities.worktree && (
-                <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                  worktree
-                </span>
-              )}
-              {adapter.capabilities.resume && (
-                <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
-                  resume
-                </span>
-              )}
-              {adapter.capabilities.osc && (
-                <span className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                  osc-7501
-                </span>
-              )}
-              {adapter.capabilities.readOnly && (
-                <span className="rounded bg-zinc-500/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
-                  read-only
-                </span>
-              )}
+              ))}
             </div>
           </div>
         ))}

@@ -1,0 +1,597 @@
+import type { PaneLayoutMode } from '../../store/appStore';
+
+export const DEFAULT_PANE_TAB = 'Default' as const;
+export const MIN_SPLIT_RATIO = 0.2;
+export const MAX_SPLIT_RATIO = 0.8;
+export const MIN_TRIPLE_COL_GAP = 0.2;
+export const SPLIT_RATIOS_STORAGE_KEY = '24hours:splitRatios';
+
+export type SplitDividerId =
+  | 'autopilot-col'
+  | 'autopilot-right-row'
+  | 'split2-col'
+  | 'split3-col-1'
+  | 'split3-col-2'
+  | 'grid-col'
+  | 'grid-row';
+
+export interface LayoutSplitRatios {
+  /** Left primary column fraction in `autopilot` layout (0.2..0.8). */
+  autopilotCol: number;
+  /** Top-right pane height fraction in 3-pane `autopilot` layout (0.2..0.8). */
+  autopilotRightRow: number;
+  /** Left column fraction in `split2` layout (0.2..0.8). */
+  split2Col: number;
+  /** Cumulative column divider fractions `[col1End, col2End]` in `split3` (each segment >= 0.2). */
+  split3Cols: [number, number];
+  /** Left column fraction in 2-column `grid` layout (0.2..0.8). */
+  gridCol: number;
+  /** Top row height fraction in 2-row `grid` / multi-row layouts (0.2..0.8). */
+  gridRow: number;
+}
+
+export const DEFAULT_SPLIT_RATIOS: Readonly<LayoutSplitRatios> = Object.freeze({
+  autopilotCol: 0.58,
+  autopilotRightRow: 0.5,
+  split2Col: 0.5,
+  split3Cols: [1 / 3, 2 / 3] as [number, number],
+  gridCol: 0.5,
+  gridRow: 0.5,
+});
+
+export interface PaneRect {
+  /** Percentage from left edge (0..100). */
+  left: number;
+  /** Percentage from top edge (0..100). */
+  top: number;
+  /** Percentage width (0..100). */
+  width: number;
+  /** Percentage height (0..100). */
+  height: number;
+}
+
+export interface SplitDividerSpec {
+  id: SplitDividerId;
+  orientation: 'vertical' | 'horizontal';
+  /** Percentage X anchor (vertical: divider x-position; horizontal: segment start x). */
+  left: number;
+  /** Percentage Y anchor (horizontal: divider y-position; vertical: segment start y). */
+  top: number;
+  /** Percentage width (defined for horizontal dividers). */
+  width?: number;
+  /** Percentage height (defined for vertical dividers). */
+  height?: number;
+  /** Current normalized ratio (0..1). */
+  ratio: number;
+}
+
+export interface ComputePaneLayoutParams {
+  paneIds: readonly string[];
+  layout: PaneLayoutMode;
+  ratios: LayoutSplitRatios;
+  maximizedPaneId?: string | null;
+}
+
+export interface ComputedPaneLayout {
+  rects: Record<string, PaneRect>;
+  dividers: SplitDividerSpec[];
+}
+
+export interface PaneTabGroup<T extends { id: string; tab?: string } = { id: string; tab?: string }> {
+  name: string;
+  panes: T[];
+  paneIds: string[];
+}
+
+export function cloneDefaultSplitRatios(): LayoutSplitRatios {
+  return {
+    autopilotCol: DEFAULT_SPLIT_RATIOS.autopilotCol,
+    autopilotRightRow: DEFAULT_SPLIT_RATIOS.autopilotRightRow,
+    split2Col: DEFAULT_SPLIT_RATIOS.split2Col,
+    split3Cols: [DEFAULT_SPLIT_RATIOS.split3Cols[0], DEFAULT_SPLIT_RATIOS.split3Cols[1]],
+    gridCol: DEFAULT_SPLIT_RATIOS.gridCol,
+    gridRow: DEFAULT_SPLIT_RATIOS.gridRow,
+  };
+}
+
+export function clampRatio(
+  value: number,
+  min: number = MIN_SPLIT_RATIO,
+  max: number = MAX_SPLIT_RATIO,
+): number {
+  if (!Number.isFinite(value)) return (min + max) / 2;
+  const lo = Math.min(min, max);
+  const hi = Math.max(min, max);
+  return Math.min(hi, Math.max(lo, value));
+}
+
+function sanitizeTripleCols(raw: unknown): [number, number] {
+  if (!Array.isArray(raw) || raw.length < 2) {
+    return [DEFAULT_SPLIT_RATIOS.split3Cols[0], DEFAULT_SPLIT_RATIOS.split3Cols[1]];
+  }
+  const firstRaw = Number(raw[0]);
+  const secondRaw = Number(raw[1]);
+  if (!Number.isFinite(firstRaw) || !Number.isFinite(secondRaw)) {
+    return [DEFAULT_SPLIT_RATIOS.split3Cols[0], DEFAULT_SPLIT_RATIOS.split3Cols[1]];
+  }
+  const first = clampRatio(firstRaw, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO - MIN_TRIPLE_COL_GAP);
+  const second = clampRatio(secondRaw, first + MIN_TRIPLE_COL_GAP, MAX_SPLIT_RATIO);
+  return [first, second];
+}
+
+export function sanitizeSplitRatios(
+  input?: Partial<LayoutSplitRatios> | null,
+): LayoutSplitRatios {
+  const defaults = cloneDefaultSplitRatios();
+  if (!input || typeof input !== 'object') return defaults;
+
+  return {
+    autopilotCol:
+      typeof input.autopilotCol === 'number' && Number.isFinite(input.autopilotCol)
+        ? clampRatio(input.autopilotCol)
+        : defaults.autopilotCol,
+    autopilotRightRow:
+      typeof input.autopilotRightRow === 'number' && Number.isFinite(input.autopilotRightRow)
+        ? clampRatio(input.autopilotRightRow)
+        : defaults.autopilotRightRow,
+    split2Col:
+      typeof input.split2Col === 'number' && Number.isFinite(input.split2Col)
+        ? clampRatio(input.split2Col)
+        : defaults.split2Col,
+    split3Cols: sanitizeTripleCols(input.split3Cols),
+    gridCol:
+      typeof input.gridCol === 'number' && Number.isFinite(input.gridCol)
+        ? clampRatio(input.gridCol)
+        : defaults.gridCol,
+    gridRow:
+      typeof input.gridRow === 'number' && Number.isFinite(input.gridRow)
+        ? clampRatio(input.gridRow)
+        : defaults.gridRow,
+  };
+}
+
+export function updateDividerRatio(
+  ratios: LayoutSplitRatios,
+  dividerId: SplitDividerId,
+  nextFraction: number,
+): LayoutSplitRatios {
+  const safe = sanitizeSplitRatios(ratios);
+
+  switch (dividerId) {
+    case 'autopilot-col':
+      return { ...safe, autopilotCol: clampRatio(nextFraction) };
+    case 'autopilot-right-row':
+      return { ...safe, autopilotRightRow: clampRatio(nextFraction) };
+    case 'split2-col':
+      return { ...safe, split2Col: clampRatio(nextFraction) };
+    case 'split3-col-1': {
+      const [, col2] = safe.split3Cols;
+      const nextCol1 = clampRatio(
+        nextFraction,
+        MIN_SPLIT_RATIO,
+        Math.min(MAX_SPLIT_RATIO, col2 - MIN_TRIPLE_COL_GAP),
+      );
+      return { ...safe, split3Cols: [nextCol1, col2] };
+    }
+    case 'split3-col-2': {
+      const [col1] = safe.split3Cols;
+      const nextCol2 = clampRatio(
+        nextFraction,
+        Math.max(MIN_SPLIT_RATIO, col1 + MIN_TRIPLE_COL_GAP),
+        MAX_SPLIT_RATIO,
+      );
+      return { ...safe, split3Cols: [col1, nextCol2] };
+    }
+    case 'grid-col':
+      return { ...safe, gridCol: clampRatio(nextFraction) };
+    case 'grid-row':
+      return { ...safe, gridRow: clampRatio(nextFraction) };
+  }
+}
+
+export function resetDividerRatio(
+  ratios: LayoutSplitRatios,
+  dividerId: SplitDividerId,
+): LayoutSplitRatios {
+  const safe = sanitizeSplitRatios(ratios);
+
+  switch (dividerId) {
+    case 'autopilot-col':
+      return { ...safe, autopilotCol: DEFAULT_SPLIT_RATIOS.autopilotCol };
+    case 'autopilot-right-row':
+      return { ...safe, autopilotRightRow: DEFAULT_SPLIT_RATIOS.autopilotRightRow };
+    case 'split2-col':
+      return { ...safe, split2Col: DEFAULT_SPLIT_RATIOS.split2Col };
+    case 'split3-col-1':
+    case 'split3-col-2':
+      return {
+        ...safe,
+        split3Cols: [DEFAULT_SPLIT_RATIOS.split3Cols[0], DEFAULT_SPLIT_RATIOS.split3Cols[1]],
+      };
+    case 'grid-col':
+      return { ...safe, gridCol: DEFAULT_SPLIT_RATIOS.gridCol };
+    case 'grid-row':
+      return { ...safe, gridRow: DEFAULT_SPLIT_RATIOS.gridRow };
+  }
+}
+
+export function normalizePaneTab(tab?: string | null): string {
+  const trimmed = typeof tab === 'string' ? tab.trim() : '';
+  return trimmed.length > 0 ? trimmed : DEFAULT_PANE_TAB;
+}
+
+export function groupPanesByTab<T extends { id: string; tab?: string }>(
+  panes: readonly T[],
+): PaneTabGroup<T>[] {
+  const map = new Map<string, PaneTabGroup<T>>();
+  for (const pane of panes) {
+    const name = normalizePaneTab(pane.tab);
+    let group = map.get(name);
+    if (!group) {
+      group = { name, panes: [], paneIds: [] };
+      map.set(name, group);
+    }
+    group.panes.push(pane);
+    group.paneIds.push(pane.id);
+  }
+  return Array.from(map.values());
+}
+
+export function shouldShowTabBar(groups: readonly { name: string }[]): boolean {
+  return groups.length > 1;
+}
+
+export function resolveActivePaneTab(
+  groups: readonly { name: string }[],
+  activeTab: string | null,
+): string | null {
+  if (groups.length === 0) return null;
+  if (activeTab && groups.some((g) => g.name === activeTab)) {
+    return activeTab;
+  }
+  return groups[0].name;
+}
+
+function pct(fraction: number): number {
+  return Number((fraction * 100).toFixed(4));
+}
+
+function computeTwoColLayout(
+  paneIds: readonly string[],
+  colRatio: number,
+  rowRatio: number,
+  colDividerId: 'split2-col' | 'grid-col',
+): ComputedPaneLayout {
+  const rects: Record<string, PaneRect> = {};
+  const dividers: SplitDividerSpec[] = [];
+  const colPct = pct(colRatio);
+  const rightPct = pct(1 - colRatio);
+  const count = paneIds.length;
+
+  if (count === 2) {
+    rects[paneIds[0]] = { left: 0, top: 0, width: colPct, height: 100 };
+    rects[paneIds[1]] = { left: colPct, top: 0, width: rightPct, height: 100 };
+    dividers.push({
+      id: colDividerId,
+      orientation: 'vertical',
+      left: colPct,
+      top: 0,
+      height: 100,
+      ratio: colRatio,
+    });
+    return { rects, dividers };
+  }
+
+  if (count === 3) {
+    const rowPct = pct(rowRatio);
+    const bottomPct = pct(1 - rowRatio);
+    rects[paneIds[0]] = { left: 0, top: 0, width: colPct, height: rowPct };
+    rects[paneIds[1]] = { left: colPct, top: 0, width: rightPct, height: rowPct };
+    rects[paneIds[2]] = { left: 0, top: rowPct, width: 100, height: bottomPct };
+    dividers.push(
+      {
+        id: colDividerId,
+        orientation: 'vertical',
+        left: colPct,
+        top: 0,
+        height: rowPct,
+        ratio: colRatio,
+      },
+      {
+        id: 'grid-row',
+        orientation: 'horizontal',
+        left: 0,
+        top: rowPct,
+        width: 100,
+        ratio: rowRatio,
+      },
+    );
+    return { rects, dividers };
+  }
+
+  if (count === 4) {
+    const rowPct = pct(rowRatio);
+    const bottomPct = pct(1 - rowRatio);
+    rects[paneIds[0]] = { left: 0, top: 0, width: colPct, height: rowPct };
+    rects[paneIds[1]] = { left: colPct, top: 0, width: rightPct, height: rowPct };
+    rects[paneIds[2]] = { left: 0, top: rowPct, width: colPct, height: bottomPct };
+    rects[paneIds[3]] = { left: colPct, top: rowPct, width: rightPct, height: bottomPct };
+    dividers.push(
+      {
+        id: colDividerId,
+        orientation: 'vertical',
+        left: colPct,
+        top: 0,
+        height: 100,
+        ratio: colRatio,
+      },
+      {
+        id: 'grid-row',
+        orientation: 'horizontal',
+        left: 0,
+        top: rowPct,
+        width: 100,
+        ratio: rowRatio,
+      },
+    );
+    return { rects, dividers };
+  }
+
+  // 5+ panes in 2-column mode: equal rows with vertical column divider
+  const rowCount = Math.ceil(count / 2);
+  const rowH = pct(1 / rowCount);
+  paneIds.forEach((id, idx) => {
+    const r = Math.floor(idx / 2);
+    const c = idx % 2;
+    const isLastOdd = idx === count - 1 && count % 2 === 1;
+    const top = pct(r / rowCount);
+    const height = r === rowCount - 1 ? pct(1 - r / rowCount) : rowH;
+    rects[id] = {
+      left: isLastOdd ? 0 : c === 0 ? 0 : colPct,
+      top,
+      width: isLastOdd ? 100 : c === 0 ? colPct : rightPct,
+      height,
+    };
+  });
+  dividers.push({
+    id: colDividerId,
+    orientation: 'vertical',
+    left: colPct,
+    top: 0,
+    height: count % 2 === 1 ? pct((rowCount - 1) / rowCount) : 100,
+    ratio: colRatio,
+  });
+  return { rects, dividers };
+}
+
+function computeThreeColLayout(
+  paneIds: readonly string[],
+  split3Cols: [number, number],
+  rowRatio: number,
+): ComputedPaneLayout {
+  const rects: Record<string, PaneRect> = {};
+  const dividers: SplitDividerSpec[] = [];
+  const [c1, c2] = split3Cols;
+  const col1Pct = pct(c1);
+  const col2Pct = pct(c2 - c1);
+  const col3Pct = pct(1 - c2);
+  const colLefts = [0, col1Pct, pct(c2)];
+  const colWidths = [col1Pct, col2Pct, col3Pct];
+  const count = paneIds.length;
+
+  if (count <= 3) {
+    paneIds.forEach((id, idx) => {
+      rects[id] = {
+        left: colLefts[idx],
+        top: 0,
+        width: colWidths[idx],
+        height: 100,
+      };
+    });
+    dividers.push(
+      {
+        id: 'split3-col-1',
+        orientation: 'vertical',
+        left: col1Pct,
+        top: 0,
+        height: 100,
+        ratio: c1,
+      },
+      {
+        id: 'split3-col-2',
+        orientation: 'vertical',
+        left: pct(c2),
+        top: 0,
+        height: 100,
+        ratio: c2,
+      },
+    );
+    return { rects, dividers };
+  }
+
+  const rowCount = Math.ceil(count / 3);
+  const useTwoRows = rowCount === 2;
+  const rowPct = pct(rowRatio);
+
+  paneIds.forEach((id, idx) => {
+    const r = Math.floor(idx / 3);
+    const c = idx % 3;
+    const top = useTwoRows ? (r === 0 ? 0 : rowPct) : pct(r / rowCount);
+    const height = useTwoRows
+      ? r === 0
+        ? rowPct
+        : pct(1 - rowRatio)
+      : r === rowCount - 1
+        ? pct(1 - r / rowCount)
+        : pct(1 / rowCount);
+    rects[id] = {
+      left: colLefts[c],
+      top,
+      width: colWidths[c],
+      height,
+    };
+  });
+
+  dividers.push(
+    {
+      id: 'split3-col-1',
+      orientation: 'vertical',
+      left: col1Pct,
+      top: 0,
+      height: 100,
+      ratio: c1,
+    },
+    {
+      id: 'split3-col-2',
+      orientation: 'vertical',
+      left: pct(c2),
+      top: 0,
+      height: 100,
+      ratio: c2,
+    },
+  );
+  if (useTwoRows) {
+    dividers.push({
+      id: 'grid-row',
+      orientation: 'horizontal',
+      left: 0,
+      top: rowPct,
+      width: 100,
+      ratio: rowRatio,
+    });
+  }
+  return { rects, dividers };
+}
+
+export function computePaneLayout(params: ComputePaneLayoutParams): ComputedPaneLayout {
+  const { paneIds, layout, maximizedPaneId } = params;
+  const ratios = sanitizeSplitRatios(params.ratios);
+
+  if (maximizedPaneId && paneIds.includes(maximizedPaneId)) {
+    return {
+      rects: {
+        [maximizedPaneId]: { left: 0, top: 0, width: 100, height: 100 },
+      },
+      dividers: [],
+    };
+  }
+
+  const count = paneIds.length;
+  if (count === 0) {
+    return { rects: {}, dividers: [] };
+  }
+
+  if (count === 1) {
+    return {
+      rects: {
+        [paneIds[0]]: { left: 0, top: 0, width: 100, height: 100 },
+      },
+      dividers: [],
+    };
+  }
+
+  if (layout === 'autopilot') {
+    const colPct = pct(ratios.autopilotCol);
+    const rightPct = pct(1 - ratios.autopilotCol);
+    const rects: Record<string, PaneRect> = {
+      [paneIds[0]]: { left: 0, top: 0, width: colPct, height: 100 },
+    };
+    const dividers: SplitDividerSpec[] = [
+      {
+        id: 'autopilot-col',
+        orientation: 'vertical',
+        left: colPct,
+        top: 0,
+        height: 100,
+        ratio: ratios.autopilotCol,
+      },
+    ];
+
+    if (count === 2) {
+      rects[paneIds[1]] = { left: colPct, top: 0, width: rightPct, height: 100 };
+      return { rects, dividers };
+    }
+
+    if (count === 3) {
+      const rightRowPct = pct(ratios.autopilotRightRow);
+      rects[paneIds[1]] = { left: colPct, top: 0, width: rightPct, height: rightRowPct };
+      rects[paneIds[2]] = {
+        left: colPct,
+        top: rightRowPct,
+        width: rightPct,
+        height: pct(1 - ratios.autopilotRightRow),
+      };
+      dividers.push({
+        id: 'autopilot-right-row',
+        orientation: 'horizontal',
+        left: colPct,
+        top: rightRowPct,
+        width: rightPct,
+        ratio: ratios.autopilotRightRow,
+      });
+      return { rects, dividers };
+    }
+
+    // 4+ panes in autopilot: primary left + evenly stacked secondary column on right
+    const secondary = paneIds.slice(1);
+    const stackCount = secondary.length;
+    secondary.forEach((id, idx) => {
+      const top = pct(idx / stackCount);
+      const height =
+        idx === stackCount - 1 ? pct(1 - idx / stackCount) : pct(1 / stackCount);
+      rects[id] = { left: colPct, top, width: rightPct, height };
+    });
+    return { rects, dividers };
+  }
+
+  if (layout === 'split2') {
+    return computeTwoColLayout(paneIds, ratios.split2Col, ratios.gridRow, 'split2-col');
+  }
+
+  if (layout === 'split3') {
+    if (count === 2) {
+      return computeTwoColLayout(paneIds, ratios.split2Col, ratios.gridRow, 'split2-col');
+    }
+    return computeThreeColLayout(paneIds, ratios.split3Cols, ratios.gridRow);
+  }
+
+  // `grid` layout
+  if (count <= 4) {
+    return computeTwoColLayout(paneIds, ratios.gridCol, ratios.gridRow, 'grid-col');
+  }
+  return computeThreeColLayout(paneIds, ratios.split3Cols, ratios.gridRow);
+}
+
+function readAllStoredSplitRatios(): Record<string, Partial<LayoutSplitRatios>> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(SPLIT_RATIOS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, Partial<LayoutSplitRatios>>;
+  } catch {
+    return {};
+  }
+}
+
+export function loadWorkspaceSplitRatios(workspaceId: string): LayoutSplitRatios {
+  if (!workspaceId) return cloneDefaultSplitRatios();
+  const all = readAllStoredSplitRatios();
+  return sanitizeSplitRatios(all[workspaceId]);
+}
+
+export function saveWorkspaceSplitRatios(
+  workspaceId: string,
+  ratios: LayoutSplitRatios,
+): void {
+  if (!workspaceId) return;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const all = readAllStoredSplitRatios();
+    all[workspaceId] = sanitizeSplitRatios(ratios);
+    window.localStorage.setItem(SPLIT_RATIOS_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage quota / private mode errors
+  }
+}

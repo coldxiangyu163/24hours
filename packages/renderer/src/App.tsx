@@ -6,6 +6,7 @@ import { wsClient } from './api/ws';
 import { useAppStore } from './store/appStore';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
+import { CommandPalette } from './components/layout/CommandPalette';
 import {
   InsecureNetworkBanner,
   UntrustedRepoConfigBanner,
@@ -17,6 +18,7 @@ import { ToastContainer } from './components/layout/ToastContainer';
 import { PanesView } from './components/panes/PanesView';
 import { BoardView } from './components/board/BoardView';
 import { NewTaskModal } from './components/board/NewTaskModal';
+import { PatrolModal } from './components/patrols/PatrolModal';
 import { PatrolsView } from './components/patrols/PatrolsView';
 import { SettingsView } from './components/settings/SettingsView';
 import type { NavViewId } from './vite-env';
@@ -41,8 +43,10 @@ export function App() {
   const handleWsEvent = useAppStore((s) => s.handleWsEvent);
   const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
 
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
+  const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {
@@ -74,10 +78,22 @@ export function App() {
     };
   }, [setActiveView, setDaemonTarget]);
 
-  // Global Cmd/Ctrl+1..4 navigation shortcuts
+  // Global Cmd/Ctrl+1..4 navigation shortcuts and Cmd/Ctrl+K Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && mobileNavOpen) {
+        setMobileNavOpen(false);
+        return;
+      }
+
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+
       if (e.key === '1') {
         e.preventDefault();
         setActiveView('panes');
@@ -94,7 +110,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setActiveView]);
+  }, [setActiveView, mobileNavOpen]);
 
   // Initial data bootstrap & WebSocket connection
   useEffect(() => {
@@ -113,15 +129,15 @@ export function App() {
       unsubStatus();
       unsubEvents();
     };
-  }, [daemonUrl, authToken, fetchHealth, fetchAdapters, fetchWorkspaces, setWsStatus, handleWsEvent]);
-
-  // 1-second lightweight tick for live Human-Typing Shield countdown badges
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  }, [
+    daemonUrl,
+    authToken,
+    fetchHealth,
+    fetchAdapters,
+    fetchWorkspaces,
+    setWsStatus,
+    handleWsEvent,
+  ]);
 
   const showOnboarding =
     !loadingWorkspaces && workspaces.length === 0 && activeView !== 'settings';
@@ -129,44 +145,75 @@ export function App() {
   return (
     <div
       data-testid="app-shell"
-      className="flex h-full w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
+      className="flex h-full w-full max-w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
     >
-      <SidebarRail />
+      <SidebarRail
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <InsecureNetworkBanner />
         <TopBar
-          nowMs={nowMs}
-          onQuickNewTask={() => {
-            setNewTaskModalOpen(true);
-          }}
+          onQuickNewTask={() => setNewTaskModalOpen(true)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
         />
         <UntrustedRepoConfigBanner />
 
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {showOnboarding ? (
             <OnboardingEmptyState />
-          ) : activeView === 'panes' ? (
-            <PanesView nowMs={nowMs} />
-          ) : activeView === 'board' ? (
-            <BoardView
-              newTaskModalOpen={newTaskModalOpen}
-              setNewTaskModalOpen={setNewTaskModalOpen}
-            />
-          ) : activeView === 'patrols' ? (
-            <PatrolsView />
           ) : (
-            <SettingsView />
+            <>
+              {activeWorkspace && (
+                <div
+                  className={
+                    activeView === 'panes' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'
+                  }
+                >
+                  <PanesView isVisible={activeView === 'panes'} />
+                </div>
+              )}
+
+              {activeView === 'board' && (
+                <BoardView
+                  newTaskModalOpen={newTaskModalOpen}
+                  setNewTaskModalOpen={setNewTaskModalOpen}
+                />
+              )}
+
+              {activeView === 'patrols' && (
+                <PatrolsView
+                  newPatrolModalOpen={newPatrolModalOpen}
+                  setNewPatrolModalOpen={setNewPatrolModalOpen}
+                />
+              )}
+
+              {activeView === 'settings' && <SettingsView />}
+            </>
           )}
         </main>
       </div>
 
       {/* Global Modals & Overlays */}
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        onNewTask={() => setNewTaskModalOpen(true)}
+        onNewPatrol={() => setNewPatrolModalOpen(true)}
+      />
       <NewWorkspaceModal />
       {activeView !== 'board' && activeWorkspace && (
         <NewTaskModal
           open={newTaskModalOpen}
           onClose={() => setNewTaskModalOpen(false)}
+        />
+      )}
+      {activeView !== 'patrols' && activeWorkspace && (
+        <PatrolModal
+          open={newPatrolModalOpen}
+          onClose={() => setNewPatrolModalOpen(false)}
         />
       )}
       <AlertsPopover />

@@ -1,4 +1,11 @@
-import { app, BrowserWindow, Menu, shell, type MenuItemConstructorOptions } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  shell,
+  type MenuItemConstructorOptions,
+  type WebContents,
+} from 'electron';
 import { APP_NAME } from '@24hours/shared';
 import { IPC_CHANNELS, type NavigateView } from '../shared/ipc.js';
 
@@ -7,8 +14,18 @@ export interface AppMenuCallbacks {
   onNavigate?: (view: NavigateView) => void;
 }
 
-export function buildApplicationMenu(callbacks: AppMenuCallbacks): Menu {
-  const isMac = process.platform === 'darwin';
+function withFocusedWebContents(action: (wc: WebContents) => void): void {
+  const win = BrowserWindow.getFocusedWindow();
+  if (win && !win.isDestroyed()) {
+    action(win.webContents);
+  }
+}
+
+export function buildApplicationMenuTemplate(
+  callbacks: AppMenuCallbacks,
+  platform: NodeJS.Platform = process.platform,
+): MenuItemConstructorOptions[] {
+  const isMac = platform === 'darwin';
 
   const navigate = (view: NavigateView) => {
     const win = callbacks.ensureMainWindow();
@@ -21,7 +38,7 @@ export function buildApplicationMenu(callbacks: AppMenuCallbacks): Menu {
     callbacks.onNavigate?.(view);
   };
 
-  const template: MenuItemConstructorOptions[] = [
+  return [
     ...(isMac
       ? [
           {
@@ -64,17 +81,53 @@ export function buildApplicationMenu(callbacks: AppMenuCallbacks): Menu {
     },
     {
       label: 'Edit',
-      submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
-        { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        ...(isMac
-          ? [{ role: 'pasteAndMatchStyle' as const }, { role: 'delete' as const }, { role: 'selectAll' as const }]
-          : [{ role: 'delete' as const }, { type: 'separator' as const }, { role: 'selectAll' as const }]),
-      ],
+      submenu: isMac
+        ? [
+            { role: 'undo' },
+            { role: 'redo' },
+            { type: 'separator' },
+            { role: 'cut' },
+            { role: 'copy' },
+            { role: 'paste' },
+            { role: 'pasteAndMatchStyle' },
+            { role: 'delete' },
+            { role: 'selectAll' },
+          ]
+        : [
+            // On Linux & Windows, omit standard Edit roles and single-Ctrl accelerators so
+            // xterm.js always receives Ctrl+C (SIGINT), Ctrl+Z, Ctrl+A, and Ctrl+Shift+C/V
+            // cleanly, while Chromium handles standard text input editing natively.
+            {
+              label: 'Undo',
+              click: () => withFocusedWebContents((wc) => wc.undo()),
+            },
+            {
+              label: 'Redo',
+              click: () => withFocusedWebContents((wc) => wc.redo()),
+            },
+            { type: 'separator' },
+            {
+              label: 'Cut',
+              click: () => withFocusedWebContents((wc) => wc.cut()),
+            },
+            {
+              label: 'Copy',
+              click: () => withFocusedWebContents((wc) => wc.copy()),
+            },
+            {
+              label: 'Paste',
+              click: () => withFocusedWebContents((wc) => wc.paste()),
+            },
+            {
+              label: 'Delete',
+              click: () => withFocusedWebContents((wc) => wc.delete()),
+            },
+            { type: 'separator' },
+            {
+              label: 'Select All',
+              click: () => withFocusedWebContents((wc) => wc.selectAll()),
+            },
+          ],
     },
     {
       label: 'Navigate',
@@ -137,6 +190,8 @@ export function buildApplicationMenu(callbacks: AppMenuCallbacks): Menu {
       ],
     },
   ];
+}
 
-  return Menu.buildFromTemplate(template);
+export function buildApplicationMenu(callbacks: AppMenuCallbacks): Menu {
+  return Menu.buildFromTemplate(buildApplicationMenuTemplate(callbacks));
 }

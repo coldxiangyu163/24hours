@@ -187,6 +187,7 @@ export interface CreatePaneRequest {
   cwd?: string;
   env?: Record<string, string>;
   systemPrompt?: string;
+  tab?: string;
   permissionScope?: PanePermissionScope;
   autoRestart?: boolean;
   persistent?: boolean;
@@ -203,6 +204,7 @@ export interface UpdatePaneRequest {
   cwd?: string | null;
   env?: Record<string, string> | null;
   systemPrompt?: string | null;
+  tab?: string | null;
   permissionScope?: PanePermissionScope;
   autoRestart?: boolean;
   persistent?: boolean;

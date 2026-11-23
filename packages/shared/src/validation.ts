@@ -57,8 +57,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const MAX_PANE_TAB_LENGTH = 64;
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidPaneTab(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_PANE_TAB_LENGTH;
 }
 
 function isPositiveInt(value: unknown): value is number {
@@ -142,6 +150,11 @@ function validateWorkspacePanes(value: unknown, errors: string[]): void {
     }
     if (entry.systemPrompt !== undefined && typeof entry.systemPrompt !== 'string') {
       errors.push(`panes[${index}].systemPrompt must be a string.`);
+    }
+    if (entry.tab !== undefined && !isValidPaneTab(entry.tab)) {
+      errors.push(
+        `panes[${index}].tab must be a non-empty string of at most ${MAX_PANE_TAB_LENGTH} characters.`,
+      );
     }
     if (entry.permissionScope !== undefined && !isPanePermissionScope(entry.permissionScope)) {
       errors.push(
@@ -416,6 +429,9 @@ export function validateCreatePaneRequest(input: unknown): ValidationResult<Crea
   if (input.systemPrompt !== undefined && typeof input.systemPrompt !== 'string') {
     errors.push('systemPrompt must be a string.');
   }
+  if (input.tab !== undefined && !isValidPaneTab(input.tab)) {
+    errors.push(`tab must be a non-empty string of at most ${MAX_PANE_TAB_LENGTH} characters.`);
+  }
   if (input.autoRestart !== undefined && typeof input.autoRestart !== 'boolean') {
     errors.push('autoRestart must be a boolean.');
   }
@@ -465,6 +481,11 @@ export function validateUpdatePaneRequest(input: unknown): ValidationResult<Upda
     typeof input.systemPrompt !== 'string'
   ) {
     errors.push('systemPrompt must be a string or null.');
+  }
+  if (input.tab !== undefined && input.tab !== null && !isValidPaneTab(input.tab)) {
+    errors.push(
+      `tab must be a non-empty string of at most ${MAX_PANE_TAB_LENGTH} characters or null.`,
+    );
   }
   if (input.permissionScope !== undefined && !isPanePermissionScope(input.permissionScope)) {
     errors.push(`permissionScope must be one of: ${PANE_PERMISSION_SCOPES.join(', ')}.`);
@@ -839,8 +860,24 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
       return isNonEmptyString(value.workspaceId) && isRecord(value.handoff);
     case 'patrol:run':
       return isNonEmptyString(value.workspaceId) && isRecord(value.run);
+    case 'patrol:updated':
+      return (
+        isNonEmptyString(value.workspaceId) &&
+        isNonEmptyString(value.patrolId) &&
+        (value.action === 'created' ||
+          value.action === 'updated' ||
+          value.action === 'deleted') &&
+        (value.patrol === undefined || isRecord(value.patrol)) &&
+        isNonEmptyString(value.ts)
+      );
     case 'alert:created':
       return isNonEmptyString(value.workspaceId) && isRecord(value.alert);
+    case 'alert:updated':
+      return (
+        isNonEmptyString(value.workspaceId) &&
+        isRecord(value.alert) &&
+        isNonEmptyString(value.ts)
+      );
     case 'pong':
       return typeof value.ts === 'number';
     case 'error':

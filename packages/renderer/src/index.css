@@ -31,6 +31,16 @@
   color-scheme: dark;
 }
 
+::selection {
+  background-color: rgba(16, 185, 129, 0.25);
+  color: #022c22;
+}
+
+.dark ::selection {
+  background-color: rgba(16, 185, 129, 0.3);
+  color: #ecfdf5;
+}
+
 html,
 body,
 #root {

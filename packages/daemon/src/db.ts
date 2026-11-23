@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LATEST_SCHEMA_VERSION = 2 as const;
+export const LATEST_SCHEMA_VERSION = 3 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -238,6 +238,13 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       addColumnIfMissing(db, 'handoffs', 'delivery_error', 'TEXT');
       addColumnIfMissing(db, 'patrol_runs', 'exit_code', 'INTEGER');
       addColumnIfMissing(db, 'patrol_runs', 'error', 'TEXT');
+    },
+  },
+  {
+    version: 3,
+    name: 'wave2_pane_tab_column',
+    up: (db) => {
+      addColumnIfMissing(db, 'panes', 'tab', 'TEXT');
     },
   },
 ];

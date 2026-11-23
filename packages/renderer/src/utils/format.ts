@@ -18,10 +18,55 @@ export interface DetectedAdapter extends CliAdapterPreset {
   capabilities: {
     hooks: boolean;
     osc: boolean;
-    worktree: boolean;
     resume: boolean;
     readOnly: boolean;
   };
+}
+
+export interface AdapterBadge {
+  id: 'hooks' | 'resume' | 'osc' | 'readOnly';
+  label: string;
+  className: string;
+}
+
+/**
+ * Returns capability badges that genuinely belong to an individual CLI adapter.
+ * Note: Git worktree isolation is a workspace-level capability available to all adapters,
+ * so it is intentionally never shown as an adapter-specific badge.
+ */
+export function getAdapterBadges(
+  adapter: Pick<DetectedAdapter, 'capabilities'>,
+): AdapterBadge[] {
+  const badges: AdapterBadge[] = [];
+  if (adapter.capabilities.hooks) {
+    badges.push({
+      id: 'hooks',
+      label: 'hooks',
+      className: 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300',
+    });
+  }
+  if (adapter.capabilities.resume) {
+    badges.push({
+      id: 'resume',
+      label: 'resume',
+      className: 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300',
+    });
+  }
+  if (adapter.capabilities.osc) {
+    badges.push({
+      id: 'osc',
+      label: 'osc-7501',
+      className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+    });
+  }
+  if (adapter.capabilities.readOnly) {
+    badges.push({
+      id: 'readOnly',
+      label: 'read-only',
+      className: 'bg-zinc-500/12 text-[var(--text-secondary)]',
+    });
+  }
+  return badges;
 }
 
 /**
@@ -66,10 +111,6 @@ export function normalizeAdapters(rawResponse: unknown): DetectedAdapter[] {
       (scanEntry.version as string | undefined);
 
     const rawCaps = (raw.capabilities as Record<string, unknown> | undefined) ?? {};
-    const supportsWorktree =
-      typeof rawCaps.worktree === 'boolean'
-        ? rawCaps.worktree
-        : raw.id === 'claude' || raw.id === 'codex' || raw.id === 'agy';
 
     return {
       ...raw,
@@ -85,7 +126,6 @@ export function normalizeAdapters(rawResponse: unknown): DetectedAdapter[] {
           typeof rawCaps.osc === 'boolean'
             ? rawCaps.osc
             : Boolean(raw.supportsOscStatus),
-        worktree: supportsWorktree,
         resume:
           typeof rawCaps.resume === 'boolean'
             ? rawCaps.resume
@@ -223,11 +263,11 @@ export const PRIORITY_META: Record<
 };
 
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
-  inbox: 'Inbox / 待拍板',
-  active: 'In Progress / 开发中',
-  review: 'Review & Verify / 复核中',
-  ready: 'Ready to Merge / 待合入',
-  done: 'Done / 已完成',
+  inbox: 'Inbox',
+  active: 'In Progress',
+  review: 'Review',
+  ready: 'Ready to Merge',
+  done: 'Done',
 };
 
 export const HANDOFF_KIND_LABELS: Record<HandoffKind, string> = {

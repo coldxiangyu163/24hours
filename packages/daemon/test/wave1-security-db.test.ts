@@ -423,16 +423,16 @@ describe('Wave 1 Data Foundation: SQLite schema_migrations v1 -> v2 upgrade', ()
     `);
     legacy.close();
 
-    // Open with openDaemonDatabase() -> runs migrations v1 & v2
+    // Open with openDaemonDatabase() -> runs all pending migrations cleanly
     const migrated = openDaemonDatabase(dbPath);
     expect(migrated.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     const applied = listSchemaMigrations(migrated.db);
-    expect(applied.map((m) => m.version)).toEqual([1, 2]);
+    expect(applied.map((m) => m.version)).toEqual([1, 2, 3]);
 
     const metaRow = migrated.db
       .prepare(`SELECT value FROM meta WHERE key = 'schema_version'`)
       .get() as { value: string };
-    expect(metaRow.value).toBe('2');
+    expect(metaRow.value).toBe(String(LATEST_SCHEMA_VERSION));
 
     const wsCols = (
       migrated.db.prepare('PRAGMA table_info(workspaces)').all() as Array<{ name: string }>
@@ -461,7 +461,7 @@ describe('Wave 1 Data Foundation: SQLite schema_migrations v1 -> v2 upgrade', ()
 
     // Reopen is idempotent
     const reopened = openDaemonDatabase(dbPath);
-    expect(listSchemaMigrations(reopened.db).map((m) => m.version)).toEqual([1, 2]);
+    expect(listSchemaMigrations(reopened.db).map((m) => m.version)).toEqual([1, 2, 3]);
     reopened.close();
   });
 });

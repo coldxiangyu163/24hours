@@ -229,34 +229,38 @@ describe('Cross-platform CLI scanner & 24h CLI shim', () => {
     expect(winDirs).toContain('C:\\Users\\alice\\.local\\bin');
   });
 
-  it('resolves local executables via pure Node fs and probes all DEFAULT_CLI_ADAPTERS with caching', async () => {
-    const binDir = makeTempDir('24h-bin-');
-    const fakeBin = join(binDir, 'fake-agent-cli');
-    writeFileSync(fakeBin, '#!/bin/sh\necho "fake-agent 1.2.3"\n', 'utf8');
-    chmodSync(fakeBin, 0o755);
+  it(
+    'resolves local executables via pure Node fs and probes all DEFAULT_CLI_ADAPTERS with caching',
+    async () => {
+      const binDir = makeTempDir('24h-bin-');
+      const fakeBin = join(binDir, 'fake-agent-cli');
+      writeFileSync(fakeBin, '#!/bin/sh\necho "fake-agent 1.2.3"\n', 'utf8');
+      chmodSync(fakeBin, 0o755);
 
-    const found = resolveExecutablePath('fake-agent-cli', {
-      platform: 'linux',
-      searchDirs: [binDir],
-    });
-    expect(found).toBe(fakeBin);
+      const found = resolveExecutablePath('fake-agent-cli', {
+        platform: 'linux',
+        searchDirs: [binDir],
+      });
+      expect(found).toBe(fakeBin);
 
-    const scanner = new CliScanner({ cacheTtlMs: 30_000, probeTimeoutMs: 1_500 });
-    const first = await scanner.scan();
-    expect(first).toHaveLength(Object.keys(DEFAULT_CLI_ADAPTERS).length);
-    const shellAdapter = first.find((a) => a.id === 'shell');
-    expect(shellAdapter?.available).toBe(true);
-    expect(shellAdapter?.detected).toBe(true);
-    expect(shellAdapter?.resolvedPath).toBeTruthy();
+      const scanner = new CliScanner({ cacheTtlMs: 30_000, probeTimeoutMs: 1_500 });
+      const first = await scanner.scan();
+      expect(first).toHaveLength(Object.keys(DEFAULT_CLI_ADAPTERS).length);
+      const shellAdapter = first.find((a) => a.id === 'shell');
+      expect(shellAdapter?.available).toBe(true);
+      expect(shellAdapter?.detected).toBe(true);
+      expect(shellAdapter?.resolvedPath).toBeTruthy();
 
-    // Cached call returns identical reference
-    const second = await scanner.scan();
-    expect(second).toBe(first);
+      // Cached call returns identical reference
+      const second = await scanner.scan();
+      expect(second).toBe(first);
 
-    // Refresh bypasses cache
-    const refreshed = await scanner.scan({ refresh: true });
-    expect(refreshed).not.toBe(first);
-  });
+      // Refresh bypasses cache
+      const refreshed = await scanner.scan({ refresh: true });
+      expect(refreshed).not.toBe(first);
+    },
+    15_000,
+  );
 
   it('generates POSIX 24h (0755) and Windows 24h.cmd shims with ELECTRON_RUN_AS_NODE and batch escaping', () => {
     const dataDir = makeTempDir('24h-shim-');

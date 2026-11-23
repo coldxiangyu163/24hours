@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Plus, Send, X } from 'lucide-react';
-import type { TaskPriority, TaskStatus } from '@24hours/shared';
+import { KANBAN_COLUMNS, type TaskPriority, type TaskStatus } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
+import { TASK_STATUS_LABELS } from '../../utils/format';
 
 interface NewTaskModalProps {
   open: boolean;
@@ -145,11 +146,11 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 onChange={(e) => setStatus(e.target.value as TaskStatus)}
                 className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
               >
-                <option value="inbox">Inbox / 待拍板</option>
-                <option value="active">In Progress / 开发中</option>
-                <option value="review">Review & Verify / 复核中</option>
-                <option value="ready">Ready to Merge / 待合入</option>
-                <option value="done">Done / 已完成</option>
+                {KANBAN_COLUMNS.map((col) => (
+                  <option key={col} value={col}>
+                    {TASK_STATUS_LABELS[col]}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

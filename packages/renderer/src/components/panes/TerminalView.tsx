@@ -1,10 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowDown, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { wsClient } from '../../api/ws';
 import { useAppStore, type ThemeMode } from '../../store/appStore';
+import { copyToClipboard } from '../../utils/format';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#0a0d14',
@@ -54,41 +57,150 @@ const LIGHT_XTERM_THEME: ITheme = {
   brightWhite: '#0f172a',
 };
 
+const SEARCH_DECORATIONS_DARK: NonNullable<ISearchOptions['decorations']> = {
+  matchBackground: '#334155',
+  matchBorder: '#64748b',
+  matchOverviewRuler: '#64748b',
+  activeMatchBackground: '#10b981',
+  activeMatchBorder: '#34d399',
+  activeMatchColorOverviewRuler: '#34d399',
+};
+
+const SEARCH_DECORATIONS_LIGHT: NonNullable<ISearchOptions['decorations']> = {
+  matchBackground: '#e2e8f0',
+  matchBorder: '#94a3b8',
+  matchOverviewRuler: '#94a3b8',
+  activeMatchBackground: '#10b981',
+  activeMatchBorder: '#059669',
+  activeMatchColorOverviewRuler: '#059669',
+};
+
 function getXtermTheme(theme: ThemeMode): ITheme {
   return theme === 'light' ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
 }
 
-interface TerminalViewProps {
+function getSearchDecorations(theme: ThemeMode): NonNullable<ISearchOptions['decorations']> {
+  return theme === 'light' ? SEARCH_DECORATIONS_LIGHT : SEARCH_DECORATIONS_DARK;
+}
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+export interface TerminalViewProps {
   paneId: string;
   isFocused: boolean;
+  isPaneVisible?: boolean;
+  layoutKey?: string;
+  searchRequestSeq?: number;
   onFocus: () => void;
 }
 
-export function TerminalView({ paneId, isFocused, onFocus }: TerminalViewProps) {
+export function TerminalView({
+  paneId,
+  isFocused,
+  isPaneVisible = true,
+  layoutKey,
+  searchRequestSeq = 0,
+  onFocus,
+}: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const searchAddonRef = useRef<SearchAddon | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const scheduleFitRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
-  const theme = useAppStore((s) => s.theme);
 
-  // Initialize xterm instance, addons, ResizeObserver, and WS PTY subscription
+  const theme = useAppStore((s) => s.theme);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [searchMatch, setSearchMatch] = useState<{ index: number; count: number }>({
+    index: -1,
+    count: 0,
+  });
+  const [scrolledUp, setScrolledUp] = useState(false);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchMatch({ index: -1, count: 0 });
+    try {
+      searchAddonRef.current?.clearDecorations();
+    } catch {
+      // ignore
+    }
+    termRef.current?.focus();
+  }, []);
+
+  const runSearch = useCallback(
+    (
+      direction: 'next' | 'prev',
+      queryOverride?: string,
+      caseOverride?: boolean,
+      incremental = false,
+    ) => {
+      const addon = searchAddonRef.current;
+      if (!addon) return;
+      const q = queryOverride ?? searchQuery;
+      const cs = caseOverride ?? caseSensitive;
+      if (!q) {
+        addon.clearDecorations();
+        setSearchMatch({ index: -1, count: 0 });
+        return;
+      }
+      const options: ISearchOptions = {
+        caseSensitive: cs,
+        incremental,
+        decorations: getSearchDecorations(useAppStore.getState().theme),
+      };
+      const found =
+        direction === 'prev' ? addon.findPrevious(q, options) : addon.findNext(q, options);
+      if (!found) {
+        setSearchMatch({ index: -1, count: 0 });
+      }
+    },
+    [caseSensitive, searchQuery],
+  );
+
+  // Open search overlay when requested from PaneCard header Search button
+  useEffect(() => {
+    if (searchRequestSeq > 0) {
+      openSearch();
+    }
+  }, [searchRequestSeq, openSearch]);
+
+  // Initialize xterm instance, addons, shortcuts, ResizeObserver, and WS PTY subscription
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
+    const initialState = useAppStore.getState();
     const term = new Terminal({
       fontFamily:
         "'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace",
-      fontSize: 12.5,
+      fontSize: initialState.terminalFontSize ?? 13,
       lineHeight: 1.32,
       cursorBlink: true,
       cursorStyle: 'bar',
       scrollback: 5000,
       allowProposedApi: true,
-      theme: getXtermTheme(useAppStore.getState().theme),
+      theme: getXtermTheme(initialState.theme),
     });
 
     const fitAddon = new FitAddon();
+    const searchAddon = new SearchAddon();
     const webLinksAddon = new WebLinksAddon((_event, uri) => {
       if (window.twentyFourHours?.openExternal) {
         void window.twentyFourHours.openExternal(uri);
@@ -98,6 +210,7 @@ export function TerminalView({ paneId, isFocused, onFocus }: TerminalViewProps) 
     });
 
     term.loadAddon(fitAddon);
+    term.loadAddon(searchAddon);
     term.loadAddon(webLinksAddon);
     term.open(container);
 
@@ -120,6 +233,17 @@ export function TerminalView({ paneId, isFocused, onFocus }: TerminalViewProps) 
 
     termRef.current = term;
     fitRef.current = fitAddon;
+    searchAddonRef.current = searchAddon;
+
+    const syncScrollState = () => {
+      try {
+        const buf = term.buffer.active;
+        const awayFromBottom = buf.baseY > 0 && buf.viewportY < buf.baseY;
+        setScrolledUp((prev) => (prev === awayFromBottom ? prev : awayFromBottom));
+      } catch {
+        // ignore buffer inspection errors during dispose
+      }
+    };
 
     const doFit = () => {
       if (!container.offsetWidth || !container.offsetHeight) return;
@@ -135,12 +259,130 @@ export function TerminalView({ paneId, isFocused, onFocus }: TerminalViewProps) 
           lastSizeRef.current = { cols, rows };
           wsClient.sendResize(paneId, cols, rows);
         }
+        syncScrollState();
       } catch {
         // ignore layout race
       }
     };
 
-    const rafId = window.requestAnimationFrame(doFit);
+    let pendingRaf: number | null = null;
+    const scheduleFit = () => {
+      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
+      pendingRaf = window.requestAnimationFrame(() => {
+        pendingRaf = null;
+        doFit();
+      });
+    };
+    scheduleFitRef.current = scheduleFit;
+    scheduleFit();
+
+    // Cross-platform terminal keyboard shortcuts
+    const isMac = isMacPlatform();
+    term.attachCustomKeyEventHandler((event) => {
+      const key = event.key.toLowerCase();
+      const isKeyDown = event.type === 'keydown';
+
+      // Cmd+F on macOS; Ctrl+F / Cmd+F on Linux & Windows -> open terminal search bar
+      const searchMod = isMac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey || event.metaKey;
+      if (searchMod && !event.altKey && !event.shiftKey && key === 'f') {
+        if (isKeyDown) {
+          event.preventDefault();
+          event.stopPropagation();
+          openSearch();
+        }
+        return false;
+      }
+
+      // Cmd/Ctrl + (= / + / - / 0) -> terminal font size zoom / reset
+      const zoomMod = isMac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey || event.metaKey;
+      if (zoomMod && !event.altKey) {
+        if (event.key === '=' || event.key === '+') {
+          if (isKeyDown) {
+            event.preventDefault();
+            event.stopPropagation();
+            useAppStore.getState().adjustTerminalFontSize?.(1);
+          }
+          return false;
+        }
+        if (event.key === '-' || event.key === '_') {
+          if (isKeyDown) {
+            event.preventDefault();
+            event.stopPropagation();
+            useAppStore.getState().adjustTerminalFontSize?.(-1);
+          }
+          return false;
+        }
+        if (event.key === '0' && !event.shiftKey) {
+          if (isKeyDown) {
+            event.preventDefault();
+            event.stopPropagation();
+            useAppStore.getState().resetTerminalFontSize?.();
+          }
+          return false;
+        }
+      }
+
+      // Non-macOS clipboard & SIGINT guarantees
+      if (!isMac) {
+        // Ctrl+Shift+C -> copy terminal selection
+        if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && key === 'c') {
+          if (isKeyDown) {
+            event.preventDefault();
+            const selection = term.getSelection();
+            if (selection) {
+              void copyToClipboard(selection);
+            }
+          }
+          return false;
+        }
+
+        // Ctrl+Shift+V -> paste clipboard text to PTY (respecting bracketed paste via term.paste)
+        if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && key === 'v') {
+          if (isKeyDown) {
+            event.preventDefault();
+            if (navigator.clipboard?.readText) {
+              void navigator.clipboard
+                .readText()
+                .then((text) => {
+                  if (text) {
+                    term.paste(text);
+                  }
+                })
+                .catch(() => {
+                  // ignore clipboard read permission errors
+                });
+            }
+          }
+          return false;
+        }
+
+        // Bare Ctrl+C with no selection MUST always pass through to xterm as SIGINT (\x03)
+        if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && key === 'c') {
+          if (!term.hasSelection()) {
+            return true;
+          }
+          return true;
+        }
+      }
+
+      return true;
+    });
+
+    const searchResultsDisposable = searchAddon.onDidChangeResults((ev) => {
+      setSearchMatch({ index: ev.resultIndex, count: ev.resultCount });
+    });
+
+    const scrollDisposable = term.onScroll(() => {
+      syncScrollState();
+    });
+
+    const writeParsedDisposable = term.onWriteParsed(() => {
+      syncScrollState();
+    });
 
     let resizeTimer: number | null = null;
     const observer = new ResizeObserver(() => {
@@ -163,16 +405,26 @@ export function TerminalView({ paneId, isFocused, onFocus }: TerminalViewProps) 
       }
       if (chunk.length > 0) {
         hasOutput = true;
-        term.write(chunk);
+        term.write(chunk, syncScrollState);
       }
     });
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      scheduleFitRef.current = null;
       observer.disconnect();
+      searchResultsDisposable.dispose();
+      scrollDisposable.dispose();
+      writeParsedDisposable.dispose();
       dataDisposable.dispose();
       unsubscribePty();
+      try {
+        searchAddon.clearDecorations();
+        searchAddon.dispose();
+      } catch {
+        // ignore
+      }
       try {
         webglAddon?.dispose();
       } catch {
@@ -181,9 +433,10 @@ export function TerminalView({ paneId, isFocused, onFocus }: TerminalViewProps) 
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
+      searchAddonRef.current = null;
       lastSizeRef.current = { cols: 0, rows: 0 };
     };
-  }, [paneId]);
+  }, [paneId, openSearch]);
 
   // Sync dark/light color theme dynamically without recreating PTY terminal
   useEffect(() => {
@@ -192,24 +445,161 @@ export function TerminalView({ paneId, isFocused, onFocus }: TerminalViewProps) 
     }
   }, [theme]);
 
+  // Reactively apply terminalFontSize zoom without recreating PTY terminal
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.fontSize !== terminalFontSize) {
+      term.options.fontSize = terminalFontSize;
+      scheduleFitRef.current?.();
+    }
+  }, [terminalFontSize]);
+
+  // Auto-fit cleanly whenever pane becomes visible or split layout/ratios change
+  useEffect(() => {
+    if (!isPaneVisible) return;
+    scheduleFitRef.current?.();
+  }, [isPaneVisible, layoutKey]);
+
   // Focus terminal when focused externally (e.g. clicking top status pill)
   useEffect(() => {
-    if (isFocused && termRef.current) {
+    if (isFocused && isPaneVisible && termRef.current && !searchOpen) {
       termRef.current.focus();
-      try {
-        fitRef.current?.fit();
-      } catch {
-        // ignore
-      }
+      scheduleFitRef.current?.();
     }
-  }, [isFocused]);
+  }, [isFocused, isPaneVisible, searchOpen]);
+
+  const matchLabel = !searchQuery
+    ? ''
+    : searchMatch.count > 0 && searchMatch.index >= 0
+      ? `${searchMatch.index + 1}/${searchMatch.count}`
+      : '0/0';
 
   return (
-    <div
-      ref={containerRef}
-      data-testid={`terminal-pane-${paneId}`}
-      onMouseDown={onFocus}
-      className="h-full w-full overflow-hidden bg-[var(--bg-terminal)]"
-    />
+    <div className="relative h-full w-full overflow-hidden bg-[var(--bg-terminal)]">
+      <div
+        ref={containerRef}
+        data-testid={`terminal-pane-${paneId}`}
+        onMouseDown={onFocus}
+        className="h-full w-full overflow-hidden bg-[var(--bg-terminal)]"
+      />
+
+      {/* Floating Search Overlay (Cmd/Ctrl+F) */}
+      {searchOpen && (
+        <div
+          data-testid="terminal-search-bar"
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs"
+        >
+          <input
+            ref={searchInputRef}
+            type="text"
+            data-testid="terminal-search-input"
+            value={searchQuery}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSearchQuery(next);
+              runSearch('next', next, caseSensitive, true);
+            }}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+                e.preventDefault();
+                searchInputRef.current?.select();
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                closeSearch();
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                runSearch(e.shiftKey ? 'prev' : 'next');
+              }
+            }}
+            placeholder="Find in terminal..."
+            className="w-36 min-w-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500 focus:outline-none sm:w-44"
+          />
+
+          {matchLabel && (
+            <span
+              data-testid="terminal-search-count"
+              className="font-mono-code shrink-0 px-1 text-[10px] text-[var(--text-muted)]"
+            >
+              {matchLabel}
+            </span>
+          )}
+
+          <button
+            type="button"
+            data-testid="terminal-search-case"
+            onClick={() => {
+              const nextCase = !caseSensitive;
+              setCaseSensitive(nextCase);
+              if (searchQuery) {
+                runSearch('next', searchQuery, nextCase, false);
+              }
+            }}
+            className={`font-mono-code rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+              caseSensitive
+                ? 'bg-emerald-500/20 text-emerald-600 ring-1 ring-emerald-500/40 dark:text-emerald-300'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+            }`}
+            title="Toggle case sensitivity"
+          >
+            Aa
+          </button>
+
+          <button
+            type="button"
+            data-testid="terminal-search-prev"
+            disabled={!searchQuery}
+            onClick={() => runSearch('prev')}
+            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            title="Previous match (Shift+Enter)"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="terminal-search-next"
+            disabled={!searchQuery}
+            onClick={() => runSearch('next')}
+            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            title="Next match (Enter)"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="terminal-search-close"
+            onClick={closeSearch}
+            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            title="Close search (Esc)"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Jump to Bottom Floating Pill */}
+      {scrolledUp && (
+        <button
+          type="button"
+          data-testid="terminal-jump-bottom"
+          onClick={(e) => {
+            e.stopPropagation();
+            termRef.current?.scrollToBottom();
+            setScrolledUp(false);
+            termRef.current?.focus();
+          }}
+          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-medium text-emerald-700 shadow-md backdrop-blur-xs transition hover:bg-emerald-500/15 dark:text-emerald-300"
+          title="Jump to latest output"
+        >
+          <ArrowDown className="h-3 w-3" />
+          <span>Jump to Bottom</span>
+        </button>
+      )}
+    </div>
   );
 }

@@ -8,7 +8,7 @@ export function AlertsPopover() {
   const alerts = useAppStore((s) => s.alerts);
   const ackAlert = useAppStore((s) => s.ackAlert);
   const ackAllAlerts = useAppStore((s) => s.ackAllAlerts);
-  const focusPane = useAppStore((s) => s.focusPane);
+  const jumpToPane = useAppStore((s) => s.jumpToPane);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
 
@@ -24,7 +24,7 @@ export function AlertsPopover() {
         if (e.target === e.currentTarget) setOpen(false);
       }}
     >
-      <div className="ml-12 flex max-h-[75vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+      <div className="flex max-h-[75vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl md:ml-12">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-500" />
@@ -90,7 +90,7 @@ export function AlertsPopover() {
                     <button
                       type="button"
                       onClick={() => {
-                        focusPane(alert.paneId!, true);
+                        jumpToPane(alert.paneId!);
                         setOpen(false);
                       }}
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-600 hover:underline dark:text-cyan-400"
