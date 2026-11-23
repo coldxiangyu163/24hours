@@ -15,6 +15,7 @@ export function GuardrailsSection() {
   const [maxReviewRounds, setMaxReviewRounds] = useState(2);
   const [draftWaitSeconds, setDraftWaitSeconds] = useState(15);
   const [stallTimeoutMinutes, setStallTimeoutMinutes] = useState(10);
+  const [stallTimeoutDirty, setStallTimeoutDirty] = useState(false);
   const [autoStartPanes, setAutoStartPanes] = useState(true);
   const [verifyCommands, setVerifyCommands] = useState<VerifyCommandConfig[]>([]);
   const [saving, setSaving] = useState(false);
@@ -28,7 +29,12 @@ export function GuardrailsSection() {
     setWorktreeBaseDir(activeWorkspace.worktreeBaseDir ?? '');
     setMaxReviewRounds(activeWorkspace.maxReviewRounds);
     setDraftWaitSeconds(Math.round(activeWorkspace.draftWaitMs / 1000));
-    setStallTimeoutMinutes(Math.round(activeWorkspace.stallTimeoutMs / 60000));
+    setStallTimeoutMinutes(
+      activeWorkspace.stallTimeoutMs <= 0
+        ? 0
+        : Math.max(0.02, Number((activeWorkspace.stallTimeoutMs / 60_000).toFixed(2))),
+    );
+    setStallTimeoutDirty(false);
     setAutoStartPanes(activeWorkspace.autoStartPanes);
     setVerifyCommands(activeWorkspace.verifyCommands.map((v) => ({ ...v })));
     setConfirmDelete(false);
@@ -61,14 +67,23 @@ export function GuardrailsSection() {
     e.preventDefault();
     setSaving(true);
     try {
+      const parsedStallMinutes = Number(stallTimeoutMinutes);
+      const stallTimeoutMs = !stallTimeoutDirty
+        ? activeWorkspace.stallTimeoutMs <= 0
+          ? 0
+          : Math.max(1_000, Math.round(activeWorkspace.stallTimeoutMs))
+        : !Number.isFinite(parsedStallMinutes) || parsedStallMinutes <= 0
+          ? 0
+          : Math.max(1_000, Math.round(parsedStallMinutes * 60_000));
+
       await updateWorkspace({
         name: name.trim() || activeWorkspace.name,
         defaultBranch: defaultBranch.trim() || 'main',
         worktreeEnabled,
-        worktreeBaseDir: worktreeBaseDir.trim() || undefined,
+        worktreeBaseDir: worktreeBaseDir.trim() || null,
         maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
         draftWaitMs: Math.max(0, Math.round((Number(draftWaitSeconds) || 0) * 1000)),
-        stallTimeoutMs: Math.max(0, Math.round((Number(stallTimeoutMinutes) || 0) * 60_000)),
+        stallTimeoutMs,
         autoStartPanes,
         verifyCommands: verifyCommands.filter((v) => v.name.trim() && v.command.trim()),
       });
@@ -167,16 +182,23 @@ export function GuardrailsSection() {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Stall Watchdog Timeout (minutes)
+            <label className="mb-1 flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
+              <span>Stall Watchdog Timeout (minutes)</span>
+              <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                {stallTimeoutMinutes <= 0 ? 'Disabled' : '0 = disabled'}
+              </span>
             </label>
             <input
               type="number"
-              min={1}
+              min={0}
               max={180}
+              step="any"
               data-testid="guardrails-stall-timeout"
               value={stallTimeoutMinutes}
-              onChange={(e) => setStallTimeoutMinutes(Number(e.target.value))}
+              onChange={(e) => {
+                setStallTimeoutDirty(true);
+                setStallTimeoutMinutes(Number(e.target.value));
+              }}
               className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
             />
           </div>

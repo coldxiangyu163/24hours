@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -25,6 +26,17 @@ function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+function initTempGitRepo(prefix = '24h-repo-'): string {
+  const repoDir = makeTempDir(prefix);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@24hours.local'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', '24hours Test'], { cwd: repoDir });
+  writeFileSync(join(repoDir, 'README.md'), '# Test\n', 'utf8');
+  execFileSync('git', ['add', 'README.md'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+  return repoDir;
 }
 
 async function waitFor<T>(
@@ -97,7 +109,7 @@ describe('OscStreamParser', () => {
 describe('Real node-pty manager, scrollback, OSC/hooks, draft shield, auto-restart & stall watchdog', () => {
   it('spawns real PTY with scoped env & 24h PATH, streams WS data, replays scrollback, and parses OSC 7501 + hooks', async () => {
     const dataDir = makeTempDir('24h-pty-');
-    const repoDir = makeTempDir('24h-repo-');
+    const repoDir = initTempGitRepo('24h-repo-');
 
     const daemon = await startDaemonServer({
       port: 0,
@@ -176,10 +188,17 @@ describe('Real node-pty manager, scrollback, OSC/hooks, draft shield, auto-resta
         );
         return (await r.json()) as PaneBufferResponse;
       },
-      (b) => b.raw.includes(`ENV_CHECK:${paneId}:dev:`),
+      (b) => b.lines.join('\n').includes(`ENV_CHECK:${paneId}:dev:`),
     );
-    expect(buf.raw).toContain(`ENV_CHECK:${paneId}:dev:`);
-    expect(buf.raw).toContain(daemon.ptyManager.getCliBinDir());
+    expect(buf.lines.join('\n')).toContain(`ENV_CHECK:${paneId}:dev:`);
+    expect(buf.lines.join('\n')).toContain(daemon.ptyManager.getCliBinDir());
+    expect(buf.raw).toBeUndefined();
+
+    const rawBufRes = await fetch(
+      `${daemon.url}${API_ROUTES.paneBuffer(workspace.id, paneId)}?lines=50&raw=1`,
+    );
+    const rawBuf = (await rawBufRes.json()) as PaneBufferResponse;
+    expect(rawBuf.raw).toContain(`ENV_CHECK:${paneId}:dev:`);
 
     // New WS subscriber receives scrollback replay on pty:subscribe
     const { ws: ws2, events: events2 } = await connectWs(wsUrl);

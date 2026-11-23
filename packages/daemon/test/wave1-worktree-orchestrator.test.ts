@@ -1,0 +1,792 @@
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import {
+  API_ROUTES,
+  HOOK_ENV_VARS,
+  type CreateHandoffResponse,
+  type MergePreviewResponse,
+  type MergeTaskResponse,
+  type PaneBufferResponse,
+  type RecordReviewResponse,
+  type TaskDetailResponse,
+  type WsServerEvent,
+} from '@24hours/shared';
+import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+
+const handles: DaemonServerHandle[] = [];
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function initTempGitRepo(): string {
+  const repoDir = makeTempDir('24h-w1-wt-');
+  git(repoDir, ['init', '-b', 'main']);
+  git(repoDir, ['config', 'user.email', 'test@24hours.local']);
+  git(repoDir, ['config', 'user.name', '24hours Test']);
+  writeFileSync(join(repoDir, 'README.md'), '# Worktree Closure Test\n', 'utf8');
+  git(repoDir, ['add', 'README.md']);
+  git(repoDir, ['commit', '-m', 'Initial commit']);
+  return repoDir;
+}
+
+async function waitFor<T>(
+  check: () => T | Promise<T>,
+  predicate: (v: T) => boolean,
+  timeoutMs = 5_000,
+  intervalMs = 40,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: T = await check();
+  while (!predicate(last) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+    last = await check();
+  }
+  return last;
+}
+
+function connectWs(url: string): Promise<{ ws: WebSocket; events: WsServerEvent[] }> {
+  return new Promise((resolveOpen, reject) => {
+    const ws = new WebSocket(url);
+    const events: WsServerEvent[] = [];
+    ws.on('message', (raw) => {
+      try {
+        events.push(JSON.parse(raw.toString()) as WsServerEvent);
+      } catch {
+        // ignore
+      }
+    });
+    ws.once('open', () => resolveOpen({ ws, events }));
+    ws.once('error', reject);
+  });
+}
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    await handles.pop()!.stop();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardening', () => {
+  it('provisions worktree on dispatch, injects Task/Branch/Worktree context, aligns Dev cwd & activeTaskId, safely releases active PTY on squash merge + branch -D, and excludes custom in-repo worktreeBaseDir', async () => {
+    const dataDir = makeTempDir('24h-wt-data-');
+    const repoDir = initTempGitRepo();
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Worktree Closure',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      worktreeBaseDir: '.custom-worktrees',
+      verifyCommands: [],
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'Review',
+          role: 'review',
+          adapterId: 'shell',
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    });
+
+    const devPane = ws.panes[0];
+    const reviewPane = ws.panes[1];
+
+    // Subscribe to WS to observe activeTaskId broadcast in pty:status
+    const { ws: socket, events } = await connectWs(
+      daemon.url.replace(/^http/, 'ws') + API_ROUTES.WS,
+    );
+    socket.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    const task = daemon.store.createTask(ws.id, { title: 'Implement custom feature' })!;
+
+    // 1. Dispatch task via handoffTask while Dev is stopped (queueIfStopped: true)
+    const dispatchRes = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        toPaneId: devPane.id,
+        kind: 'assign',
+        message: 'echo "DISPATCHED_OK"',
+        queueIfStopped: true,
+        respectDraftShield: false,
+      }),
+    });
+    expect(dispatchRes.status).toBe(200);
+    const dispatched = (await dispatchRes.json()) as CreateHandoffResponse;
+    expect(dispatched.task.worktreePath).toBeTruthy();
+    expect(dispatched.task.branchName).toMatch(/^24h\//);
+
+    const wtPath = dispatched.task.worktreePath!;
+    const branchName = dispatched.task.branchName!;
+    expect(wtPath).toContain('.custom-worktrees');
+
+    // Explicit Task | Branch | Worktree context + Dev worktree isolation instruction formatted in message
+    expect(dispatched.handoff.message).toContain(`Task: ${task.id}`);
+    expect(dispatched.handoff.message).toContain(`Branch: ${branchName}`);
+    expect(dispatched.handoff.message).toContain(`Worktree: ${wtPath}`);
+    expect(dispatched.handoff.message).toContain(`Work ONLY inside ${wtPath}`);
+    expect(dispatched.handoff.message).toContain(
+      `NEVER modify files in the main repository checkout ${repoDir}`,
+    );
+
+    // Custom in-repo worktreeBaseDir was added to .git/info/exclude so main repo stays clean!
+    const excludeContent = readFileSync(join(repoDir, '.git', 'info', 'exclude'), 'utf8');
+    expect(excludeContent).toContain('.custom-worktrees/');
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('');
+
+    // activeTaskId & worktreePath updated on Dev pane & broadcast over WS
+    const devStateBeforeStart = daemon.ptyManager.getPaneState(devPane);
+    expect(devStateBeforeStart.activeTaskId).toBe(task.id);
+    expect(resolve(devStateBeforeStart.cwd)).toBe(resolve(wtPath));
+    expect(devStateBeforeStart.worktreePath).toBe(resolve(wtPath));
+    await waitFor(
+      () => events,
+      (evs) =>
+        evs.some(
+          (e) =>
+            e.type === 'pty:status' &&
+            e.paneId === devPane.id &&
+            e.state.activeTaskId === task.id &&
+            e.state.worktreePath === resolve(wtPath),
+        ),
+    );
+
+    // 2. Start Dev pane -> launches directly inside worktreePath with TASK_ID / BRANCH_NAME / WORKTREE_PATH env!
+    const startedState = daemon.ptyManager.startPane(ws.id, devPane.id);
+    expect(resolve(startedState.cwd)).toBe(resolve(wtPath));
+    expect(startedState.worktreePath).toBe(resolve(wtPath));
+
+    await daemon.orchestrator.sendToPane(ws.id, devPane.id, {
+      text: `echo "WT_ENV:$PWD:$${HOOK_ENV_VARS.TASK_ID}:$${HOOK_ENV_VARS.BRANCH_NAME}"`,
+      respectDraftShield: false,
+    });
+
+    const buf = await waitFor(
+      async () =>
+        (await (
+          await fetch(`${daemon.url}${API_ROUTES.paneBuffer(ws.id, devPane.id)}?lines=40`)
+        ).json()) as PaneBufferResponse,
+      (b) => b.lines.join('\n').includes(`:${task.id}:${branchName}`),
+    );
+    expect(buf.lines.join('\n')).toContain(`:${task.id}:${branchName}`);
+
+    // 3. Commit a change in the isolated worktree
+    writeFileSync(join(wtPath, 'work.txt'), 'squash content\n', 'utf8');
+    git(wtPath, ['add', 'work.txt']);
+    git(wtPath, ['commit', '-m', 'Add work.txt']);
+    const headSha = git(wtPath, ['rev-parse', 'HEAD']);
+
+    // 4. Empty verifyCommands -> MergePreview sets verificationOptional: true, canMerge: true, no unverified warning
+    const previewRes = await fetch(`${daemon.url}${API_ROUTES.taskMergePreview(ws.id, task.id)}`);
+    expect(previewRes.status).toBe(200);
+    const { preview } = (await previewRes.json()) as MergePreviewResponse;
+    expect(preview.verificationOptional).toBe(true);
+    expect(preview.canMerge).toBe(true);
+    expect(preview.warnings.some((w) => w.toLowerCase().includes('verification'))).toBe(false);
+
+    // 5. recordReview with omitted headSha resolves live HEAD SHA from task worktree
+    const reviewRes = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewPane.id,
+        decision: 'approved',
+        summary: 'LGTM',
+      }),
+    });
+    expect(reviewRes.status).toBe(200);
+    const reviewData = (await reviewRes.json()) as RecordReviewResponse;
+    expect(reviewData.verdict.headSha).toBe(headSha);
+    expect(reviewData.task.reviewedSha).toBe(headSha);
+
+    // 6. Squash merge with cleanupWorktree once Dev PTY is idle inside wtPath!
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'hook');
+    const mergeRes = await fetch(`${daemon.url}${API_ROUTES.taskMerge(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        strategy: 'squash',
+        cleanupWorktree: true,
+        confirmHumanApproval: true,
+      }),
+    });
+    expect(mergeRes.status).toBe(200);
+    const merged = (await mergeRes.json()) as MergeTaskResponse;
+    expect(merged.result.ok).toBe(true);
+    expect(merged.result.worktreeCleaned).toBe(true);
+    expect(merged.result.pushed).toBe(false);
+    expect(existsSync(wtPath)).toBe(false);
+
+    // Squash merge MUST have deleted temporary branch via `git branch -D`!
+    const branches = git(repoDir, ['branch', '--list', branchName]);
+    expect(branches).toBe('');
+
+    // Idle Dev PTY was cleanly stopped/relocated back to repoDir and worktreePath & activeTaskId cleared!
+    const devAfterMerge = daemon.ptyManager.getPaneState(devPane);
+    expect(devAfterMerge.status).toBe('exited');
+    expect(resolve(devAfterMerge.cwd)).toBe(resolve(repoDir));
+    expect(devAfterMerge.worktreePath).toBeNull();
+    expect(devAfterMerge.activeTaskId).toBeUndefined();
+
+    // 7. Verify activeTaskId also clears on task archive and delete
+    const task2 = daemon.store.createTask(ws.id, { title: 'Archive clear test' })!;
+    daemon.ptyManager.setActiveTask(devPane.id, task2.id);
+    expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBe(task2.id);
+
+    await fetch(`${daemon.url}${API_ROUTES.task(ws.id, task2.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived: true }),
+    });
+    expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBeUndefined();
+
+    const task3 = daemon.store.createTask(ws.id, { title: 'Delete clear test' })!;
+    daemon.ptyManager.setActiveTask(devPane.id, task3.id);
+    await fetch(`${daemon.url}${API_ROUTES.task(ws.id, task3.id)}`, {
+      method: 'DELETE',
+    });
+    expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBeUndefined();
+
+    socket.close();
+  });
+
+  it('aligns an already-running Dev shell PTY cwd via cd when sendPaneMessage includes taskId', async () => {
+    const dataDir = makeTempDir('24h-wt-cd-data-');
+    const repoDir = initTempGitRepo();
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Live CD WS',
+      repoPath: repoDir,
+      worktreeEnabled: true,
+      panes: [
+        {
+          name: 'Dev Shell',
+          role: 'dev',
+          adapterId: 'shell',
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    const devPane = ws.panes[0];
+
+    // Start Dev shell initially in repoDir (no task yet)
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    expect(resolve(daemon.ptyManager.getPaneState(devPane).cwd)).toBe(resolve(repoDir));
+
+    const task = daemon.store.createTask(ws.id, { title: 'Relocate shell task' })!;
+    await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, devPane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'pwd',
+        taskId: task.id,
+        kind: 'assign',
+        respectDraftShield: false,
+      }),
+    });
+
+    const updatedTask = daemon.store.getTask(task.id)!;
+    expect(updatedTask.worktreePath).toBeTruthy();
+    expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBe(task.id);
+    expect(resolve(daemon.ptyManager.getPaneState(devPane).cwd)).toBe(
+      resolve(updatedTask.worktreePath!),
+    );
+
+    // Wait for `pwd` inside the relocated shell to print the worktree path
+    const buf = await waitFor(
+      async () => daemon.ptyManager.getPaneBuffer(devPane.id, 40),
+      (b) => b.lines.join('\n').includes(updatedTask.worktreePath!),
+    );
+    expect(buf.lines.join('\n')).toContain(updatedTask.worktreePath!);
+  });
+
+  it('defers worktree cleanup without killing occupying working/waiting_input/Draft-Shield sessions, and safely releases once idle & unprotected', async () => {
+    const dataDir = makeTempDir('24h-wt-safe-data-');
+    const repoDir = initTempGitRepo();
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Safe Release WS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      draftWaitMs: 20_000,
+      verifyCommands: [],
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    const devPane = ws.panes[0];
+
+    const task = daemon.store.createTask(ws.id, { title: 'Protected worktree task' })!;
+    const ensured = await daemon.gitManager.ensureTaskWorktree(ws, task);
+    const wtPath = ensured.worktreePath;
+
+    // Bind & start Dev inside worktree
+    daemon.ptyManager.setActiveTask(devPane.id, task.id, {
+      worktreePath: wtPath,
+      branchName: ensured.branchName,
+    });
+    daemon.ptyManager.alignPaneWorktree(devPane.id, wtPath, ensured.branchName);
+    const started = daemon.ptyManager.startPane(ws.id, devPane.id);
+    expect(started.pid).toBeGreaterThan(0);
+    expect(started.worktreePath).toBe(resolve(wtPath));
+
+    // Commit change inside worktree so merge is eligible
+    writeFileSync(join(wtPath, 'safe.txt'), 'protected content\n', 'utf8');
+    git(wtPath, ['add', 'safe.txt']);
+    git(wtPath, ['commit', '-m', 'Add safe.txt']);
+    const headSha = git(wtPath, ['rev-parse', 'HEAD']);
+
+    // 1. Pane is `working` -> merge with cleanupWorktree MUST defer cleanup & leave PTY running untouched!
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'working', 'hook');
+    const mergeRes = await fetch(`${daemon.url}${API_ROUTES.taskMerge(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        strategy: 'merge',
+        cleanupWorktree: true,
+        confirmHumanApproval: true,
+      }),
+    });
+    expect(mergeRes.status).toBe(200);
+    const merged = (await mergeRes.json()) as MergeTaskResponse;
+    expect(merged.result.ok).toBe(true);
+    expect(merged.result.worktreeCleaned).toBe(false);
+    expect(existsSync(wtPath)).toBe(true);
+
+    const stateWhileWorking = daemon.ptyManager.getPaneState(devPane);
+    expect(stateWhileWorking.status).toBe('working');
+    expect(stateWhileWorking.pid).toBe(started.pid);
+    expect(stateWhileWorking.worktreePath).toBe(resolve(wtPath));
+
+    const deferredAlerts = daemon.store
+      .listAlerts(ws.id)
+      .filter((a) => a.title.includes('Worktree cleanup deferred'));
+    expect(deferredAlerts).toHaveLength(1);
+    expect(deferredAlerts[0].message).toContain('status=working');
+
+    // 2. Pane is `waiting_input` -> releaseWorktreeSessions MUST defer & leave PTY untouched!
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'waiting_input', 'hook');
+    const waitingCheck = await daemon.ptyManager.releaseWorktreeSessions(ws.id, wtPath, repoDir);
+    expect(waitingCheck.safeToRemove).toBe(false);
+    expect(waitingCheck.warning).toContain('status=waiting_input');
+    expect(daemon.ptyManager.getPaneState(devPane).pid).toBe(started.pid);
+
+    // 3. Pane is `idle` BUT human Draft Shield is active -> MUST defer & leave PTY untouched!
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'hook');
+    daemon.ptyManager.writeInput(devPane.id, '# drafting input', true);
+    const shieldedCheck = await daemon.ptyManager.releaseWorktreeSessions(ws.id, wtPath, repoDir);
+    expect(shieldedCheck.safeToRemove).toBe(false);
+    expect(shieldedCheck.warning?.toLowerCase()).toContain('draft shield');
+    expect(daemon.ptyManager.getPaneState(devPane).pid).toBe(started.pid);
+
+    // 4. Once Draft Shield is disabled/expired and pane is `idle` -> safely stops, resets worktreePath: null & cwd: repoDir
+    daemon.store.updateWorkspace(ws.id, { draftWaitMs: 0 });
+    const safeCheck = await daemon.ptyManager.releaseWorktreeSessions(ws.id, wtPath, repoDir);
+    expect(safeCheck.safeToRemove).toBe(true);
+    expect(safeCheck.relocatedPaneIds).toContain(devPane.id);
+
+    const devAfterRelease = daemon.ptyManager.getPaneState(devPane);
+    expect(devAfterRelease.status).toBe('exited');
+    expect(devAfterRelease.worktreePath).toBeNull();
+    expect(resolve(devAfterRelease.cwd)).toBe(resolve(repoDir));
+  });
+
+  it('resolves live branch HEAD (never main repo HEAD) in recordReview when task has branchName but no worktreePath', async () => {
+    const dataDir = makeTempDir('24h-rev-branch-');
+    const repoDir = initTempGitRepo();
+    const mainSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    // Create a feature branch with a distinct commit, then return main checkout to `main`
+    git(repoDir, ['checkout', '-b', 'feature/no-worktree']);
+    writeFileSync(join(repoDir, 'branch-only.txt'), 'branch commit\n', 'utf8');
+    git(repoDir, ['add', 'branch-only.txt']);
+    git(repoDir, ['commit', '-m', 'Feature branch commit']);
+    const featureSha = git(repoDir, ['rev-parse', 'HEAD']);
+    expect(featureSha).not.toBe(mainSha);
+    git(repoDir, ['checkout', 'main']);
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(mainSha);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Branch-Only Review WS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      verifyCommands: [],
+    });
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Branch without worktree',
+      branchName: 'feature/no-worktree',
+    })!;
+    expect(task.worktreePath).toBeUndefined();
+
+    // Omitting headSha MUST resolve `feature/no-worktree`, NEVER main repo HEAD
+    const reviewRes = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewPane.id,
+        decision: 'approved',
+        summary: 'Approved branch-only task',
+      }),
+    });
+    expect(reviewRes.status).toBe(200);
+    const reviewData = (await reviewRes.json()) as RecordReviewResponse;
+    expect(reviewData.verdict.headSha).toBe(featureSha);
+    expect(reviewData.task.reviewedSha).toBe(featureSha);
+    expect(reviewData.task.reviewedSha).not.toBe(mainSha);
+
+    // Merge preview agrees with reviewedSha!
+    const previewRes = await fetch(`${daemon.url}${API_ROUTES.taskMergePreview(ws.id, task.id)}`);
+    expect(previewRes.status).toBe(200);
+    const { preview } = (await previewRes.json()) as MergePreviewResponse;
+    expect(preview.headSha).toBe(featureSha);
+    expect(preview.shaMatchesReview).toBe(true);
+  });
+});
+
+describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination', () => {
+  it('uses honest manual escalation wording (never "exceeded max review rounds") when reviewRound === 0', async () => {
+    const dataDir = makeTempDir('24h-esc-manual-');
+    const repoDir = initTempGitRepo();
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: '3-Pane Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      maxReviewRounds: 2,
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const task = daemon.store.createTask(ws.id, { title: 'Ask advisor early' })!;
+
+    const res = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fromPaneId: devPane.id,
+        toPaneId: advisorPane.id,
+        kind: 'advisor_escalation',
+        message: 'Should we use JWT or opaque sessions?',
+      }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as CreateHandoffResponse;
+    expect(data.escalated).toBe(true);
+    expect(data.handoff.toPaneId).toBe(advisorPane.id);
+    expect(data.handoff.message.toLowerCase()).not.toContain('exceeded max review rounds');
+
+    const detail = (await (
+      await fetch(`${daemon.url}${API_ROUTES.task(ws.id, task.id)}`)
+    ).json()) as TaskDetailResponse;
+    const escEvent = detail.events.find((e) => e.type === 'escalated')!;
+    expect(escEvent).toBeTruthy();
+    expect(escEvent.summary.toLowerCase()).toContain('manual');
+    expect(escEvent.summary.toLowerCase()).not.toContain('exceeded');
+
+    const alert = daemon.store.listAlerts(ws.id).find((a) => a.kind === 'review_escalated')!;
+    expect(alert).toBeTruthy();
+    expect(alert.title.toLowerCase()).not.toContain('cap');
+    expect(alert.message.toLowerCase()).toContain('manually escalated');
+  });
+
+  it('eliminates self-loop in a 2-pane (Dev + Review, no Advisor) squad on review cap escalation', async () => {
+    const dataDir = makeTempDir('24h-2pane-esc-');
+    const repoDir = initTempGitRepo();
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: '2-Pane Squad',
+      repoPath: repoDir,
+      squadTemplateId: 'squad-2pane',
+      worktreeEnabled: false,
+      maxReviewRounds: 2,
+    });
+    expect(ws.panes.some((p) => p.role === 'advisor')).toBe(false);
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+
+    const task = daemon.store.createTask(ws.id, { title: 'No-advisor deadlock' })!;
+
+    // Round 1 changes_requested -> active
+    await daemon.orchestrator.recordReview(ws.id, task.id, {
+      reviewerPaneId: reviewPane.id,
+      decision: 'changes_requested',
+      summary: 'Fix error handling',
+    });
+
+    // Round 2 changes_requested -> cap reached with NO Advisor pane -> MUST NOT send back to reviewerPane!
+    const v2 = await daemon.orchestrator.recordReview(ws.id, task.id, {
+      reviewerPaneId: reviewPane.id,
+      decision: 'changes_requested',
+      summary: 'Still broken',
+    });
+
+    expect(v2.escalated).toBe(true);
+    expect(v2.handoff).toBeUndefined(); // Zero self-loop handoff to reviewerPane!
+    expect(v2.task.metadata?.escalatedToAdvisor).toBe(true);
+
+    const handoffs = daemon.store.listHandoffs(ws.id, { taskId: task.id });
+    expect(handoffs.some((h) => h.toPaneId === reviewPane.id)).toBe(false);
+
+    const alert = daemon.store.listAlerts(ws.id).find((a) => a.kind === 'review_escalated')!;
+    expect(alert.severity).toBe('warning');
+    expect(alert.message.toLowerCase()).toContain('no advisor');
+
+    // Also test handoffTask cap escalation in 2-pane squad: does not deliver PTY message in loop
+    const task2 = daemon.store.createTask(ws.id, { title: 'No-advisor handoff cap' })!;
+    await daemon.orchestrator.handoffTask(ws.id, task2.id, {
+      fromPaneId: reviewPane.id,
+      toPaneId: devPane.id,
+      kind: 'review_feedback',
+      message: 'Round 1 feedback',
+    });
+    const r2 = await daemon.orchestrator.handoffTask(ws.id, task2.id, {
+      fromPaneId: reviewPane.id,
+      toPaneId: devPane.id,
+      kind: 'review_feedback',
+      message: 'Round 2 feedback hitting cap',
+    });
+    expect(r2.escalated).toBe(true);
+    expect(r2.handoff.escalatedToAdvisor).toBe(true);
+    expect(r2.handoff.deliveryStatus).toBe('failed');
+    expect(r2.handoff.deliveryError?.toLowerCase()).toContain('no advisor');
+  });
+});
+
+describe('Wave 1 Patrol non-zero exit code & HTTP >= 400 alerting/waking with dedup', () => {
+  it('records exitCode & error on command failure, emits deduped warning alert & wakes target pane on changed failure only', async () => {
+    const dataDir = makeTempDir('24h-patrol-err-');
+    const repoDir = initTempGitRepo();
+    const errFile = join(repoDir, 'fail-msg.txt');
+    writeFileSync(errFile, 'ECONNREFUSED db:5432', 'utf8');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Patrol Error WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+
+    const patrol = daemon.store.createPatrol(ws.id, {
+      name: 'Health Probe',
+      kind: 'command',
+      command: `cat "${errFile}" >&2; exit 2`,
+      intervalSeconds: 30,
+      targetPaneId: advisorPane.id,
+      createTaskOnTrigger: false,
+      wakePaneOnTrigger: true,
+      dedupWindowSeconds: 600,
+    })!;
+
+    // 1. First failure -> records exitCode 2, error, emits warning alert + wakes advisor pane
+    const run1 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(run1.outcome).toBe('error');
+    expect(run1.exitCode).toBe(2);
+    expect(run1.error).toContain('2');
+    expect(run1.triggeredHandoffId).toBeTruthy();
+
+    const alertsAfter1 = daemon.store.listAlerts(ws.id);
+    expect(alertsAfter1).toHaveLength(1);
+    expect(alertsAfter1[0].severity).toBe('warning');
+    expect(daemon.store.listHandoffs(ws.id)).toHaveLength(1);
+
+    // 2. Identical repeated failure -> deduped (NO duplicate alert, NO second wake)
+    const run2 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(run2.outcome).toBe('error');
+    expect(run2.exitCode).toBe(2);
+    expect(run2.triggeredHandoffId).toBeUndefined();
+    expect(daemon.store.listAlerts(ws.id)).toHaveLength(1);
+    expect(daemon.store.listHandoffs(ws.id)).toHaveLength(1);
+
+    // 3. Failure message changes -> wakes again & emits new warning alert
+    writeFileSync(errFile, 'FATAL: disk full', 'utf8');
+    const run3 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(run3.outcome).toBe('error');
+    expect(run3.exitCode).toBe(2);
+    expect(run3.triggeredHandoffId).toBeTruthy();
+    expect(daemon.store.listAlerts(ws.id)).toHaveLength(2);
+    expect(daemon.store.listHandoffs(ws.id)).toHaveLength(2);
+
+    // 4. HTTP >= 400 patrol error -> records status code as exitCode and emits warning alert
+    const mockErrServer = createServer((_req, res) => {
+      res.writeHead(503, { 'Content-Type': 'text/plain' });
+      res.end('Service Unavailable');
+    });
+    await new Promise<void>((resolveListen) => mockErrServer.listen(0, '127.0.0.1', resolveListen));
+    const addr = mockErrServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      const httpPatrol = daemon.store.createPatrol(ws.id, {
+        name: 'HTTP 503 Probe',
+        kind: 'http_poll',
+        url: `http://127.0.0.1:${port}/health`,
+        intervalSeconds: 30,
+        createTaskOnTrigger: false,
+        wakePaneOnTrigger: false,
+      })!;
+
+      const httpRun = await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+      expect(httpRun.outcome).toBe('error');
+      expect(httpRun.exitCode).toBe(503);
+      expect(httpRun.error).toContain('503');
+      expect(daemon.store.listAlerts(ws.id).some((a) => a.patrolId === httpPatrol.id && a.severity === 'warning')).toBe(
+        true,
+      );
+    } finally {
+      await new Promise<void>((resolveClose) => mockErrServer.close(() => resolveClose()));
+    }
+  });
+
+  it('strictly executes git status --porcelain for git_status patrols and ignores any patrol.command field', async () => {
+    const dataDir = makeTempDir('24h-patrol-gitstatus-');
+    const repoDir = initTempGitRepo();
+    const sentinelFile = join(repoDir, 'should-never-exist.txt');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'GitStatus Strict WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+    });
+
+    // Create git_status patrol with a decoy/malicious `command` field
+    const patrol = daemon.store.createPatrol(ws.id, {
+      name: 'Strict Git Status',
+      kind: 'git_status',
+      command: `echo PWNED > "${sentinelFile}"; echo FAKE_CMD_OUTPUT`,
+      intervalSeconds: 30,
+      createTaskOnTrigger: false,
+      wakePaneOnTrigger: false,
+    })!;
+
+    // 1. Clean repo -> MUST stay quiet and MUST NOT execute `patrol.command`
+    const cleanRun = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(cleanRun.outcome).toBe('quiet');
+    expect(cleanRun.exitCode).toBe(0);
+    expect(existsSync(sentinelFile)).toBe(false);
+
+    // 2. Dirty repo -> triggers with real `git status --porcelain` output, still ignoring `patrol.command`
+    writeFileSync(join(repoDir, 'untracked-file.txt'), 'dirty\n', 'utf8');
+    const dirtyRun = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(dirtyRun.outcome).toBe('triggered');
+    expect(dirtyRun.exitCode).toBe(0);
+    expect(dirtyRun.outputSnippet).toContain('untracked-file.txt');
+    expect(dirtyRun.outputSnippet).not.toContain('FAKE_CMD_OUTPUT');
+    expect(existsSync(sentinelFile)).toBe(false);
+  });
+});

@@ -34,14 +34,21 @@ function renderPrompt(
   patrol: PatrolConfig,
   outputSnippet: string,
   taskId?: string,
+  errorInfo?: { exitCode: number | null; error: string },
 ): string {
   if (patrol.promptTemplate && patrol.promptTemplate.trim().length > 0) {
     return patrol.promptTemplate
       .replaceAll('{{name}}', patrol.name)
       .replaceAll('{{output}}', outputSnippet)
-      .replaceAll('{{taskId}}', taskId ?? '');
+      .replaceAll('{{taskId}}', taskId ?? '')
+      .replaceAll('{{error}}', errorInfo?.error ?? '')
+      .replaceAll('{{exitCode}}', errorInfo?.exitCode !== undefined && errorInfo?.exitCode !== null ? String(errorInfo.exitCode) : '');
   }
   const taskSuffix = taskId ? ` (task: ${taskId})` : '';
+  if (errorInfo) {
+    const codeLabel = errorInfo.exitCode !== null ? ` [exit ${errorInfo.exitCode}]` : '';
+    return `[Patrol Error: ${patrol.name}]${codeLabel} ${errorInfo.error}${taskSuffix}:\n${outputSnippet}`;
+  }
   return `[Patrol: ${patrol.name}] New change detected${taskSuffix}:\n${outputSnippet}`;
 }
 
@@ -89,7 +96,7 @@ export class PatrolEngine {
       return;
     }
 
-    const intervalMs = Math.max(10, patrol.intervalSeconds) * 1000;
+    const intervalMs = Math.max(5, patrol.intervalSeconds) * 1000;
     const timer = setInterval(() => {
       if (this.stopped) return;
       void this.runPatrol(patrol.workspaceId, patrol.id).catch(() => {
@@ -167,12 +174,12 @@ export class PatrolEngine {
           signal: AbortSignal.timeout(timeoutMs),
         });
         const body = await response.text();
-        if (!response.ok) {
+        if (!response.ok || response.status >= 400) {
           return {
             ok: false,
             output: `HTTP ${response.status}: ${body.slice(0, 1000)}`,
             exitCode: response.status,
-            error: `HTTP ${response.status} ${response.statusText}`,
+            error: `HTTP ${response.status} ${response.statusText}`.trim(),
           };
         }
         return { ok: true, output: body, exitCode: response.status };
@@ -207,10 +214,10 @@ export class PatrolEngine {
         const response = await fetch(patrol.url, { signal: AbortSignal.timeout(timeoutMs) });
         const body = await response.text();
         return {
-          ok: response.ok,
+          ok: response.ok && response.status < 400,
           output: body,
           exitCode: response.status,
-          error: response.ok ? undefined : `HTTP ${response.status}`,
+          error: response.ok && response.status < 400 ? undefined : `HTTP ${response.status}`,
         };
       } catch (err) {
         return {
@@ -235,6 +242,8 @@ export class PatrolEngine {
   /**
    * Executes one patrol tick with quiet-by-default SHA-256 output-hash deduplication.
    * Empty or unchanged output records `outcome: 'quiet'` with ZERO agent wake and ZERO tasks.
+   * Non-zero command exits and HTTP >= 400 / network failures record `exitCode` & `error`,
+   * emit a deduped `warning` Alert, and wake/trigger on changed failure output.
    */
   async runPatrol(workspaceId: string, patrolId: string): Promise<PatrolRun> {
     const workspace = this.store.getWorkspace(workspaceId);
@@ -275,20 +284,124 @@ export class PatrolEngine {
       const durationMs = Date.now() - startedMs;
 
       if (!probe.ok) {
+        const errorMessage = probe.error ?? 'Patrol probe failed';
+        const failureOutput = probe.output.trim();
+        const failureBody = failureOutput || errorMessage;
+        const outputSnippet = failureBody.slice(0, 1000);
+        const errorHash = sha256(`error:${probe.exitCode ?? 'null'}:${failureBody}`);
+
+        const sameAsLast = patrol.lastOutputHash === errorHash;
+        let suppressedByDedupWindow = false;
+        if (!sameAsLast && patrol.dedupWindowSeconds > 0) {
+          const windowStartIso = new Date(
+            Date.now() - patrol.dedupWindowSeconds * 1000,
+          ).toISOString();
+          const recentSame = this.store.findRecentRunByHash(
+            patrolId,
+            errorHash,
+            windowStartIso,
+            ['error'],
+          );
+          suppressedByDedupWindow = Boolean(recentSame);
+        }
+
+        const isChangedFailure = !sameAsLast && !suppressedByDedupWindow;
+        let triggeredTaskId: string | undefined;
+        let triggeredHandoffId: string | undefined;
+
+        if (isChangedFailure) {
+          const errorFingerprint = `patrol-err:${patrol.id}:${errorHash.slice(0, 16)}`;
+
+          if (patrol.createTaskOnTrigger) {
+            const existingTask = this.store.findTaskByFingerprint(workspaceId, errorFingerprint);
+            if (existingTask) {
+              triggeredTaskId = existingTask.id;
+            } else {
+              const firstLine = failureBody.split(/\r?\n/)[0]?.trim() || errorMessage;
+              const title = `[Patrol Error] ${patrol.name}: ${firstLine}`.slice(0, 140);
+              const createdTask = this.store.createTask(
+                workspaceId,
+                {
+                  title,
+                  description: `${errorMessage}\n\n${outputSnippet}`.trim(),
+                  status: 'inbox',
+                  priority: 'high',
+                  source: 'patrol',
+                  sourceRef: patrol.id,
+                  fingerprint: errorFingerprint,
+                },
+                `patrol:${patrol.name}`,
+              );
+              if (createdTask) {
+                triggeredTaskId = createdTask.id;
+                this.callbacks.onBoardUpdated?.(workspaceId, 'task_created', createdTask);
+              }
+            }
+          }
+
+          if (patrol.wakePaneOnTrigger) {
+            const targetPane =
+              (patrol.targetPaneId
+                ? this.store.getPaneInWorkspace(workspaceId, patrol.targetPaneId)
+                : undefined) ?? this.store.findPaneByRole(workspaceId, 'advisor');
+
+            if (targetPane) {
+              const handoff = await this.orchestrator.sendToPane(
+                workspaceId,
+                targetPane.id,
+                {
+                  text: renderPrompt(patrol, outputSnippet, triggeredTaskId, {
+                    exitCode: probe.exitCode,
+                    error: errorMessage,
+                  }),
+                  submit: true,
+                  respectDraftShield: true,
+                  kind: 'patrol_wake',
+                  taskId: triggeredTaskId,
+                },
+                { fromRole: 'patrol', skipTaskContextPrefix: true },
+              );
+              triggeredHandoffId = handoff.id;
+            }
+          }
+
+          const existingAlert = this.store.findUnacknowledgedAlertByFingerprint(
+            workspaceId,
+            errorFingerprint,
+          );
+          if (!existingAlert) {
+            const alert = this.store.createAlert({
+              workspaceId,
+              kind: 'patrol_triggered',
+              severity: 'warning',
+              title: `Patrol failed: ${patrol.name}`,
+              message: `${errorMessage}${failureOutput ? ` — ${failureOutput.slice(0, 240)}` : ''}`,
+              patrolId: patrol.id,
+              taskId: triggeredTaskId,
+              fingerprint: errorFingerprint,
+            });
+            this.callbacks.onAlertCreated?.(workspaceId, alert);
+          }
+        }
+
         const run = this.store.addPatrolRun({
           patrolId,
           workspaceId,
           outcome: 'error',
-          outputSnippet: probe.output.trim().slice(0, 1000) || undefined,
+          outputHash: errorHash,
+          outputSnippet: outputSnippet || undefined,
           exitCode: probe.exitCode,
           durationMs,
-          error: probe.error ?? 'Patrol probe failed',
+          triggeredTaskId,
+          triggeredHandoffId,
+          error: errorMessage,
           startedAt,
           finishedAt,
         });
         this.store.updatePatrolLastRun(patrolId, {
           lastRunAt: finishedAt,
           lastOutcome: 'error',
+          lastOutputHash: errorHash,
         });
         this.callbacks.onPatrolRun?.(workspaceId, run);
         return run;
@@ -392,7 +505,7 @@ export class PatrolEngine {
             : undefined) ?? this.store.findPaneByRole(workspaceId, 'advisor');
 
         if (targetPane) {
-          const handoff = this.orchestrator.sendToPane(
+          const handoff = await this.orchestrator.sendToPane(
             workspaceId,
             targetPane.id,
             {
@@ -402,7 +515,7 @@ export class PatrolEngine {
               kind: 'patrol_wake',
               taskId: triggeredTaskId,
             },
-            { fromRole: 'patrol' },
+            { fromRole: 'patrol', skipTaskContextPrefix: true },
           );
           triggeredHandoffId = handoff.id;
         }

@@ -1,10 +1,11 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type * as NodePty from 'node-pty';
 import {
+  BRACKETED_PASTE,
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
   DEFAULT_SCROLLBACK_LINES,
@@ -15,14 +16,18 @@ import {
   isDraftShieldActive,
   isPaneStatus,
   resolvePlatformShell,
+  stripAnsi,
   type HandoffDeliveryStatus,
   type HookEventPayload,
+  type PaneBufferResponse,
   type PaneConfig,
+  type PaneDeliveryMode,
   type PaneRuntimeState,
   type PaneStatus,
   type StatusSignalSource,
 } from '@24hours/shared';
 import { randomToken } from './execUtil.js';
+import type { WorktreeCleanupCheckResult } from './gitManager.js';
 import type { CliScanner } from './scanner.js';
 import type { DaemonStore } from './store.js';
 
@@ -33,6 +38,7 @@ const DEFAULT_MAX_SCROLLBACK_BYTES = 512 * 1024;
 const DEFAULT_SILENCE_IDLE_MS = 3_000;
 const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
+const EXPLICIT_STATUS_GRACE_MS = 400;
 
 export interface OscStatusSignal {
   status: PaneStatus;
@@ -40,7 +46,9 @@ export interface OscStatusSignal {
 }
 
 const OSC_PATTERN = /\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
-const STRIP_ANSI_AND_OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[a-zA-Z]/g;
+const DEC_PRIVATE_MODE_PATTERN = /\x1b\[\?([0-9;]+)([hl])/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
 
 function normalizeStatusWord(word: string): PaneStatus | undefined {
   const lower = word.trim().toLowerCase();
@@ -235,60 +243,198 @@ export class OscStreamParser {
 }
 
 /**
- * Bounded scrollback buffer capped by both line count and total byte length.
+ * Tracks DEC private mode 2004 (Bracketed Paste: `\x1b[?2004h` / `\x1b[?2004l`) across
+ * streaming PTY output chunks, including escape sequences split arbitrarily across chunk boundaries.
+ */
+export class BracketedPasteTracker {
+  private carry = '';
+  private enabled = false;
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  feed(chunk: string): boolean {
+    if (!chunk) return this.enabled;
+    const input = this.carry + chunk;
+    this.carry = '';
+
+    DEC_PRIVATE_MODE_PATTERN.lastIndex = 0;
+    let lastMatchEnd = 0;
+    let match: RegExpExecArray | null;
+    while ((match = DEC_PRIVATE_MODE_PATTERN.exec(input)) !== null) {
+      lastMatchEnd = match.index + match[0].length;
+      const modes = match[1].split(';');
+      if (modes.includes('2004')) {
+        this.enabled = match[2] === 'h';
+      }
+    }
+
+    // Carry incomplete trailing CSI private mode prefix (e.g. `\x1b`, `\x1b[`, `\x1b[?200`)
+    const remainder = input.slice(lastMatchEnd);
+    const incomplete = remainder.match(/\x1b(?:\[(?:\?[0-9;]*)?)?$/);
+    if (incomplete && incomplete[0].length <= 32) {
+      this.carry = incomplete[0];
+    }
+
+    return this.enabled;
+  }
+
+  reset(): void {
+    this.carry = '';
+    this.enabled = false;
+  }
+}
+
+/**
+ * Formats an automated PTY payload, wrapping multiline text in Bracketed Paste markers
+ * (`\x1b[200~...\x1b[201~`) whenever the target TUI has enabled DEC mode 2004.
+ */
+export function formatAutomatedPtyPayload(text: string, bracketedPasteEnabled: boolean): string {
+  const isMultiline = text.includes('\n') || text.includes('\r');
+  if (!bracketedPasteEnabled || !isMultiline) {
+    return text;
+  }
+  const normalized = text
+    .replace(/\r\n/g, '\n')
+    .replaceAll(BRACKETED_PASTE.START, '')
+    .replaceAll(BRACKETED_PASTE.END, '');
+  return `${BRACKETED_PASTE.START}${normalized}${BRACKETED_PASTE.END}`;
+}
+
+/**
+ * O(chunk_length) incremental ring scrollback buffer capped by both line count and total bytes.
+ * Avoids full-buffer `split('\n')` allocations on every PTY output chunk.
  */
 export class ScrollbackBuffer {
   private readonly maxLines: number;
   private readonly maxBytes: number;
-  private raw = '';
+  private lines: string[] = [];
+  private headIndex = 0;
+  private partial = '';
+  private totalBytes = 0;
 
   constructor(
     maxLines: number = DEFAULT_SCROLLBACK_LINES,
     maxBytes: number = DEFAULT_MAX_SCROLLBACK_BYTES,
   ) {
-    this.maxLines = maxLines;
-    this.maxBytes = maxBytes;
+    this.maxLines = Math.max(1, Math.floor(maxLines));
+    this.maxBytes = Math.max(1, Math.floor(maxBytes));
+  }
+
+  private activeLineCount(): number {
+    return this.lines.length - this.headIndex;
+  }
+
+  private compactIfNeeded(): void {
+    if (this.headIndex > 0 && (this.headIndex >= 256 || this.headIndex * 2 >= this.lines.length)) {
+      this.lines = this.lines.slice(this.headIndex);
+      this.headIndex = 0;
+    }
   }
 
   append(chunk: string): void {
     if (!chunk) return;
-    this.raw += chunk;
 
-    if (this.raw.length > this.maxBytes) {
-      this.raw = this.raw.slice(this.raw.length - this.maxBytes);
+    let start = 0;
+    let idx = chunk.indexOf('\n', start);
+    while (idx !== -1) {
+      const piece = chunk.slice(start, idx);
+      const completed = this.partial.length > 0 ? this.partial + piece : piece;
+      this.partial = '';
+      this.lines.push(completed);
+      this.totalBytes += piece.length + 1; // partial bytes were already counted
+      start = idx + 1;
+      idx = chunk.indexOf('\n', start);
     }
 
-    // Periodically trim lines if newline count exceeds maxLines
-    const lines = this.raw.split('\n');
-    if (lines.length > this.maxLines + 100) {
-      this.raw = lines.slice(lines.length - this.maxLines).join('\n');
+    if (start < chunk.length) {
+      const tail = chunk.slice(start);
+      this.partial += tail;
+      this.totalBytes += tail.length;
     }
+
+    // Enforce maxLines in amortized O(1)
+    const totalLinesIncludingPartial =
+      this.activeLineCount() + (this.partial.length > 0 ? 1 : 0);
+    if (totalLinesIncludingPartial > this.maxLines) {
+      const excessLines = totalLinesIncludingPartial - this.maxLines;
+      const toDrop = Math.min(this.activeLineCount(), excessLines);
+      for (let i = 0; i < toDrop; i += 1) {
+        const dropped = this.lines[this.headIndex];
+        this.totalBytes -= dropped.length + 1;
+        this.headIndex += 1;
+      }
+    }
+
+    // Enforce maxBytes in amortized O(1)
+    while (this.totalBytes > this.maxBytes && this.headIndex < this.lines.length) {
+      const dropped = this.lines[this.headIndex];
+      this.totalBytes -= dropped.length + 1;
+      this.headIndex += 1;
+    }
+
+    if (this.totalBytes > this.maxBytes && this.partial.length > this.maxBytes) {
+      this.partial = this.partial.slice(this.partial.length - this.maxBytes);
+      this.totalBytes = this.partial.length;
+    }
+
+    if (this.totalBytes < 0) {
+      this.totalBytes = this.partial.length;
+    }
+
+    this.compactIfNeeded();
   }
 
   getRaw(): string {
-    return this.raw;
+    const active = this.activeLineCount();
+    if (active === 0) return this.partial;
+    const completed = this.lines.slice(this.headIndex).join('\n');
+    return `${completed}\n${this.partial}`;
   }
 
-  getTail(lineCount?: number): { lines: string[]; raw: string } {
-    if (!this.raw) {
-      return { lines: [], raw: '' };
+  getTail(lineCount?: number): { lines: string[]; cleanLines: string[]; raw: string } {
+    const active = this.activeLineCount();
+    if (active === 0 && this.partial.length === 0) {
+      return { lines: [], cleanLines: [], raw: '' };
     }
-    const normalized = this.raw.replace(/\r\n/g, '\n');
-    const allLines = normalized.split('\n');
+
     const limit =
       lineCount !== undefined && Number.isFinite(lineCount) && lineCount > 0
         ? Math.min(Math.floor(lineCount), this.maxLines)
         : this.maxLines;
-    const sliced = allLines.length > limit ? allLines.slice(allLines.length - limit) : allLines;
+
+    // Total logical lines mirrors `raw.replace(/\r\n/g, '\n').split('\n')`
+    const allLinesCount = active + 1;
+    const sliceStartOffset = Math.max(0, allLinesCount - limit);
+
+    const rawLines: string[] = [];
+    for (let i = sliceStartOffset; i < allLinesCount; i += 1) {
+      const rawLine = i < active ? this.lines[this.headIndex + i] : this.partial;
+      rawLines.push(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine);
+    }
+
+    const cleanLines = rawLines.map((line) => stripAnsi(line).replace(/\r/g, ''));
     return {
-      lines: sliced,
-      raw: sliced.join('\n'),
+      lines: rawLines,
+      cleanLines,
+      raw: rawLines.join('\n'),
     };
   }
 
   clear(): void {
-    this.raw = '';
+    this.lines = [];
+    this.headIndex = 0;
+    this.partial = '';
+    this.totalBytes = 0;
   }
+}
+
+export interface AutomatedSendUpdate {
+  deliveryStatus: HandoffDeliveryStatus;
+  deliveredAt?: string;
+  error?: string | null;
+  deliveryError?: string | null;
 }
 
 interface PendingDelivery {
@@ -303,11 +449,7 @@ interface PendingDelivery {
   createdAtMs: number;
   timer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
-  onUpdate: (update: {
-    deliveryStatus: HandoffDeliveryStatus;
-    deliveredAt?: string;
-    error?: string;
-  }) => void;
+  onUpdate: (update: AutomatedSendUpdate) => void;
 }
 
 interface PaneSession {
@@ -317,15 +459,27 @@ interface PaneSession {
   state: PaneRuntimeState;
   scrollback: ScrollbackBuffer;
   oscParser: OscStreamParser;
+  bracketedPaste: BracketedPasteTracker;
   hookToken: string;
   seq: number;
   manualStop: boolean;
+  hasLaunchedBefore: boolean;
+  worktreePath: string | null;
+  activeBranchName?: string;
   lastExplicitStatusAtMs: number;
+  lastPromptSubmitAtMs: number;
   silenceTimer?: NodeJS.Timeout;
   draftExpiryTimer?: NodeJS.Timeout;
   restartTimer?: NodeJS.Timeout;
+  stoppedQueueFlushTimer?: NodeJS.Timeout;
   pendingDeliveries: Set<PendingDelivery>;
+  stoppedQueue: PendingDelivery[];
 }
+
+const PROTECTED_RUNTIME_ENV_KEYS = new Set<string>([
+  ...Object.values(HOOK_ENV_VARS),
+  'TWENTYFOUR_API_URL',
+]);
 
 export interface PtyManagerCallbacks {
   onData?: (event: {
@@ -384,12 +538,16 @@ export interface AutomatedSendOptions {
   submit?: boolean;
   respectDraftShield?: boolean;
   waitForIdle?: boolean;
+  queueIfStopped?: boolean;
+  deliveryMode?: PaneDeliveryMode | 'queue';
   idleTimeoutMs?: number;
-  onUpdate: (update: {
-    deliveryStatus: HandoffDeliveryStatus;
-    deliveredAt?: string;
-    error?: string;
-  }) => void;
+  onUpdate: (update: AutomatedSendUpdate) => void;
+}
+
+export interface ResolvedPaneSpawnSpec {
+  command: string;
+  args: string[];
+  settingsPath?: string;
 }
 
 function escapePosixSingleQuotes(value: string): string {
@@ -471,7 +629,7 @@ export function mergeEnvWithPrependedPath(
     }
   }
 
-  const pathKey = isWin ? lowerToKey.get('path') ?? 'Path' : 'PATH';
+  const pathKey = isWin ? (lowerToKey.get('path') ?? 'Path') : 'PATH';
   const existing = result[pathKey] ?? '';
   const parts = existing.split(pathDelim).filter(Boolean);
   const normalizedTarget = isWin ? binDir.toLowerCase() : binDir;
@@ -482,6 +640,110 @@ export function mergeEnvWithPrependedPath(
   }
 
   return result;
+}
+
+/**
+ * Appends `core.hooksPath=<hooksDir>` using Git's environment config injection
+ * (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_i` / `GIT_CONFIG_VALUE_i`) while preserving
+ * any pre-existing `GIT_CONFIG_*` entries and never mutating `~/.gitconfig` or `.git/config`.
+ */
+export function injectGitHooksPathEnv(
+  env: Record<string, string>,
+  hooksDir: string,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const next: Record<string, string> = { ...env };
+  const isWin = platform === 'win32';
+  const countKey = isWin
+    ? (Object.keys(next).find((k) => k.toLowerCase() === 'git_config_count') ?? 'GIT_CONFIG_COUNT')
+    : 'GIT_CONFIG_COUNT';
+  const parsedCount = Number.parseInt(next[countKey] ?? '0', 10);
+  const existingCount = Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 0;
+  const normalizedHooksDir = isWin ? hooksDir.replace(/\\/g, '/') : hooksDir;
+
+  next[`GIT_CONFIG_KEY_${existingCount}`] = 'core.hooksPath';
+  next[`GIT_CONFIG_VALUE_${existingCount}`] = normalizedHooksDir;
+  next[countKey] = String(existingCount + 1);
+  return next;
+}
+
+/**
+ * Creates a cross-platform POSIX `#!/bin/sh` `pre-push` Git hook inside `<dataDir>/git-hooks/`
+ * (compatible with Linux, macOS, and Git for Windows).
+ *
+ * - Inside a 24hours-managed PTY (`TWENTYFOUR_PANE_ID` non-empty and `TWENTYFOUR_BLOCK_PUSH != '0'`):
+ *   blocks `git push` with a clear stderr explanation and exits `1`.
+ * - Outside managed panes (`TWENTYFOUR_PANE_ID` unset): chains to the repo's `.git/hooks/pre-push`
+ *   if present and executable, otherwise exits `0`.
+ */
+export function ensureGitPrePushHook(dataDir: string): {
+  hooksDir: string;
+  prePushPath: string;
+} {
+  const hooksDir = join(resolve(dataDir), 'git-hooks');
+  mkdirSync(hooksDir, { recursive: true });
+  const prePushPath = join(hooksDir, 'pre-push');
+
+  const script = [
+    '#!/bin/sh',
+    '# 24hours environment-gated git pre-push guard.',
+    '# Blocks git push strictly inside managed PTY panes without touching ~/.gitconfig or .git/config.',
+    'if [ -n "${TWENTYFOUR_PANE_ID:-}" ] && [ "${TWENTYFOUR_BLOCK_PUSH:-1}" != "0" ]; then',
+    '  echo "[24hours] Blocked git push inside managed agent pane (${TWENTYFOUR_PANE_ID})." >&2',
+    '  echo "[24hours] 24hours never auto-pushes. Use the local Merge Gate and push manually outside managed panes." >&2',
+    '  exit 1',
+    'fi',
+    'GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"',
+    'if [ -n "$GIT_COMMON_DIR" ] && [ -x "$GIT_COMMON_DIR/hooks/pre-push" ]; then',
+    '  exec "$GIT_COMMON_DIR/hooks/pre-push" "$@"',
+    'fi',
+    'exit 0',
+    '',
+  ].join('\n');
+
+  writeFileSync(prePushPath, script, 'utf8');
+  if (process.platform !== 'win32') {
+    try {
+      chmodSync(prePushPath, 0o755);
+    } catch {
+      // ignore chmod errors on restricted filesystems
+    }
+  }
+
+  return { hooksDir, prePushPath };
+}
+
+/**
+ * Generates an ephemeral session-scoped Claude Code `--settings` JSON file wiring
+ * verified lifecycle hooks (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+ * `PermissionRequest`, `PostToolUse`, `Stop`) to `24h hook <Event>` without mutating
+ * `~/.claude/settings.json`.
+ */
+export function ensureClaudeScopedHookSettings(dataDir: string, paneId: string): string {
+  const hooksDir = join(resolve(dataDir), 'hooks');
+  mkdirSync(hooksDir, { recursive: true });
+  const safePaneId = paneId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const settingsPath = join(hooksDir, `claude-${safePaneId}.json`);
+
+  const payload = {
+    hooks: {
+      SessionStart: [{ hooks: [{ type: 'command', command: '24h hook SessionStart' }] }],
+      UserPromptSubmit: [{ hooks: [{ type: 'command', command: '24h hook UserPromptSubmit' }] }],
+      PreToolUse: [
+        { matcher: '*', hooks: [{ type: 'command', command: '24h hook PreToolUse' }] },
+      ],
+      PermissionRequest: [
+        { matcher: '*', hooks: [{ type: 'command', command: '24h hook PermissionRequest' }] },
+      ],
+      PostToolUse: [
+        { matcher: '*', hooks: [{ type: 'command', command: '24h hook PostToolUse' }] },
+      ],
+      Stop: [{ hooks: [{ type: 'command', command: '24h hook Stop' }] }],
+    },
+  };
+
+  writeFileSync(settingsPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  return settingsPath;
 }
 
 export function resolveDefaultCliEntryPath(): string {
@@ -554,6 +816,20 @@ export function ensureCliShim(
   };
 }
 
+function isPathInsideOrEqual(candidate: string, baseDir: string): boolean {
+  const normCandidate = resolve(candidate);
+  const normBase = resolve(baseDir);
+  if (process.platform === 'win32') {
+    const c = normCandidate.toLowerCase();
+    const b = normBase.toLowerCase();
+    return c === b || c.startsWith(b.endsWith(sep) ? b : `${b}${sep}`);
+  }
+  return (
+    normCandidate === normBase ||
+    normCandidate.startsWith(normBase.endsWith(sep) ? normBase : `${normBase}${sep}`)
+  );
+}
+
 export class PtyManager {
   private readonly store: DaemonStore;
   private readonly scanner: CliScanner;
@@ -561,6 +837,7 @@ export class PtyManager {
   private daemonUrl: string;
   private readonly authToken?: string;
   private readonly cliBinDir: string;
+  private readonly gitHooksDir: string;
   private readonly silenceIdleMs: number;
   private readonly restartBackoffBaseMs: number;
   private readonly callbacks: PtyManagerCallbacks;
@@ -581,6 +858,9 @@ export class PtyManager {
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
     this.cliBinDir = shim.binDir;
 
+    const gitHooks = ensureGitPrePushHook(this.dataDir);
+    this.gitHooksDir = gitHooks.hooksDir;
+
     const stallInterval = options.stallCheckIntervalMs ?? DEFAULT_STALL_CHECK_INTERVAL_MS;
     this.stallWatchdogTimer = setInterval(() => this.checkStalledPanes(), stallInterval);
     this.stallWatchdogTimer.unref();
@@ -590,8 +870,16 @@ export class PtyManager {
     this.daemonUrl = url;
   }
 
+  getDaemonUrl(): string {
+    return this.daemonUrl;
+  }
+
   getCliBinDir(): string {
     return this.cliBinDir;
+  }
+
+  getGitHooksDir(): string {
+    return this.gitHooksDir;
   }
 
   getActivePaneCount(): number {
@@ -606,6 +894,10 @@ export class PtyManager {
 
   getPaneHookToken(paneId: string): string | undefined {
     return this.sessions.get(paneId)?.hookToken;
+  }
+
+  isBracketedPasteEnabled(paneId: string): boolean {
+    return this.sessions.get(paneId)?.bracketedPaste.isEnabled() ?? false;
   }
 
   verifyHookToken(paneId: string, providedToken: string | undefined): boolean {
@@ -635,6 +927,7 @@ export class PtyManager {
           status: 'exited',
           statusSource: 'manual',
           cwd,
+          worktreePath: null,
           cols: DEFAULT_PTY_COLS,
           rows: DEFAULT_PTY_ROWS,
           restartCount: 0,
@@ -642,11 +935,16 @@ export class PtyManager {
         },
         scrollback: new ScrollbackBuffer(),
         oscParser: new OscStreamParser(),
+        bracketedPaste: new BracketedPasteTracker(),
         hookToken: randomToken(24),
         seq: 0,
         manualStop: false,
+        hasLaunchedBefore: false,
+        worktreePath: null,
         lastExplicitStatusAtMs: 0,
+        lastPromptSubmitAtMs: 0,
         pendingDeliveries: new Set(),
+        stoppedQueue: [],
       };
       this.sessions.set(pane.id, session);
     } else {
@@ -667,20 +965,265 @@ export class PtyManager {
     return panes.map((pane) => this.getPaneState(pane));
   }
 
-  getPaneBuffer(paneId: string, lines?: number): { paneId: string; lines: string[]; raw: string } {
+  /**
+   * Returns pane scrollback tail. Strips ANSI control sequences by default (`lines`, `cleanLines`);
+   * includes raw ANSI lines and `raw` string when `options.raw` is true.
+   */
+  getPaneBuffer(
+    paneId: string,
+    lines?: number,
+    options: { raw?: boolean } = {},
+  ): PaneBufferResponse {
     const session = this.sessions.get(paneId);
     if (!session) {
-      return { paneId, lines: [], raw: '' };
+      return options.raw
+        ? { paneId, lines: [], cleanLines: [], raw: '' }
+        : { paneId, lines: [], cleanLines: [] };
     }
     const tail = session.scrollback.getTail(lines);
+    if (options.raw) {
+      return {
+        paneId,
+        lines: tail.lines,
+        cleanLines: tail.cleanLines,
+        raw: tail.raw,
+      };
+    }
     return {
       paneId,
-      lines: tail.lines,
-      raw: tail.raw,
+      lines: tail.cleanLines,
+      cleanLines: tail.cleanLines,
+    };
+  }
+
+  /** Returns lossless raw scrollback for live xterm.js WebSocket replay. */
+  getPaneRawScrollback(paneId: string): string {
+    return this.sessions.get(paneId)?.scrollback.getRaw() ?? '';
+  }
+
+  /**
+   * Associates (or clears) the active task & worktree context for a pane and broadcasts `pty:status`.
+   */
+  setActiveTask(
+    paneId: string,
+    taskId: string | undefined,
+    context?: { worktreePath?: string; branchName?: string },
+  ): PaneRuntimeState | undefined {
+    const pane = this.store.getPane(paneId);
+    if (!pane) return undefined;
+    const session = this.getOrCreateSession(pane);
+
+    const nextWorktree =
+      taskId && context?.worktreePath ? resolve(context.worktreePath) : null;
+    const nextBranch = taskId ? context?.branchName : undefined;
+    const changed =
+      session.state.activeTaskId !== taskId ||
+      session.worktreePath !== nextWorktree ||
+      session.state.worktreePath !== nextWorktree ||
+      session.activeBranchName !== nextBranch;
+
+    session.state.activeTaskId = taskId;
+    session.worktreePath = nextWorktree;
+    session.state.worktreePath = nextWorktree;
+    session.activeBranchName = nextBranch;
+
+    if (changed) {
+      this.emitStatus(session);
+    }
+    return { ...session.state };
+  }
+
+  /**
+   * Clears `activeTaskId` and worktree bindings on every pane in `workspaceId` referencing `taskId`.
+   */
+  clearActiveTaskForTaskId(workspaceId: string, taskId: string): void {
+    for (const session of this.sessions.values()) {
+      if (session.workspaceId === workspaceId && session.state.activeTaskId === taskId) {
+        session.state.activeTaskId = undefined;
+        const stillRunningInWorktree =
+          Boolean(session.ptyProcess && session.state.status !== 'exited') &&
+          Boolean(session.worktreePath) &&
+          isPathInsideOrEqual(session.state.cwd, session.worktreePath!);
+        if (!stillRunningInWorktree) {
+          session.worktreePath = null;
+          session.state.worktreePath = null;
+        }
+        session.activeBranchName = undefined;
+        this.emitStatus(session);
+      }
+    }
+  }
+
+  /**
+   * Aligns a pane's working directory to `worktreePath`:
+   * - Always tracks `session.worktreePath` & `session.state.worktreePath` & `session.activeBranchName`.
+   * - If stopped, updates `session.state.cwd` so next `startPane` launches directly inside `worktreePath`.
+   * - If running a `shell` pane in another cwd (and human is not actively typing), cleanly relocates via `cd`.
+   */
+  alignPaneWorktree(paneId: string, worktreePath: string, branchName?: string): boolean {
+    const pane = this.store.getPane(paneId);
+    if (!pane) return false;
+    const session = this.getOrCreateSession(pane);
+
+    const resolvedWt = resolve(worktreePath);
+    const wtChanged =
+      session.worktreePath !== resolvedWt || session.state.worktreePath !== resolvedWt;
+    session.worktreePath = resolvedWt;
+    session.state.worktreePath = resolvedWt;
+    if (branchName !== undefined) {
+      session.activeBranchName = branchName;
+    }
+
+    if (!existsSync(resolvedWt)) {
+      if (wtChanged) this.emitStatus(session);
+      return false;
+    }
+
+    const currentCwd = resolve(session.state.cwd);
+    if (currentCwd === resolvedWt) {
+      if (wtChanged) this.emitStatus(session);
+      return true;
+    }
+
+    // Stopped pane: update cwd immediately so startPane launches in the worktree
+    if (!session.ptyProcess || session.state.status === 'exited') {
+      session.state.cwd = resolvedWt;
+      this.emitStatus(session);
+      return true;
+    }
+
+    // Running interactive shell pane: relocate cwd cleanly if human-typing shield isn't active
+    if (pane.adapterId === 'shell' && (!pane.command || pane.command.trim().length === 0)) {
+      const ws = this.store.getWorkspace(session.workspaceId);
+      const draftWaitMs = ws?.draftWaitMs ?? 15_000;
+      if (!isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs)) {
+        const cdCmd =
+          process.platform === 'win32'
+            ? `cd /d "${resolvedWt}"\r`
+            : `cd '${escapePosixSingleQuotes(resolvedWt)}'\r`;
+        try {
+          session.ptyProcess.write(cdCmd);
+          session.state.cwd = resolvedWt;
+          this.emitStatus(session);
+          return true;
+        } catch {
+          if (wtChanged) this.emitStatus(session);
+          return false;
+        }
+      }
+    }
+
+    if (wtChanged) this.emitStatus(session);
+    return false;
+  }
+
+  /**
+   * Checks for any PTY sessions whose cwd/worktree resides inside `worktreePath` before
+   * `git worktree remove`.
+   *
+   * Safety invariants:
+   * - NEVER kills/stops a running session that is actively `working` / `waiting_input` (or `blocked`)
+   *   OR currently protected by the Human-Typing Draft Shield. When any occupying running session is
+   *   active or protected, leaves all sessions untouched and returns `{ safeToRemove: false, warning }`
+   *   so `GitManager` defers removal cleanly.
+   * - Only when all occupying sessions are `idle` / `done` / `exited` AND not in Draft Shield:
+   *   safely stops running ones, resets `worktreePath = null` & `cwd = repoPath`, and returns
+   *   `{ safeToRemove: true }`.
+   */
+  async releaseWorktreeSessions(
+    workspaceId: string,
+    worktreePath: string,
+    repoPath: string,
+  ): Promise<WorktreeCleanupCheckResult> {
+    const resolvedWt = resolve(worktreePath);
+    const resolvedRepo = resolve(repoPath);
+    const ws = this.store.getWorkspace(workspaceId);
+    const draftWaitMs = ws?.draftWaitMs ?? 15_000;
+    const nowMs = Date.now();
+
+    const occupying: PaneSession[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.workspaceId !== workspaceId) continue;
+      const cwdInside = isPathInsideOrEqual(session.state.cwd, resolvedWt);
+      const wtInside =
+        Boolean(session.worktreePath) && isPathInsideOrEqual(session.worktreePath!, resolvedWt);
+      const stateWtInside =
+        Boolean(session.state.worktreePath) &&
+        isPathInsideOrEqual(session.state.worktreePath!, resolvedWt);
+
+      if (cwdInside || wtInside || stateWtInside) {
+        occupying.push(session);
+      }
+    }
+
+    // Phase 1: Check ALL occupying running sessions before stopping any of them
+    const blockedReasons: string[] = [];
+    for (const session of occupying) {
+      const isRunning = Boolean(session.ptyProcess && session.state.status !== 'exited');
+      if (!isRunning) continue;
+
+      const draftProtectedMs =
+        typeof session.state.draftProtectedUntil === 'string'
+          ? Date.parse(session.state.draftProtectedUntil)
+          : Number.NaN;
+      const draftShieldActive =
+        isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs, nowMs) ||
+        (draftWaitMs > 0 && !Number.isNaN(draftProtectedMs) && draftProtectedMs > nowMs);
+      const isSafeIdleStatus =
+        session.state.status === 'idle' ||
+        session.state.status === 'done' ||
+        session.state.status === 'exited';
+
+      if (!isSafeIdleStatus || draftShieldActive) {
+        const reasons = [
+          !isSafeIdleStatus ? `status=${session.state.status}` : null,
+          draftShieldActive ? 'draft shield active' : null,
+        ]
+          .filter(Boolean)
+          .join(', ');
+        blockedReasons.push(`pane "${session.state.name}" (${session.paneId}: ${reasons})`);
+      }
+    }
+
+    if (blockedReasons.length > 0) {
+      return {
+        safeToRemove: false,
+        warning: `Worktree "${resolvedWt}" cleanup deferred because active or draft-protected session(s) occupy it: ${blockedReasons.join('; ')}.`,
+      };
+    }
+
+    // Phase 2: All occupying sessions are idle/done/exited and not draft-protected -> safely release
+    const relocatedPaneIds: string[] = [];
+    let stoppedAnyProcess = false;
+
+    for (const session of occupying) {
+      if (session.ptyProcess && session.state.status !== 'exited') {
+        stoppedAnyProcess = true;
+        this.stopPane(workspaceId, session.paneId);
+      }
+
+      session.worktreePath = null;
+      session.state.worktreePath = null;
+      session.activeBranchName = undefined;
+      session.state.cwd = resolvedRepo;
+      session.state.activeTaskId = undefined;
+      this.emitStatus(session);
+      relocatedPaneIds.push(session.paneId);
+    }
+
+    if (stoppedAnyProcess) {
+      // Allow OS/ConPTY a short beat to release directory handles before `git worktree remove`
+      await new Promise((r) => setTimeout(r, 60));
+    }
+
+    return {
+      safeToRemove: true,
+      relocatedPaneIds,
     };
   }
 
   private emitStatus(session: PaneSession): void {
+    session.state.worktreePath = session.worktreePath ?? null;
     this.callbacks.onStatus?.({
       workspaceId: session.workspaceId,
       paneId: session.paneId,
@@ -726,19 +1269,32 @@ export class PtyManager {
     }
   }
 
-  private resolveSpawnSpec(pane: PaneConfig): { command: string; args: string[] } {
+  /**
+   * Resolves the executable and CLI arguments for a pane across all 7 agent adapters + `shell`.
+   *
+   * Key invariants:
+   * - Custom `pane.command` NEVER bypasses `readOnlyArgs`, `model`, `systemPrompt`, `resumeArgs`,
+   *   or session-scoped hooks for non-shell adapters.
+   * - `codex` places `resume --last` FIRST (`resumePlacement === 'subcommand'`) before flags & `pane.args`.
+   * - `claude` attaches session-scoped `--settings <dataDir>/hooks/claude-<paneId>.json`; `agy`
+   *   has `supportsScopedSettingsHooks: false` so it is never broken by an unknown `hooks` key.
+   */
+  resolveSpawnSpecForPane(
+    pane: PaneConfig,
+    options: { resume?: boolean } = {},
+  ): ResolvedPaneSpawnSpec {
     const preset = getAdapterPreset(pane.adapterId);
-    const args: string[] = [];
+    const hasCustomCommand = Boolean(pane.command && pane.command.trim().length > 0);
+    const isShellAdapter = !preset || preset.command === 'auto' || pane.adapterId === 'shell';
 
-    if (pane.command && pane.command.trim().length > 0) {
-      const cmd = this.scanner.resolveCommand(pane.command) ?? pane.command;
-      return {
-        command: cmd,
-        args: pane.args ? [...pane.args] : [],
-      };
-    }
-
-    if (!preset || preset.command === 'auto' || pane.adapterId === 'shell') {
+    if (isShellAdapter) {
+      if (hasCustomCommand) {
+        const cmd = this.scanner.resolveCommand(pane.command!.trim()) ?? pane.command!.trim();
+        return {
+          command: cmd,
+          args: pane.args ? [...pane.args] : [],
+        };
+      }
       const shellSpec = resolvePlatformShell(process.platform, process.env);
       const resolvedShell = this.scanner.resolveCommand(shellSpec.command) ?? shellSpec.command;
       return {
@@ -747,25 +1303,130 @@ export class PtyManager {
       };
     }
 
-    args.push(...preset.defaultArgs);
-    if (pane.permissionScope === 'read-only' && preset.readOnlyArgs) {
+    const commandName = hasCustomCommand ? pane.command!.trim() : preset.command;
+    const resolvedCmd = this.scanner.resolveCommand(commandName) ?? commandName;
+    const args: string[] = [];
+
+    const shouldResume =
+      Boolean(options.resume) && pane.persistent && Boolean(preset.resumeArgs?.length);
+
+    // 1. Subcommand-style resume (e.g. `codex resume --last [OPTIONS]`) MUST come first
+    if (shouldResume && preset.resumePlacement === 'subcommand' && preset.resumeArgs) {
+      args.push(...preset.resumeArgs);
+    }
+
+    // 2. Adapter default args
+    if (preset.defaultArgs.length > 0) {
+      args.push(...preset.defaultArgs);
+    }
+
+    // 3. Regular flag-style resume (`--continue`, `-c`, `--resume latest`)
+    if (shouldResume && preset.resumePlacement !== 'subcommand' && preset.resumeArgs) {
+      args.push(...preset.resumeArgs);
+    }
+
+    // 4. Read-only / sandbox enforcement (NEVER bypassed by custom pane.command)
+    if (pane.permissionScope === 'read-only' && preset.readOnlyArgs?.length) {
       args.push(...preset.readOnlyArgs);
     }
-    if (pane.model && preset.modelFlag) {
-      args.push(preset.modelFlag, pane.model);
+
+    // 5. Model override
+    if (pane.model && pane.model.trim().length > 0 && preset.modelFlag) {
+      args.push(preset.modelFlag, pane.model.trim());
     }
-    if (pane.systemPrompt && preset.systemPromptFlag) {
-      args.push(preset.systemPromptFlag, pane.systemPrompt);
+
+    // 6. System prompt (`flag` vs `codex_config`)
+    if (pane.systemPrompt && pane.systemPrompt.trim().length > 0) {
+      const promptText = pane.systemPrompt.trim();
+      if (preset.systemPromptMode === 'codex_config') {
+        const configKey = preset.systemPromptConfigKey || 'developer_instructions';
+        args.push('-c', `${configKey}=${JSON.stringify(promptText)}`);
+      } else if (
+        (preset.systemPromptMode === 'flag' || preset.systemPromptMode === undefined) &&
+        preset.systemPromptFlag
+      ) {
+        args.push(preset.systemPromptFlag, promptText);
+      }
     }
+
+    // 7. Zero-pollution session-scoped auto-hooks via `--settings` (only for verified adapters)
+    let settingsPath: string | undefined;
+    if (
+      preset.supportsScopedSettingsHooks === true &&
+      preset.scopedHooksFormat === 'claude' &&
+      preset.settingsFlag
+    ) {
+      settingsPath = ensureClaudeScopedHookSettings(this.dataDir, pane.id);
+      args.push(preset.settingsFlag, settingsPath);
+    }
+
+    // 8. User-supplied extra args last
     if (pane.args && pane.args.length > 0) {
       args.push(...pane.args);
     }
 
-    const resolvedCmd = this.scanner.resolveCommand(preset.command) ?? preset.command;
-    return { command: resolvedCmd, args };
+    return { command: resolvedCmd, args, settingsPath };
   }
 
-  private buildPaneEnv(pane: PaneConfig, session: PaneSession, cwd: string): Record<string, string> {
+  private resolveEffectiveStartCwd(pane: PaneConfig, session: PaneSession): string {
+    const ws = this.store.getWorkspace(pane.workspaceId);
+
+    // 1. Explicit pane cwd override
+    if (pane.cwd && pane.cwd.trim().length > 0 && existsSync(pane.cwd.trim())) {
+      return resolve(pane.cwd.trim());
+    }
+
+    // 2. Explicit worktree attached to session
+    if (session.worktreePath && existsSync(session.worktreePath)) {
+      return resolve(session.worktreePath);
+    }
+
+    // 3. Active task worktree for Dev panes (or any pane with an activeTaskId)
+    if (session.state.activeTaskId) {
+      const activeTask = this.store.getTaskInWorkspace(pane.workspaceId, session.state.activeTaskId);
+      if (activeTask?.worktreePath && existsSync(activeTask.worktreePath)) {
+        session.worktreePath = resolve(activeTask.worktreePath);
+        session.state.worktreePath = session.worktreePath;
+        session.activeBranchName = activeTask.branchName;
+        return session.worktreePath;
+      }
+    }
+
+    if (pane.role === 'dev' && ws?.worktreeEnabled) {
+      const tasks = this.store.listTasks(pane.workspaceId);
+      const assignedWithWt = tasks.find(
+        (t) => t.assignedPaneId === pane.id && t.worktreePath && existsSync(t.worktreePath),
+      );
+      const activeWithWt =
+        assignedWithWt ??
+        tasks.find(
+          (t) => t.status === 'active' && t.worktreePath && existsSync(t.worktreePath),
+        );
+      if (activeWithWt?.worktreePath) {
+        session.state.activeTaskId = activeWithWt.id;
+        session.worktreePath = resolve(activeWithWt.worktreePath);
+        session.state.worktreePath = session.worktreePath;
+        session.activeBranchName = activeWithWt.branchName;
+        return session.worktreePath;
+      }
+    }
+
+    // 4. Workspace repoPath fallback
+    const fallback = ws?.repoPath || process.cwd();
+    return existsSync(fallback) ? resolve(fallback) : process.cwd();
+  }
+
+  buildPaneEnvForTest(pane: PaneConfig, cwd?: string): Record<string, string> {
+    const session = this.getOrCreateSession(pane);
+    const effectiveCwd = cwd ?? this.resolveEffectiveStartCwd(pane, session);
+    return this.buildPaneEnv(pane, session, effectiveCwd);
+  }
+
+  private buildPaneEnv(
+    pane: PaneConfig,
+    session: PaneSession,
+    cwd: string,
+  ): Record<string, string> {
     const preset = getAdapterPreset(pane.adapterId);
     const scopedEnv: Record<string, string | undefined> = {
       TERM: 'xterm-256color',
@@ -776,19 +1437,39 @@ export class PtyManager {
       [HOOK_ENV_VARS.PANE_ID]: pane.id,
       [HOOK_ENV_VARS.PANE_ROLE]: pane.role,
       [HOOK_ENV_VARS.HOOK_TOKEN]: session.hookToken,
-      [HOOK_ENV_VARS.WORKTREE_PATH]: cwd,
-      ...(this.authToken ? { TWENTYFOUR_AUTH_TOKEN: this.authToken } : {}),
+      [HOOK_ENV_VARS.WORKTREE_PATH]: session.worktreePath ?? cwd,
+      [HOOK_ENV_VARS.BLOCK_PUSH]: '1',
+      [HOOK_ENV_VARS.PERMISSION_SCOPE]: pane.permissionScope,
+      [HOOK_ENV_VARS.ADAPTER_ID]: pane.adapterId,
+      ...(session.state.activeTaskId ? { [HOOK_ENV_VARS.TASK_ID]: session.state.activeTaskId } : {}),
+      ...(session.activeBranchName ? { [HOOK_ENV_VARS.BRANCH_NAME]: session.activeBranchName } : {}),
+      ...(this.authToken ? { [HOOK_ENV_VARS.AUTH_TOKEN]: this.authToken } : {}),
     };
 
-    return mergeEnvWithPrependedPath(
+    const sanitizedPaneEnv = pane.env
+      ? Object.fromEntries(
+          Object.entries(pane.env).filter(([k]) => {
+            const normalized = process.platform === 'win32' ? k.toUpperCase() : k;
+            return !PROTECTED_RUNTIME_ENV_KEYS.has(normalized);
+          }),
+        )
+      : undefined;
+
+    const merged = mergeEnvWithPrependedPath(
       process.env,
-      [preset?.env, scopedEnv, pane.env],
+      [preset?.env, sanitizedPaneEnv, scopedEnv],
       this.cliBinDir,
       process.platform,
     );
+
+    return injectGitHooksPathEnv(merged, this.gitHooksDir, process.platform);
   }
 
-  startPane(workspaceId: string, paneId: string): PaneRuntimeState {
+  startPane(
+    workspaceId: string,
+    paneId: string,
+    options: { resume?: boolean } = {},
+  ): PaneRuntimeState {
     const pane = this.store.getPaneInWorkspace(workspaceId, paneId);
     if (!pane) {
       throw new Error(`Pane ${paneId} not found in workspace ${workspaceId}`);
@@ -804,15 +1485,15 @@ export class PtyManager {
       session.restartTimer = undefined;
     }
 
-    const ws = this.store.getWorkspace(workspaceId);
-    const requestedCwd = pane.cwd || ws?.repoPath || process.cwd();
-    const cwd = existsSync(requestedCwd) ? requestedCwd : process.cwd();
-    const { command, args } = this.resolveSpawnSpec(pane);
+    const cwd = this.resolveEffectiveStartCwd(pane, session);
+    const shouldResume = options.resume ?? session.hasLaunchedBefore;
+    const { command, args } = this.resolveSpawnSpecForPane(pane, { resume: shouldResume });
     const env = this.buildPaneEnv(pane, session, cwd);
     const spawnTarget = resolvePtySpawnCommand(command, args, process.platform, env);
 
     session.manualStop = false;
     session.oscParser.reset();
+    session.bracketedPaste.reset();
 
     const proc = pty.spawn(spawnTarget.file, spawnTarget.args, {
       name: 'xterm-256color',
@@ -821,6 +1502,8 @@ export class PtyManager {
       cwd,
       env,
     });
+
+    session.hasLaunchedBefore = true;
 
     const now = new Date().toISOString();
     session.ptyProcess = proc;
@@ -833,6 +1516,7 @@ export class PtyManager {
       statusSource: 'manual',
       pid: proc.pid,
       cwd,
+      worktreePath: session.worktreePath ?? null,
       startedAt: now,
       exitedAt: undefined,
       exitCode: undefined,
@@ -852,17 +1536,50 @@ export class PtyManager {
       this.handlePtyExit(session, exitCode);
     });
 
+    // If messages were queued while the pane was stopped, flush once ready (fallback 250ms)
+    if (session.stoppedQueue.length > 0) {
+      this.scheduleStoppedQueueFlush(session, 250);
+    }
+
     return { ...session.state };
+  }
+
+  private scheduleStoppedQueueFlush(session: PaneSession, delayMs: number): void {
+    if (session.stoppedQueue.length === 0) return;
+    if (session.stoppedQueueFlushTimer) {
+      clearTimeout(session.stoppedQueueFlushTimer);
+    }
+    session.stoppedQueueFlushTimer = setTimeout(() => {
+      session.stoppedQueueFlushTimer = undefined;
+      this.flushStoppedQueue(session);
+    }, delayMs);
+    session.stoppedQueueFlushTimer.unref();
+  }
+
+  private flushStoppedQueue(session: PaneSession): void {
+    if (!session.ptyProcess || session.state.status === 'exited') return;
+    if (session.stoppedQueue.length === 0) return;
+
+    const queued = session.stoppedQueue.splice(0, session.stoppedQueue.length);
+    for (const pending of queued) {
+      this.attemptDelivery(session, pending, false);
+    }
   }
 
   private handlePtyOutput(session: PaneSession, chunk: string): void {
     const nowIso = new Date().toISOString();
     session.seq += 1;
     session.scrollback.append(chunk);
+    session.bracketedPaste.feed(chunk);
     session.state.lastOutputAt = nowIso;
     if (session.state.stalled) {
       session.state.stalled = false;
       this.emitStatus(session);
+    }
+
+    // If messages were queued while stopped, flush shortly after first output shows readiness
+    if (session.stoppedQueue.length > 0) {
+      this.scheduleStoppedQueueFlush(session, 60);
     }
 
     this.callbacks.onData?.({
@@ -880,17 +1597,43 @@ export class PtyManager {
       return;
     }
 
-    // Activity/silence heuristic: ignore pure whitespace/control bursts or immediate post-hook redraw
-    const visible = chunk.replace(STRIP_ANSI_AND_OSC, '').trim();
-    const withinExplicitGrace = Date.now() - session.lastExplicitStatusAtMs < 400;
+    // Activity/silence heuristic with strict Hook/OSC precedence:
+    // 1. Strip full ANSI/OSC/DCS sequences and ignore blank/control-only redraws.
+    const visible = stripAnsi(chunk).replace(CONTROL_CHARS_RE, '').trim();
+    if (visible.length === 0) {
+      return;
+    }
 
-    if (visible.length > 0 && !withinExplicitGrace) {
-      if (session.state.status === 'idle' || session.state.status === 'done') {
-        this.updateStatus(session, 'working', 'pty_activity');
+    const nowMs = Date.now();
+    const isExplicitSignal =
+      session.state.statusSource === 'hook' || session.state.statusSource === 'osc';
+
+    if (isExplicitSignal) {
+      // Never let PTY activity clobber precise waiting_input / blocked / working hook/osc states
+      if (
+        session.state.status === 'waiting_input' ||
+        session.state.status === 'blocked' ||
+        session.state.status === 'working'
+      ) {
+        return;
       }
-      if (session.state.status === 'working' && session.state.statusSource === 'pty_activity') {
-        this.scheduleSilenceIdle(session);
+
+      // For hook/osc `idle` or `done`: protect against TUI clock ticks and redraws indefinitely
+      // unless a prompt was explicitly submitted AFTER the explicit status signal.
+      const hasPostSignalPrompt = session.lastPromptSubmitAtMs > session.lastExplicitStatusAtMs;
+      const pastGrace = nowMs - session.lastExplicitStatusAtMs >= EXPLICIT_STATUS_GRACE_MS;
+      if (!hasPostSignalPrompt || !pastGrace) {
+        return;
       }
+    } else if (nowMs - session.lastExplicitStatusAtMs < EXPLICIT_STATUS_GRACE_MS) {
+      return;
+    }
+
+    if (session.state.status === 'idle' || session.state.status === 'done') {
+      this.updateStatus(session, 'working', 'pty_activity');
+    }
+    if (session.state.status === 'working' && session.state.statusSource === 'pty_activity') {
+      this.scheduleSilenceIdle(session);
     }
   }
 
@@ -916,8 +1659,13 @@ export class PtyManager {
       clearTimeout(session.silenceTimer);
       session.silenceTimer = undefined;
     }
+    if (session.stoppedQueueFlushTimer) {
+      clearTimeout(session.stoppedQueueFlushTimer);
+      session.stoppedQueueFlushTimer = undefined;
+    }
 
     session.ptyProcess = undefined;
+    session.bracketedPaste.reset();
     session.state.pid = undefined;
     session.state.exitedAt = new Date().toISOString();
     session.state.exitCode = exitCode;
@@ -957,7 +1705,7 @@ export class PtyManager {
         const freshPane = this.store.getPaneInWorkspace(session.workspaceId, session.paneId);
         if (!freshPane) return;
         try {
-          this.startPane(session.workspaceId, session.paneId);
+          this.startPane(session.workspaceId, session.paneId, { resume: freshPane.persistent });
         } catch {
           // ignore restart errors; next exit/manual start can recover
         }
@@ -986,11 +1734,16 @@ export class PtyManager {
       clearTimeout(session.draftExpiryTimer);
       session.draftExpiryTimer = undefined;
     }
+    if (session.stoppedQueueFlushTimer) {
+      clearTimeout(session.stoppedQueueFlushTimer);
+      session.stoppedQueueFlushTimer = undefined;
+    }
 
     this.cancelPendingDeliveries(session, 'Pane stopped');
 
     const proc = session.ptyProcess;
     session.ptyProcess = undefined;
+    session.bracketedPaste.reset();
     if (proc) {
       try {
         proc.kill();
@@ -1010,12 +1763,16 @@ export class PtyManager {
   }
 
   restartPane(workspaceId: string, paneId: string): PaneRuntimeState {
+    const pane = this.store.getPaneInWorkspace(workspaceId, paneId);
+    const hadLaunched = Boolean(this.sessions.get(paneId)?.hasLaunchedBefore);
     this.stopPane(workspaceId, paneId);
     const session = this.sessions.get(paneId);
     if (session) {
       session.state.restartCount += 1;
     }
-    return this.startPane(workspaceId, paneId);
+    return this.startPane(workspaceId, paneId, {
+      resume: Boolean(hadLaunched && (pane?.persistent ?? true)),
+    });
   }
 
   removePaneSession(workspaceId: string, paneId: string): void {
@@ -1025,13 +1782,24 @@ export class PtyManager {
     if (session.restartTimer) clearTimeout(session.restartTimer);
     if (session.silenceTimer) clearTimeout(session.silenceTimer);
     if (session.draftExpiryTimer) clearTimeout(session.draftExpiryTimer);
+    if (session.stoppedQueueFlushTimer) clearTimeout(session.stoppedQueueFlushTimer);
     this.cancelPendingDeliveries(session, 'Pane deleted');
+    this.cancelStoppedQueue(session, 'Pane deleted');
     try {
       session.ptyProcess?.kill();
     } catch {
       // ignore
     }
     this.sessions.delete(paneId);
+
+    // Clean up ephemeral scoped Claude hook settings if present
+    const safePaneId = paneId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const settingsPath = join(resolve(this.dataDir), 'hooks', `claude-${safePaneId}.json`);
+    try {
+      rmSync(settingsPath, { force: true });
+    } catch {
+      // ignore cleanup errors
+    }
   }
 
   stopWorkspacePanes(workspaceId: string): void {
@@ -1073,6 +1841,10 @@ export class PtyManager {
   writeInput(paneId: string, data: string, fromHuman = true): boolean {
     const session = this.sessions.get(paneId);
     if (!session || !session.ptyProcess) return false;
+
+    if (data.includes('\r') || data.includes('\n')) {
+      session.lastPromptSubmitAtMs = Date.now();
+    }
 
     if (fromHuman) {
       const ws = this.store.getWorkspace(session.workspaceId);
@@ -1162,34 +1934,27 @@ export class PtyManager {
   }
 
   /**
-   * Delivers an automated message/handoff to a PTY pane while respecting both
-   * the Human-Typing Shield (`draftWaitMs`) and optional `waitForIdle`.
+   * Delivers an automated message/handoff to a PTY pane while respecting:
+   * - Honest stopped-pane policy (`fail_if_stopped` default, `queue_if_stopped` real pending queue,
+   *   or `auto_start`)
+   * - Human-Typing Shield (`draftWaitMs`)
+   * - Optional `waitForIdle`
+   * - Bracketed Paste framing (`\x1b[200~...\x1b[201~`) for multiline payloads
    */
-  sendAutomatedMessage(opts: AutomatedSendOptions): {
-    deliveryStatus: HandoffDeliveryStatus;
-    deliveredAt?: string;
-    error?: string;
-  } {
+  sendAutomatedMessage(opts: AutomatedSendOptions): AutomatedSendUpdate {
     const pane = this.store.getPaneInWorkspace(opts.workspaceId, opts.paneId);
     if (!pane) {
-      const res = {
-        deliveryStatus: 'failed' as const,
-        error: `Pane ${opts.paneId} not found`,
+      const msg = `Pane ${opts.paneId} not found`;
+      const res: AutomatedSendUpdate = {
+        deliveryStatus: 'failed',
+        error: msg,
+        deliveryError: msg,
       };
       opts.onUpdate(res);
       return res;
     }
 
     const session = this.getOrCreateSession(pane);
-    if (!session.ptyProcess || session.state.status === 'exited') {
-      const res = {
-        deliveryStatus: 'queued' as const,
-        error: 'Pane is not currently running',
-      };
-      opts.onUpdate(res);
-      return res;
-    }
-
     const pending: PendingDelivery = {
       handoffId: opts.handoffId,
       paneId: opts.paneId,
@@ -1203,6 +1968,61 @@ export class PtyManager {
       onUpdate: opts.onUpdate,
     };
 
+    const isStopped = !session.ptyProcess || session.state.status === 'exited';
+    if (isStopped) {
+      const wantQueue =
+        opts.queueIfStopped === true ||
+        opts.deliveryMode === 'queue_if_stopped' ||
+        opts.deliveryMode === 'queue';
+
+      if (opts.deliveryMode === 'auto_start') {
+        session.stoppedQueue.push(pending);
+        try {
+          this.startPane(opts.workspaceId, opts.paneId);
+          const res: AutomatedSendUpdate = {
+            deliveryStatus: 'queued',
+            error: null,
+            deliveryError: null,
+          };
+          opts.onUpdate(res);
+          return res;
+        } catch (err) {
+          const idx = session.stoppedQueue.indexOf(pending);
+          if (idx !== -1) session.stoppedQueue.splice(idx, 1);
+          const msg = `Failed to auto-start stopped pane "${pane.name}": ${
+            err instanceof Error ? err.message : String(err)
+          }`;
+          const res: AutomatedSendUpdate = {
+            deliveryStatus: 'failed',
+            error: msg,
+            deliveryError: msg,
+          };
+          opts.onUpdate(res);
+          return res;
+        }
+      }
+
+      if (wantQueue) {
+        session.stoppedQueue.push(pending);
+        const res: AutomatedSendUpdate = {
+          deliveryStatus: 'queued',
+          error: null,
+          deliveryError: null,
+        };
+        opts.onUpdate(res);
+        return res;
+      }
+
+      const msg = `Pane "${pane.name}" (${pane.id}) is stopped. Start the pane or enable queueIfStopped to queue delivery.`;
+      const res: AutomatedSendUpdate = {
+        deliveryStatus: 'failed',
+        error: msg,
+        deliveryError: msg,
+      };
+      opts.onUpdate(res);
+      return res;
+    }
+
     return this.attemptDelivery(session, pending, true);
   }
 
@@ -1210,10 +2030,15 @@ export class PtyManager {
     session: PaneSession,
     pending: PendingDelivery,
     isInitialCall: boolean,
-  ): { deliveryStatus: HandoffDeliveryStatus; deliveredAt?: string; error?: string } {
+  ): AutomatedSendUpdate {
     if (!session.ptyProcess || session.state.status === 'exited') {
       this.cleanupPending(session, pending);
-      const res = { deliveryStatus: 'failed' as const, error: 'Pane exited before delivery' };
+      const msg = 'Pane exited before delivery';
+      const res: AutomatedSendUpdate = {
+        deliveryStatus: 'failed',
+        error: msg,
+        deliveryError: msg,
+      };
       pending.onUpdate(res);
       return res;
     }
@@ -1235,7 +2060,11 @@ export class PtyManager {
       }, remainingMs + 25);
       pending.timer.unref();
 
-      const res = { deliveryStatus: 'waiting_draft_shield' as const };
+      const res: AutomatedSendUpdate = {
+        deliveryStatus: 'waiting_draft_shield',
+        error: null,
+        deliveryError: null,
+      };
       if (!isInitialCall) pending.onUpdate(res);
       return res;
     }
@@ -1254,26 +2083,41 @@ export class PtyManager {
           pending.idleTimer = undefined;
           if (session.pendingDeliveries.has(pending)) {
             this.cleanupPending(session, pending);
+            const msg = `Timed out waiting for pane ${session.paneId} to become idle`;
             pending.onUpdate({
               deliveryStatus: 'failed',
-              error: `Timed out waiting for pane ${session.paneId} to become idle`,
+              error: msg,
+              deliveryError: msg,
             });
           }
         }, remainingTimeout);
         pending.idleTimer.unref();
       }
-      const res = { deliveryStatus: 'waiting_idle' as const };
+      const res: AutomatedSendUpdate = {
+        deliveryStatus: 'waiting_idle',
+        error: null,
+        deliveryError: null,
+      };
       if (!isInitialCall) pending.onUpdate(res);
       return res;
     }
 
-    // 3. Deliver text directly into the interactive PTY
+    // 3. Deliver text directly into the interactive PTY (with Bracketed Paste framing when active)
     this.cleanupPending(session, pending);
     const pane = this.store.getPane(session.paneId);
     const preset = pane ? getAdapterPreset(pane.adapterId) : undefined;
-    const submitDelayMs = preset?.promptSubmitDelayMs ?? 40;
+    const bpEnabled = session.bracketedPaste.isEnabled();
+    const isMultiline = pending.text.includes('\n') || pending.text.includes('\r');
+    const payload = formatAutomatedPtyPayload(pending.text, bpEnabled);
+    const baseDelayMs = preset?.promptSubmitDelayMs ?? 40;
+    const submitDelayMs =
+      bpEnabled && isMultiline ? Math.max(baseDelayMs, 50) : baseDelayMs;
 
-    session.ptyProcess.write(pending.text);
+    if (pending.submit) {
+      session.lastPromptSubmitAtMs = Date.now();
+    }
+
+    session.ptyProcess.write(payload);
     if (pending.submit) {
       if (submitDelayMs <= 0) {
         session.ptyProcess.write('\r');
@@ -1293,7 +2137,12 @@ export class PtyManager {
     }
 
     const deliveredAt = new Date().toISOString();
-    const res = { deliveryStatus: 'delivered' as const, deliveredAt };
+    const res: AutomatedSendUpdate = {
+      deliveryStatus: 'delivered',
+      deliveredAt,
+      error: null,
+      deliveryError: null,
+    };
     pending.onUpdate(res);
     return res;
   }
@@ -1324,6 +2173,18 @@ export class PtyManager {
       pending.onUpdate({
         deliveryStatus: 'cancelled',
         error: reason,
+        deliveryError: reason,
+      });
+    }
+  }
+
+  private cancelStoppedQueue(session: PaneSession, reason: string): void {
+    const queued = session.stoppedQueue.splice(0, session.stoppedQueue.length);
+    for (const pending of queued) {
+      pending.onUpdate({
+        deliveryStatus: 'cancelled',
+        error: reason,
+        deliveryError: reason,
       });
     }
   }

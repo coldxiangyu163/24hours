@@ -5,6 +5,7 @@ import type {
   HANDOFF_KINDS,
   KANBAN_COLUMNS,
   MERGE_STRATEGIES,
+  PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
   PANE_STATUSES,
@@ -23,6 +24,7 @@ export type PaneRole = (typeof PANE_ROLES)[number];
 export type PaneStatus = (typeof PANE_STATUSES)[number];
 export type StatusSignalSource = (typeof STATUS_SIGNAL_SOURCES)[number];
 export type PanePermissionScope = (typeof PANE_PERMISSION_SCOPES)[number];
+export type PaneDeliveryMode = (typeof PANE_DELIVERY_MODES)[number];
 
 export type HandoffKind = (typeof HANDOFF_KINDS)[number];
 export type HandoffDeliveryStatus = (typeof HANDOFF_DELIVERY_STATUSES)[number];
@@ -47,6 +49,10 @@ export type KnownAdapterId =
 
 export type AdapterId = KnownAdapterId | (string & {});
 
+export type CliResumePlacement = 'args' | 'subcommand';
+export type CliSystemPromptMode = 'flag' | 'codex_config';
+export type CliScopedHooksFormat = 'claude' | 'agy';
+
 /**
  * CLI adapter definition for launching interactive agent sessions inside a PTY pane.
  * Interactive PTY is the universal transport; hooks and OSC signals enrich status when available.
@@ -60,14 +66,37 @@ export interface CliAdapterPreset {
   defaultArgs: string[];
   /** CLI flag used to pass a model override, e.g. `--model` or `-m`. */
   modelFlag?: string;
-  /** Optional arguments appended when resuming a previous persistent session. */
+  /** Optional arguments used when resuming a previous persistent session. */
   resumeArgs?: string[];
-  /** Optional CLI flag for passing an initial role/system prompt. */
+  /**
+   * How `resumeArgs` should be positioned when building argv:
+   * - `'args'` (default): normal flag arguments appended alongside other options.
+   * - `'subcommand'`: subcommand form placed before flags (e.g. `codex resume --last [OPTIONS]`).
+   */
+  resumePlacement?: CliResumePlacement;
+  /** Optional CLI flag for passing an initial role/system prompt (when `systemPromptMode === 'flag'`). */
   systemPromptFlag?: string;
+  /**
+   * How `pane.systemPrompt` is injected into the CLI:
+   * - `'flag'`: `[systemPromptFlag, prompt]` (e.g. `--append-system-prompt`).
+   * - `'codex_config'`: `['-c', `${systemPromptConfigKey}=${JSON.stringify(prompt)}`]`.
+   */
+  systemPromptMode?: CliSystemPromptMode;
+  /** Config key used when `systemPromptMode === 'codex_config'` (e.g. `'developer_instructions'`). */
+  systemPromptConfigKey?: string;
   /** Optional CLI flags for read-only / sandboxed review or advisor panes. */
   readOnlyArgs?: string[];
+  /** Optional CLI flag for passing a per-session settings JSON string or file (e.g. `'--settings'`). */
+  settingsFlag?: string;
   /** True when the CLI natively supports env-gated lifecycle hooks. */
   supportsHooks: boolean;
+  /**
+   * True when lifecycle hooks can be injected cleanly per-session via `settingsFlag`
+   * without mutating any global user config files.
+   */
+  supportsScopedSettingsHooks?: boolean;
+  /** Schema format used when generating per-session hook settings via `settingsFlag`. */
+  scopedHooksFormat?: CliScopedHooksFormat;
   /** True when the CLI or wrapper emits OSC 7501 status sequences. */
   supportsOscStatus: boolean;
   /** Delay (ms) between pasting multi-line text and sending CR for TUI prompts. */
@@ -117,6 +146,8 @@ export interface PaneRuntimeState {
   statusSource: StatusSignalSource;
   pid?: number;
   cwd: string;
+  /** Active isolated task worktree path bound to this pane, when applicable. */
+  worktreePath?: string | null;
   cols: number;
   rows: number;
   startedAt?: string;
@@ -259,6 +290,7 @@ export interface HandoffEvent {
   waitForIdle?: boolean;
   deliveredAt?: string;
   error?: string;
+  deliveryError?: string | null;
   createdAt: string;
 }
 
@@ -302,7 +334,7 @@ export interface PatrolRun {
   durationMs: number;
   triggeredTaskId?: string;
   triggeredHandoffId?: string;
-  error?: string;
+  error?: string | null;
   startedAt: string;
   finishedAt: string;
 }
@@ -349,6 +381,10 @@ export interface MergePreview {
   reviewedSha?: string;
   shaMatchesVerification: boolean;
   shaMatchesReview: boolean;
+  /** True when the workspace defines zero `verifyCommands` (verification is optional). */
+  verificationOptional: boolean;
+  /** True when the daemon merge gate considers this branch eligible to merge right now. */
+  canMerge: boolean;
   hasWorktreeChanges: boolean;
   hasMainRepoChanges: boolean;
   aheadCount: number;
@@ -389,6 +425,20 @@ export interface MergeResult {
 }
 
 /**
+ * Summary of potentially executable fields discovered inside a repository's `.24hours/workspace.json`.
+ * Used to guard against untrusted command execution when opening third-party repositories.
+ */
+export interface RepoConfigTrustSummary {
+  hasVerifyCommands: boolean;
+  hasCustomPaneCommands: boolean;
+  hasPatrols: boolean;
+  sourcePath: string;
+  verifyCommandCount?: number;
+  customPaneCommandCount?: number;
+  patrolCount?: number;
+}
+
+/**
  * Workspace (repository) configuration tying together panes, patrols, worktrees, and guardrails.
  */
 export interface WorkspaceConfig {
@@ -406,6 +456,10 @@ export interface WorkspaceConfig {
   panes: PaneConfig[];
   patrols: PatrolConfig[];
   autoStartPanes: boolean;
+  /** True when executable fields from `.24hours/workspace.json` in this repo are explicitly trusted. */
+  repoConfigTrusted?: boolean;
+  /** Present when `.24hours/workspace.json` contains untrusted executable fields awaiting user approval. */
+  untrustedRepoConfigSummary?: RepoConfigTrustSummary | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -435,4 +489,12 @@ export interface DaemonHealth {
   workspaceCount: number;
   activePaneCount: number;
   startedAt: string;
+  /** Listening bind host address (e.g. `127.0.0.1`, `0.0.0.0`). */
+  host?: string;
+  /** True when Bearer authToken enforcement is active. */
+  authEnabled?: boolean;
+  /** True when bound to a non-loopback address without an authToken (high security risk). */
+  insecureNonLoopback?: boolean;
+  /** Runtime security warnings surfaced in UI warning banners. */
+  securityWarnings?: string[];
 }

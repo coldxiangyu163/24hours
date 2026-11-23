@@ -56,14 +56,20 @@ export function formatUptime(seconds: number): string {
 }
 
 export function formatHealth(health: DaemonHealth, baseUrl: string): string {
-  return [
+  const lines = [
     `24hours daemon: ${health.ok ? 'OK' : 'DEGRADED'} (${baseUrl})`,
     `  Version:    ${health.version} (Node ${health.nodeVersion}, ${health.platform})`,
     `  PID:        ${health.pid}  |  Uptime: ${formatUptime(health.uptimeSeconds)}`,
     `  Storage:    ${health.sqliteDriver}  |  PTY: ${health.ptyReady ? 'ready' : 'unavailable'}`,
     `  Active:     ${health.workspaceCount} workspace(s), ${health.activePaneCount} active pane(s)`,
     `  Started:    ${health.startedAt}`,
-  ].join('\n');
+  ];
+  if (health.securityWarnings && health.securityWarnings.length > 0) {
+    lines.push(`  Warnings:   ${health.securityWarnings.join('; ')}`);
+  } else if (health.insecureNonLoopback) {
+    lines.push('  Warnings:   Daemon is bound to a non-loopback address without authToken.');
+  }
+  return lines.join('\n');
 }
 
 export function formatAdapters(
@@ -112,20 +118,59 @@ export function formatPaneStatus(panes: readonly PaneRuntimeState[]): string {
   if (panes.length === 0) {
     return 'No panes configured in this workspace.';
   }
+  const hasWorktree = panes.some((p) => Boolean(p.worktreePath?.trim()));
   const rows = panes.map((p) => {
     const lastTs = p.lastOutputAt ?? p.lastHumanInputAt ?? p.startedAt;
     const statusLabel = p.stalled ? `${p.status} (stalled)` : p.status;
-    return [
+    const baseRow = [
       p.paneId,
       p.role,
       p.name,
       p.adapterId,
       statusLabel,
+      p.activeTaskId ?? '-',
       p.pid !== undefined ? String(p.pid) : '-',
       formatRelativeTime(lastTs),
     ];
+    if (hasWorktree) {
+      baseRow.push(p.worktreePath?.trim() || '-');
+    }
+    return baseRow;
   });
-  return renderTable(['ID', 'ROLE', 'NAME', 'ADAPTER', 'STATUS', 'PID', 'LAST ACTIVITY'], rows);
+  const headers = [
+    'ID',
+    'ROLE',
+    'NAME',
+    'ADAPTER',
+    'STATUS',
+    'TASK',
+    'PID',
+    'LAST ACTIVITY',
+    ...(hasWorktree ? ['WORKTREE'] : []),
+  ];
+  return renderTable(headers, rows);
+}
+
+export function formatHumanReviewEscalation(
+  task?: Pick<Task, 'id' | 'status'>,
+  handoff?: Pick<HandoffEvent, 'id'>,
+): string {
+  const parts = ['Escalated for human review (no Advisor pane configured)'];
+  if (task?.id) {
+    parts.push(`task=${task.id}`);
+  }
+  if (task?.status) {
+    parts.push(`taskStatus=${task.status}`);
+  }
+  if (handoff?.id) {
+    parts.push(`handoff=${handoff.id}`);
+  }
+  return parts.join(' | ');
+}
+
+export function getHandoffDeliveryError(handoff: HandoffEvent): string | undefined {
+  const err = handoff.deliveryError ?? handoff.error;
+  return typeof err === 'string' && err.trim().length > 0 ? err.trim() : undefined;
 }
 
 export function formatHandoffSummary(
@@ -133,6 +178,7 @@ export function formatHandoffSummary(
   options?: { escalated?: boolean; taskStatus?: string },
 ): string {
   const escalated = Boolean(options?.escalated || handoff.escalatedToAdvisor);
+  const deliveryError = getHandoffDeliveryError(handoff);
   const parts = [
     `Handoff ${handoff.id} -> ${handoff.toPaneId} (${handoff.toRole})`,
     `kind=${handoff.kind}`,
@@ -146,6 +192,17 @@ export function formatHandoffSummary(
   }
   if (escalated) {
     parts.push('ESCALATED_TO_ADVISOR');
+  }
+  if (deliveryError) {
+    parts.push(`error=${deliveryError}`);
+  } else if (handoff.deliveryStatus === 'failed') {
+    parts.push('error=target pane unavailable');
+  } else if (handoff.deliveryStatus === 'queued') {
+    parts.push('note=queued until target pane is ready');
+  } else if (handoff.deliveryStatus === 'waiting_draft_shield') {
+    parts.push('note=deferred by human typing shield');
+  } else if (handoff.deliveryStatus === 'waiting_idle') {
+    parts.push('note=waiting for target pane to become idle');
   }
   return parts.join(' | ');
 }
@@ -187,8 +244,9 @@ export function formatTaskDetail(
   if (handoffs.length > 0) {
     lines.push('', `Handoffs (${handoffs.length}):`);
     for (const h of handoffs.slice(-5)) {
+      const err = getHandoffDeliveryError(h);
       lines.push(
-        `  - [${h.createdAt}] ${h.fromPaneId ?? h.fromRole ?? 'unknown'} -> ${h.toPaneId} (${h.kind}, ${h.deliveryStatus}): ${h.message}`,
+        `  - [${h.createdAt}] ${h.fromPaneId ?? h.fromRole ?? 'unknown'} -> ${h.toPaneId} (${h.kind}, ${h.deliveryStatus}${err ? `: ${err}` : ''}): ${h.message}`,
       );
     }
   }

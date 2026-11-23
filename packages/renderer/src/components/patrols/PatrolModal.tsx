@@ -1,5 +1,5 @@
 import { useState, useEffect, type FormEvent } from 'react';
-import { Plus, Radar, Sparkles, X } from 'lucide-react';
+import { Info, Plus, Radar, Sparkles, X } from 'lucide-react';
 import {
   DEFAULT_PATROL_DEDUP_SECONDS,
   type PatrolConfig,
@@ -26,53 +26,53 @@ const STARTER_PRESETS: Array<{
   promptTemplate: string;
 }> = [
   {
-    id: 'git-issues',
-    label: 'Git Issue Poller',
-    name: 'Open Issues Poller',
-    kind: 'issue_poll',
-    intervalSeconds: 300,
-    command: 'gh issue list --limit 10 --state open',
-    createTaskOnTrigger: true,
-    wakePaneOnTrigger: true,
-    promptTemplate:
-      'New or updated repository issues detected:\n{{output}}\nTriage, deduplicate against existing board tasks, and prioritize if actionable.',
-  },
-  {
-    id: 'health-probe',
-    label: 'Health Probe Command',
-    name: 'Service Health Probe',
-    kind: 'command',
-    intervalSeconds: 180,
-    command:
-      'node -e "fetch(\'http://127.0.0.1:24042/api/health\').then(r=>r.ok?0:console.log(\'HTTP_\'+r.status)).catch(e=>console.log(e.message))"',
-    createTaskOnTrigger: true,
-    wakePaneOnTrigger: true,
-    promptTemplate:
-      'Health probe reported an anomaly:\n{{output}}\nInspect logs and determine if intervention is required.',
-  },
-  {
-    id: 'http-health',
-    label: 'HTTP Health Poll',
-    name: 'Daemon HTTP Health Poll',
-    kind: 'http_poll',
-    intervalSeconds: 180,
-    url: 'http://127.0.0.1:24042/api/health',
-    createTaskOnTrigger: false,
-    wakePaneOnTrigger: true,
-    promptTemplate:
-      'HTTP health endpoint response changed:\n{{output}}\nCheck whether service state requires attention.',
-  },
-  {
-    id: 'advisor-watchdog',
-    label: 'Advisor Watchdog',
-    name: 'Advisor Git Watchdog',
+    id: 'git-status-watch',
+    label: 'Git Working Tree Watch',
+    name: 'Git Working Tree Watch',
     kind: 'git_status',
     intervalSeconds: 600,
-    command: 'git status --porcelain',
     createTaskOnTrigger: false,
     wakePaneOnTrigger: true,
     promptTemplate:
-      'Repository activity changed:\n{{output}}\nCheck Dev & Review panes via `24h status` and stay quiet if everything is progressing cleanly.',
+      'Repository working tree changed:\n{{output}}\nCheck Dev & Review panes via `24h status` and stay quiet if everything is progressing cleanly.',
+  },
+  {
+    id: 'script-probe',
+    label: 'Cross-Platform Script Probe',
+    name: 'Cross-Platform Script Probe',
+    kind: 'command',
+    intervalSeconds: 300,
+    command:
+      'node -e "const fs=require(\'fs\'); if(fs.existsSync(\'alerts.log\')) console.log(fs.readFileSync(\'alerts.log\',\'utf8\').trim())"',
+    createTaskOnTrigger: true,
+    wakePaneOnTrigger: true,
+    promptTemplate:
+      'Script probe detected new output:\n{{output}}\nInspect logs and determine if intervention is required.',
+  },
+  {
+    id: 'http-endpoint',
+    label: 'Service HTTP Endpoint Probe',
+    name: 'Service HTTP Endpoint Probe',
+    kind: 'http_poll',
+    intervalSeconds: 180,
+    url: 'http://127.0.0.1:3000/health',
+    createTaskOnTrigger: false,
+    wakePaneOnTrigger: true,
+    promptTemplate:
+      'Service HTTP endpoint response changed:\n{{output}}\nVerify whether the service state requires attention.',
+  },
+  {
+    id: 'todo-check',
+    label: 'Issue / Todo Check',
+    name: 'Issue / Todo Check',
+    kind: 'command',
+    intervalSeconds: 600,
+    command:
+      'node -e "const fs=require(\'fs\'); const f=[\'TODO.md\',\'ISSUES.md\'].find(p=>fs.existsSync(p)); if(f) console.log(fs.readFileSync(f,\'utf8\').split(/\\r?\\n/).filter(l=>/^\\s*-\\s*\\[ \\]/.test(l)).slice(0,20).join(\'\\n\'))"',
+    createTaskOnTrigger: true,
+    wakePaneOnTrigger: true,
+    promptTemplate:
+      'Open checklist or TODO items changed:\n{{output}}\nTriage, deduplicate against existing board tasks, and prioritize if actionable.',
   },
 ];
 
@@ -108,7 +108,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
       setDedupWindowSeconds(editingPatrol.dedupWindowSeconds);
       setCommand(editingPatrol.command ?? '');
       setUrl(editingPatrol.url ?? '');
-      setTargetPaneId(editingPatrol.targetPaneId ?? defaultTarget);
+      setTargetPaneId(editingPatrol.targetPaneId ?? '');
       setCreateTaskOnTrigger(editingPatrol.createTaskOnTrigger);
       setWakePaneOnTrigger(editingPatrol.wakePaneOnTrigger);
       setPromptTemplate(editingPatrol.promptTemplate ?? '');
@@ -151,19 +151,24 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
 
     setSubmitting(true);
     try {
-      const safeInterval = Math.max(10, Number(intervalSeconds) || 60);
+      const safeInterval = Math.max(5, Number(intervalSeconds) || 60);
+      const safeCommand =
+        kind === 'git_status' || kind === 'http_poll' ? null : command.trim() || null;
+      const safeUrl =
+        kind === 'http_poll' ? url.trim() || null : kind === 'issue_poll' ? undefined : null;
+
       if (editingPatrol) {
         await updatePatrol(editingPatrol.id, {
           name: name.trim(),
           enabled,
           intervalSeconds: safeInterval,
           dedupWindowSeconds: Math.max(0, Number(dedupWindowSeconds) || 0),
-          command: command.trim() || undefined,
-          url: url.trim() || undefined,
+          command: safeCommand,
+          url: safeUrl,
           targetPaneId: targetPaneId || null,
           createTaskOnTrigger,
           wakePaneOnTrigger,
-          promptTemplate: promptTemplate.trim() || undefined,
+          promptTemplate: promptTemplate.trim() || null,
         });
       } else {
         await createPatrol({
@@ -172,8 +177,8 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
           kind,
           intervalSeconds: safeInterval,
           dedupWindowSeconds: Math.max(0, Number(dedupWindowSeconds) || 0),
-          command: command.trim() || undefined,
-          url: url.trim() || undefined,
+          command: safeCommand ?? undefined,
+          url: safeUrl ?? undefined,
           targetPaneId: targetPaneId || undefined,
           createTaskOnTrigger,
           wakePaneOnTrigger,
@@ -270,7 +275,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
           </div>
 
           {kind === 'http_poll' ? (
-            <div>
+            <div className="space-y-1.5">
               <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                 Endpoint URL
               </label>
@@ -280,9 +285,28 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 data-testid="patrol-url-input"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://api.example.com/health"
+                placeholder="http://127.0.0.1:3000/health"
                 className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
               />
+              <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                Use a stable endpoint body (avoid endpoints returning changing timestamps or uptime
+                counters, which trigger on every interval).
+              </p>
+            </div>
+          ) : kind === 'git_status' ? (
+            <div
+              data-testid="patrol-git-status-note"
+              className="flex items-start gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2 text-[11px] text-[var(--text-secondary)]"
+            >
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              <span>
+                Built-in Git probe: runs{' '}
+                <code className="font-mono-code text-[var(--text-primary)]">
+                  git status --porcelain
+                </code>{' '}
+                in the workspace repository automatically. Custom shell commands are not executed
+                for this trigger kind.
+              </span>
             </div>
           ) : (
             <div>
@@ -295,7 +319,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 data-testid="patrol-command-input"
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
-                placeholder="e.g. git status --porcelain"
+                placeholder="e.g. node -e &quot;...&quot;"
                 className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>
@@ -308,7 +332,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               </label>
               <input
                 type="number"
-                min={10}
+                min={5}
                 data-testid="patrol-interval-input"
                 value={intervalSeconds}
                 onChange={(e) => setIntervalSeconds(Number(e.target.value))}

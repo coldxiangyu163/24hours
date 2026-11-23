@@ -6,6 +6,7 @@ import {
   HANDOFF_KINDS,
   KANBAN_COLUMNS,
   MERGE_STRATEGIES,
+  PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
   PANE_STATUSES,
@@ -20,16 +21,22 @@ import type {
   CreatePatrolRequest,
   CreateTaskRequest,
   CreateWorkspaceRequest,
+  InspectRepoRequest,
   MergeTaskRequest,
   RecordReviewRequest,
   SendPaneMessageRequest,
+  TrustRepoConfigRequest,
+  UpdatePaneRequest,
+  UpdatePatrolRequest,
   UpdateTaskRequest,
+  UpdateWorkspaceRequest,
 } from './types/api.js';
 import type {
   AlertKind,
   AlertSeverity,
   HandoffKind,
   MergeStrategy,
+  PaneDeliveryMode,
   PanePermissionScope,
   PaneRole,
   PaneStatus,
@@ -62,6 +69,97 @@ function isNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (!isRecord(value)) return false;
+  return Object.values(value).every((v) => typeof v === 'string');
+}
+
+function validateVerifyCommands(value: unknown, errors: string[]): void {
+  if (!Array.isArray(value)) {
+    errors.push('verifyCommands must be an array.');
+    return;
+  }
+  value.forEach((entry, index) => {
+    if (!isRecord(entry)) {
+      errors.push(`verifyCommands[${index}] must be an object.`);
+      return;
+    }
+    if (!isNonEmptyString(entry.id)) {
+      errors.push(`verifyCommands[${index}].id must be a non-empty string.`);
+    }
+    if (!isNonEmptyString(entry.name)) {
+      errors.push(`verifyCommands[${index}].name must be a non-empty string.`);
+    }
+    if (!isNonEmptyString(entry.command)) {
+      errors.push(`verifyCommands[${index}].command must be a non-empty string.`);
+    }
+    if (entry.timeoutMs !== undefined && !isPositiveInt(entry.timeoutMs)) {
+      errors.push(`verifyCommands[${index}].timeoutMs must be a positive integer (> 0).`);
+    }
+    if (entry.optional !== undefined && typeof entry.optional !== 'boolean') {
+      errors.push(`verifyCommands[${index}].optional must be a boolean.`);
+    }
+  });
+}
+
+function validateWorkspacePanes(value: unknown, errors: string[]): void {
+  if (!Array.isArray(value)) {
+    errors.push('panes must be an array.');
+    return;
+  }
+  value.forEach((entry, index) => {
+    if (!isRecord(entry)) {
+      errors.push(`panes[${index}] must be an object.`);
+      return;
+    }
+    if (!isNonEmptyString(entry.name)) {
+      errors.push(`panes[${index}].name must be a non-empty string.`);
+    }
+    if (!isPaneRole(entry.role)) {
+      errors.push(`panes[${index}].role must be one of: ${PANE_ROLES.join(', ')}.`);
+    }
+    if (!isNonEmptyString(entry.adapterId)) {
+      errors.push(`panes[${index}].adapterId must be a non-empty string.`);
+    }
+    if (entry.command !== undefined && typeof entry.command !== 'string') {
+      errors.push(`panes[${index}].command must be a string.`);
+    }
+    if (entry.args !== undefined && !isStringArray(entry.args)) {
+      errors.push(`panes[${index}].args must be an array of strings.`);
+    }
+    if (entry.model !== undefined && typeof entry.model !== 'string') {
+      errors.push(`panes[${index}].model must be a string.`);
+    }
+    if (entry.cwd !== undefined && typeof entry.cwd !== 'string') {
+      errors.push(`panes[${index}].cwd must be a string.`);
+    }
+    if (entry.env !== undefined && !isStringRecord(entry.env)) {
+      errors.push(`panes[${index}].env must be an object with string values.`);
+    }
+    if (entry.systemPrompt !== undefined && typeof entry.systemPrompt !== 'string') {
+      errors.push(`panes[${index}].systemPrompt must be a string.`);
+    }
+    if (entry.permissionScope !== undefined && !isPanePermissionScope(entry.permissionScope)) {
+      errors.push(
+        `panes[${index}].permissionScope must be one of: ${PANE_PERMISSION_SCOPES.join(', ')}.`,
+      );
+    }
+    if (entry.autoRestart !== undefined && typeof entry.autoRestart !== 'boolean') {
+      errors.push(`panes[${index}].autoRestart must be a boolean.`);
+    }
+    if (entry.persistent !== undefined && typeof entry.persistent !== 'boolean') {
+      errors.push(`panes[${index}].persistent must be a boolean.`);
+    }
+    if (entry.order !== undefined && !isNonNegativeInt(entry.order)) {
+      errors.push(`panes[${index}].order must be a non-negative integer.`);
+    }
+  });
+}
+
 // --- Enum Type Guards ---
 
 export function isTaskStatus(value: unknown): value is TaskStatus {
@@ -88,6 +186,10 @@ export function isPanePermissionScope(value: unknown): value is PanePermissionSc
   return (
     typeof value === 'string' && (PANE_PERMISSION_SCOPES as readonly string[]).includes(value)
   );
+}
+
+export function isPaneDeliveryMode(value: unknown): value is PaneDeliveryMode {
+  return typeof value === 'string' && (PANE_DELIVERY_MODES as readonly string[]).includes(value);
 }
 
 export function isHandoffKind(value: unknown): value is HandoffKind {
@@ -160,6 +262,34 @@ export function getDraftShieldRemainingMs(
 
 // --- API Request Validators ---
 
+export function validateInspectRepoRequest(
+  input: unknown,
+): ValidationResult<InspectRepoRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  if (!isNonEmptyString(input.repoPath)) {
+    errors.push('repoPath must be a non-empty string.');
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as InspectRepoRequest };
+}
+
+export function validateTrustRepoConfigRequest(
+  input: unknown,
+): ValidationResult<TrustRepoConfigRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  if (typeof input.trust !== 'boolean') {
+    errors.push('trust must be a boolean.');
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as TrustRepoConfigRequest };
+}
+
 export function validateCreateWorkspaceRequest(
   input: unknown,
 ): ValidationResult<CreateWorkspaceRequest> {
@@ -171,6 +301,9 @@ export function validateCreateWorkspaceRequest(
   if (!isNonEmptyString(input.repoPath)) errors.push('repoPath must be a non-empty string.');
   if (input.defaultBranch !== undefined && !isNonEmptyString(input.defaultBranch)) {
     errors.push('defaultBranch must be a non-empty string when provided.');
+  }
+  if (input.worktreeBaseDir !== undefined && !isNonEmptyString(input.worktreeBaseDir)) {
+    errors.push('worktreeBaseDir must be a non-empty string when provided.');
   }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
@@ -184,9 +317,72 @@ export function validateCreateWorkspaceRequest(
   if (input.worktreeEnabled !== undefined && typeof input.worktreeEnabled !== 'boolean') {
     errors.push('worktreeEnabled must be a boolean.');
   }
+  if (input.autoStartPanes !== undefined && typeof input.autoStartPanes !== 'boolean') {
+    errors.push('autoStartPanes must be a boolean.');
+  }
+  if (input.trustRepoConfig !== undefined && typeof input.trustRepoConfig !== 'boolean') {
+    errors.push('trustRepoConfig must be a boolean.');
+  }
+  if (input.verifyCommands !== undefined) {
+    validateVerifyCommands(input.verifyCommands, errors);
+  }
+  if (input.squadTemplateId !== undefined && !isNonEmptyString(input.squadTemplateId)) {
+    errors.push('squadTemplateId must be a non-empty string when provided.');
+  }
+  if (input.panes !== undefined) {
+    validateWorkspacePanes(input.panes, errors);
+  }
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as CreateWorkspaceRequest };
+}
+
+export function validateUpdateWorkspaceRequest(
+  input: unknown,
+): ValidationResult<UpdateWorkspaceRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  if (input.name !== undefined && !isNonEmptyString(input.name)) {
+    errors.push('name must be a non-empty string.');
+  }
+  if (input.defaultBranch !== undefined && !isNonEmptyString(input.defaultBranch)) {
+    errors.push('defaultBranch must be a non-empty string.');
+  }
+  if (
+    input.worktreeBaseDir !== undefined &&
+    input.worktreeBaseDir !== null &&
+    typeof input.worktreeBaseDir !== 'string'
+  ) {
+    errors.push('worktreeBaseDir must be a string or null.');
+  }
+  if (input.worktreeEnabled !== undefined && typeof input.worktreeEnabled !== 'boolean') {
+    errors.push('worktreeEnabled must be a boolean.');
+  }
+  if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
+    errors.push('maxReviewRounds must be a positive integer.');
+  }
+  if (input.draftWaitMs !== undefined && !isNonNegativeInt(input.draftWaitMs)) {
+    errors.push('draftWaitMs must be a non-negative integer.');
+  }
+  if (
+    input.stallTimeoutMs !== undefined &&
+    (typeof input.stallTimeoutMs !== 'number' ||
+      !Number.isInteger(input.stallTimeoutMs) ||
+      (input.stallTimeoutMs !== 0 && input.stallTimeoutMs < 1000))
+  ) {
+    errors.push('stallTimeoutMs must be 0 (disabled) or an integer >= 1000.');
+  }
+  if (input.verifyCommands !== undefined) {
+    validateVerifyCommands(input.verifyCommands, errors);
+  }
+  if (input.autoStartPanes !== undefined && typeof input.autoStartPanes !== 'boolean') {
+    errors.push('autoStartPanes must be a boolean.');
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as UpdateWorkspaceRequest };
 }
 
 export function validateCreatePaneRequest(input: unknown): ValidationResult<CreatePaneRequest> {
@@ -199,15 +395,92 @@ export function validateCreatePaneRequest(input: unknown): ValidationResult<Crea
     errors.push(`role must be one of: ${PANE_ROLES.join(', ')}.`);
   }
   if (!isNonEmptyString(input.adapterId)) errors.push('adapterId must be a non-empty string.');
+  if (input.command !== undefined && typeof input.command !== 'string') {
+    errors.push('command must be a string.');
+  }
   if (input.permissionScope !== undefined && !isPanePermissionScope(input.permissionScope)) {
     errors.push(`permissionScope must be one of: ${PANE_PERMISSION_SCOPES.join(', ')}.`);
   }
-  if (input.args !== undefined && (!Array.isArray(input.args) || !input.args.every((a) => typeof a === 'string'))) {
+  if (input.args !== undefined && !isStringArray(input.args)) {
     errors.push('args must be an array of strings.');
+  }
+  if (input.model !== undefined && typeof input.model !== 'string') {
+    errors.push('model must be a string.');
+  }
+  if (input.cwd !== undefined && typeof input.cwd !== 'string') {
+    errors.push('cwd must be a string.');
+  }
+  if (input.env !== undefined && !isStringRecord(input.env)) {
+    errors.push('env must be an object with string values.');
+  }
+  if (input.systemPrompt !== undefined && typeof input.systemPrompt !== 'string') {
+    errors.push('systemPrompt must be a string.');
+  }
+  if (input.autoRestart !== undefined && typeof input.autoRestart !== 'boolean') {
+    errors.push('autoRestart must be a boolean.');
+  }
+  if (input.persistent !== undefined && typeof input.persistent !== 'boolean') {
+    errors.push('persistent must be a boolean.');
+  }
+  if (input.order !== undefined && !isNonNegativeInt(input.order)) {
+    errors.push('order must be a non-negative integer.');
+  }
+  if (input.startImmediately !== undefined && typeof input.startImmediately !== 'boolean') {
+    errors.push('startImmediately must be a boolean.');
   }
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as CreatePaneRequest };
+}
+
+export function validateUpdatePaneRequest(input: unknown): ValidationResult<UpdatePaneRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  if (input.name !== undefined && !isNonEmptyString(input.name)) {
+    errors.push('name must be a non-empty string.');
+  }
+  if (input.adapterId !== undefined && !isNonEmptyString(input.adapterId)) {
+    errors.push('adapterId must be a non-empty string.');
+  }
+  if (input.command !== undefined && input.command !== null && typeof input.command !== 'string') {
+    errors.push('command must be a string or null.');
+  }
+  if (input.args !== undefined && input.args !== null && !isStringArray(input.args)) {
+    errors.push('args must be an array of strings or null.');
+  }
+  if (input.model !== undefined && input.model !== null && typeof input.model !== 'string') {
+    errors.push('model must be a string or null.');
+  }
+  if (input.cwd !== undefined && input.cwd !== null && typeof input.cwd !== 'string') {
+    errors.push('cwd must be a string or null.');
+  }
+  if (input.env !== undefined && input.env !== null && !isStringRecord(input.env)) {
+    errors.push('env must be an object with string values or null.');
+  }
+  if (
+    input.systemPrompt !== undefined &&
+    input.systemPrompt !== null &&
+    typeof input.systemPrompt !== 'string'
+  ) {
+    errors.push('systemPrompt must be a string or null.');
+  }
+  if (input.permissionScope !== undefined && !isPanePermissionScope(input.permissionScope)) {
+    errors.push(`permissionScope must be one of: ${PANE_PERMISSION_SCOPES.join(', ')}.`);
+  }
+  if (input.autoRestart !== undefined && typeof input.autoRestart !== 'boolean') {
+    errors.push('autoRestart must be a boolean.');
+  }
+  if (input.persistent !== undefined && typeof input.persistent !== 'boolean') {
+    errors.push('persistent must be a boolean.');
+  }
+  if (input.order !== undefined && !isNonNegativeInt(input.order)) {
+    errors.push('order must be a non-negative integer.');
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as UpdatePaneRequest };
 }
 
 export function validateSendPaneMessageRequest(
@@ -228,6 +501,21 @@ export function validateSendPaneMessageRequest(
   }
   if (input.respectDraftShield !== undefined && typeof input.respectDraftShield !== 'boolean') {
     errors.push('respectDraftShield must be a boolean.');
+  }
+  if (input.waitForIdle !== undefined && typeof input.waitForIdle !== 'boolean') {
+    errors.push('waitForIdle must be a boolean.');
+  }
+  if (input.queueIfStopped !== undefined && typeof input.queueIfStopped !== 'boolean') {
+    errors.push('queueIfStopped must be a boolean.');
+  }
+  if (input.deliveryMode !== undefined && !isPaneDeliveryMode(input.deliveryMode)) {
+    errors.push(`deliveryMode must be one of: ${PANE_DELIVERY_MODES.join(', ')}.`);
+  }
+  if (input.fromPaneId !== undefined && !isNonEmptyString(input.fromPaneId)) {
+    errors.push('fromPaneId must be a non-empty string.');
+  }
+  if (input.taskId !== undefined && !isNonEmptyString(input.taskId)) {
+    errors.push('taskId must be a non-empty string.');
   }
 
   if (errors.length > 0) return { ok: false, errors };
@@ -252,10 +540,7 @@ export function validateCreateTaskRequest(input: unknown): ValidationResult<Crea
   if (input.source !== undefined && !isTaskSource(input.source)) {
     errors.push(`source must be one of: ${TASK_SOURCES.join(', ')}.`);
   }
-  if (
-    input.labels !== undefined &&
-    (!Array.isArray(input.labels) || !input.labels.every((l) => typeof l === 'string'))
-  ) {
+  if (input.labels !== undefined && !isStringArray(input.labels)) {
     errors.push('labels must be an array of strings.');
   }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
@@ -283,11 +568,38 @@ export function validateUpdateTaskRequest(input: unknown): ValidationResult<Upda
   if (input.priority !== undefined && !isTaskPriority(input.priority)) {
     errors.push(`priority must be one of: ${TASK_PRIORITIES.join(', ')}.`);
   }
+  if (input.labels !== undefined && !isStringArray(input.labels)) {
+    errors.push('labels must be an array of strings.');
+  }
   if (input.archived !== undefined && typeof input.archived !== 'boolean') {
     errors.push('archived must be a boolean.');
   }
+  if (
+    input.assignedPaneId !== undefined &&
+    input.assignedPaneId !== null &&
+    typeof input.assignedPaneId !== 'string'
+  ) {
+    errors.push('assignedPaneId must be a string or null.');
+  }
+  if (
+    input.branchName !== undefined &&
+    input.branchName !== null &&
+    typeof input.branchName !== 'string'
+  ) {
+    errors.push('branchName must be a string or null.');
+  }
+  if (
+    input.worktreePath !== undefined &&
+    input.worktreePath !== null &&
+    typeof input.worktreePath !== 'string'
+  ) {
+    errors.push('worktreePath must be a string or null.');
+  }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
+  }
+  if (input.metadata !== undefined && input.metadata !== null && !isRecord(input.metadata)) {
+    errors.push('metadata must be a JSON object or null.');
   }
 
   if (errors.length > 0) return { ok: false, errors };
@@ -306,6 +618,21 @@ export function validateCreateHandoffRequest(
     errors.push(`kind must be one of: ${HANDOFF_KINDS.join(', ')}.`);
   }
   if (!isNonEmptyString(input.message)) errors.push('message must be a non-empty string.');
+  if (input.fromPaneId !== undefined && !isNonEmptyString(input.fromPaneId)) {
+    errors.push('fromPaneId must be a non-empty string.');
+  }
+  if (input.respectDraftShield !== undefined && typeof input.respectDraftShield !== 'boolean') {
+    errors.push('respectDraftShield must be a boolean.');
+  }
+  if (input.waitForIdle !== undefined && typeof input.waitForIdle !== 'boolean') {
+    errors.push('waitForIdle must be a boolean.');
+  }
+  if (input.queueIfStopped !== undefined && typeof input.queueIfStopped !== 'boolean') {
+    errors.push('queueIfStopped must be a boolean.');
+  }
+  if (input.deliveryMode !== undefined && !isPaneDeliveryMode(input.deliveryMode)) {
+    errors.push(`deliveryMode must be one of: ${PANE_DELIVERY_MODES.join(', ')}.`);
+  }
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as CreateHandoffRequest };
@@ -370,8 +697,8 @@ export function validateCreatePatrolRequest(
   if (!isPatrolKind(input.kind)) {
     errors.push(`kind must be one of: ${PATROL_KINDS.join(', ')}.`);
   }
-  if (!isPositiveInt(input.intervalSeconds) || input.intervalSeconds < 10) {
-    errors.push('intervalSeconds must be an integer >= 10.');
+  if (!isPositiveInt(input.intervalSeconds) || input.intervalSeconds < 5) {
+    errors.push('intervalSeconds must be an integer >= 5.');
   }
   if (input.kind === 'command' && !isNonEmptyString(input.command)) {
     errors.push('command is required when kind is "command".');
@@ -379,9 +706,90 @@ export function validateCreatePatrolRequest(
   if (input.kind === 'http_poll' && !isNonEmptyString(input.url)) {
     errors.push('url is required when kind is "http_poll".');
   }
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+    errors.push('enabled must be a boolean.');
+  }
+  if (input.targetPaneId !== undefined && typeof input.targetPaneId !== 'string') {
+    errors.push('targetPaneId must be a string.');
+  }
+  if (input.createTaskOnTrigger !== undefined && typeof input.createTaskOnTrigger !== 'boolean') {
+    errors.push('createTaskOnTrigger must be a boolean.');
+  }
+  if (input.wakePaneOnTrigger !== undefined && typeof input.wakePaneOnTrigger !== 'boolean') {
+    errors.push('wakePaneOnTrigger must be a boolean.');
+  }
+  if (input.promptTemplate !== undefined && typeof input.promptTemplate !== 'string') {
+    errors.push('promptTemplate must be a string.');
+  }
+  if (input.dedupWindowSeconds !== undefined && !isNonNegativeInt(input.dedupWindowSeconds)) {
+    errors.push('dedupWindowSeconds must be a non-negative integer.');
+  }
+  if (input.timeoutMs !== undefined && !isPositiveInt(input.timeoutMs)) {
+    errors.push('timeoutMs must be a positive integer (> 0).');
+  }
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as CreatePatrolRequest };
+}
+
+export function validateUpdatePatrolRequest(
+  input: unknown,
+): ValidationResult<UpdatePatrolRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  if (input.name !== undefined && !isNonEmptyString(input.name)) {
+    errors.push('name must be a non-empty string.');
+  }
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+    errors.push('enabled must be a boolean.');
+  }
+  if (
+    input.intervalSeconds !== undefined &&
+    (!isPositiveInt(input.intervalSeconds) || input.intervalSeconds < 5)
+  ) {
+    errors.push('intervalSeconds must be an integer >= 5.');
+  }
+  if (input.command !== undefined && input.command !== null && typeof input.command !== 'string') {
+    errors.push('command must be a string or null.');
+  }
+  if (input.url !== undefined && input.url !== null && typeof input.url !== 'string') {
+    errors.push('url must be a string or null.');
+  }
+  if (
+    input.targetPaneId !== undefined &&
+    input.targetPaneId !== null &&
+    typeof input.targetPaneId !== 'string'
+  ) {
+    errors.push('targetPaneId must be a string or null.');
+  }
+  if (input.createTaskOnTrigger !== undefined && typeof input.createTaskOnTrigger !== 'boolean') {
+    errors.push('createTaskOnTrigger must be a boolean.');
+  }
+  if (input.wakePaneOnTrigger !== undefined && typeof input.wakePaneOnTrigger !== 'boolean') {
+    errors.push('wakePaneOnTrigger must be a boolean.');
+  }
+  if (
+    input.promptTemplate !== undefined &&
+    input.promptTemplate !== null &&
+    typeof input.promptTemplate !== 'string'
+  ) {
+    errors.push('promptTemplate must be a string or null.');
+  }
+  if (input.dedupWindowSeconds !== undefined && !isNonNegativeInt(input.dedupWindowSeconds)) {
+    errors.push('dedupWindowSeconds must be a non-negative integer.');
+  }
+  if (
+    input.timeoutMs !== undefined &&
+    input.timeoutMs !== null &&
+    !isPositiveInt(input.timeoutMs)
+  ) {
+    errors.push('timeoutMs must be a positive integer (> 0) or null.');
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as UpdatePatrolRequest };
 }
 
 // --- WebSocket Runtime Guards ---

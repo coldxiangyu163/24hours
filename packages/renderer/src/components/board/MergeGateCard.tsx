@@ -37,7 +37,22 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [merging, setMerging] = useState(false);
 
+  const isUnbranchedInbox =
+    task.status === 'inbox' && !task.branchName && !task.mergedSha;
+
+  useEffect(() => {
+    setAllowUnverified(false);
+    setConfirmOpen(false);
+  }, [task.id]);
+
   const loadPreview = useCallback(async () => {
+    if (isUnbranchedInbox) {
+      setPreview(null);
+      setPreviewError(null);
+      setConfirmOpen(false);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setPreviewError(null);
     setConfirmOpen(false);
@@ -56,11 +71,19 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
     } finally {
       setLoading(false);
     }
-  }, [workspaceId, task.id]);
+  }, [workspaceId, task.id, isUnbranchedInbox]);
 
   useEffect(() => {
     void loadPreview();
-  }, [loadPreview, task.verifiedSha, task.reviewedSha, task.status]);
+  }, [
+    loadPreview,
+    task.verifiedSha,
+    task.reviewedSha,
+    task.status,
+    task.branchName,
+    task.worktreePath,
+    task.mergedSha,
+  ]);
 
   const handleConfirmMerge = async () => {
     if (!preview) return;
@@ -71,7 +94,7 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
         strategy,
         commitMessage: commitMessage.trim() || undefined,
         cleanupWorktree,
-        allowUnverified,
+        allowUnverified: preview.verificationOptional ? undefined : allowUnverified,
         confirmHumanApproval: true,
       });
       if (res.result.ok) {
@@ -116,17 +139,37 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
             Local Only · No Auto-Push
           </span>
         </div>
-        <button
-          type="button"
-          data-testid="refresh-merge-preview"
-          onClick={() => void loadPreview()}
-          disabled={loading}
-          className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-        >
-          <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-          <span>Preview</span>
-        </button>
+        {!isUnbranchedInbox && (
+          <button
+            type="button"
+            data-testid="refresh-merge-preview"
+            onClick={() => void loadPreview()}
+            disabled={loading}
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+            <span>Preview</span>
+          </button>
+        )}
       </div>
+
+      {isUnbranchedInbox && (
+        <div
+          data-testid="merge-gate-inbox-guidance"
+          className="mt-2.5 flex items-start gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs text-[var(--text-secondary)]"
+        >
+          <GitBranch className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          <div className="space-y-0.5">
+            <div className="font-medium text-[var(--text-primary)]">
+              Dispatch this task to Dev first to create an isolated worktree &amp; branch
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Once a task branch has commits, the SHA-bound merge preview and local merge controls
+              will appear here.
+            </p>
+          </div>
+        </div>
+      )}
 
       {task.mergedSha && (
         <div className="mt-2.5 flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
@@ -138,13 +181,28 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
         </div>
       )}
 
-      {previewError && (
+      {!isUnbranchedInbox && previewError && (
         <div className="mt-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-muted)]">
           {previewError}
         </div>
       )}
 
-      {preview && (
+      {!isUnbranchedInbox && preview && (() => {
+        const hasHardMergeBlocker =
+          preview.sourceBranch === preview.targetBranch ||
+          preview.aheadCount <= 0 ||
+          preview.hasMainRepoChanges ||
+          preview.hasWorktreeChanges ||
+          preview.conflictFiles.length > 0;
+        const needsVerificationOverride =
+          !preview.verificationOptional && !preview.shaMatchesVerification;
+        const canApproveMerge =
+          !hasHardMergeBlocker &&
+          (preview.canMerge
+            ? !needsVerificationOverride || allowUnverified
+            : needsVerificationOverride && allowUnverified);
+
+        return (
         <div className="mt-3 space-y-3">
           {/* Branch & SHA bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
@@ -179,16 +237,26 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
 
           {/* Gate status badges */}
           <div className="flex flex-wrap gap-1.5 text-[11px]">
-            <span
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
-                preview.shaMatchesVerification
-                  ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                  : 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300'
-              }`}
-            >
-              <ShieldCheck className="h-3 w-3" />
-              {preview.shaMatchesVerification ? 'Verify SHA Matched' : 'Unverified HEAD'}
-            </span>
+            {preview.verificationOptional ? (
+              <span
+                data-testid="merge-verify-optional-badge"
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                No verify scripts configured (Advisor-judged)
+              </span>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
+                  preview.shaMatchesVerification
+                    ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                {preview.shaMatchesVerification ? 'Verify SHA Matched' : 'Unverified HEAD'}
+              </span>
+            )}
 
             <span
               className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
@@ -288,10 +356,11 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
                   />
                   <span>Clean up task worktree after merge</span>
                 </label>
-                {!preview.shaMatchesVerification && (
+                {needsVerificationOverride && (
                   <label className="flex cursor-pointer items-center gap-1.5 text-amber-600 dark:text-amber-400">
                     <input
                       type="checkbox"
+                      data-testid="merge-allow-unverified-checkbox"
                       checked={allowUnverified}
                       onChange={(e) => setAllowUnverified(e.target.checked)}
                       className="h-3 w-3 accent-amber-500"
@@ -305,9 +374,9 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
                 <button
                   type="button"
                   data-testid="merge-approve-start"
-                  disabled={preview.hasMainRepoChanges || preview.conflictFiles.length > 0}
+                  disabled={!canApproveMerge}
                   onClick={() => setConfirmOpen(true)}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-45"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <GitMerge className="h-3.5 w-3.5" />
                   <span>Approve & Merge Locally (No Auto-Push)</span>
@@ -340,7 +409,7 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
                     <button
                       type="button"
                       data-testid="confirm-merge-button"
-                      disabled={merging}
+                      disabled={merging || !canApproveMerge}
                       onClick={() => void handleConfirmMerge()}
                       className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                     >
@@ -353,7 +422,8 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
     </section>
   );
 }

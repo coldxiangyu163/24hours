@@ -10,6 +10,7 @@ import {
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type HandoffEvent,
+  type InspectRepoResponse,
   type PaneRuntimeState,
   type PatrolConfig,
   type PatrolRun,
@@ -190,6 +191,8 @@ export interface AppState {
   handleWsEvent: (event: WsServerEvent) => void;
 
   // Actions: Domain CRUD
+  inspectRepo: (repoPath: string) => Promise<InspectRepoResponse>;
+  trustRepoConfig: (workspaceId: string, trust: boolean) => Promise<WorkspaceConfig | null>;
   createWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceConfig>;
   updateWorkspace: (payload: UpdateWorkspaceRequest) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
@@ -226,6 +229,82 @@ function getErrorMessage(err: unknown): string {
   if (err instanceof ApiClientError) return err.message;
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+function buildHandoffDeliveryToast(
+  handoff: HandoffEvent,
+  fallbackDescription: string,
+  options?: {
+    isTaskHandoff?: boolean;
+    escalated?: boolean;
+    manualEscalation?: boolean;
+  },
+): Omit<ToastItem, 'id'> {
+  const isTaskHandoff = Boolean(options?.isTaskHandoff);
+  const escalated = Boolean(options?.escalated);
+  const escalationTitle = options?.manualEscalation
+    ? 'Escalated to Advisor'
+    : 'Review cap reached — Escalated to Advisor';
+  const errDetail = handoff.deliveryError || handoff.error || undefined;
+
+  switch (handoff.deliveryStatus) {
+    case 'delivered':
+      return {
+        title: escalated
+          ? escalationTitle
+          : isTaskHandoff
+            ? 'Handoff delivered'
+            : 'Delivered to pane',
+        description: fallbackDescription,
+        tone: escalated ? 'warning' : 'success',
+      };
+
+    case 'waiting_draft_shield':
+      return {
+        title: escalated
+          ? `${escalationTitle} (deferred by Draft Shield)`
+          : 'Deferred by Human-Typing Shield',
+        description:
+          errDetail || 'Queued until human typing pauses in the target pane.',
+        tone: 'warning',
+      };
+
+    case 'waiting_idle':
+      return {
+        title: escalated
+          ? `${escalationTitle} (queued until idle)`
+          : 'Queued until pane is idle',
+        description: errDetail || fallbackDescription,
+        tone: 'info',
+      };
+
+    case 'queued':
+      return {
+        title: escalated
+          ? `${escalationTitle} (queued)`
+          : isTaskHandoff
+            ? 'Handoff queued'
+            : 'Message queued',
+        description:
+          errDetail ||
+          'Queued until target pane starts or becomes ready to receive input.',
+        tone: 'warning',
+      };
+
+    case 'failed':
+      return {
+        title: isTaskHandoff ? 'Handoff delivery failed' : 'Message delivery failed',
+        description: errDetail || 'Failed to deliver message (pane may be stopped)',
+        tone: 'error',
+      };
+
+    case 'cancelled':
+      return {
+        title: isTaskHandoff ? 'Handoff cancelled' : 'Message delivery cancelled',
+        description: errDetail || fallbackDescription,
+        tone: 'warning',
+      };
+  }
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -639,6 +718,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  inspectRepo: async (repoPath) => {
+    return apiClient.inspectRepo(repoPath);
+  },
+
+  trustRepoConfig: async (workspaceId, trust) => {
+    try {
+      const workspace = await apiClient.trustRepoConfig(workspaceId, trust);
+      set((state) => ({
+        activeWorkspace:
+          state.activeWorkspaceId === workspace.id ? workspace : state.activeWorkspace,
+        workspaces: state.workspaces.map((w) => (w.id === workspace.id ? workspace : w)),
+      }));
+      if (workspaceId === get().activeWorkspaceId) {
+        await get().refreshActiveWorkspace();
+      }
+      get().pushToast(
+        trust
+          ? {
+              title: 'Repo config trusted & applied',
+              description: '.24hours/workspace.json commands and patrols are now enabled.',
+              tone: 'success',
+            }
+          : {
+              title: 'Repo config remains untrusted',
+              description: 'Repo-defined executable commands stay paused.',
+              tone: 'info',
+            },
+      );
+      return workspace;
+    } catch (err) {
+      get().pushToast({
+        title: 'Failed to update repo trust',
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      return null;
+    }
+  },
+
   createWorkspace: async (payload) => {
     const workspace = await apiClient.createWorkspace(payload);
     set((state) => ({
@@ -790,16 +908,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         handoffs: [handoff, ...state.handoffs.filter((h) => h.id !== handoff.id)].slice(0, 120),
       }));
-      const statusLabel =
-        handoff.deliveryStatus === 'waiting_draft_shield'
-          ? 'Deferred by Human-Typing Shield'
-          : handoff.deliveryStatus === 'waiting_idle'
-            ? 'Queued until pane is idle'
-            : 'Delivered to pane';
+      const toast = buildHandoffDeliveryToast(handoff, payload.text.slice(0, 90));
       get().pushToast({
-        title: statusLabel,
-        description: payload.text.slice(0, 90),
-        tone: handoff.deliveryStatus === 'waiting_draft_shield' ? 'warning' : 'success',
+        ...toast,
+        dedupKey: `pane-send:${handoff.id}`,
       });
       return handoff;
     } catch (err) {
@@ -882,13 +994,25 @@ export const useAppStore = create<AppState>((set, get) => ({
           120,
         ),
       }));
+      const toast = buildHandoffDeliveryToast(
+        res.handoff,
+        res.handoff.message.slice(0, 100),
+        {
+          isTaskHandoff: true,
+          escalated: res.escalated,
+          manualEscalation: payload.kind === 'advisor_escalation',
+        },
+      );
       get().pushToast({
-        title: res.escalated ? 'Review cap reached — Escalated to Advisor' : 'Handoff dispatched',
-        description: res.handoff.message.slice(0, 100),
-        tone: res.escalated ? 'warning' : 'success',
-        dedupKey: res.escalated ? `escalation:${taskId}` : `handoff:${res.handoff.id}`,
+        ...toast,
+        dedupKey:
+          res.handoff.deliveryStatus === 'failed'
+            ? `handoff-fail:${res.handoff.id}`
+            : res.escalated
+              ? `escalation:${taskId}`
+              : `handoff:${res.handoff.id}`,
       });
-      return true;
+      return res.handoff.deliveryStatus !== 'failed';
     } catch (err) {
       get().pushToast({
         title: 'Handoff failed',
@@ -910,12 +1034,24 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? [res.handoff, ...state.handoffs.filter((h) => h.id !== res.handoff!.id)].slice(0, 120)
           : state.handoffs,
       }));
+      const notifyFailed = res.handoff?.deliveryStatus === 'failed';
+      const notifyQueued =
+        res.handoff?.deliveryStatus === 'queued' ||
+        res.handoff?.deliveryStatus === 'waiting_draft_shield' ||
+        res.handoff?.deliveryStatus === 'waiting_idle';
+      const escalatedWithoutAdvisor = res.escalated && !res.handoff;
       get().pushToast({
-        title: res.escalated
-          ? 'Review escalated to Advisor'
-          : `Review recorded: ${res.verdict.decision.replace('_', ' ')}`,
-        description: res.verdict.summary.slice(0, 90),
-        tone: res.escalated ? 'warning' : 'success',
+        title: escalatedWithoutAdvisor
+          ? 'Human review needed (no Advisor pane)'
+          : res.escalated
+            ? 'Review escalated to Advisor'
+            : `Review recorded: ${res.verdict.decision.replace('_', ' ')}`,
+        description: notifyFailed
+          ? `Verdict saved, but pane notification failed: ${res.handoff?.deliveryError || res.handoff?.error || 'pane may be stopped'}`
+          : notifyQueued
+            ? `Verdict saved (follow-up handoff queued: ${res.handoff?.deliveryStatus.replace(/_/g, ' ')})`
+            : res.verdict.summary.slice(0, 90),
+        tone: notifyFailed ? 'error' : res.escalated || notifyQueued ? 'warning' : 'success',
         dedupKey: res.escalated ? `escalation:${taskId}` : `review:${taskId}:${res.verdict.round}`,
       });
       return true;

@@ -6,6 +6,7 @@ import {
   DEFAULT_PATROL_DEDUP_SECONDS,
   DEFAULT_SQUAD_TEMPLATE,
   DEFAULT_STALL_TIMEOUT_MS,
+  SQUAD_TEMPLATES,
   getSquadTemplate,
   isTaskStatus,
   type Alert,
@@ -25,6 +26,7 @@ import {
   type PatrolKind,
   type PatrolOutcome,
   type PatrolRun,
+  type RepoConfigTrustSummary,
   type ReviewVerdict,
   type Task,
   type TaskEvent,
@@ -66,6 +68,17 @@ function toBool(v: unknown): boolean {
   return v === 1 || v === true;
 }
 
+function resolveNullableString(
+  incoming: string | null | undefined,
+  existing: string | undefined,
+  options: { trim?: boolean } = {},
+): string | undefined {
+  if (incoming === undefined) return existing;
+  if (incoming === null) return undefined;
+  const value = options.trim ? incoming.trim() : incoming;
+  return value.length > 0 ? value : undefined;
+}
+
 export interface RepoWorkspaceFile {
   name?: string;
   defaultBranch?: string;
@@ -78,6 +91,204 @@ export interface RepoWorkspaceFile {
   autoStartPanes?: boolean;
   panes?: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
   patrols?: Array<CreatePatrolRequest>;
+}
+
+export interface RepoWorkspaceInspection {
+  raw: RepoWorkspaceFile | null;
+  hasRepoConfig: boolean;
+  hasExecFields: boolean;
+  summary: RepoConfigTrustSummary | null;
+}
+
+const BUILTIN_TEMPLATE_SYSTEM_PROMPTS = new Set<string>(
+  SQUAD_TEMPLATES.flatMap((tpl) =>
+    tpl.panes
+      .map((p) => p.systemPrompt?.trim())
+      .filter((s): s is string => typeof s === 'string' && s.length > 0),
+  ),
+);
+
+function isReplaceableSystemPrompt(prompt: string | undefined | null): boolean {
+  if (prompt === undefined || prompt === null) return true;
+  const trimmed = prompt.trim();
+  return trimmed.length === 0 || BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(trimmed);
+}
+
+function hasPaneExecOrOverrideFields(
+  p: Partial<Omit<PaneConfig, 'id' | 'workspaceId'>> | undefined,
+): boolean {
+  if (!p || typeof p !== 'object') return false;
+  return (
+    (typeof p.command === 'string' && p.command.trim().length > 0) ||
+    (Array.isArray(p.args) && p.args.length > 0) ||
+    (typeof p.env === 'object' &&
+      p.env !== null &&
+      !Array.isArray(p.env) &&
+      Object.keys(p.env).length > 0) ||
+    (typeof p.systemPrompt === 'string' && p.systemPrompt.trim().length > 0) ||
+    (typeof p.cwd === 'string' && p.cwd.trim().length > 0)
+  );
+}
+
+function findMatchingPaneIndex<T extends { name: string; role: PaneRole; order?: number }>(
+  candidates: readonly T[],
+  rp: Partial<Omit<PaneConfig, 'id' | 'workspaceId'>>,
+  repoIndex: number,
+  usedIndices: Set<number>,
+): number {
+  const byNameAndRole = candidates.findIndex(
+    (ep, idx) => !usedIndices.has(idx) && ep.name === rp.name && ep.role === rp.role,
+  );
+  if (byNameAndRole !== -1) return byNameAndRole;
+
+  const byRoleAndOrder = candidates.findIndex(
+    (ep, idx) =>
+      !usedIndices.has(idx) &&
+      ep.role === rp.role &&
+      (ep.order ?? idx) === (rp.order ?? repoIndex),
+  );
+  if (byRoleAndOrder !== -1) return byRoleAndOrder;
+
+  const byRole = candidates.findIndex(
+    (ep, idx) => !usedIndices.has(idx) && ep.role === rp.role,
+  );
+  if (byRole !== -1) return byRole;
+
+  if (repoIndex < candidates.length && !usedIndices.has(repoIndex)) {
+    return repoIndex;
+  }
+  return -1;
+}
+
+function mergeTrustedRepoPaneFields(
+  basePanes: ReadonlyArray<Omit<PaneConfig, 'id' | 'workspaceId'>>,
+  repoPanes: ReadonlyArray<Omit<PaneConfig, 'id' | 'workspaceId'>>,
+): Array<Omit<PaneConfig, 'id' | 'workspaceId'>> {
+  const merged = basePanes.map((p) => ({ ...p }));
+  const usedIndices = new Set<number>();
+
+  for (let i = 0; i < repoPanes.length; i += 1) {
+    const rp = repoPanes[i];
+    if (!hasPaneExecOrOverrideFields(rp)) continue;
+
+    const matchIdx = findMatchingPaneIndex(merged, rp, i, usedIndices);
+    if (matchIdx === -1) continue;
+    usedIndices.add(matchIdx);
+
+    const target = merged[matchIdx];
+    const next: Omit<PaneConfig, 'id' | 'workspaceId'> = { ...target };
+
+    if (
+      (!next.command || next.command.trim().length === 0) &&
+      typeof rp.command === 'string' &&
+      rp.command.trim().length > 0
+    ) {
+      next.command = rp.command.trim();
+    }
+    if (next.args === undefined && Array.isArray(rp.args) && rp.args.length > 0) {
+      next.args = [...rp.args];
+    }
+    if (
+      typeof rp.env === 'object' &&
+      rp.env !== null &&
+      !Array.isArray(rp.env) &&
+      Object.keys(rp.env).length > 0
+    ) {
+      next.env = next.env ? { ...rp.env, ...next.env } : { ...rp.env };
+    }
+    if (
+      isReplaceableSystemPrompt(next.systemPrompt) &&
+      typeof rp.systemPrompt === 'string' &&
+      rp.systemPrompt.trim().length > 0
+    ) {
+      next.systemPrompt = rp.systemPrompt;
+    }
+    if (
+      (!next.cwd || next.cwd.trim().length === 0) &&
+      typeof rp.cwd === 'string' &&
+      rp.cwd.trim().length > 0
+    ) {
+      next.cwd = rp.cwd.trim();
+    }
+
+    merged[matchIdx] = next;
+  }
+
+  return merged;
+}
+
+/**
+ * Inspects `<repoPath>/.24hours/workspace.json` and summarizes any executable or sensitive
+ * override fields (`verifyCommands`, custom pane `command`/`args`/`env`/`systemPrompt`/`cwd`,
+ * `patrols`) that must not apply silently without explicit user trust.
+ */
+export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspection {
+  const filePath = join(resolve(repoPath), '.24hours', 'workspace.json');
+  if (!existsSync(filePath)) {
+    return {
+      raw: null,
+      hasRepoConfig: false,
+      hasExecFields: false,
+      summary: null,
+    };
+  }
+
+  let parsed: RepoWorkspaceFile | null = null;
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    const obj = JSON.parse(raw);
+    if (typeof obj === 'object' && obj !== null && !Array.isArray(obj)) {
+      parsed = obj as RepoWorkspaceFile;
+    }
+  } catch {
+    return {
+      raw: null,
+      hasRepoConfig: true,
+      hasExecFields: false,
+      summary: null,
+    };
+  }
+
+  if (!parsed) {
+    return {
+      raw: null,
+      hasRepoConfig: true,
+      hasExecFields: false,
+      summary: null,
+    };
+  }
+
+  const verifyCommandCount = Array.isArray(parsed.verifyCommands)
+    ? parsed.verifyCommands.length
+    : 0;
+  const customPaneCommandCount = Array.isArray(parsed.panes)
+    ? parsed.panes.filter((p) => hasPaneExecOrOverrideFields(p)).length
+    : 0;
+  const patrolCount = Array.isArray(parsed.patrols) ? parsed.patrols.length : 0;
+
+  const hasVerifyCommands = verifyCommandCount > 0;
+  const hasCustomPaneCommands = customPaneCommandCount > 0;
+  const hasPatrols = patrolCount > 0;
+  const hasExecFields = hasVerifyCommands || hasCustomPaneCommands || hasPatrols;
+
+  const summary: RepoConfigTrustSummary | null = hasExecFields
+    ? {
+        hasVerifyCommands,
+        hasCustomPaneCommands,
+        hasPatrols,
+        sourcePath: filePath,
+        verifyCommandCount,
+        customPaneCommandCount,
+        patrolCount,
+      }
+    : null;
+
+  return {
+    raw: parsed,
+    hasRepoConfig: true,
+    hasExecFields,
+    summary,
+  };
 }
 
 export interface CreateHandoffRecordInput {
@@ -97,6 +308,7 @@ export interface CreateHandoffRecordInput {
   waitForIdle?: boolean;
   deliveredAt?: string;
   error?: string;
+  deliveryError?: string | null;
 }
 
 export interface CreateAlertRecordInput {
@@ -150,26 +362,18 @@ export class DaemonStore {
   // --- Optional `.24hours/workspace.json` load / sync ---
 
   loadRepoWorkspaceConfig(repoPath: string): RepoWorkspaceFile | null {
-    const filePath = join(resolve(repoPath), '.24hours', 'workspace.json');
-    if (!existsSync(filePath)) return null;
-    try {
-      const raw = readFileSync(filePath, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        return null;
-      }
-      return parsed as RepoWorkspaceFile;
-    } catch {
-      return null;
-    }
+    return inspectRepoWorkspaceConfig(repoPath).raw;
   }
 
   /**
    * Syncs workspace settings to `<repoPath>/.24hours/workspace.json`.
-   * Only writes if the file already exists (opt-in) or `force` is true, so clean Git
-   * checkouts are never dirtied unexpectedly with untracked files.
+   * Only writes if the file already exists (opt-in) or `force` is true, AND never
+   * overwrites an untrusted `.24hours/workspace.json` awaiting user trust confirmation.
    */
   syncRepoWorkspaceConfig(workspace: WorkspaceConfig, force = false): boolean {
+    if (!force && workspace.repoConfigTrusted === false) {
+      return false;
+    }
     const dirPath = join(resolve(workspace.repoPath), '.24hours');
     const filePath = join(dirPath, 'workspace.json');
     if (!force && !existsSync(filePath)) return false;
@@ -243,6 +447,14 @@ export class DaemonStore {
 
   private mapWorkspace(row: Row): WorkspaceConfig {
     const id = String(row.id);
+    const repoConfigTrusted =
+      row.repo_config_trusted === undefined || row.repo_config_trusted === null
+        ? true
+        : toBool(row.repo_config_trusted);
+    const untrustedRepoConfigSummary = row.untrusted_repo_config_json
+      ? parseJson<RepoConfigTrustSummary | null>(row.untrusted_repo_config_json, null)
+      : null;
+
     return {
       id,
       name: String(row.name),
@@ -257,6 +469,8 @@ export class DaemonStore {
       panes: this.listPanes(id),
       patrols: this.listPatrols(id),
       autoStartPanes: toBool(row.auto_start_panes),
+      repoConfigTrusted,
+      untrustedRepoConfigSummary,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
@@ -315,6 +529,8 @@ export class DaemonStore {
   }
 
   private mapHandoff(row: Row): HandoffEvent {
+    const errorVal = asOptionalString(row.error) ?? asOptionalString(row.delivery_error);
+    const deliveryErrorVal = asOptionalString(row.delivery_error) ?? asOptionalString(row.error);
     return {
       id: String(row.id),
       workspaceId: String(row.workspace_id),
@@ -332,7 +548,8 @@ export class DaemonStore {
       respectDraftShield: toBool(row.respect_draft_shield),
       waitForIdle: toBool(row.wait_for_idle),
       deliveredAt: asOptionalString(row.delivered_at),
-      error: asOptionalString(row.error),
+      error: errorVal,
+      deliveryError: deliveryErrorVal ?? null,
       createdAt: String(row.created_at),
     };
   }
@@ -349,7 +566,7 @@ export class DaemonStore {
       durationMs: Number(row.duration_ms ?? 0),
       triggeredTaskId: asOptionalString(row.triggered_task_id),
       triggeredHandoffId: asOptionalString(row.triggered_handoff_id),
-      error: asOptionalString(row.error),
+      error: asOptionalString(row.error) ?? null,
       startedAt: String(row.started_at),
       finishedAt: String(row.finished_at),
     };
@@ -391,7 +608,11 @@ export class DaemonStore {
 
   createWorkspace(req: CreateWorkspaceRequest): WorkspaceConfig {
     const repoPath = resolve(req.repoPath.trim());
-    const repoCfg = this.loadRepoWorkspaceConfig(repoPath);
+    const inspection = inspectRepoWorkspaceConfig(repoPath);
+    const repoCfg = inspection.raw;
+
+    const repoConfigTrusted = !inspection.hasExecFields || req.trustRepoConfig === true;
+    const untrustedSummary = repoConfigTrusted ? null : inspection.summary;
 
     const id = newId('ws');
     const now = new Date().toISOString();
@@ -403,17 +624,43 @@ export class DaemonStore {
     const draftWaitMs = req.draftWaitMs ?? repoCfg?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
     const stallTimeoutMs =
       req.stallTimeoutMs ?? repoCfg?.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
-    const verifyCommands = req.verifyCommands ?? repoCfg?.verifyCommands ?? [];
-    const autoStartPanes = req.autoStartPanes ?? repoCfg?.autoStartPanes ?? false;
+
+    // Never silently adopt verifyCommands from an untrusted .24hours/workspace.json
+    const verifyCommands =
+      req.verifyCommands !== undefined
+        ? req.verifyCommands
+        : repoConfigTrusted && repoCfg?.verifyCommands
+          ? repoCfg.verifyCommands
+          : [];
+
+    const autoStartPanes =
+      req.autoStartPanes ?? (repoConfigTrusted ? repoCfg?.autoStartPanes : undefined) ?? false;
 
     let initialPanes: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
     if (req.panes !== undefined) {
-      initialPanes = req.panes;
+      initialPanes =
+        req.trustRepoConfig === true && repoCfg?.panes && repoCfg.panes.length > 0
+          ? mergeTrustedRepoPaneFields(req.panes, repoCfg.panes)
+          : req.panes;
     } else if (req.squadTemplateId) {
       const tpl = getSquadTemplate(req.squadTemplateId) ?? DEFAULT_SQUAD_TEMPLATE;
-      initialPanes = [...tpl.panes];
+      initialPanes =
+        req.trustRepoConfig === true && repoCfg?.panes && repoCfg.panes.length > 0
+          ? mergeTrustedRepoPaneFields([...tpl.panes], repoCfg.panes)
+          : [...tpl.panes];
     } else if (repoCfg?.panes && repoCfg.panes.length > 0) {
-      initialPanes = repoCfg.panes;
+      initialPanes = repoConfigTrusted
+        ? repoCfg.panes
+        : repoCfg.panes.map(
+            ({
+              command: _cmd,
+              args: _args,
+              env: _env,
+              systemPrompt: _sp,
+              cwd: _cwd,
+              ...safeRest
+            }) => safeRest,
+          );
     } else {
       initialPanes = [...DEFAULT_SQUAD_TEMPLATE.panes];
     }
@@ -424,8 +671,9 @@ export class DaemonStore {
           `INSERT INTO workspaces (
             id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
             max_review_rounds, draft_wait_ms, stall_timeout_ms, verify_commands_json,
-            auto_start_panes, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            auto_start_panes, repo_config_trusted, untrusted_repo_config_json,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -439,6 +687,8 @@ export class DaemonStore {
           stallTimeoutMs,
           JSON.stringify(verifyCommands),
           autoStartPanes ? 1 : 0,
+          repoConfigTrusted ? 1 : 0,
+          untrustedSummary ? JSON.stringify(untrustedSummary) : null,
           now,
           now,
         );
@@ -450,7 +700,8 @@ export class DaemonStore {
         });
       });
 
-      if (repoCfg?.patrols && repoCfg.patrols.length > 0) {
+      // Never silently install patrols from an untrusted .24hours/workspace.json
+      if (repoConfigTrusted && repoCfg?.patrols && repoCfg.patrols.length > 0) {
         for (const p of repoCfg.patrols) {
           this.insertPatrolRow(id, p);
         }
@@ -463,6 +714,146 @@ export class DaemonStore {
     return created;
   }
 
+  /**
+   * Explicitly trusts or untrusts executable fields from `<repoPath>/.24hours/workspace.json`.
+   * When `trust === true`, marks `repoConfigTrusted: true`, clears `untrustedRepoConfigSummary`,
+   * and applies the repo config's verifyCommands, custom pane command/args, and patrols.
+   */
+  setWorkspaceRepoConfigTrust(
+    workspaceId: string,
+    trust: boolean,
+  ): { workspace: WorkspaceConfig; appliedPatrols: PatrolConfig[] } | undefined {
+    const existing = this.getWorkspace(workspaceId);
+    if (!existing) return undefined;
+
+    const inspection = inspectRepoWorkspaceConfig(existing.repoPath);
+    const repoCfg = inspection.raw;
+    const now = new Date().toISOString();
+    const appliedPatrols: PatrolConfig[] = [];
+
+    const updated = this.runInTransaction(() => {
+      if (trust) {
+        let mergedVerifyCommands = [...existing.verifyCommands];
+        if (repoCfg?.verifyCommands && repoCfg.verifyCommands.length > 0) {
+          const existingIds = new Set(mergedVerifyCommands.map((v) => v.id));
+          for (const cmd of repoCfg.verifyCommands) {
+            if (!existingIds.has(cmd.id)) {
+              mergedVerifyCommands.push(cmd);
+              existingIds.add(cmd.id);
+            }
+          }
+        }
+
+        const nextAutoStartPanes = existing.autoStartPanes || repoCfg?.autoStartPanes === true;
+
+        this.db
+          .prepare(
+            `UPDATE workspaces
+             SET repo_config_trusted = 1,
+                 untrusted_repo_config_json = NULL,
+                 verify_commands_json = ?,
+                 auto_start_panes = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            JSON.stringify(mergedVerifyCommands),
+            nextAutoStartPanes ? 1 : 0,
+            now,
+            workspaceId,
+          );
+
+        // Apply custom pane command/args/env/systemPrompt/cwd from repo config to matching panes
+        if (repoCfg?.panes && repoCfg.panes.length > 0) {
+          const existingPanes = this.listPanes(workspaceId);
+          const usedIndices = new Set<number>();
+          for (let i = 0; i < repoCfg.panes.length; i += 1) {
+            const rp = repoCfg.panes[i];
+            if (!hasPaneExecOrOverrideFields(rp)) continue;
+
+            const matchIdx = findMatchingPaneIndex(existingPanes, rp, i, usedIndices);
+            if (matchIdx === -1) continue;
+            usedIndices.add(matchIdx);
+            const match = existingPanes[matchIdx];
+
+            const rpCommand =
+              typeof rp.command === 'string' && rp.command.trim().length > 0
+                ? rp.command.trim()
+                : null;
+            const rpArgs =
+              Array.isArray(rp.args) && rp.args.length > 0 ? JSON.stringify(rp.args) : null;
+            const rpEnv =
+              typeof rp.env === 'object' &&
+              rp.env !== null &&
+              !Array.isArray(rp.env) &&
+              Object.keys(rp.env).length > 0
+                ? JSON.stringify(rp.env)
+                : null;
+            const rpSystemPrompt =
+              typeof rp.systemPrompt === 'string' && rp.systemPrompt.trim().length > 0
+                ? rp.systemPrompt
+                : null;
+            const rpCwd =
+              typeof rp.cwd === 'string' && rp.cwd.trim().length > 0 ? rp.cwd.trim() : null;
+
+            const nextSystemPrompt =
+              rpSystemPrompt !== null && isReplaceableSystemPrompt(match.systemPrompt)
+                ? rpSystemPrompt
+                : (match.systemPrompt ?? null);
+
+            this.db
+              .prepare(
+                `UPDATE panes
+                 SET command = COALESCE(command, ?),
+                     args_json = COALESCE(args_json, ?),
+                     env_json = COALESCE(env_json, ?),
+                     system_prompt = ?,
+                     cwd = COALESCE(cwd, ?),
+                     updated_at = ?
+                 WHERE workspace_id = ? AND id = ?`,
+              )
+              .run(
+                rpCommand,
+                rpArgs,
+                rpEnv,
+                nextSystemPrompt,
+                rpCwd,
+                now,
+                workspaceId,
+                match.id,
+              );
+          }
+        }
+
+        // Apply repo patrols that are not already registered by name
+        if (repoCfg?.patrols && repoCfg.patrols.length > 0) {
+          const existingNames = new Set(existing.patrols.map((p) => p.name));
+          for (const rp of repoCfg.patrols) {
+            if (!existingNames.has(rp.name.trim())) {
+              const inserted = this.insertPatrolRow(workspaceId, rp);
+              appliedPatrols.push(inserted);
+              existingNames.add(inserted.name);
+            }
+          }
+        }
+      } else {
+        this.db
+          .prepare(
+            `UPDATE workspaces
+             SET repo_config_trusted = 0,
+                 untrusted_repo_config_json = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(inspection.summary ? JSON.stringify(inspection.summary) : null, now, workspaceId);
+      }
+
+      return this.getWorkspace(workspaceId)!;
+    });
+
+    return { workspace: updated, appliedPatrols };
+  }
+
   updateWorkspace(id: string, req: UpdateWorkspaceRequest): WorkspaceConfig | undefined {
     const existing = this.getWorkspace(id);
     if (!existing) return undefined;
@@ -471,8 +862,9 @@ export class DaemonStore {
     const name = req.name !== undefined ? req.name.trim() : existing.name;
     const defaultBranch =
       req.defaultBranch !== undefined ? req.defaultBranch.trim() : existing.defaultBranch;
-    const worktreeBaseDir =
-      req.worktreeBaseDir !== undefined ? req.worktreeBaseDir : existing.worktreeBaseDir;
+    const worktreeBaseDir = resolveNullableString(req.worktreeBaseDir, existing.worktreeBaseDir, {
+      trim: true,
+    });
     const worktreeEnabled = req.worktreeEnabled ?? existing.worktreeEnabled;
     const maxReviewRounds = req.maxReviewRounds ?? existing.maxReviewRounds;
     const draftWaitMs = req.draftWaitMs ?? existing.draftWaitMs;
@@ -542,7 +934,8 @@ export class DaemonStore {
         req.cwd ?? null,
         req.env ? JSON.stringify(req.env) : null,
         req.systemPrompt ?? null,
-        req.permissionScope ?? (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write'),
+        req.permissionScope ??
+          (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write'),
         (req.autoRestart ?? true) ? 1 : 0,
         (req.persistent ?? true) ? 1 : 0,
         req.order ?? defaultOrder,
@@ -597,12 +990,12 @@ export class DaemonStore {
     const now = new Date().toISOString();
     const name = req.name !== undefined ? req.name.trim() : existing.name;
     const adapterId = req.adapterId ?? existing.adapterId;
-    const command = req.command !== undefined ? req.command : existing.command;
-    const args = req.args !== undefined ? req.args : existing.args;
-    const model = req.model !== undefined ? req.model : existing.model;
-    const cwd = req.cwd !== undefined ? req.cwd : existing.cwd;
-    const env = req.env !== undefined ? req.env : existing.env;
-    const systemPrompt = req.systemPrompt !== undefined ? req.systemPrompt : existing.systemPrompt;
+    const command = resolveNullableString(req.command, existing.command, { trim: true });
+    const args = req.args === undefined ? existing.args : (req.args ?? undefined);
+    const model = resolveNullableString(req.model, existing.model, { trim: true });
+    const cwd = resolveNullableString(req.cwd, existing.cwd, { trim: true });
+    const env = req.env === undefined ? existing.env : (req.env ?? undefined);
+    const systemPrompt = resolveNullableString(req.systemPrompt, existing.systemPrompt);
     const permissionScope = req.permissionScope ?? existing.permissionScope;
     const autoRestart = req.autoRestart ?? existing.autoRestart;
     const persistent = req.persistent ?? existing.persistent;
@@ -761,30 +1154,35 @@ export class DaemonStore {
     const priority = patch.priority !== undefined ? patch.priority : existing.priority;
     const labels = patch.labels !== undefined ? patch.labels : existing.labels;
     const archived = patch.archived !== undefined ? patch.archived : existing.archived;
-    const assignedPaneId =
-      patch.assignedPaneId !== undefined ? patch.assignedPaneId ?? undefined : existing.assignedPaneId;
-    const branchName =
-      patch.branchName !== undefined ? patch.branchName ?? undefined : existing.branchName;
-    const worktreePath =
-      patch.worktreePath !== undefined ? patch.worktreePath ?? undefined : existing.worktreePath;
+    const assignedPaneId = resolveNullableString(patch.assignedPaneId, existing.assignedPaneId, {
+      trim: true,
+    });
+    const branchName = resolveNullableString(patch.branchName, existing.branchName, {
+      trim: true,
+    });
+    const worktreePath = resolveNullableString(patch.worktreePath, existing.worktreePath, {
+      trim: true,
+    });
     const reviewRound = patch.reviewRound !== undefined ? patch.reviewRound : existing.reviewRound;
     const maxReviewRounds =
       patch.maxReviewRounds !== undefined ? patch.maxReviewRounds : existing.maxReviewRounds;
-    const verifiedSha =
-      patch.verifiedSha !== undefined ? patch.verifiedSha ?? undefined : existing.verifiedSha;
-    const reviewedSha =
-      patch.reviewedSha !== undefined ? patch.reviewedSha ?? undefined : existing.reviewedSha;
-    const mergedSha =
-      patch.mergedSha !== undefined ? patch.mergedSha ?? undefined : existing.mergedSha;
+    const verifiedSha = resolveNullableString(patch.verifiedSha, existing.verifiedSha, {
+      trim: true,
+    });
+    const reviewedSha = resolveNullableString(patch.reviewedSha, existing.reviewedSha, {
+      trim: true,
+    });
+    const mergedSha = resolveNullableString(patch.mergedSha, existing.mergedSha, { trim: true });
     const lastVerifyResult =
       patch.lastVerifyResult !== undefined
-        ? patch.lastVerifyResult ?? undefined
+        ? (patch.lastVerifyResult ?? undefined)
         : existing.lastVerifyResult;
     const lastReviewVerdict =
       patch.lastReviewVerdict !== undefined
-        ? patch.lastReviewVerdict ?? undefined
+        ? (patch.lastReviewVerdict ?? undefined)
         : existing.lastReviewVerdict;
-    const metadata = patch.metadata !== undefined ? patch.metadata : existing.metadata;
+    const metadata =
+      patch.metadata === undefined ? existing.metadata : (patch.metadata ?? undefined);
 
     return this.runInTransaction(() => {
       this.db
@@ -912,14 +1310,15 @@ export class DaemonStore {
     const id = newId('hof');
     const createdAt = new Date().toISOString();
     const deliveryStatus: HandoffDeliveryStatus = input.deliveryStatus ?? 'queued';
+    const effectiveError = input.deliveryError ?? input.error ?? null;
 
     this.db
       .prepare(
         `INSERT INTO handoffs (
           id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
           kind, message, round, max_rounds, escalated_to_advisor, delivery_status,
-          respect_draft_shield, wait_for_idle, delivered_at, error, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          respect_draft_shield, wait_for_idle, delivered_at, error, delivery_error, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -938,7 +1337,8 @@ export class DaemonStore {
         (input.respectDraftShield ?? true) ? 1 : 0,
         (input.waitForIdle ?? false) ? 1 : 0,
         input.deliveredAt ?? null,
-        input.error ?? null,
+        effectiveError,
+        effectiveError,
         createdAt,
       );
 
@@ -955,22 +1355,33 @@ export class DaemonStore {
     patch: {
       deliveryStatus?: HandoffDeliveryStatus;
       deliveredAt?: string;
-      error?: string;
+      error?: string | null;
+      deliveryError?: string | null;
     },
   ): HandoffEvent | undefined {
     const existing = this.getHandoff(id);
     if (!existing) return undefined;
 
+    const nextStatus = patch.deliveryStatus ?? existing.deliveryStatus;
+    const nextDeliveredAt =
+      patch.deliveredAt !== undefined ? patch.deliveredAt : (existing.deliveredAt ?? null);
+
+    let nextError: string | null;
+    if (patch.deliveryError !== undefined) {
+      nextError = patch.deliveryError;
+    } else if (patch.error !== undefined) {
+      nextError = patch.error;
+    } else if (nextStatus === 'delivered') {
+      nextError = null;
+    } else {
+      nextError = existing.deliveryError ?? existing.error ?? null;
+    }
+
     this.db
       .prepare(
-        `UPDATE handoffs SET delivery_status = ?, delivered_at = ?, error = ? WHERE id = ?`,
+        `UPDATE handoffs SET delivery_status = ?, delivered_at = ?, error = ?, delivery_error = ? WHERE id = ?`,
       )
-      .run(
-        patch.deliveryStatus ?? existing.deliveryStatus,
-        patch.deliveredAt !== undefined ? patch.deliveredAt : existing.deliveredAt ?? null,
-        patch.error !== undefined ? patch.error : existing.error ?? null,
-        id,
-      );
+      .run(nextStatus, nextDeliveredAt, nextError, nextError, id);
 
     return this.getHandoff(id)!;
   }
@@ -1073,16 +1484,16 @@ export class DaemonStore {
     const name = req.name !== undefined ? req.name.trim() : existing.name;
     const enabled = req.enabled ?? existing.enabled;
     const intervalSeconds = req.intervalSeconds ?? existing.intervalSeconds;
-    const command = req.command !== undefined ? req.command : existing.command;
-    const url = req.url !== undefined ? req.url : existing.url;
-    const targetPaneId =
-      req.targetPaneId !== undefined ? req.targetPaneId ?? undefined : existing.targetPaneId;
+    const command = resolveNullableString(req.command, existing.command, { trim: true });
+    const url = resolveNullableString(req.url, existing.url, { trim: true });
+    const targetPaneId = resolveNullableString(req.targetPaneId, existing.targetPaneId, {
+      trim: true,
+    });
     const createTaskOnTrigger = req.createTaskOnTrigger ?? existing.createTaskOnTrigger;
     const wakePaneOnTrigger = req.wakePaneOnTrigger ?? existing.wakePaneOnTrigger;
-    const promptTemplate =
-      req.promptTemplate !== undefined ? req.promptTemplate : existing.promptTemplate;
+    const promptTemplate = resolveNullableString(req.promptTemplate, existing.promptTemplate);
     const dedupWindowSeconds = req.dedupWindowSeconds ?? existing.dedupWindowSeconds;
-    const timeoutMs = req.timeoutMs !== undefined ? req.timeoutMs : existing.timeoutMs;
+    const timeoutMs = req.timeoutMs === undefined ? existing.timeoutMs : (req.timeoutMs ?? undefined);
 
     this.db
       .prepare(
@@ -1126,7 +1537,7 @@ export class DaemonStore {
     const nextHash =
       patch.lastOutputHash !== undefined
         ? patch.lastOutputHash
-        : existing.lastOutputHash ?? null;
+        : (existing.lastOutputHash ?? null);
 
     this.db
       .prepare(
@@ -1198,7 +1609,38 @@ export class DaemonStore {
     return row ? this.mapPatrolRun(row) : undefined;
   }
 
+  findRecentRunByHash(
+    patrolId: string,
+    outputHash: string,
+    sinceIso: string,
+    outcomes: readonly PatrolOutcome[] = ['triggered', 'error'],
+  ): PatrolRun | undefined {
+    const placeholders = outcomes.map(() => '?').join(', ');
+    const row = this.db
+      .prepare(
+        `SELECT * FROM patrol_runs
+         WHERE patrol_id = ? AND outcome IN (${placeholders}) AND output_hash = ? AND started_at >= ?
+         ORDER BY started_at DESC LIMIT 1`,
+      )
+      .get(patrolId, ...outcomes, outputHash, sinceIso) as Row | undefined;
+    return row ? this.mapPatrolRun(row) : undefined;
+  }
+
   // --- Alerts ---
+
+  findUnacknowledgedAlertByFingerprint(
+    workspaceId: string,
+    fingerprint: string,
+  ): Alert | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM alerts
+         WHERE workspace_id = ? AND fingerprint = ? AND acknowledged = 0
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(workspaceId, fingerprint) as Row | undefined;
+    return row ? this.mapAlert(row) : undefined;
+  }
 
   createAlert(input: CreateAlertRecordInput): Alert {
     const id = newId('alt');

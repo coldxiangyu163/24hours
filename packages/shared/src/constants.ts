@@ -100,6 +100,7 @@ export const STATUS_SIGNAL_SOURCES = [
 ] as const;
 
 export const PANE_PERMISSION_SCOPES = ['workspace-write', 'read-only', 'full'] as const;
+export const PANE_DELIVERY_MODES = ['fail_if_stopped', 'queue_if_stopped', 'auto_start'] as const;
 
 export const HANDOFF_KINDS = [
   'assign',
@@ -148,4 +149,46 @@ export const HOOK_ENV_VARS = {
   PANE_ROLE: 'TWENTYFOUR_PANE_ROLE',
   HOOK_TOKEN: 'TWENTYFOUR_HOOK_TOKEN',
   WORKTREE_PATH: 'TWENTYFOUR_WORKTREE_PATH',
+  BLOCK_PUSH: 'TWENTYFOUR_BLOCK_PUSH',
+  PERMISSION_SCOPE: 'TWENTYFOUR_PERMISSION_SCOPE',
+  ADAPTER_ID: 'TWENTYFOUR_ADAPTER_ID',
+  AUTH_TOKEN: 'TWENTYFOUR_AUTH_TOKEN',
+  TASK_ID: 'TWENTYFOUR_TASK_ID',
+  BRANCH_NAME: 'TWENTYFOUR_BRANCH_NAME',
 } as const;
+
+/** DEC private mode 2004 Bracketed Paste enable/disable and paste framing markers. */
+export const BRACKETED_PASTE_ENABLE = '\x1b[?2004h' as const;
+export const BRACKETED_PASTE_DISABLE = '\x1b[?2004l' as const;
+export const BRACKETED_PASTE_START = '\x1b[200~' as const;
+export const BRACKETED_PASTE_END = '\x1b[201~' as const;
+
+export const BRACKETED_PASTE = {
+  ENABLE: BRACKETED_PASTE_ENABLE,
+  DISABLE: BRACKETED_PASTE_DISABLE,
+  START: BRACKETED_PASTE_START,
+  END: BRACKETED_PASTE_END,
+} as const;
+
+/**
+ * ECMA-48 / VT100 / xterm ANSI escape sequence matcher:
+ * 1. OSC sequences (7-bit `ESC ]` and 8-bit `0x9D`) terminated by BEL, ST (`ESC \`), or 8-bit ST (`0x9C`)
+ * 2. DCS / SOS / PM / APC string sequences (`ESC P`, `ESC X`, `ESC ^`, `ESC _`) terminated by ST or BEL
+ * 3. CSI sequences (7-bit `ESC [` and 8-bit `0x9B`): SGR colors, cursor movement, private modes, paste markers
+ * 4. 3+ byte ESC nF sequences (e.g. G0/G1 charset selection `ESC ( B`, `ESC # 8`)
+ * 5. 2-byte ESC Fp/Fe/Fs sequences (e.g. `ESC 7`, `ESC 8`, `ESC =`, `ESC >`, `ESC M`, `ESC c`)
+ *
+ * Designed to run in linear time while preserving UTF-8 / CJK / emoji text and `\n` / `\r\n` newlines.
+ */
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_PATTERN =
+  /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|\x1b[PX^_][^\x07\x1b]*(?:\x1b\\|\x07)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]+[0-~]|\x1b[0-~]/g;
+
+/**
+ * Strips ANSI/VT terminal escape sequences (CSI, OSC, DCS/PM/APC/SOS, and ESC sequences)
+ * without corrupting UTF-8/Chinese text or newlines.
+ */
+export function stripAnsi(input: string): string {
+  if (!input) return '';
+  return input.replace(ANSI_ESCAPE_PATTERN, '');
+}

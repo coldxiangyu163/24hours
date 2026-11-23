@@ -9,6 +9,7 @@ import type {
   MergeRequest,
   MergeResult,
   PaneConfig,
+  PaneDeliveryMode,
   PanePermissionScope,
   PaneRole,
   PaneRuntimeState,
@@ -16,6 +17,7 @@ import type {
   PatrolConfig,
   PatrolKind,
   PatrolRun,
+  RepoConfigTrustSummary,
   ReviewVerdict,
   SquadTemplate,
   StatusSignalSource,
@@ -36,9 +38,12 @@ export const API_ROUTES = {
   HEALTH: '/api/health',
   ADAPTERS: '/api/adapters',
   WORKSPACES: '/api/workspaces',
+  WORKSPACES_INSPECT_REPO: '/api/workspaces/inspect-repo',
   HOOK_EVENT: '/api/hooks/event',
   WS: '/ws',
   workspace: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}`,
+  workspaceTrustConfig: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/trust-config`,
   panes: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/panes`,
   pane: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}`,
@@ -99,6 +104,26 @@ export interface GetAdaptersResponse {
 
 // --- Workspaces ---
 
+export interface InspectRepoRequest {
+  repoPath: string;
+}
+
+export interface InspectRepoResponse {
+  valid: boolean;
+  exists: boolean;
+  isGitRepo: boolean;
+  repoRoot?: string;
+  defaultBranch?: string;
+  hasRepoConfig: boolean;
+  repoConfigHasExecFields: boolean;
+  repoConfigSummary?: RepoConfigTrustSummary | null;
+  error?: string;
+}
+
+export interface TrustRepoConfigRequest {
+  trust: boolean;
+}
+
 export interface CreateWorkspaceRequest {
   name: string;
   repoPath: string;
@@ -112,12 +137,14 @@ export interface CreateWorkspaceRequest {
   squadTemplateId?: string;
   panes?: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
   autoStartPanes?: boolean;
+  /** Explicitly trust executable fields from `.24hours/workspace.json` during creation. */
+  trustRepoConfig?: boolean;
 }
 
 export interface UpdateWorkspaceRequest {
   name?: string;
   defaultBranch?: string;
-  worktreeBaseDir?: string;
+  worktreeBaseDir?: string | null;
   worktreeEnabled?: boolean;
   maxReviewRounds?: number;
   draftWaitMs?: number;
@@ -170,12 +197,12 @@ export interface CreatePaneRequest {
 export interface UpdatePaneRequest {
   name?: string;
   adapterId?: AdapterId;
-  command?: string;
-  args?: string[];
-  model?: string;
-  cwd?: string;
-  env?: Record<string, string>;
-  systemPrompt?: string;
+  command?: string | null;
+  args?: string[] | null;
+  model?: string | null;
+  cwd?: string | null;
+  env?: Record<string, string> | null;
+  systemPrompt?: string | null;
   permissionScope?: PanePermissionScope;
   autoRestart?: boolean;
   persistent?: boolean;
@@ -203,6 +230,10 @@ export interface SendPaneMessageRequest {
   respectDraftShield?: boolean;
   /** Wait until target pane reports idle/done before injecting (default false). */
   waitForIdle?: boolean;
+  /** Queue message if target pane is stopped instead of failing immediately. */
+  queueIfStopped?: boolean;
+  /** Explicit delivery policy when target pane is stopped. */
+  deliveryMode?: PaneDeliveryMode;
   fromPaneId?: string;
   kind?: HandoffKind;
   taskId?: string;
@@ -214,8 +245,12 @@ export interface SendPaneMessageResponse {
 
 export interface PaneBufferResponse {
   paneId: string;
+  /** Terminal output lines (ANSI-stripped by default; raw when `raw=1` is requested). */
   lines: string[];
-  raw: string;
+  /** Explicit ANSI-stripped lines view. */
+  cleanLines?: string[];
+  /** Raw ANSI-preserving terminal output (included when requested via `raw=1`). */
+  raw?: string;
 }
 
 export interface ReportPaneStatusRequest {
@@ -252,7 +287,7 @@ export interface UpdateTaskRequest {
   branchName?: string | null;
   worktreePath?: string | null;
   maxReviewRounds?: number;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface ListTasksResponse {
@@ -276,6 +311,10 @@ export interface CreateHandoffRequest {
   message: string;
   respectDraftShield?: boolean;
   waitForIdle?: boolean;
+  /** Queue handoff if target pane is stopped instead of failing immediately. */
+  queueIfStopped?: boolean;
+  /** Explicit delivery policy when target pane is stopped. */
+  deliveryMode?: PaneDeliveryMode;
 }
 
 export interface CreateHandoffResponse {
@@ -341,14 +380,14 @@ export interface UpdatePatrolRequest {
   name?: string;
   enabled?: boolean;
   intervalSeconds?: number;
-  command?: string;
-  url?: string;
+  command?: string | null;
+  url?: string | null;
   targetPaneId?: string | null;
   createTaskOnTrigger?: boolean;
   wakePaneOnTrigger?: boolean;
-  promptTemplate?: string;
+  promptTemplate?: string | null;
   dedupWindowSeconds?: number;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
 }
 
 export interface ListPatrolsResponse {

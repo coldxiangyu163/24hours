@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   shouldEscalateReview,
@@ -29,6 +31,37 @@ export interface OrchestratorCallbacks {
   onAlertCreated?: (workspaceId: string, alert: Alert) => void;
 }
 
+function formatTaskContextHeader(
+  task: Task,
+  options?: { toRole?: PaneConfig['role']; repoPath?: string },
+): string {
+  const parts = [`Task: ${task.id}`];
+  if (task.branchName) parts.push(`Branch: ${task.branchName}`);
+  if (task.worktreePath) parts.push(`Worktree: ${task.worktreePath}`);
+  const header = `[${parts.join(' | ')}]`;
+  if (
+    options?.toRole === 'dev' &&
+    task.worktreePath &&
+    options.repoPath &&
+    resolve(task.worktreePath) !== resolve(options.repoPath)
+  ) {
+    return `${header}\n[IMPORTANT: Work ONLY inside ${task.worktreePath}. NEVER modify files in the main repository checkout ${options.repoPath}.]`;
+  }
+  return header;
+}
+
+function attachTaskContext(
+  text: string,
+  task: Task,
+  options?: { toRole?: PaneConfig['role']; repoPath?: string },
+): string {
+  const header = formatTaskContextHeader(task, options);
+  if (text.includes(`Task: ${task.id}`)) {
+    return text;
+  }
+  return `${header}\n${text}`;
+}
+
 export class Orchestrator {
   private readonly store: DaemonStore;
   private readonly ptyManager: PtyManager;
@@ -48,10 +81,11 @@ export class Orchestrator {
   }
 
   /**
-   * Sends a message to a pane (via interactive PTY with Human-Typing Shield & optional waitForIdle)
-   * and records it as a tracked `HandoffEvent`.
+   * Sends a message to a pane (via interactive PTY with Human-Typing Shield, optional waitForIdle,
+   * and stopped-pane delivery semantics), aligns worktree + `activeTaskId` when `taskId` is set,
+   * and records a tracked `HandoffEvent`.
    */
-  sendToPane(
+  async sendToPane(
     workspaceId: string,
     paneId: string,
     req: SendPaneMessageRequest,
@@ -60,8 +94,9 @@ export class Orchestrator {
       round?: number;
       maxRounds?: number;
       escalatedToAdvisor?: boolean;
+      skipTaskContextPrefix?: boolean;
     } = {},
-  ): HandoffEvent {
+  ): Promise<HandoffEvent> {
     const workspace = this.store.getWorkspace(workspaceId);
     if (!workspace) {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
@@ -80,6 +115,47 @@ export class Orchestrator {
       ? this.store.getPaneInWorkspace(workspaceId, req.fromPaneId)
       : undefined;
 
+    let effectiveText = req.text;
+    let task: Task | undefined;
+
+    if (req.taskId) {
+      task = this.store.getTaskInWorkspace(workspaceId, req.taskId);
+      if (task) {
+        // Ensure task worktree exists when dispatching to Dev in a worktree-enabled workspace
+        if (
+          workspace.worktreeEnabled &&
+          !task.worktreePath &&
+          (toPane.role === 'dev' || req.kind === 'assign') &&
+          (await this.gitManager.isGitRepo(workspace.repoPath))
+        ) {
+          try {
+            const ensured = await this.gitManager.ensureTaskWorktree(workspace, task);
+            task = ensured.task;
+          } catch {
+            // non-fatal: proceed with delivery even if worktree creation couldn't run
+          }
+        }
+
+        // Maintain activeTaskId + worktree binding on target pane and broadcast pty:status
+        this.ptyManager.setActiveTask(toPane.id, task.id, {
+          worktreePath: task.worktreePath,
+          branchName: task.branchName,
+        });
+
+        // Align Dev's working directory with the task worktree
+        if (toPane.role === 'dev' && task.worktreePath) {
+          this.ptyManager.alignPaneWorktree(toPane.id, task.worktreePath, task.branchName);
+        }
+
+        if (!extra.skipTaskContextPrefix && req.kind !== 'patrol_wake') {
+          effectiveText = attachTaskContext(req.text, task, {
+            toRole: toPane.role,
+            repoPath: workspace.repoPath,
+          });
+        }
+      }
+    }
+
     const handoff = this.store.createHandoff({
       workspaceId,
       taskId: req.taskId,
@@ -88,7 +164,7 @@ export class Orchestrator {
       toPaneId: toPane.id,
       toRole: toPane.role,
       kind: req.kind ?? 'human_note',
-      message: req.text,
+      message: effectiveText,
       round: extra.round,
       maxRounds: extra.maxRounds,
       escalatedToAdvisor: extra.escalatedToAdvisor ?? false,
@@ -102,10 +178,12 @@ export class Orchestrator {
       workspaceId,
       paneId: toPane.id,
       handoffId: handoff.id,
-      text: req.text,
+      text: effectiveText,
       submit: req.submit ?? true,
       respectDraftShield: req.respectDraftShield ?? true,
       waitForIdle: req.waitForIdle ?? false,
+      queueIfStopped: req.queueIfStopped,
+      deliveryMode: req.deliveryMode,
       onUpdate: (update) => {
         emittedViaCallback = true;
         const updated = this.store.updateHandoff(handoff.id, update);
@@ -128,8 +206,11 @@ export class Orchestrator {
   }
 
   /**
-   * Task handoff between panes with automatic review-round tracking and Advisor escalation
-   * once `shouldEscalateReview(reviewRound, maxReviewRounds)` is reached.
+   * Task handoff between panes with:
+   * - Lazy worktree provisioning + Dev cwd & `activeTaskId` alignment
+   * - Explicit `Task: <id> | Branch: <branch> | Worktree: <path>` context
+   * - Bounded review loop & honest distinction between manual Advisor escalation vs review-cap escalation
+   * - No self-loop when a squad has no Advisor pane configured
    */
   async handoffTask(
     workspaceId: string,
@@ -163,7 +244,8 @@ export class Orchestrator {
       ? this.store.getPaneInWorkspace(workspaceId, req.fromPaneId)
       : undefined;
 
-    const maxRounds = task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
+    const maxRounds =
+      task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
 
     const isReviewBounce =
       req.kind === 'review_feedback' ||
@@ -173,16 +255,19 @@ export class Orchestrator {
       (fromPane?.role === 'dev' && requestedTarget.role === 'review');
 
     let reviewRound = task.reviewRound;
-    let escalated = req.kind === 'advisor_escalation';
+    let capExceeded = false;
 
     if (isReviewBounce) {
       reviewRound += 1;
       if (shouldEscalateReview(reviewRound, maxRounds)) {
-        escalated = true;
+        capExceeded = true;
       }
     } else if (isReviewSubmit && shouldEscalateReview(reviewRound, maxRounds)) {
-      escalated = true;
+      capExceeded = true;
     }
+
+    const manualEscalation = req.kind === 'advisor_escalation' && !capExceeded;
+    const escalated = capExceeded || manualEscalation;
 
     // Lazily provision an isolated worktree when dispatching to Dev if repo is a valid Git checkout
     if (
@@ -205,13 +290,101 @@ export class Orchestrator {
       ? this.store.findPaneByRole(workspaceId, 'advisor')
       : undefined;
 
-    const effectiveTarget = advisorPane ?? requestedTarget;
-    const effectiveKind: HandoffKind = escalated ? 'advisor_escalation' : req.kind;
     const displayRound = isReviewSubmit && !escalated ? reviewRound + 1 : reviewRound;
 
-    const effectiveMessage = escalated
-      ? `[Escalation R${reviewRound}/${maxRounds}] Task "${task.title}" (${task.id}) exceeded max review rounds (${maxRounds}). Original handoff: ${req.message}`
-      : req.message;
+    // Handle escalation when NO Advisor pane exists: NEVER bounce/self-loop to reviewerPane!
+    if (escalated && !advisorPane) {
+      task =
+        this.store.updateTask(
+          workspaceId,
+          task.id,
+          {
+            status: 'review',
+            reviewRound,
+            metadata: {
+              ...(task.metadata ?? {}),
+              escalatedToAdvisor: true,
+              needsHumanReview: true,
+            },
+          },
+          fromPane?.name ?? 'daemon',
+        ) ?? task;
+
+      const noAdvisorError =
+        'No Advisor pane is configured in this workspace; human review is required.';
+      const handoff = this.store.createHandoff({
+        workspaceId,
+        taskId: task.id,
+        fromPaneId: fromPane?.id ?? req.fromPaneId,
+        fromRole: fromPane?.role ?? 'human',
+        toPaneId: requestedTarget.id,
+        toRole: requestedTarget.role,
+        kind: 'advisor_escalation',
+        message: manualEscalation
+          ? `[Manual Escalation] Task "${task.title}" (${task.id}): ${req.message}`
+          : `[Escalation R${reviewRound}/${maxRounds}] Task "${task.title}" (${task.id}) exceeded max review rounds (${maxRounds}). Original handoff: ${req.message}`,
+        round: capExceeded ? displayRound : undefined,
+        maxRounds: capExceeded ? maxRounds : undefined,
+        escalatedToAdvisor: true,
+        deliveryStatus: 'failed',
+        respectDraftShield: req.respectDraftShield ?? true,
+        waitForIdle: req.waitForIdle ?? false,
+        error: noAdvisorError,
+        deliveryError: noAdvisorError,
+      });
+
+      this.store.addTaskEvent({
+        taskId: task.id,
+        workspaceId,
+        type: 'escalated',
+        actor: fromPane?.name ?? 'daemon',
+        summary: manualEscalation
+          ? `Manual escalation requested (no Advisor pane configured; human review needed): ${req.message.slice(0, 120)}`
+          : `Review cap reached (${reviewRound}/${maxRounds}) with no Advisor pane configured; human review needed`,
+        payload: {
+          manual: manualEscalation,
+          reviewRound,
+          maxRounds,
+          handoffId: handoff.id,
+          noAdvisorPane: true,
+        },
+      });
+
+      const alert = this.store.createAlert({
+        workspaceId,
+        kind: 'review_escalated',
+        severity: 'warning',
+        title: manualEscalation
+          ? `Manual escalation needs human review: ${task.title}`
+          : `Review cap reached (no Advisor pane): ${task.title}`,
+        message: manualEscalation
+          ? `Manual escalation requested ("${req.message.slice(0, 180)}"), but no Advisor pane is configured — human review is needed.`
+          : `Task reached ${reviewRound}/${maxRounds} review rounds, and no Advisor pane is configured — human review is needed.`,
+        taskId: task.id,
+      });
+
+      this.callbacks.onHandoffCreated?.(workspaceId, handoff);
+      this.callbacks.onAlertCreated?.(workspaceId, alert);
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
+
+      return { handoff, task, escalated: true };
+    }
+
+    const effectiveTarget = advisorPane ?? requestedTarget;
+    const effectiveKind: HandoffKind = escalated ? 'advisor_escalation' : req.kind;
+
+    let effectiveMessage: string;
+    if (manualEscalation) {
+      effectiveMessage = `[Advisor Escalation] Task "${task.title}" (${task.id}): ${req.message}`;
+    } else if (capExceeded) {
+      effectiveMessage = `[Escalation R${reviewRound}/${maxRounds}] Task "${task.title}" (${task.id}) exceeded max review rounds (${maxRounds}). Original handoff: ${req.message}`;
+    } else {
+      effectiveMessage = req.message;
+    }
+    effectiveMessage = attachTaskContext(effectiveMessage, task, {
+      toRole: effectiveTarget.role,
+      repoPath: workspace.repoPath,
+    });
 
     let nextStatus: TaskStatus = task.status;
     let nextAssignedPaneId: string | undefined = task.assignedPaneId;
@@ -243,11 +416,14 @@ export class Orchestrator {
           status: nextStatus,
           assignedPaneId: nextAssignedPaneId,
           reviewRound,
+          ...(escalated
+            ? { metadata: { ...(task.metadata ?? {}), escalatedToAdvisor: true } }
+            : {}),
         },
         fromPane?.name ?? 'daemon',
       ) ?? task;
 
-    const handoff = this.sendToPane(
+    const handoff = await this.sendToPane(
       workspaceId,
       effectiveTarget.id,
       {
@@ -255,15 +431,18 @@ export class Orchestrator {
         submit: true,
         respectDraftShield: req.respectDraftShield ?? true,
         waitForIdle: req.waitForIdle ?? false,
+        queueIfStopped: req.queueIfStopped,
+        deliveryMode: req.deliveryMode,
         fromPaneId: fromPane?.id ?? req.fromPaneId,
         kind: effectiveKind,
         taskId: task.id,
       },
       {
         fromRole: fromPane?.role ?? 'human',
-        round: isReviewBounce || isReviewSubmit || escalated ? displayRound : undefined,
-        maxRounds: isReviewBounce || isReviewSubmit || escalated ? maxRounds : undefined,
+        round: isReviewBounce || isReviewSubmit || capExceeded ? displayRound : undefined,
+        maxRounds: isReviewBounce || isReviewSubmit || capExceeded ? maxRounds : undefined,
         escalatedToAdvisor: escalated,
+        skipTaskContextPrefix: true,
       },
     );
 
@@ -272,15 +451,16 @@ export class Orchestrator {
         taskId: task.id,
         workspaceId,
         type: 'escalated',
-        actor: fromPane?.name ?? 'daemon',
-        summary: advisorPane
-          ? `Escalated to Advisor (${advisorPane.name}) after ${reviewRound}/${maxRounds} review rounds`
-          : `Escalated after ${reviewRound}/${maxRounds} review rounds (no Advisor pane configured)`,
+        actor: fromPane?.name ?? 'human',
+        summary: manualEscalation
+          ? `Manually escalated to Advisor (${advisorPane!.name}): ${req.message.slice(0, 120)}`
+          : `Escalated to Advisor (${advisorPane!.name}) after ${reviewRound}/${maxRounds} review rounds`,
         payload: {
+          manual: manualEscalation,
           reviewRound,
           maxRounds,
           handoffId: handoff.id,
-          advisorPaneId: advisorPane?.id,
+          advisorPaneId: advisorPane!.id,
         },
       });
 
@@ -288,11 +468,13 @@ export class Orchestrator {
         workspaceId,
         kind: 'review_escalated',
         severity: 'warning',
-        title: `Review cap reached: ${task.title}`,
-        message: advisorPane
-          ? `Task reached ${reviewRound}/${maxRounds} review rounds and was automatically escalated to Advisor (${advisorPane.name}).`
-          : `Task reached ${reviewRound}/${maxRounds} review rounds and requires Advisor/human intervention.`,
-        paneId: advisorPane?.id ?? effectiveTarget.id,
+        title: manualEscalation
+          ? `Escalated to Advisor: ${task.title}`
+          : `Review cap reached: ${task.title}`,
+        message: manualEscalation
+          ? `Task was manually escalated to Advisor (${advisorPane!.name}): ${req.message.slice(0, 200)}`
+          : `Task reached ${reviewRound}/${maxRounds} review rounds and was automatically escalated to Advisor (${advisorPane!.name}).`,
+        paneId: advisorPane!.id,
         taskId: task.id,
       });
       this.callbacks.onAlertCreated?.(workspaceId, alert);
@@ -323,7 +505,9 @@ export class Orchestrator {
 
   /**
    * Records a review verdict (`approved` | `changes_requested` | `escalated`),
-   * automatically escalating to the workspace's Advisor pane once `maxReviewRounds` is reached.
+   * resolving live HEAD SHA when omitted/empty, automatically escalating to Advisor
+   * once `maxReviewRounds` is reached, and never self-looping to `reviewerPane`
+   * when no Advisor pane exists.
    */
   async recordReview(
     workspaceId: string,
@@ -353,21 +537,33 @@ export class Orchestrator {
       );
     }
 
-    const maxRounds = task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
-    let resolvedHeadSha = req.headSha;
+    const maxRounds =
+      task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
+
+    const providedSha = typeof req.headSha === 'string' ? req.headSha.trim() : '';
+    let resolvedHeadSha: string | undefined = providedSha.length > 0 ? providedSha : undefined;
     if (!resolvedHeadSha) {
-      const targetDir = task.worktreePath || workspace.repoPath;
+      const hasWorktree = Boolean(task.worktreePath && existsSync(task.worktreePath));
+      const targetDir = hasWorktree ? task.worktreePath! : workspace.repoPath;
+      const targetRef = task.branchName?.trim() || 'HEAD';
       if (await this.gitManager.isGitRepo(targetDir)) {
         try {
-          resolvedHeadSha = await this.gitManager.getHeadSha(targetDir);
+          resolvedHeadSha = await this.gitManager.getHeadSha(targetDir, targetRef);
         } catch {
-          // ignore if repo has no commits yet
+          if (hasWorktree && targetRef !== 'HEAD') {
+            try {
+              resolvedHeadSha = await this.gitManager.getHeadSha(targetDir, 'HEAD');
+            } catch {
+              // ignore if repo has no commits yet
+            }
+          }
         }
       }
     }
 
     const now = new Date().toISOString();
     let escalated = false;
+    let manualEscalation = false;
     let handoff: HandoffEvent | undefined;
     let nextRound = task.reviewRound;
     let nextStatus: TaskStatus = task.status;
@@ -380,8 +576,10 @@ export class Orchestrator {
       escalated = shouldEscalateReview(nextRound, maxRounds);
       nextStatus = escalated ? 'review' : 'active';
     } else {
+      // Explicit `decision: 'escalated'`
       nextRound = task.reviewRound + 1;
       escalated = true;
+      manualEscalation = task.reviewRound < maxRounds;
       nextStatus = 'review';
     }
 
@@ -394,6 +592,8 @@ export class Orchestrator {
       createdAt: now,
     };
 
+    const advisorPane = escalated ? this.store.findPaneByRole(workspaceId, 'advisor') : undefined;
+
     task =
       this.store.updateTask(
         workspaceId,
@@ -401,8 +601,18 @@ export class Orchestrator {
         {
           status: nextStatus,
           reviewRound: nextRound,
-          reviewedSha: req.decision === 'approved' ? resolvedHeadSha ?? task.reviewedSha : task.reviewedSha,
+          reviewedSha:
+            req.decision === 'approved' ? (resolvedHeadSha ?? task.reviewedSha) : task.reviewedSha,
           lastReviewVerdict: verdict,
+          ...(escalated
+            ? {
+                metadata: {
+                  ...(task.metadata ?? {}),
+                  escalatedToAdvisor: true,
+                  ...(advisorPane ? {} : { needsHumanReview: true }),
+                },
+              }
+            : {}),
         },
         reviewerPane.name,
       ) ?? task;
@@ -421,57 +631,84 @@ export class Orchestrator {
     });
 
     if (escalated) {
-      const advisorPane = this.store.findPaneByRole(workspaceId, 'advisor');
-      const escalationTarget =
-        advisorPane ??
-        (req.notifyPaneId ? this.store.getPaneInWorkspace(workspaceId, req.notifyPaneId) : undefined) ??
-        reviewerPane;
+      if (advisorPane) {
+        const escalationMsg = manualEscalation
+          ? `[Advisor Escalation] Task "${task.title}" (${task.id}) escalated by ${reviewerPane.name}: ${req.summary}`
+          : `[Escalation R${nextRound}/${maxRounds}] Task "${task.title}" (${task.id}) review verdict (${req.decision}): ${req.summary}`;
 
-      handoff = this.sendToPane(
-        workspaceId,
-        escalationTarget.id,
-        {
-          text: `[Escalation R${nextRound}/${maxRounds}] Task "${task.title}" (${task.id}) review verdict (${req.decision}): ${req.summary}`,
-          submit: true,
-          respectDraftShield: true,
-          fromPaneId: reviewerPane.id,
-          kind: 'advisor_escalation',
+        handoff = await this.sendToPane(
+          workspaceId,
+          advisorPane.id,
+          {
+            text: attachTaskContext(escalationMsg, task),
+            submit: true,
+            respectDraftShield: true,
+            fromPaneId: reviewerPane.id,
+            kind: 'advisor_escalation',
+            taskId: task.id,
+          },
+          {
+            fromRole: reviewerPane.role,
+            round: nextRound,
+            maxRounds,
+            escalatedToAdvisor: true,
+            skipTaskContextPrefix: true,
+          },
+        );
+
+        this.store.addTaskEvent({
           taskId: task.id,
-        },
-        {
-          fromRole: reviewerPane.role,
-          round: nextRound,
-          maxRounds,
-          escalatedToAdvisor: true,
-        },
-      );
+          workspaceId,
+          type: 'escalated',
+          actor: reviewerPane.name,
+          summary: manualEscalation
+            ? `Escalated to Advisor (${advisorPane.name}): ${req.summary.slice(0, 120)}`
+            : `Auto-escalated to Advisor (${advisorPane.name}) after review round ${nextRound}/${maxRounds}`,
+          payload: {
+            round: nextRound,
+            maxRounds,
+            handoffId: handoff.id,
+            advisorPaneId: advisorPane.id,
+          },
+        });
 
-      this.store.addTaskEvent({
-        taskId: task.id,
-        workspaceId,
-        type: 'escalated',
-        actor: reviewerPane.name,
-        summary: advisorPane
-          ? `Auto-escalated to Advisor (${advisorPane.name}) after review round ${nextRound}/${maxRounds}`
-          : `Auto-escalated after review round ${nextRound}/${maxRounds} (no Advisor pane configured)`,
-        payload: {
-          round: nextRound,
-          maxRounds,
-          handoffId: handoff.id,
-          advisorPaneId: advisorPane?.id,
-        },
-      });
+        const alert = this.store.createAlert({
+          workspaceId,
+          kind: 'review_escalated',
+          severity: 'warning',
+          title: `Review escalated to Advisor: ${task.title}`,
+          message: `Round ${nextRound}/${maxRounds} (${req.decision}): ${req.summary}`,
+          paneId: advisorPane.id,
+          taskId: task.id,
+        });
+        this.callbacks.onAlertCreated?.(workspaceId, alert);
+      } else {
+        // No Advisor pane configured (e.g. 2-Pane Dev+Review): NEVER self-loop back to reviewerPane!
+        this.store.addTaskEvent({
+          taskId: task.id,
+          workspaceId,
+          type: 'escalated',
+          actor: reviewerPane.name,
+          summary: manualEscalation
+            ? `Escalated by ${reviewerPane.name} (no Advisor pane configured; human review needed)`
+            : `Review cap reached (${nextRound}/${maxRounds}) with no Advisor pane configured; human review needed`,
+          payload: {
+            round: nextRound,
+            maxRounds,
+            noAdvisorPane: true,
+          },
+        });
 
-      const alert = this.store.createAlert({
-        workspaceId,
-        kind: 'review_escalated',
-        severity: 'warning',
-        title: `Review escalated to Advisor: ${task.title}`,
-        message: `Round ${nextRound}/${maxRounds} (${req.decision}): ${req.summary}`,
-        paneId: advisorPane?.id ?? escalationTarget.id,
-        taskId: task.id,
-      });
-      this.callbacks.onAlertCreated?.(workspaceId, alert);
+        const alert = this.store.createAlert({
+          workspaceId,
+          kind: 'review_escalated',
+          severity: 'warning',
+          title: `Human review needed (no Advisor pane): ${task.title}`,
+          message: `No Advisor pane is present in this workspace. Round ${nextRound}/${maxRounds} (${req.decision}): ${req.summary}`,
+          taskId: task.id,
+        });
+        this.callbacks.onAlertCreated?.(workspaceId, alert);
+      }
     } else if (req.decision === 'approved') {
       const alert = this.store.createAlert({
         workspaceId,
@@ -485,11 +722,14 @@ export class Orchestrator {
       this.callbacks.onAlertCreated?.(workspaceId, alert);
 
       if (req.notifyPaneId) {
-        handoff = this.sendToPane(
+        handoff = await this.sendToPane(
           workspaceId,
           req.notifyPaneId,
           {
-            text: `[Review Approved] Task "${task.title}" (${task.id}): ${req.summary}`,
+            text: attachTaskContext(
+              `[Review Approved] Task "${task.title}" (${task.id}): ${req.summary}`,
+              task,
+            ),
             submit: true,
             respectDraftShield: true,
             fromPaneId: reviewerPane.id,
@@ -501,15 +741,21 @@ export class Orchestrator {
             round: nextRound,
             maxRounds,
             escalatedToAdvisor: false,
+            skipTaskContextPrefix: true,
           },
         );
       }
     } else if (req.notifyPaneId) {
-      handoff = this.sendToPane(
+      const notifyPane = this.store.getPaneInWorkspace(workspaceId, req.notifyPaneId);
+      handoff = await this.sendToPane(
         workspaceId,
         req.notifyPaneId,
         {
-          text: `[Review R${nextRound}/${maxRounds} Changes Requested] Task "${task.title}" (${task.id}): ${req.summary}`,
+          text: attachTaskContext(
+            `[Review R${nextRound}/${maxRounds} Changes Requested] Task "${task.title}" (${task.id}): ${req.summary}`,
+            task,
+            { toRole: notifyPane?.role, repoPath: workspace.repoPath },
+          ),
           submit: true,
           respectDraftShield: true,
           fromPaneId: reviewerPane.id,
@@ -521,6 +767,7 @@ export class Orchestrator {
           round: nextRound,
           maxRounds,
           escalatedToAdvisor: false,
+          skipTaskContextPrefix: true,
         },
       );
     }

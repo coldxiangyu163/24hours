@@ -1,21 +1,27 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   FolderOpen,
   Layers,
+  Loader2,
   Rocket,
+  SearchCheck,
   Sparkles,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
   SQUAD_TEMPLATES,
+  type InspectRepoResponse,
   type PaneConfig,
   type SquadTemplate,
 } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
 import { ROLE_META } from '../../utils/format';
+import { formatPausedRepoConfigFields } from './SecurityBanners';
 
 interface WorkspaceCreatorFormProps {
   onSuccess?: () => void;
@@ -33,6 +39,7 @@ export function WorkspaceCreatorForm({
   const adapters = useAppStore((s) => s.adapters);
   const templates = useAppStore((s) => s.templates);
   const createWorkspace = useAppStore((s) => s.createWorkspace);
+  const inspectRepo = useAppStore((s) => s.inspectRepo);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const availableTemplates: readonly SquadTemplate[] =
@@ -41,15 +48,78 @@ export function WorkspaceCreatorForm({
   const [name, setName] = useState('');
   const [repoPath, setRepoPath] = useState('');
   const [defaultBranch, setDefaultBranch] = useState('main');
+  const [branchManuallyEdited, setBranchManuallyEdited] = useState(false);
+  const branchManuallyEditedRef = useRef(false);
   const [templateId, setTemplateId] = useState<string>(availableTemplates[0]?.id ?? 'squad-3pane');
   const [paneDrafts, setPaneDrafts] = useState<EditablePaneDraft[]>(() =>
     (availableTemplates[0]?.panes ?? []).map((p) => ({ ...p })),
   );
+  const [panesManuallyEdited, setPanesManuallyEdited] = useState(false);
   const [worktreeEnabled, setWorktreeEnabled] = useState(true);
   const [maxReviewRounds, setMaxReviewRounds] = useState<number>(DEFAULT_MAX_REVIEW_ROUNDS);
   const [autoStartPanes, setAutoStartPanes] = useState(true);
+  const [trustRepoConfig, setTrustRepoConfig] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectedRepo, setInspectedRepo] = useState<{
+    path: string;
+    result: InspectRepoResponse;
+  } | null>(null);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+  const inspectReqIdRef = useRef(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const runInspectRepo = useCallback(
+    async (rawPath: string) => {
+      const trimmed = rawPath.trim();
+      if (!trimmed) {
+        inspectReqIdRef.current += 1;
+        setInspecting(false);
+        setInspectedRepo(null);
+        setInspectError(null);
+        return;
+      }
+
+      const reqId = ++inspectReqIdRef.current;
+      setInspecting(true);
+      setInspectError(null);
+      try {
+        const result = await inspectRepo(trimmed);
+        if (inspectReqIdRef.current !== reqId) return;
+        setInspectedRepo({ path: trimmed, result });
+        if (result.valid && result.defaultBranch && !branchManuallyEditedRef.current) {
+          setDefaultBranch(result.defaultBranch);
+        }
+      } catch (err) {
+        if (inspectReqIdRef.current !== reqId) return;
+        setInspectedRepo(null);
+        setInspectError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (inspectReqIdRef.current === reqId) {
+          setInspecting(false);
+        }
+      }
+    },
+    [inspectRepo],
+  );
+
+  // Debounced auto-inspection when repoPath changes
+  useEffect(() => {
+    const trimmed = repoPath.trim();
+    if (!trimmed) {
+      inspectReqIdRef.current += 1;
+      setInspecting(false);
+      setInspectedRepo(null);
+      setInspectError(null);
+      return;
+    }
+    if (inspectedRepo?.path === trimmed) return;
+
+    const timer = window.setTimeout(() => {
+      void runInspectRepo(trimmed);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [repoPath, inspectedRepo?.path, runInspectRepo]);
 
   // Sync template pane selection when templateId changes, favoring detected CLIs when defaults are missing
   useEffect(() => {
@@ -71,17 +141,27 @@ export function WorkspaceCreatorForm({
 
   const canBrowseDirectory = Boolean(window.twentyFourHours?.pickDirectory);
 
+  const handleRepoPathChange = (nextPath: string) => {
+    setRepoPath(nextPath);
+    setTrustRepoConfig(false);
+    setInspectError(null);
+    if (inspectedRepo && inspectedRepo.path !== nextPath.trim()) {
+      setInspectedRepo(null);
+    }
+  };
+
   const handleBrowse = async () => {
     if (!window.twentyFourHours?.pickDirectory) return;
     try {
       const picked = await window.twentyFourHours.pickDirectory();
       if (picked) {
-        setRepoPath(picked);
+        handleRepoPathChange(picked);
         if (!name.trim()) {
           const segments = picked.replace(/[\\/]+$/, '').split(/[\\/]/);
           const inferred = segments[segments.length - 1];
           if (inferred) setName(inferred);
         }
+        void runInspectRepo(picked);
       }
     } catch {
       pushToast({ title: 'Directory picker cancelled', tone: 'info' });
@@ -92,8 +172,34 @@ export function WorkspaceCreatorForm({
     idx: number,
     patch: Partial<EditablePaneDraft>,
   ) => {
+    setPanesManuallyEdited(true);
     setPaneDrafts((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
   };
+
+  const trimmedRepoPath = repoPath.trim();
+  const currentInspection =
+    inspectedRepo && inspectedRepo.path === trimmedRepoPath ? inspectedRepo.result : null;
+  const repoInvalidMessage =
+    currentInspection && !currentInspection.valid
+      ? currentInspection.error ||
+        (!currentInspection.exists
+          ? 'Directory does not exist.'
+          : !currentInspection.isGitRepo
+            ? 'Directory is not a valid Git repository.'
+            : 'Invalid repository path.')
+      : inspectError;
+  const hasUntrustedExecConfig = Boolean(
+    currentInspection?.valid &&
+      currentInspection.hasRepoConfig &&
+      currentInspection.repoConfigHasExecFields,
+  );
+  const hasCustomRepoPanes = Boolean(
+    hasUntrustedExecConfig && currentInspection?.repoConfigSummary?.hasCustomPaneCommands,
+  );
+  const useTrustedRepoPanes = hasCustomRepoPanes && trustRepoConfig && !panesManuallyEdited;
+  const pausedRepoFields = currentInspection?.repoConfigSummary
+    ? formatPausedRepoConfigFields(currentInspection.repoConfigSummary)
+    : [];
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -102,8 +208,12 @@ export function WorkspaceCreatorForm({
       setError('Workspace name is required.');
       return;
     }
-    if (!repoPath.trim()) {
+    if (!trimmedRepoPath) {
       setError('Repository path is required.');
+      return;
+    }
+    if (currentInspection && !currentInspection.valid) {
+      setError(repoInvalidMessage || 'Repository path must be a valid Git repository.');
       return;
     }
 
@@ -111,14 +221,15 @@ export function WorkspaceCreatorForm({
     try {
       await createWorkspace({
         name: name.trim(),
-        repoPath: repoPath.trim(),
+        repoPath: trimmedRepoPath,
         defaultBranch: defaultBranch.trim() || 'main',
-        squadTemplateId: templateId,
-        panes: paneDrafts,
+        squadTemplateId: useTrustedRepoPanes ? undefined : templateId,
+        panes: useTrustedRepoPanes ? undefined : paneDrafts,
         worktreeEnabled,
         maxReviewRounds: Math.max(1, Math.min(10, Number(maxReviewRounds) || 2)),
         draftWaitMs: DEFAULT_DRAFT_WAIT_MS,
         autoStartPanes,
+        trustRepoConfig: hasUntrustedExecConfig ? trustRepoConfig : undefined,
       });
       onSuccess?.();
     } catch (err) {
@@ -155,14 +266,25 @@ export function WorkspaceCreatorForm({
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-            Default Branch
+          <label className="mb-1 flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
+            <span>Default Branch</span>
+            {currentInspection?.valid &&
+              currentInspection.defaultBranch &&
+              !branchManuallyEdited && (
+                <span className="text-[10px] font-normal text-emerald-600 dark:text-emerald-400">
+                  auto-detected
+                </span>
+              )}
           </label>
           <input
             type="text"
             data-testid="workspace-branch-input"
             value={defaultBranch}
-            onChange={(e) => setDefaultBranch(e.target.value)}
+            onChange={(e) => {
+              branchManuallyEditedRef.current = true;
+              setBranchManuallyEdited(true);
+              setDefaultBranch(e.target.value);
+            }}
             placeholder="main"
             className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
           />
@@ -170,7 +292,7 @@ export function WorkspaceCreatorForm({
       </div>
 
       {/* Repo Path */}
-      <div>
+      <div className="space-y-2">
         <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
           Git Repository Path
         </label>
@@ -179,10 +301,36 @@ export function WorkspaceCreatorForm({
             type="text"
             data-testid="workspace-repo-input"
             value={repoPath}
-            onChange={(e) => setRepoPath(e.target.value)}
+            onChange={(e) => handleRepoPathChange(e.target.value)}
+            onBlur={() => {
+              if (trimmedRepoPath && inspectedRepo?.path !== trimmedRepoPath) {
+                void runInspectRepo(trimmedRepoPath);
+              }
+            }}
             placeholder="/path/to/your/git/repo"
-            className="font-mono-code flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500 focus:outline-none"
+            className={`font-mono-code flex-1 rounded-md border bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${
+              repoInvalidMessage
+                ? 'border-rose-500/70 focus:border-rose-500'
+                : currentInspection?.valid
+                  ? 'border-emerald-500/60 focus:border-emerald-500'
+                  : 'border-[var(--border-strong)] focus:border-emerald-500'
+            }`}
           />
+          <button
+            type="button"
+            data-testid="workspace-inspect-repo-button"
+            disabled={!trimmedRepoPath || inspecting}
+            onClick={() => void runInspectRepo(repoPath)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-app)] disabled:opacity-50"
+            title="Validate Git repository and detect default branch"
+          >
+            {inspecting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
+            ) : (
+              <SearchCheck className="h-3.5 w-3.5 text-emerald-500" />
+            )}
+            <span>Inspect</span>
+          </button>
           {canBrowseDirectory && (
             <button
               type="button"
@@ -195,6 +343,96 @@ export function WorkspaceCreatorForm({
             </button>
           )}
         </div>
+
+        {/* Inline repo validation status */}
+        {repoInvalidMessage && (
+          <div
+            data-testid="repo-validation-error"
+            className="flex items-start gap-1.5 rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-300"
+          >
+            <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{repoInvalidMessage}</span>
+          </div>
+        )}
+
+        {currentInspection?.valid && (
+          <div
+            data-testid="repo-validation-ok"
+            className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-300"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Valid Git repository
+              {currentInspection.defaultBranch
+                ? ` · detected branch: ${currentInspection.defaultBranch}`
+                : ''}
+            </span>
+          </div>
+        )}
+
+        {/* Untrusted .24hours/workspace.json confirmation */}
+        {hasUntrustedExecConfig && (
+          <div
+            data-testid="repo-config-trust-panel"
+            className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-100"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-0.5">
+                <div className="font-semibold">
+                  Repository defines executable or custom pane settings in{' '}
+                  <code className="font-mono-code text-[11px]">
+                    {currentInspection?.repoConfigSummary?.sourcePath || '.24hours/workspace.json'}
+                  </code>
+                </div>
+                <p className="text-[11px] text-amber-900 dark:text-amber-200/90">
+                  {pausedRepoFields.length > 0
+                    ? `Contains: ${pausedRepoFields.join(', ')}, plus repo autoStartPanes if configured. `
+                    : 'Custom pane command/args/env/systemPrompt/cwd, verifyCommands, patrols, and autoStartPanes are present. '}
+                  All remain paused until trusted — leave unchecked for untrusted third-party
+                  repositories (you can review and trust later).
+                </p>
+              </div>
+            </div>
+            <label className="flex cursor-pointer items-start gap-2 pl-6 text-[11px] font-medium">
+              <input
+                type="checkbox"
+                data-testid="trust-repo-config-checkbox"
+                checked={trustRepoConfig}
+                onChange={(e) => setTrustRepoConfig(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-amber-600"
+              />
+              <span>
+                Trust &amp; apply repo-defined pane{' '}
+                <code className="font-mono-code">command</code>/
+                <code className="font-mono-code">args</code>/
+                <code className="font-mono-code">env</code>/
+                <code className="font-mono-code">systemPrompt</code>/
+                <code className="font-mono-code">cwd</code>, verify commands, patrols, and
+                auto-start settings on workspace creation
+              </span>
+            </label>
+            {hasCustomRepoPanes && trustRepoConfig && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 pl-6 text-[11px] text-amber-900 dark:text-amber-200">
+                <span>
+                  {useTrustedRepoPanes
+                    ? 'Applying custom panes directly from .24hours/workspace.json (selecting a template or editing roles below overrides the layout while still merging trusted command/args/env/systemPrompt/cwd).'
+                    : 'Custom template/roles selected — trusted repo pane command/args/env/systemPrompt/cwd will still merge onto matching panes.'}
+                </span>
+                {panesManuallyEdited && (
+                  <button
+                    type="button"
+                    data-testid="use-repo-panes-button"
+                    onClick={() => setPanesManuallyEdited(false)}
+                    className="shrink-0 rounded border border-amber-600/40 bg-amber-600/15 px-2 py-0.5 text-[11px] font-medium text-amber-950 hover:bg-amber-600/25 dark:text-amber-100"
+                  >
+                    Use repo panes
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Squad Template cards */}
@@ -210,7 +448,10 @@ export function WorkspaceCreatorForm({
                 key={tmpl.id}
                 type="button"
                 data-testid={`squad-template-${tmpl.id}`}
-                onClick={() => setTemplateId(tmpl.id)}
+                onClick={() => {
+                  setPanesManuallyEdited(true);
+                  setTemplateId(tmpl.id);
+                }}
                 className={`flex flex-col rounded-lg border p-2.5 text-left transition ${
                   selected
                     ? 'border-emerald-500/60 bg-emerald-500/10 ring-1 ring-emerald-500/30'

@@ -5,21 +5,30 @@ import type {
 } from './types/domain.js';
 
 /**
- * Default CLI adapter presets covering the major coding-agent CLIs plus native shells.
+ * Default CLI adapter presets covering the 7 major coding-agent CLIs plus native shells.
+ * All flags are empirically aligned against local CLI binaries (`--help` & smoke probes).
  * Users can override command, args, model, and env per pane in workspace settings.
  */
 export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPreset>> = {
   claude: {
     id: 'claude',
     name: 'Claude Code',
-    description: 'Anthropic Claude Code interactive terminal agent with native lifecycle hooks.',
+    description: 'Anthropic Claude Code interactive terminal agent with session-scoped --settings hooks.',
     command: 'claude',
     defaultArgs: [],
     modelFlag: '--model',
     resumeArgs: ['--continue'],
+    resumePlacement: 'args',
     systemPromptFlag: '--append-system-prompt',
+    systemPromptMode: 'flag',
     readOnlyArgs: ['--permission-mode', 'plan'],
+    // Empirically verified on claude 2.1.x: `--settings <file-or-json>` accepts inline JSON or a
+    // file path with `{ hooks: { SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest,
+    // PostToolUse, Stop } }` strictly scoped to this session without touching ~/.claude/settings.json.
+    settingsFlag: '--settings',
     supportsHooks: true,
+    supportsScopedSettingsHooks: true,
+    scopedHooksFormat: 'claude',
     supportsOscStatus: false,
     promptSubmitDelayMs: 60,
     recommendedRoles: ['dev', 'review', 'advisor'],
@@ -27,13 +36,22 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
   codex: {
     id: 'codex',
     name: 'Codex CLI',
-    description: 'OpenAI Codex interactive CLI with sandbox modes and Claude-compatible hooks.',
+    description: 'OpenAI Codex interactive CLI with sandbox modes and TOML config overrides.',
     command: 'codex',
     defaultArgs: [],
     modelFlag: '-m',
+    // Empirically verified on codex-cli 0.169.0: `codex resume --last [OPTIONS]` accepts
+    // `-s read-only`, `-m <model>`, and `-c developer_instructions=...` after `resume --last`.
+    // Placing `resume --last` first (subcommand placement) prevents positional args in `pane.args`
+    // from swallowing `resume` as a prompt.
     resumeArgs: ['resume', '--last'],
+    resumePlacement: 'subcommand',
+    // Codex has no `--append-system-prompt` flag; inject via `-c developer_instructions=<toml-string>`.
+    systemPromptMode: 'codex_config',
+    systemPromptConfigKey: 'developer_instructions',
     readOnlyArgs: ['-s', 'read-only'],
     supportsHooks: true,
+    supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
     promptSubmitDelayMs: 60,
     recommendedRoles: ['dev', 'review', 'advisor'],
@@ -46,7 +64,13 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     defaultArgs: [],
     modelFlag: '-m',
     resumeArgs: ['-c'],
+    resumePlacement: 'args',
+    // Empirically verified on opencode 1.19.5 (`opencode agent list`): built-in `plan` primary
+    // agent denies file edits (`edit * -> deny`, allowing only plan markdown files).
+    // No CLI system-prompt flag exists (`--prompt` is an initial user prompt).
+    readOnlyArgs: ['--agent', 'plan'],
     supportsHooks: false,
+    supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
     promptSubmitDelayMs: 80,
     recommendedRoles: ['dev', 'review'],
@@ -54,13 +78,22 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
   agy: {
     id: 'agy',
     name: 'Antigravity CLI (agy)',
-    description: 'Antigravity interactive agent CLI with session resume and per-session hooks.',
+    description: 'Antigravity interactive agent CLI with plan+sandbox read-only mode and OSC status.',
     command: 'agy',
     defaultArgs: [],
     modelFlag: '--model',
-    resumeArgs: ['-c'],
-    readOnlyArgs: ['--sandbox'],
+    // `-c` is short alias for `--continue` on agy 1.5.x.
+    resumeArgs: ['--continue'],
+    resumePlacement: 'args',
+    // Empirically verified on agy 1.5.14: `--sandbox` alone restricts terminal commands but does
+    // not prevent file edits; pairing with `--mode plan` enforces read-only planning mode.
+    readOnlyArgs: ['--mode', 'plan', '--sandbox'],
+    // Empirically verified on agy 1.5.14: `--settings` accepts ONLY settings.json keys (e.g.
+    // `agentMode`, `model`, `verbosity`) and FAILS with `unknown setting "hooks"` if passed a
+    // `hooks` object. Antigravity hooks live in `hooks.json`, NOT `--settings`.
+    settingsFlag: '--settings',
     supportsHooks: true,
+    supportsScopedSettingsHooks: false,
     supportsOscStatus: true,
     promptSubmitDelayMs: 60,
     recommendedRoles: ['dev', 'advisor', 'review'],
@@ -72,8 +105,18 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     command: 'omp',
     defaultArgs: [],
     modelFlag: '--model',
-    resumeArgs: ['--restore'],
+    // Empirically verified on omp 19.1.1: `--continue` continues the previous session.
+    // Do NOT use `--restore`, which requires a mandatory session path (`--restore=<value>`).
+    resumeArgs: ['--continue'],
+    resumePlacement: 'args',
+    systemPromptFlag: '--append-system-prompt',
+    systemPromptMode: 'flag',
+    // Empirically verified on omp 19.1.1: `omp` has no `ls` built-in tool, and `find` fails with
+    // `Built-in tool unavailable in this session: find` unless a native judge model is configured.
+    // `read,grep,glob` is strictly read-only and starts cleanly in all environments.
+    readOnlyArgs: ['--tools', 'read,grep,glob'],
     supportsHooks: false,
+    supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
     promptSubmitDelayMs: 60,
     recommendedRoles: ['review', 'dev'],
@@ -81,11 +124,18 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
   pi: {
     id: 'pi',
     name: 'Pi Agent',
-    description: 'Lightweight Pi interactive CLI agent and wrapper host.',
+    description: 'Lightweight Pi interactive CLI agent with explicit read-only tool allowlists.',
     command: 'pi',
     defaultArgs: [],
     modelFlag: '--model',
+    resumeArgs: ['--continue'],
+    resumePlacement: 'args',
+    systemPromptFlag: '--append-system-prompt',
+    systemPromptMode: 'flag',
+    // Empirically verified on pi 1.1.0 (matches `pi --help` read-only example).
+    readOnlyArgs: ['--tools', 'read,grep,find,ls'],
     supportsHooks: false,
+    supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
     promptSubmitDelayMs: 60,
     recommendedRoles: ['dev', 'review'],
@@ -93,11 +143,18 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
   gemini: {
     id: 'gemini',
     name: 'Gemini CLI',
-    description: 'Google Gemini CLI interactive agent with hooks and multi-model support.',
+    description: 'Google Gemini CLI interactive agent with plan approval mode and session resume.',
     command: 'gemini',
     defaultArgs: [],
     modelFlag: '-m',
+    // Empirically verified on gemini 0.63.0: `--resume latest` resumes most recent session, and
+    // `--approval-mode plan` enforces read-only mode. No CLI append-system-prompt flag exists
+    // (`GEMINI_SYSTEM_MD` replaces the entire built-in prompt rather than appending, so omitted).
+    resumeArgs: ['--resume', 'latest'],
+    resumePlacement: 'args',
+    readOnlyArgs: ['--approval-mode', 'plan'],
     supportsHooks: true,
+    supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
     promptSubmitDelayMs: 60,
     recommendedRoles: ['dev', 'advisor', 'review'],
@@ -109,6 +166,7 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     command: 'auto',
     defaultArgs: [],
     supportsHooks: false,
+    supportsScopedSettingsHooks: false,
     supportsOscStatus: true,
     promptSubmitDelayMs: 20,
     recommendedRoles: ['custom', 'dev', 'review', 'advisor'],

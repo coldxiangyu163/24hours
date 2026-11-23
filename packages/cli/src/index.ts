@@ -12,12 +12,14 @@ import {
   isHandoffKind,
   isTaskPriority,
   isTaskStatus,
+  stripAnsi,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type CreateTaskRequest,
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type GetAdaptersResponse,
+  type HandoffEvent,
   type HandoffKind,
   type HookEventPayload,
   type HookEventResponse,
@@ -42,6 +44,7 @@ import {
   getStringListOption,
   getStringOption,
   parseCliArgs,
+  type ParsedArgs,
 } from './args.js';
 import {
   DaemonApiError,
@@ -55,12 +58,14 @@ import {
   formatAdapters,
   formatHandoffSummary,
   formatHealth,
+  formatHumanReviewEscalation,
   formatPaneStatus,
   formatReviewResult,
   formatTaskDetail,
   formatTasksList,
   formatVerifyResult,
   formatWorkspaces,
+  getHandoffDeliveryError,
   type EnrichedAdapter,
 } from './format.js';
 
@@ -105,14 +110,14 @@ export function buildHelpText(baseUrl: string): string {
     '      List workspaces or create a new workspace (--branch, --template, --no-worktree, --auto-start).',
     '  24h status',
     '      Show live status of all panes in the workspace.',
-    '  24h read <role-or-pane-id> [--lines 80]',
-    '      Read recent scrollback lines from another pane (e.g. "24h read dev --lines 80").',
-    '  24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit]',
-    '      Send text to another pane (respects human typing shield unless --force).',
-    '  24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <kind>] [--if-idle]',
-    '      Send a tracked handoff (enforces review-round cap & Advisor escalation via daemon).',
-    '  24h escalate <reason...> [--task <id>]',
-    '      Escalate directly to the workspace Advisor pane.',
+    '  24h read <role-or-pane-id> [--lines 80] [--ansi]',
+    '      Read ANSI-stripped scrollback lines from another pane (use --ansi / --raw for raw ANSI stream).',
+    '  24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue]',
+    '      Send text to another pane (respects human typing shield unless --force; --queue queues if stopped).',
+    '  24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <kind>] [--if-idle] [--force] [--queue]',
+    '      Send a tracked handoff (auto-resolves active task from calling pane; enforces review-round cap).',
+    '  24h escalate <reason...> [--task <id>] [--if-idle] [--force] [--queue]',
+    '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
     '  24h tasks [list | show <id> | create <title> | move <id> <status> | verify <id> | review <id> <decision> <summary...>]',
     '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
     '      create: --desc <text> --priority <low|medium|high|urgent> --status <col> --label <l>',
@@ -133,6 +138,70 @@ function inferHandoffKind(
   if (fromRole === 'review') return 'review_feedback';
   if (fromRole === 'advisor') return 'advisor_guidance';
   return 'assign';
+}
+
+function resolveActiveTaskId(
+  options: ParsedArgs['options'],
+  panes: readonly PaneRuntimeState[],
+  env: NodeJS.ProcessEnv,
+  fromPane?: PaneRuntimeState,
+): string | undefined {
+  const explicit = getStringOption(options, 'task')?.trim();
+  if (explicit) return explicit;
+
+  const fromActive = fromPane?.activeTaskId?.trim();
+  if (fromActive) return fromActive;
+
+  const callerPaneId = env[HOOK_ENV_VARS.PANE_ID]?.trim();
+  if (callerPaneId && callerPaneId !== fromPane?.paneId) {
+    const callerPane = panes.find((p) => p.paneId === callerPaneId);
+    const callerActive = callerPane?.activeTaskId?.trim();
+    if (callerActive) return callerActive;
+  }
+
+  const envTaskId = env[HOOK_ENV_VARS.TASK_ID]?.trim();
+  if (envTaskId) return envTaskId;
+
+  return undefined;
+}
+
+function emitHandoffResult<T extends { handoff: HandoffEvent }>(
+  jsonMode: boolean,
+  data: T,
+  writeOut: (chunk: string) => void,
+  writeErr: (chunk: string) => void,
+  summaryOptions?: { escalated?: boolean; taskStatus?: string },
+): number {
+  const deliveryError = getHandoffDeliveryError(data.handoff);
+  const handoff: HandoffEvent = {
+    ...data.handoff,
+    deliveryError: deliveryError ?? data.handoff.deliveryError ?? null,
+  };
+  const jsonPayload = {
+    ...data,
+    handoff,
+    deliveryStatus: handoff.deliveryStatus,
+    deliveryError: deliveryError ?? null,
+  };
+
+  if (handoff.deliveryStatus === 'failed') {
+    if (jsonMode) {
+      writeOut(JSON.stringify(jsonPayload, null, 2));
+      writeErr(
+        `[24h] Delivery failed for ${handoff.toPaneId} (${handoff.toRole}): ${deliveryError ?? 'target pane unavailable'}`,
+      );
+    } else {
+      writeErr(`[24h] Delivery failed: ${formatHandoffSummary(handoff, summaryOptions)}`);
+    }
+    return 1;
+  }
+
+  if (jsonMode) {
+    writeOut(JSON.stringify(jsonPayload, null, 2));
+  } else {
+    writeOut(formatHandoffSummary(handoff, summaryOptions));
+  }
+  return 0;
 }
 
 export async function runCli(
@@ -193,7 +262,7 @@ export async function runCli(
         workspaceId,
         paneId,
         hookToken,
-        adapterId: getStringOption(options, 'adapter') || env.TWENTYFOUR_ADAPTER_ID,
+        adapterId: getStringOption(options, 'adapter') || env[HOOK_ENV_VARS.ADAPTER_ID],
         event: eventName,
         detail: getStringOption(options, 'detail'),
         ts: new Date().toISOString(),
@@ -279,35 +348,60 @@ export async function runCli(
       return 0;
     }
 
-    // --- 24h read <role-or-pane-id> [--lines 80] ---
+    // --- 24h read <role-or-pane-id> [--lines 80] [--ansi] ---
     if (command === 'read') {
       const selector = rest[0];
       if (!selector) {
-        throw new CliUsageError('Usage: 24h read <role-or-pane-id> [--lines 80]');
+        throw new CliUsageError('Usage: 24h read <role-or-pane-id> [--lines 80] [--ansi]');
       }
       const linesCount = getPositiveIntOption(options, 'lines', 80)!;
+      const includeAnsi = getBoolOption(options, 'ansi') || getBoolOption(options, 'raw');
       const workspaceId = await client.resolveWorkspaceId(globals, env);
       const panes = await client.listPanes(workspaceId);
       const target = resolvePaneTarget(panes, selector);
+
+      const query = new URLSearchParams({ lines: String(linesCount) });
+      if (includeAnsi) {
+        query.set('raw', '1');
+      }
+
       const data = await client.request<PaneBufferResponse>(
         'GET',
-        `${API_ROUTES.paneBuffer(workspaceId, target.paneId)}?lines=${linesCount}`,
+        `${API_ROUTES.paneBuffer(workspaceId, target.paneId)}?${query.toString()}`,
       );
-      const text =
-        Array.isArray(data.lines) && data.lines.length > 0
-          ? data.lines.join('\n')
-          : (data.raw ?? '');
-      printOutput(globals.json, data, text);
+
+      if (includeAnsi) {
+        const rawText = data.raw ?? (Array.isArray(data.lines) ? data.lines.join('\n') : '');
+        printOutput(globals.json, data, rawText);
+        return 0;
+      }
+
+      const sourceLines =
+        Array.isArray(data.cleanLines) && data.cleanLines.length > 0
+          ? data.cleanLines
+          : Array.isArray(data.lines)
+            ? data.lines
+            : [];
+      const cleanLines = sourceLines.map((line) => stripAnsi(line));
+      const cleanText =
+        cleanLines.length > 0 ? cleanLines.join('\n') : stripAnsi(data.raw ?? '');
+      const cleanPayload: PaneBufferResponse = {
+        ...data,
+        lines: cleanLines,
+        cleanLines,
+        ...(data.raw !== undefined ? { raw: stripAnsi(data.raw) } : {}),
+      };
+      printOutput(globals.json, cleanPayload, cleanText);
       return 0;
     }
 
-    // --- 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] ---
+    // --- 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue] ---
     if (command === 'send') {
       const [selector, ...messageParts] = rest;
       const text = messageParts.join(' ').trim();
       if (!selector || !text) {
         throw new CliUsageError(
-          'Usage: 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit]',
+          'Usage: 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue]',
         );
       }
 
@@ -321,15 +415,19 @@ export async function runCli(
       const workspaceId = await client.resolveWorkspaceId(globals, env);
       const panes = await client.listPanes(workspaceId);
       const target = resolvePaneTarget(panes, selector);
+      const queueIfStopped = getBoolOption(options, 'queue');
 
       const payload: SendPaneMessageRequest = {
         text,
         submit: !getBoolOption(options, 'no-submit'),
         respectDraftShield: !getBoolOption(options, 'force'),
         waitForIdle: getBoolOption(options, 'if-idle'),
-        fromPaneId: getStringOption(options, 'from') || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined,
+        ...(queueIfStopped
+          ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
+          : {}),
+        fromPaneId: getStringOption(options, 'from')?.trim() || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined,
         kind: kindRaw,
-        taskId: getStringOption(options, 'task'),
+        taskId: getStringOption(options, 'task')?.trim() || undefined,
       };
 
       const data = await client.request<SendPaneMessageResponse>(
@@ -337,17 +435,16 @@ export async function runCli(
         API_ROUTES.paneSend(workspaceId, target.paneId),
         payload,
       );
-      printOutput(globals.json, data, formatHandoffSummary(data.handoff));
-      return 0;
+      return emitHandoffResult(globals.json, data, writeOut, writeErr);
     }
 
-    // --- 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle] ---
+    // --- 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle] [--force] [--queue] ---
     if (command === 'handoff') {
       const [selector, ...messageParts] = rest;
       const message = messageParts.join(' ').trim();
       if (!selector || !message) {
         throw new CliUsageError(
-          'Usage: 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle]',
+          'Usage: 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle] [--force] [--queue]',
         );
       }
 
@@ -356,7 +453,7 @@ export async function runCli(
       const target = resolvePaneTarget(panes, selector);
 
       const fromPaneId =
-        getStringOption(options, 'from') || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined;
+        getStringOption(options, 'from')?.trim() || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined;
       const fromPane = fromPaneId ? panes.find((p) => p.paneId === fromPaneId) : undefined;
       const fromRole = env[HOOK_ENV_VARS.PANE_ROLE]?.trim() || fromPane?.role;
 
@@ -368,9 +465,10 @@ export async function runCli(
       }
       const kind: HandoffKind = kindRaw ?? inferHandoffKind(target, fromRole);
 
-      const taskId = getStringOption(options, 'task') || fromPane?.activeTaskId;
+      const taskId = resolveActiveTaskId(options, panes, env, fromPane);
       const respectDraftShield = !getBoolOption(options, 'force');
       const waitForIdle = getBoolOption(options, 'if-idle');
+      const queueIfStopped = getBoolOption(options, 'queue');
 
       if (taskId) {
         const body: CreateHandoffRequest = {
@@ -380,21 +478,15 @@ export async function runCli(
           message,
           respectDraftShield,
           waitForIdle,
+          ...(queueIfStopped
+            ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
+            : {}),
         };
-        const data = await client.request<CreateHandoffResponse>(
-          'POST',
-          API_ROUTES.taskHandoff(workspaceId, taskId),
-          body,
-        );
-        printOutput(
-          globals.json,
-          data,
-          formatHandoffSummary(data.handoff, {
-            escalated: data.escalated,
-            taskStatus: data.task.status,
-          }),
-        );
-        return 0;
+        const data: CreateHandoffResponse = await client.handoffTask(workspaceId, taskId, body);
+        return emitHandoffResult(globals.json, data, writeOut, writeErr, {
+          escalated: data.escalated,
+          taskStatus: data.task.status,
+        });
       }
 
       const body: SendPaneMessageRequest = {
@@ -402,6 +494,9 @@ export async function runCli(
         submit: true,
         respectDraftShield,
         waitForIdle,
+        ...(queueIfStopped
+          ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
+          : {}),
         fromPaneId,
         kind,
       };
@@ -410,32 +505,82 @@ export async function runCli(
         API_ROUTES.paneSend(workspaceId, target.paneId),
         body,
       );
-      printOutput(globals.json, data, formatHandoffSummary(data.handoff));
-      return 0;
+      return emitHandoffResult(globals.json, data, writeOut, writeErr);
     }
 
-    // --- 24h escalate <reason...> [--task <id>] ---
+    // --- 24h escalate <reason...> [--task <id>] [--if-idle] [--force] [--queue] ---
     if (command === 'escalate') {
       const reason = rest.join(' ').trim();
       if (!reason) {
-        throw new CliUsageError('Usage: 24h escalate <reason...> [--task <id>]');
+        throw new CliUsageError(
+          'Usage: 24h escalate <reason...> [--task <id>] [--if-idle] [--force] [--queue]',
+        );
       }
 
       const workspaceId = await client.resolveWorkspaceId(globals, env);
       const panes = await client.listPanes(workspaceId);
-      const advisorPane = panes.find((p) => p.role === 'advisor');
-      if (!advisorPane) {
-        throw new CliUsageError(
-          `Workspace "${workspaceId}" has no advisor pane configured. Add a pane with role "advisor" first.`,
-        );
-      }
+      const advisorPanes = panes.filter((p) => p.role === 'advisor');
+      const advisorPane = advisorPanes.find((p) => p.status !== 'exited') ?? advisorPanes[0];
 
       const fromPaneId =
-        getStringOption(options, 'from') || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined;
+        getStringOption(options, 'from')?.trim() || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined;
       const fromPane = fromPaneId ? panes.find((p) => p.paneId === fromPaneId) : undefined;
-      const taskId = getStringOption(options, 'task') || fromPane?.activeTaskId;
+      const taskId = resolveActiveTaskId(options, panes, env, fromPane);
       const respectDraftShield = !getBoolOption(options, 'force');
       const waitForIdle = getBoolOption(options, 'if-idle');
+      const queueIfStopped = getBoolOption(options, 'queue');
+
+      if (!advisorPane) {
+        const placeholderPane = fromPane ?? panes[0];
+        if (!taskId || !placeholderPane) {
+          throw new CliUsageError(
+            !placeholderPane
+              ? `Workspace "${workspaceId}" has no advisor pane (or any panes) configured. Configure a pane with role "advisor", or add workspace panes and specify --task <id>.`
+              : `Workspace "${workspaceId}" has no advisor pane configured. Configure a pane with role "advisor" or specify --task <id> to escalate for human review.`,
+          );
+        }
+
+        const body: CreateHandoffRequest = {
+          fromPaneId,
+          toPaneId: placeholderPane.paneId,
+          kind: 'advisor_escalation',
+          message: reason,
+          respectDraftShield,
+          waitForIdle,
+          ...(queueIfStopped
+            ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
+            : {}),
+        };
+        const data: CreateHandoffResponse = await client.handoffTask(workspaceId, taskId, body);
+        const deliveryError = data.handoff ? getHandoffDeliveryError(data.handoff) : undefined;
+        const handoff: HandoffEvent | undefined = data.handoff
+          ? {
+              ...data.handoff,
+              deliveryError: deliveryError ?? data.handoff.deliveryError ?? null,
+            }
+          : undefined;
+
+        if (globals.json) {
+          writeOut(
+            JSON.stringify(
+              {
+                ...data,
+                ...(handoff ? { handoff } : {}),
+                escalated: true,
+                humanReviewNeeded: true,
+                deliveryStatus: handoff?.deliveryStatus ?? 'failed',
+                deliveryError: deliveryError ?? null,
+                message: 'Escalated for human review (no Advisor pane configured)',
+              },
+              null,
+              2,
+            ),
+          );
+        } else {
+          writeOut(formatHumanReviewEscalation(data.task, handoff));
+        }
+        return 0;
+      }
 
       if (taskId) {
         const body: CreateHandoffRequest = {
@@ -445,21 +590,15 @@ export async function runCli(
           message: reason,
           respectDraftShield,
           waitForIdle,
+          ...(queueIfStopped
+            ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
+            : {}),
         };
-        const data = await client.request<CreateHandoffResponse>(
-          'POST',
-          API_ROUTES.taskHandoff(workspaceId, taskId),
-          body,
-        );
-        printOutput(
-          globals.json,
-          data,
-          formatHandoffSummary(data.handoff, {
-            escalated: true,
-            taskStatus: data.task.status,
-          }),
-        );
-        return 0;
+        const data: CreateHandoffResponse = await client.handoffTask(workspaceId, taskId, body);
+        return emitHandoffResult(globals.json, data, writeOut, writeErr, {
+          escalated: true,
+          taskStatus: data.task.status,
+        });
       }
 
       const body: SendPaneMessageRequest = {
@@ -467,6 +606,9 @@ export async function runCli(
         submit: true,
         respectDraftShield,
         waitForIdle,
+        ...(queueIfStopped
+          ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
+          : {}),
         fromPaneId,
         kind: 'advisor_escalation',
       };
@@ -475,8 +617,7 @@ export async function runCli(
         API_ROUTES.paneSend(workspaceId, advisorPane.paneId),
         body,
       );
-      printOutput(globals.json, data, formatHandoffSummary(data.handoff, { escalated: true }));
-      return 0;
+      return emitHandoffResult(globals.json, data, writeOut, writeErr, { escalated: true });
     }
 
     // --- 24h tasks [...] ---

@@ -29,6 +29,7 @@ import { useAppStore } from '../../store/appStore';
 import {
   formatDurationMs,
   formatRelativeTime,
+  HANDOFF_DELIVERY_META,
   HANDOFF_KIND_LABELS,
   ROLE_META,
   shortSha,
@@ -74,9 +75,9 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
   const [advisorPrompt, setAdvisorPrompt] = useState('');
 
   const panes = activeWorkspace?.panes ?? [];
-  const devPane = panes.find((p) => p.role === 'dev') ?? panes[0];
-  const reviewPane = panes.find((p) => p.role === 'review') ?? panes[1] ?? panes[0];
-  const advisorPane = panes.find((p) => p.role === 'advisor') ?? panes[panes.length - 1];
+  const devPane = panes.find((p) => p.role === 'dev');
+  const reviewPane = panes.find((p) => p.role === 'review');
+  const advisorPane = panes.find((p) => p.role === 'advisor');
 
   useEffect(() => {
     setTitle(task.title);
@@ -86,10 +87,13 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
   }, [task.id, task.title, task.description, task.priority, task.status]);
 
   useEffect(() => {
-    if (!reviewerPaneId && reviewPane) {
-      setReviewerPaneId(reviewPane.id);
+    if (!reviewerPaneId) {
+      const preferred = reviewPane ?? advisorPane ?? panes[0];
+      if (preferred) {
+        setReviewerPaneId(preferred.id);
+      }
     }
-  }, [reviewerPaneId, reviewPane]);
+  }, [reviewerPaneId, reviewPane, advisorPane, panes]);
 
   const loadDetail = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -149,13 +153,13 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
     if (!devPane) return;
     setDispatching(true);
     try {
-      const ok = await handoffTask(task.id, {
+      await handoffTask(task.id, {
         toPaneId: devPane.id,
         kind: 'assign',
         message: `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
         respectDraftShield: true,
       });
-      if (ok) await loadDetail();
+      await loadDetail();
     } finally {
       setDispatching(false);
     }
@@ -165,14 +169,14 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
     if (!reviewPane) return;
     setDispatching(true);
     try {
-      const ok = await handoffTask(task.id, {
+      await handoffTask(task.id, {
         fromPaneId: devPane?.id,
         toPaneId: reviewPane.id,
         kind: 'review_request',
         message: `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`,
         respectDraftShield: true,
       });
-      if (ok) await loadDetail();
+      await loadDetail();
     } finally {
       setDispatching(false);
     }
@@ -194,8 +198,8 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
       if (ok) {
         setAdvisorPrompt('');
         setAdvisorPromptOpen(false);
-        await loadDetail();
       }
+      await loadDetail();
     } finally {
       setDispatching(false);
     }
@@ -229,11 +233,11 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
     if (!reviewerPaneId || !reviewSummary.trim()) return;
     setDispatching(true);
     try {
+      // Omit headSha so the daemon resolves the live HEAD of the task worktree.
       const ok = await recordReview(task.id, {
         reviewerPaneId,
         decision: reviewDecision,
         summary: reviewSummary.trim(),
-        headSha: task.verifiedSha,
       });
       if (ok) {
         setReviewSummary('');
@@ -254,6 +258,8 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
       actor: ev.actor,
       text: ev.summary,
       escalated: ev.type === 'escalated',
+      deliveryStatus: undefined as HandoffEvent['deliveryStatus'] | undefined,
+      deliveryError: undefined as string | undefined,
     })),
     ...taskHandoffs.map((h) => ({
       id: `ho-${h.id}`,
@@ -262,6 +268,8 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
       actor: `${h.fromRole ?? 'human'} → ${h.toRole}`,
       text: h.message,
       escalated: h.escalatedToAdvisor,
+      deliveryStatus: h.deliveryStatus,
+      deliveryError: h.deliveryError || h.error || undefined,
     })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
@@ -432,46 +440,53 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
               Pane-Native Actions
             </div>
             <div className="flex flex-wrap gap-2">
-              {devPane && (
-                <button
-                  type="button"
-                  data-testid="task-dispatch-dev"
-                  disabled={dispatching}
-                  onClick={() => void handleDispatchDev()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>Dispatch to Dev</span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="task-dispatch-dev"
+                disabled={dispatching || !devPane}
+                title={devPane ? `Dispatch task to ${devPane.name}` : 'No Dev pane in this squad'}
+                onClick={() => void handleDispatchDev()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>Dispatch to Dev</span>
+              </button>
 
-              {reviewPane && (
-                <button
-                  type="button"
-                  data-testid="task-handoff-review"
-                  disabled={dispatching}
-                  onClick={() => void handleHandoffReview()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
-                >
-                  <ArrowRight className="h-3.5 w-3.5" />
-                  <span>
-                    Handoff to Review (R{task.reviewRound}/{task.maxReviewRounds})
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="task-handoff-review"
+                disabled={dispatching || !reviewPane}
+                title={
+                  reviewPane
+                    ? `Handoff task to ${reviewPane.name}`
+                    : 'No Review pane in this squad'
+                }
+                onClick={() => void handleHandoffReview()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-amber-300"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                <span>
+                  Handoff to Review (R{task.reviewRound}/{task.maxReviewRounds})
+                </span>
+              </button>
 
-              {advisorPane && (
-                <button
-                  type="button"
-                  data-testid="task-ask-advisor"
-                  disabled={dispatching}
-                  onClick={() => setAdvisorPromptOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 disabled:opacity-50 dark:text-cyan-300"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Ask Advisor</span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="task-ask-advisor"
+                disabled={dispatching || !advisorPane}
+                title={
+                  advisorPane
+                    ? `Ask ${advisorPane.name} for guidance`
+                    : 'No Advisor pane in this squad'
+                }
+                onClick={() => {
+                  if (advisorPane) setAdvisorPromptOpen((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-cyan-300"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Ask Advisor</span>
+              </button>
 
               <button
                 type="button"
@@ -496,7 +511,7 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
             </div>
 
             {/* Inline Ask Advisor composer */}
-            {advisorPromptOpen && (
+            {advisorPromptOpen && advisorPane && (
               <div className="space-y-2 rounded-md border border-cyan-500/30 bg-[var(--bg-surface)] p-2.5">
                 <textarea
                   rows={2}
@@ -678,6 +693,13 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
                         <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
                           {item.actor}
                         </span>
+                        {item.deliveryStatus && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
+                          >
+                            {HANDOFF_DELIVERY_META[item.deliveryStatus].label}
+                          </span>
+                        )}
                       </div>
                       <span className="text-[10px] text-[var(--text-muted)]">
                         {formatRelativeTime(item.createdAt)}
@@ -686,6 +708,9 @@ export function TaskDetailDrawer({ task, onClose }: TaskDetailDrawerProps) {
                     <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--text-secondary)]">
                       {item.text}
                     </p>
+                    {item.deliveryError && (
+                      <p className="mt-1 text-[10px] text-rose-500">{item.deliveryError}</p>
+                    )}
                   </div>
                 ))}
               </div>

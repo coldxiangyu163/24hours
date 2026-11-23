@@ -128,7 +128,11 @@ export function PatrolsView() {
                               {PATROL_KIND_LABELS[patrol.kind] ?? patrol.kind}
                             </span>
                           </div>
-                          {(patrol.command || patrol.url) && (
+                          {patrol.kind === 'git_status' ? (
+                            <div className="font-mono-code mt-1 truncate rounded bg-[var(--bg-app)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
+                              git status --porcelain
+                            </div>
+                          ) : (patrol.command || patrol.url) && (
                             <div className="font-mono-code mt-1 truncate rounded bg-[var(--bg-app)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
                               {patrol.command || patrol.url}
                             </div>
@@ -271,11 +275,30 @@ export function PatrolsView() {
                             {patrolNameById.get(run.patrolId) ?? run.patrolId.slice(0, 8)}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2">
-                            <span
-                              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${meta.className}`}
-                            >
-                              {meta.label}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${meta.className}`}
+                              >
+                                {meta.label}
+                              </span>
+                              {typeof run.exitCode === 'number' && run.exitCode !== 0 && (
+                                <span
+                                  data-testid="patrol-run-exit-code"
+                                  className="font-mono-code rounded-full border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300"
+                                >
+                                  exit {run.exitCode}
+                                </span>
+                              )}
+                              {run.error && run.outcome !== 'error' && (
+                                <span
+                                  data-testid="patrol-run-error-badge"
+                                  className="rounded-full border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300"
+                                  title={run.error}
+                                >
+                                  error
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="font-mono-code whitespace-nowrap px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
                             {run.outputHash ? run.outputHash.slice(0, 8) : '—'}
@@ -283,11 +306,26 @@ export function PatrolsView() {
                           <td className="font-mono-code whitespace-nowrap px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
                             {formatDurationMs(run.durationMs)}
                           </td>
-                          <td className="max-w-md truncate px-3.5 py-2 text-[11px] text-[var(--text-secondary)]">
-                            {run.error ? (
-                              <span className="text-rose-500">{run.error}</span>
-                            ) : run.outputSnippet ? (
-                              <code className="font-mono-code">{run.outputSnippet}</code>
+                          <td className="max-w-md px-3.5 py-2 text-[11px] text-[var(--text-secondary)]">
+                            {run.error || run.outputSnippet ? (
+                              <div className="space-y-0.5">
+                                {run.error && (
+                                  <div
+                                    className="truncate font-medium text-rose-600 dark:text-rose-400"
+                                    title={run.error}
+                                  >
+                                    {run.error}
+                                  </div>
+                                )}
+                                {run.outputSnippet && (
+                                  <code
+                                    className="font-mono-code block truncate"
+                                    title={run.outputSnippet}
+                                  >
+                                    {run.outputSnippet}
+                                  </code>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-[var(--text-muted)]">No output diff</span>
                             )}

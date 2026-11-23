@@ -3,6 +3,8 @@ import {
   DEFAULT_DAEMON_URL,
   HOOK_ENV_VARS,
   type ApiErrorResponse,
+  type CreateHandoffRequest,
+  type CreateHandoffResponse,
   type ListPanesResponse,
   type ListWorkspacesResponse,
   type PaneRuntimeState,
@@ -47,7 +49,7 @@ export function resolveAuthToken(
   globals?: Partial<GlobalFlags>,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const raw = globals?.token?.trim() || env.TWENTYFOUR_AUTH_TOKEN?.trim();
+  const raw = globals?.token?.trim() || env[HOOK_ENV_VARS.AUTH_TOKEN]?.trim();
   return raw && raw.length > 0 ? raw : undefined;
 }
 
@@ -147,6 +149,18 @@ export class DaemonClient {
   async listPanes(workspaceId: string): Promise<PaneRuntimeState[]> {
     const data = await this.request<ListPanesResponse>('GET', API_ROUTES.panes(workspaceId));
     return data.panes ?? [];
+  }
+
+  async handoffTask(
+    workspaceId: string,
+    taskId: string,
+    body: CreateHandoffRequest,
+  ): Promise<CreateHandoffResponse> {
+    return this.request<CreateHandoffResponse>(
+      'POST',
+      API_ROUTES.taskHandoff(workspaceId, taskId),
+      body,
+    );
   }
 }
 

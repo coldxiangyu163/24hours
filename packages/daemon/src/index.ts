@@ -4,9 +4,20 @@ import { pathToFileURL } from 'node:url';
 import { resolveDefaultDataDir } from '@24hours/shared';
 import { startDaemonServer } from './server.js';
 
-export { openDaemonDatabase, type DaemonDatabase } from './db.js';
+export {
+  LATEST_SCHEMA_VERSION,
+  listSchemaMigrations,
+  openDaemonDatabase,
+  type DaemonDatabase,
+  type SchemaMigrationRecord,
+} from './db.js';
 export { DaemonHttpError } from './errors.js';
-export { DaemonStore, type RepoWorkspaceFile } from './store.js';
+export {
+  DaemonStore,
+  inspectRepoWorkspaceConfig,
+  type RepoWorkspaceFile,
+  type RepoWorkspaceInspection,
+} from './store.js';
 export {
   CliScanner,
   buildSearchDirectories,
@@ -17,19 +28,30 @@ export { buildShellSpawnSpec } from './execUtil.js';
 export {
   PtyManager,
   OscStreamParser,
+  BracketedPasteTracker,
   ScrollbackBuffer,
   ensureCliShim,
+  ensureGitPrePushHook,
+  ensureClaudeScopedHookSettings,
+  injectGitHooksPathEnv,
+  formatAutomatedPtyPayload,
   resolvePtySpawnCommand,
   mergeEnvWithPrependedPath,
   type PtyManagerOptions,
   type PtyManagerCallbacks,
   type OscStatusSignal,
+  type ResolvedPaneSpawnSpec,
 } from './ptyManager.js';
-export { GitManager } from './gitManager.js';
+export { GitManager, type GitManagerCallbacks, type WorktreeCleanupCheckResult } from './gitManager.js';
 export { Orchestrator } from './orchestrator.js';
 export { PatrolEngine } from './patrolEngine.js';
 export {
   startDaemonServer,
+  isLoopbackHost,
+  normalizeInternalDaemonUrl,
+  isOriginAllowed,
+  parseAllowedOrigins,
+  parseRequestUrl,
   type DaemonServerHandle,
   type DaemonServerOptions,
 } from './server.js';
@@ -37,7 +59,7 @@ export {
 async function main(): Promise<void> {
   const dataDir = resolveDefaultDataDir(process.platform, process.env, homedir());
   const dbPath = process.env.TWENTYFOUR_DB_PATH ?? join(dataDir, '24hours.db');
-  const handle = await startDaemonServer({ dataDir, dbPath });
+  const handle = await startDaemonServer({ dataDir, dbPath, enableAutoStartPanes: true });
   console.log(`[24hours-daemon] listening on ${handle.url} (db: ${dbPath})`);
 
   const shutdown = async () => {

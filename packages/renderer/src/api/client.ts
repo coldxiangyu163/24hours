@@ -11,6 +11,7 @@ import {
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type DeleteResponse,
+  type InspectRepoResponse,
   type ListAlertsResponse,
   type ListHandoffsResponse,
   type ListPanesResponse,
@@ -31,6 +32,7 @@ import {
   type SquadTemplate,
   type TaskDetailResponse,
   type TaskResponse,
+  type TrustRepoConfigRequest,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
@@ -127,6 +129,25 @@ export class DaemonApiClient {
 
   listWorkspaces(): Promise<ListWorkspacesResponse> {
     return this.request<ListWorkspacesResponse>(API_ROUTES.WORKSPACES);
+  }
+
+  inspectRepo(repoPath: string): Promise<InspectRepoResponse> {
+    return this.request<InspectRepoResponse>(API_ROUTES.WORKSPACES_INSPECT_REPO, {
+      method: 'POST',
+      body: JSON.stringify({ repoPath }),
+    });
+  }
+
+  async trustRepoConfig(workspaceId: string, trust: boolean): Promise<WorkspaceConfig> {
+    const payload: TrustRepoConfigRequest = { trust };
+    const res = await this.request<WorkspaceResponse | WorkspaceConfig>(
+      API_ROUTES.workspaceTrustConfig(workspaceId),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return 'workspace' in res ? res.workspace : res;
   }
 
   async createWorkspace(payload: CreateWorkspaceRequest): Promise<WorkspaceConfig> {

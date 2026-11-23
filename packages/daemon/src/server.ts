@@ -20,10 +20,15 @@ import {
   validateCreatePatrolRequest,
   validateCreateTaskRequest,
   validateCreateWorkspaceRequest,
+  validateInspectRepoRequest,
   validateMergeRequest,
   validateRecordReviewRequest,
   validateSendPaneMessageRequest,
+  validateTrustRepoConfigRequest,
+  validateUpdatePaneRequest,
+  validateUpdatePatrolRequest,
   validateUpdateTaskRequest,
+  validateUpdateWorkspaceRequest,
   type Alert,
   type ApiErrorResponse,
   type BoardUpdateReason,
@@ -34,9 +39,6 @@ import {
   type PatrolRun,
   type ReportPaneStatusRequest,
   type Task,
-  type UpdatePaneRequest,
-  type UpdatePatrolRequest,
-  type UpdateWorkspaceRequest,
   type WorkspaceSnapshotResponse,
   type WsServerEvent,
 } from '@24hours/shared';
@@ -55,12 +57,15 @@ export interface DaemonServerOptions {
   dbPath?: string;
   dataDir?: string;
   authToken?: string;
+  allowedOrigins?: string[];
   staticDir?: string;
   cliEntryPath?: string;
   silenceIdleMs?: number;
   stallCheckIntervalMs?: number;
   restartBackoffBaseMs?: number;
   enablePatrolScheduler?: boolean;
+  /** Auto-start panes for workspaces configured with `autoStartPanes: true` on daemon startup (default `true`). */
+  enableAutoStartPanes?: boolean;
 }
 
 export interface DaemonServerHandle {
@@ -107,18 +112,190 @@ const MIME_TYPES: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 };
 
-function corsHeaders(): Record<string, string> {
-  return {
-    'Access-Control-Allow-Origin': '*',
+/**
+ * Returns true if `host` refers to a local loopback interface (`127.x.x.x`, `localhost`, `::1`).
+ */
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!normalized) return false;
+  if (normalized === 'localhost' || normalized === '::1') return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized)) return true;
+  return false;
+}
+
+/**
+ * Normalizes wildcard bind hosts (`0.0.0.0`, `::`, `[::]`, `''`) into reachable local loopback
+ * URLs (`127.0.0.1` / `[::1]`) for internal daemon/CLI/PTY env vars (`TWENTYFOUR_DAEMON_URL`,
+ * `TWENTYFOUR_API_URL`).
+ */
+export function normalizeInternalDaemonUrl(host: string, port: number): string {
+  const trimmed = host.trim();
+  if (!trimmed || trimmed === '0.0.0.0') {
+    return `http://127.0.0.1:${port}`;
+  }
+  if (trimmed === '::' || trimmed === '[::]' || trimmed === '0:0:0:0:0:0:0:0') {
+    return `http://[::1]:${port}`;
+  }
+  if (trimmed.includes(':') && !trimmed.startsWith('[')) {
+    return `http://[${trimmed}]:${port}`;
+  }
+  return `http://${trimmed}:${port}`;
+}
+
+export function parseAllowedOrigins(
+  explicit?: readonly string[],
+  envValue: string | undefined = process.env.TWENTYFOUR_ALLOWED_ORIGINS,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string) => {
+    const cleaned = raw.trim().replace(/\/+$/, '');
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(cleaned);
+    }
+  };
+  if (explicit) {
+    for (const item of explicit) add(item);
+  }
+  if (envValue) {
+    for (const part of envValue.split(',')) add(part);
+  }
+  return result;
+}
+
+/**
+ * Strict Origin validator used on BOTH HTTP `/api/*` requests and WebSocket `upgrade` handshakes
+ * to block Cross-Site WebSocket Hijacking (CSWSH) RCE, DNS rebinding, and cross-origin abuse.
+ *
+ * Allowed:
+ * - Absent `Origin` header (non-browser CLI/curl/Node)
+ * - Loopback origins (`http(s)://localhost(:port)?`, `http(s)://127.0.0.1(:port)?`, `http(s)://[::1](:port)?`)
+ * - Desktop shell schemes (`file://...`, `app://...`)
+ * - Explicit `allowedOrigins` / `TWENTYFOUR_ALLOWED_ORIGINS` allowlist entries
+ * - Exact same-origin (matching `req.headers.host`) ONLY when `bindHost` is non-loopback
+ *   (e.g. `0.0.0.0`, `::`, LAN IP); when bound to loopback, non-loopback `Host` + `Origin`
+ *   pairs are rejected to prevent DNS rebinding attacks.
+ *
+ * Explicitly rejected:
+ * - `Origin: null` (sandboxed cross-site iframes)
+ * - Any external web origin (e.g. `https://evil.com`, `http://localhost.evil.com`)
+ * - DNS rebinding (`Host: evil.com:<port>` + `Origin: http://evil.com:<port>`) on loopback daemons
+ */
+export function isOriginAllowed(
+  origin: string | undefined,
+  requestHost: string | undefined,
+  extraAllowedOrigins: readonly string[] = [],
+  bindHost: string = DEFAULT_DAEMON_HOST,
+): boolean {
+  if (origin === undefined || origin.trim().length === 0) {
+    return true;
+  }
+
+  const trimmed = origin.trim();
+  const normalized = trimmed.replace(/\/+$/, '');
+
+  // Never allow opaque `null` origin (sandboxed iframes / hostile cross-site contexts)
+  if (normalized.toLowerCase() === 'null') {
+    return false;
+  }
+
+  // Desktop Electron / custom shell schemes (check raw trimmed value before stripping trailing slashes)
+  if (/^(file|app):\/\//i.test(trimmed)) {
+    return true;
+  }
+
+  // Explicit allowlist match
+  const lowerNormalized = normalized.toLowerCase();
+  for (const allowed of extraAllowedOrigins) {
+    if (allowed.trim().replace(/\/+$/, '').toLowerCase() === lowerNormalized) {
+      return true;
+    }
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  // Strict loopback hostname match (blocks localhost.evil.com)
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname === '[::1]'
+  ) {
+    return true;
+  }
+
+  // Exact same-origin against Host header ONLY when bound to a non-loopback interface
+  // (when bound to loopback, disallow arbitrary Host==Origin to defeat DNS rebinding)
+  if (
+    !isLoopbackHost(bindHost) &&
+    requestHost &&
+    parsed.host.toLowerCase() === requestHost.trim().toLowerCase()
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function formatUrlHost(rawHost: string): string {
+  const trimmed = rawHost.trim();
+  if (!trimmed) return '127.0.0.1';
+  if (!trimmed.startsWith('[') && (trimmed.match(/:/g)?.length ?? 0) >= 2) {
+    return `[${trimmed}]`;
+  }
+  return trimmed;
+}
+
+export function parseRequestUrl(
+  reqUrl: string | undefined,
+  reqHost: string | undefined,
+  fallbackHost: string,
+): URL {
+  const primary = formatUrlHost(reqHost && reqHost.trim().length > 0 ? reqHost : fallbackHost);
+  try {
+    return new URL(reqUrl ?? '/', `http://${primary}`);
+  } catch {
+    return new URL(reqUrl ?? '/', `http://${formatUrlHost(fallbackHost)}`);
+  }
+}
+
+function buildCorsHeaders(
+  origin: string | undefined,
+  originAllowed: boolean,
+): Record<string, string> {
+  const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hook-Token',
   };
+  if (origin && origin.trim().length > 0 && originAllowed) {
+    headers['Access-Control-Allow-Origin'] = origin.trim();
+    headers.Vary = 'Origin';
+  }
+  return headers;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  body: unknown,
+  corsHeaders: Record<string, string> = {},
+): void {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    ...corsHeaders(),
+    ...corsHeaders,
   });
   res.end(JSON.stringify(body));
 }
@@ -129,6 +306,7 @@ function sendError(
   code: string,
   message: string,
   details?: unknown,
+  corsHeaders: Record<string, string> = {},
 ): void {
   const payload: ApiErrorResponse = {
     error: {
@@ -137,7 +315,7 @@ function sendError(
       ...(details !== undefined ? { details } : {}),
     },
   };
-  sendJson(res, statusCode, payload);
+  sendJson(res, statusCode, payload, corsHeaders);
 }
 
 function sendWs(ws: WebSocket, event: WsServerEvent): void {
@@ -282,7 +460,19 @@ export async function startDaemonServer(
     options.dataDir ??
     resolveDefaultDataDir(process.platform, process.env, homedir());
   const dbPath = options.dbPath ?? ':memory:';
-  const authToken = options.authToken ?? process.env.TWENTYFOUR_AUTH_TOKEN;
+  const rawAuthToken = options.authToken ?? process.env.TWENTYFOUR_AUTH_TOKEN;
+  const authToken = rawAuthToken && rawAuthToken.trim().length > 0 ? rawAuthToken.trim() : undefined;
+  const authEnabled = Boolean(authToken);
+  const insecureNonLoopback = !isLoopbackHost(host) && !authEnabled;
+  const securityWarnings: string[] = [];
+  if (insecureNonLoopback) {
+    const warning = `Daemon is bound to non-loopback address "${host}" without TWENTYFOUR_AUTH_TOKEN. Set authToken to protect remote access.`;
+    securityWarnings.push(warning);
+    console.warn(`[24hours-daemon] SECURITY WARNING: ${warning}`);
+  }
+
+  const extraAllowedOrigins = parseAllowedOrigins(options.allowedOrigins);
+  const enableAutoStartPanes = options.enableAutoStartPanes ?? true;
   const staticDir = resolveStaticDir(options.staticDir);
 
   const startedAt = new Date().toISOString();
@@ -346,7 +536,7 @@ export async function startDaemonServer(
     store,
     scanner,
     dataDir,
-    daemonUrl: `http://${host}:${requestedPort}`,
+    daemonUrl: normalizeInternalDaemonUrl(host, requestedPort),
     authToken,
     cliEntryPath: options.cliEntryPath,
     silenceIdleMs: options.silenceIdleMs,
@@ -427,6 +617,11 @@ export async function startDaemonServer(
   const gitManager = new GitManager(store, {
     onBoardUpdated: (workspaceId, reason, task) => broadcastBoardUpdated(workspaceId, reason, task),
     onAlertCreated: (workspaceId, alert) => broadcastAlert(workspaceId, alert),
+    onBeforeWorktreeCleanup: async ({ workspaceId, worktreePath, repoPath }) =>
+      ptyManager.releaseWorktreeSessions(workspaceId, worktreePath, repoPath),
+    onTaskMerged: (workspaceId, task) => {
+      ptyManager.clearActiveTaskForTaskId(workspaceId, task.id);
+    },
   });
 
   const orchestrator = new Orchestrator({
@@ -455,6 +650,7 @@ export async function startDaemonServer(
     req: IncomingMessage,
     res: ServerResponse,
     url: URL,
+    corsHeaders: Record<string, string>,
   ): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = url.pathname;
@@ -473,8 +669,12 @@ export async function startDaemonServer(
         workspaceCount: store.listWorkspaces().length,
         activePaneCount: ptyManager.getActivePaneCount(),
         startedAt,
+        host,
+        authEnabled,
+        insecureNonLoopback,
+        securityWarnings: [...securityWarnings],
       };
-      sendJson(res, 200, health);
+      sendJson(res, 200, health, corsHeaders);
       return;
     }
 
@@ -491,6 +691,8 @@ export async function startDaemonServer(
           400,
           'VALIDATION_ERROR',
           'workspaceId, paneId, and event are required strings.',
+          undefined,
+          corsHeaders,
         );
         return;
       }
@@ -503,7 +705,7 @@ export async function startDaemonServer(
 
       const paneExists = store.getPaneInWorkspace(body.workspaceId, body.paneId);
       if (!paneExists) {
-        sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${body.paneId} not found.`);
+        sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${body.paneId} not found.`, undefined, corsHeaders);
         return;
       }
 
@@ -511,12 +713,12 @@ export async function startDaemonServer(
       const validDaemonAuth = authToken ? safeTokenEquals(providedToken, authToken) : false;
 
       if (!validPaneHook && !validDaemonAuth) {
-        sendError(res, 401, 'UNAUTHORIZED', 'Invalid or missing hook token.');
+        sendError(res, 401, 'UNAUTHORIZED', 'Invalid or missing hook token.', undefined, corsHeaders);
         return;
       }
 
       const result = ptyManager.handleHookEvent(body as HookEventPayload);
-      sendJson(res, 200, result);
+      sendJson(res, 200, result, corsHeaders);
       return;
     }
 
@@ -524,7 +726,14 @@ export async function startDaemonServer(
     if (authToken) {
       const token = extractBearerToken(req, url);
       if (!safeTokenEquals(token, authToken)) {
-        sendError(res, 401, 'UNAUTHORIZED', 'Missing or invalid Bearer token.');
+        sendError(
+          res,
+          401,
+          'UNAUTHORIZED',
+          'Missing or invalid Bearer token.',
+          undefined,
+          corsHeaders,
+        );
         return;
       }
     }
@@ -543,28 +752,77 @@ export async function startDaemonServer(
         adapters,
         templates: [...SQUAD_TEMPLATES],
       };
-      sendJson(res, 200, payload);
+      sendJson(res, 200, payload, corsHeaders);
       return;
     }
 
-    // 5. Workspaces collection
+    // 5a. Inspect repository before workspace creation (MUST precede /api/workspaces/:wid)
+    if (method === 'POST' && pathname === API_ROUTES.WORKSPACES_INSPECT_REPO) {
+      const raw = await readJsonBody(req);
+      const validated = validateInspectRepoRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return;
+      }
+      const inspection = await gitManager.inspectRepo(validated.data.repoPath);
+      sendJson(res, 200, inspection, corsHeaders);
+      return;
+    }
+
+    // 5b. Workspaces collection
     if (pathname === API_ROUTES.WORKSPACES) {
       if (method === 'GET') {
-        sendJson(res, 200, { workspaces: store.listWorkspaces() });
+        sendJson(res, 200, { workspaces: store.listWorkspaces() }, corsHeaders);
         return;
       }
       if (method === 'POST') {
         const raw = await readJsonBody(req);
         const validated = validateCreateWorkspaceRequest(raw);
         if (!validated.ok) {
-          sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+          sendError(
+            res,
+            400,
+            'VALIDATION_ERROR',
+            validated.errors.join('; '),
+            validated.errors,
+            corsHeaders,
+          );
           return;
         }
-        const workspace = store.createWorkspace(validated.data);
+
+        // Validate that repoPath exists and is a valid Git repository
+        const inspection = await gitManager.inspectRepo(validated.data.repoPath);
+        if (!inspection.valid) {
+          sendError(
+            res,
+            400,
+            'INVALID_REPO_PATH',
+            inspection.error ?? `Invalid Git repository path: ${validated.data.repoPath}`,
+            inspection,
+            corsHeaders,
+          );
+          return;
+        }
+
+        const repoCfg = store.loadRepoWorkspaceConfig(validated.data.repoPath);
+        const createPayload = {
+          ...validated.data,
+          defaultBranch:
+            validated.data.defaultBranch ?? repoCfg?.defaultBranch ?? inspection.defaultBranch,
+        };
+
+        const workspace = store.createWorkspace(createPayload);
         for (const patrol of workspace.patrols) {
           patrolEngine.syncPatrol(patrol);
         }
-        if (workspace.autoStartPanes) {
+        if (workspace.autoStartPanes && enableAutoStartPanes) {
           for (const pane of workspace.panes) {
             try {
               ptyManager.startPane(workspace.id, pane.id);
@@ -573,7 +831,7 @@ export async function startDaemonServer(
             }
           }
         }
-        sendJson(res, 201, { workspace });
+        sendJson(res, 201, { workspace }, corsHeaders);
         return;
       }
     }
@@ -584,7 +842,14 @@ export async function startDaemonServer(
       const workspaceId = parts[2];
       const workspace = store.getWorkspace(workspaceId);
       if (!workspace) {
-        sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+        sendError(
+          res,
+          404,
+          'WORKSPACE_NOT_FOUND',
+          `Workspace ${workspaceId} not found.`,
+          undefined,
+          corsHeaders,
+        );
         return;
       }
 
@@ -602,92 +867,184 @@ export async function startDaemonServer(
             recentPatrolRuns: store.listPatrolRuns(workspaceId, 50),
             alerts: store.listAlerts(workspaceId, { limit: 100 }),
           };
-          sendJson(res, 200, snapshot);
+          sendJson(res, 200, snapshot, corsHeaders);
           return;
         }
         if (method === 'PATCH') {
-          const body = (await readJsonBody(req)) as UpdateWorkspaceRequest;
-          const updated = store.updateWorkspace(workspaceId, body);
+          const raw = await readJsonBody(req);
+          const validated = validateUpdateWorkspaceRequest(raw);
+          if (!validated.ok) {
+            sendError(
+              res,
+              400,
+              'VALIDATION_ERROR',
+              validated.errors.join('; '),
+              validated.errors,
+              corsHeaders,
+            );
+            return;
+          }
+          const updated = store.updateWorkspace(workspaceId, validated.data);
           if (!updated) {
-            sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+            sendError(
+              res,
+              404,
+              'WORKSPACE_NOT_FOUND',
+              `Workspace ${workspaceId} not found.`,
+              undefined,
+              corsHeaders,
+            );
             return;
           }
           broadcastBoardUpdated(workspaceId, 'workspace_updated');
-          sendJson(res, 200, { workspace: updated });
+          sendJson(res, 200, { workspace: updated }, corsHeaders);
           return;
         }
         if (method === 'DELETE') {
           patrolEngine.removeWorkspacePatrols(workspaceId);
           ptyManager.stopWorkspacePanes(workspaceId);
           const deleted = store.deleteWorkspace(workspaceId);
-          sendJson(res, 200, { deleted });
+          sendJson(res, 200, { deleted }, corsHeaders);
           return;
         }
       }
 
       const section = parts[3];
 
+      // --- TRUST REPO CONFIG ---
+      if (section === 'trust-config' && parts.length === 4 && method === 'POST') {
+        const raw = await readJsonBody(req);
+        const validated = validateTrustRepoConfigRequest(raw);
+        if (!validated.ok) {
+          sendError(
+            res,
+            400,
+            'VALIDATION_ERROR',
+            validated.errors.join('; '),
+            validated.errors,
+            corsHeaders,
+          );
+          return;
+        }
+        const result = store.setWorkspaceRepoConfigTrust(workspaceId, validated.data.trust);
+        if (!result) {
+          sendError(
+            res,
+            404,
+            'WORKSPACE_NOT_FOUND',
+            `Workspace ${workspaceId} not found.`,
+            undefined,
+            corsHeaders,
+          );
+          return;
+        }
+        for (const patrol of result.appliedPatrols) {
+          patrolEngine.syncPatrol(patrol);
+        }
+        broadcastBoardUpdated(workspaceId, 'workspace_updated');
+        sendJson(res, 200, { workspace: result.workspace }, corsHeaders);
+        return;
+      }
+
       // --- PANES ---
       if (section === 'panes') {
         if (parts.length === 4) {
           if (method === 'GET') {
-            sendJson(res, 200, { panes: ptyManager.listWorkspacePaneStates(workspaceId) });
+            sendJson(res, 200, { panes: ptyManager.listWorkspacePaneStates(workspaceId) }, corsHeaders);
             return;
           }
           if (method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateCreatePaneRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
             const pane = store.createPane(workspaceId, validated.data);
             if (!pane) {
-              sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+              sendError(
+                res,
+                404,
+                'WORKSPACE_NOT_FOUND',
+                `Workspace ${workspaceId} not found.`,
+                undefined,
+                corsHeaders,
+              );
               return;
             }
             const runtime = validated.data.startImmediately
               ? ptyManager.startPane(workspaceId, pane.id)
               : ptyManager.getPaneState(pane);
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
-            sendJson(res, 201, { pane, runtime });
+            sendJson(res, 201, { pane, runtime }, corsHeaders);
             return;
           }
         }
 
         const paneId = parts[4];
         if (!paneId) {
-          sendError(res, 404, 'NOT_FOUND', 'Pane ID required.');
+          sendError(res, 404, 'NOT_FOUND', 'Pane ID required.', undefined, corsHeaders);
           return;
         }
 
         const pane = store.getPaneInWorkspace(workspaceId, paneId);
         if (!pane) {
-          sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${paneId} not found.`);
+          sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${paneId} not found.`, undefined, corsHeaders);
           return;
         }
 
         if (parts.length === 5) {
           if (method === 'GET') {
-            sendJson(res, 200, { pane, runtime: ptyManager.getPaneState(pane) });
+            sendJson(res, 200, { pane, runtime: ptyManager.getPaneState(pane) }, corsHeaders);
             return;
           }
           if (method === 'PATCH') {
-            const body = (await readJsonBody(req)) as UpdatePaneRequest;
-            const updated = store.updatePane(workspaceId, paneId, body);
+            const raw = await readJsonBody(req);
+            const validated = validateUpdatePaneRequest(raw);
+            if (!validated.ok) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
+              return;
+            }
+            const updated = store.updatePane(workspaceId, paneId, validated.data);
             if (!updated) {
-              sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${paneId} not found.`);
+              sendError(
+                res,
+                404,
+                'PANE_NOT_FOUND',
+                `Pane ${paneId} not found.`,
+                undefined,
+                corsHeaders,
+              );
               return;
             }
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
-            sendJson(res, 200, { pane: updated, runtime: ptyManager.getPaneState(updated) });
+            sendJson(
+              res,
+              200,
+              { pane: updated, runtime: ptyManager.getPaneState(updated) },
+              corsHeaders,
+            );
             return;
           }
           if (method === 'DELETE') {
             ptyManager.removePaneSession(workspaceId, paneId);
             const deleted = store.deletePane(workspaceId, paneId);
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
-            sendJson(res, 200, { deleted });
+            sendJson(res, 200, { deleted }, corsHeaders);
             return;
           }
         }
@@ -696,45 +1053,64 @@ export async function startDaemonServer(
           const action = parts[5];
           if (action === 'start' && method === 'POST') {
             const runtime = ptyManager.startPane(workspaceId, paneId);
-            sendJson(res, 200, { runtime });
+            sendJson(res, 200, { runtime }, corsHeaders);
             return;
           }
           if (action === 'stop' && method === 'POST') {
             const runtime = ptyManager.stopPane(workspaceId, paneId);
-            sendJson(res, 200, { runtime });
+            sendJson(res, 200, { runtime }, corsHeaders);
             return;
           }
           if (action === 'restart' && method === 'POST') {
             const runtime = ptyManager.restartPane(workspaceId, paneId);
-            sendJson(res, 200, { runtime });
+            sendJson(res, 200, { runtime }, corsHeaders);
             return;
           }
           if (action === 'interrupt' && method === 'POST') {
             const runtime = ptyManager.interruptPane(workspaceId, paneId);
-            sendJson(res, 200, { runtime });
+            sendJson(res, 200, { runtime }, corsHeaders);
             return;
           }
           if (action === 'buffer' && method === 'GET') {
             const linesParam = url.searchParams.get('lines');
             const lines = linesParam ? Number.parseInt(linesParam, 10) : undefined;
-            sendJson(res, 200, ptyManager.getPaneBuffer(paneId, lines));
+            const rawParam = url.searchParams.get('raw');
+            const ansiParam = url.searchParams.get('ansi');
+            const includeRaw =
+              rawParam === '1' ||
+              rawParam === 'true' ||
+              ansiParam === '1' ||
+              ansiParam === 'true';
+            sendJson(
+              res,
+              200,
+              ptyManager.getPaneBuffer(paneId, lines, { raw: includeRaw }),
+              corsHeaders,
+            );
             return;
           }
           if (action === 'send' && method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateSendPaneMessageRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
-            const handoff = orchestrator.sendToPane(workspaceId, paneId, validated.data);
-            sendJson(res, 200, { handoff });
+            const handoff = await orchestrator.sendToPane(workspaceId, paneId, validated.data);
+            sendJson(res, 200, { handoff }, corsHeaders);
             return;
           }
           if (action === 'status' && method === 'POST') {
             const body = (await readJsonBody(req)) as Partial<ReportPaneStatusRequest>;
             if (!isPaneStatus(body.status)) {
-              sendError(res, 400, 'VALIDATION_ERROR', 'Invalid pane status.');
+              sendError(res, 400, 'VALIDATION_ERROR', 'Invalid pane status.', undefined, corsHeaders);
               return;
             }
             const runtime = ptyManager.reportStatus(
@@ -744,7 +1120,7 @@ export async function startDaemonServer(
               body.source ?? 'manual',
               body.detail,
             );
-            sendJson(res, 200, { runtime });
+            sendJson(res, 200, { runtime }, corsHeaders);
             return;
           }
         }
@@ -757,67 +1133,109 @@ export async function startDaemonServer(
             const includeArchived = url.searchParams.get('includeArchived') === 'true';
             const statusParam = url.searchParams.get('status');
             const status = statusParam && isTaskStatus(statusParam) ? statusParam : undefined;
-            sendJson(res, 200, { tasks: store.listTasks(workspaceId, { includeArchived, status }) });
+            sendJson(
+              res,
+              200,
+              { tasks: store.listTasks(workspaceId, { includeArchived, status }) },
+              corsHeaders,
+            );
             return;
           }
           if (method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateCreateTaskRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
             const task = store.createTask(workspaceId, validated.data);
             if (!task) {
-              sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+              sendError(
+                res,
+                404,
+                'WORKSPACE_NOT_FOUND',
+                `Workspace ${workspaceId} not found.`,
+                undefined,
+                corsHeaders,
+              );
               return;
             }
             broadcastBoardUpdated(workspaceId, 'task_created', task);
-            sendJson(res, 201, { task });
+            sendJson(res, 201, { task }, corsHeaders);
             return;
           }
         }
 
         const taskId = parts[4];
         if (!taskId) {
-          sendError(res, 404, 'NOT_FOUND', 'Task ID required.');
+          sendError(res, 404, 'NOT_FOUND', 'Task ID required.', undefined, corsHeaders);
           return;
         }
         const task = store.getTaskInWorkspace(workspaceId, taskId);
         if (!task) {
-          sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+          sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`, undefined, corsHeaders);
           return;
         }
 
         if (parts.length === 5) {
           if (method === 'GET') {
-            sendJson(res, 200, {
-              task,
-              events: store.listTaskEvents(taskId),
-              handoffs: store.listHandoffs(workspaceId, { taskId }),
-            });
+            sendJson(
+              res,
+              200,
+              {
+                task,
+                events: store.listTaskEvents(taskId),
+                handoffs: store.listHandoffs(workspaceId, { taskId }),
+              },
+              corsHeaders,
+            );
             return;
           }
           if (method === 'PATCH') {
             const raw = await readJsonBody(req);
             const validated = validateUpdateTaskRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
             const updated = store.updateTask(workspaceId, taskId, validated.data);
             if (!updated) {
-              sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+              sendError(
+                res,
+                404,
+                'TASK_NOT_FOUND',
+                `Task ${taskId} not found.`,
+                undefined,
+                corsHeaders,
+              );
               return;
             }
+            if (updated.status === 'done' || updated.archived) {
+              ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);
+            }
             broadcastBoardUpdated(workspaceId, 'task_updated', updated);
-            sendJson(res, 200, { task: updated });
+            sendJson(res, 200, { task: updated }, corsHeaders);
             return;
           }
           if (method === 'DELETE') {
+            ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);
             const deleted = store.deleteTask(workspaceId, taskId);
             broadcastBoardUpdated(workspaceId, 'task_deleted', task);
-            sendJson(res, 200, { deleted });
+            sendJson(res, 200, { deleted }, corsHeaders);
             return;
           }
         }
@@ -828,43 +1246,64 @@ export async function startDaemonServer(
             const raw = await readJsonBody(req);
             const validated = validateCreateHandoffRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
             const result = await orchestrator.handoffTask(workspaceId, taskId, validated.data);
-            sendJson(res, 200, result);
+            sendJson(res, 200, result, corsHeaders);
             return;
           }
           if (action === 'verify' && method === 'POST') {
             const result = await gitManager.verifyTask(workspace, task);
-            sendJson(res, 200, result);
+            sendJson(res, 200, result, corsHeaders);
             return;
           }
           if (action === 'review' && method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateRecordReviewRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
             const result = await orchestrator.recordReview(workspaceId, taskId, validated.data);
-            sendJson(res, 200, result);
+            sendJson(res, 200, result, corsHeaders);
             return;
           }
           if (action === 'merge-preview' && method === 'GET') {
             const preview = await gitManager.getMergePreview(workspace, task);
-            sendJson(res, 200, { preview });
+            sendJson(res, 200, { preview }, corsHeaders);
             return;
           }
           if (action === 'merge' && method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateMergeRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
             const result = await gitManager.mergeTask(workspace, task, validated.data);
-            sendJson(res, 200, result);
+            sendJson(res, 200, result, corsHeaders);
             return;
           }
         }
@@ -875,7 +1314,12 @@ export async function startDaemonServer(
         const taskId = url.searchParams.get('taskId') ?? undefined;
         const limitParam = url.searchParams.get('limit');
         const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
-        sendJson(res, 200, { handoffs: store.listHandoffs(workspaceId, { taskId, limit }) });
+        sendJson(
+          res,
+          200,
+          { handoffs: store.listHandoffs(workspaceId, { taskId, limit }) },
+          corsHeaders,
+        );
         return;
       }
 
@@ -883,64 +1327,134 @@ export async function startDaemonServer(
       if (section === 'patrols') {
         if (parts.length === 4) {
           if (method === 'GET') {
-            sendJson(res, 200, {
-              patrols: store.listPatrols(workspaceId),
-              recentRuns: store.listPatrolRuns(workspaceId, 50),
-            });
+            sendJson(
+              res,
+              200,
+              {
+                patrols: store.listPatrols(workspaceId),
+                recentRuns: store.listPatrolRuns(workspaceId, 50),
+              },
+              corsHeaders,
+            );
             return;
           }
           if (method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateCreatePatrolRequest(raw);
             if (!validated.ok) {
-              sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors);
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
               return;
             }
             const patrol = store.createPatrol(workspaceId, validated.data);
             if (!patrol) {
-              sendError(res, 404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+              sendError(
+                res,
+                404,
+                'WORKSPACE_NOT_FOUND',
+                `Workspace ${workspaceId} not found.`,
+                undefined,
+                corsHeaders,
+              );
               return;
             }
             patrolEngine.syncPatrol(patrol);
-            sendJson(res, 201, { patrol });
+            sendJson(res, 201, { patrol }, corsHeaders);
             return;
           }
         }
 
         const patrolId = parts[4];
         if (!patrolId) {
-          sendError(res, 404, 'NOT_FOUND', 'Patrol ID required.');
+          sendError(res, 404, 'NOT_FOUND', 'Patrol ID required.', undefined, corsHeaders);
           return;
         }
         const existingPatrol = store.getPatrolInWorkspace(workspaceId, patrolId);
         if (!existingPatrol) {
-          sendError(res, 404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} not found.`);
+          sendError(
+            res,
+            404,
+            'PATROL_NOT_FOUND',
+            `Patrol ${patrolId} not found.`,
+            undefined,
+            corsHeaders,
+          );
           return;
         }
 
         if (parts.length === 5) {
           if (method === 'PATCH') {
-            const body = (await readJsonBody(req)) as UpdatePatrolRequest;
-            const updated = store.updatePatrol(workspaceId, patrolId, body);
+            const raw = await readJsonBody(req);
+            const validated = validateUpdatePatrolRequest(raw);
+            if (!validated.ok) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
+              return;
+            }
+            const patch = validated.data;
+            const effectiveCommand =
+              patch.command === undefined
+                ? (existingPatrol.command ?? '')
+                : (patch.command ?? '');
+            const effectiveUrl =
+              patch.url === undefined ? (existingPatrol.url ?? '') : (patch.url ?? '');
+            const boundaryErrors: string[] = [];
+            if (existingPatrol.kind === 'command' && effectiveCommand.trim().length === 0) {
+              boundaryErrors.push('command is required and cannot be empty when kind is "command".');
+            }
+            if (existingPatrol.kind === 'http_poll' && effectiveUrl.trim().length === 0) {
+              boundaryErrors.push('url is required and cannot be empty when kind is "http_poll".');
+            }
+            if (boundaryErrors.length > 0) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                boundaryErrors.join('; '),
+                boundaryErrors,
+                corsHeaders,
+              );
+              return;
+            }
+            const updated = store.updatePatrol(workspaceId, patrolId, patch);
             if (!updated) {
-              sendError(res, 404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} not found.`);
+              sendError(
+                res,
+                404,
+                'PATROL_NOT_FOUND',
+                `Patrol ${patrolId} not found.`,
+                undefined,
+                corsHeaders,
+              );
               return;
             }
             patrolEngine.syncPatrol(updated);
-            sendJson(res, 200, { patrol: updated });
+            sendJson(res, 200, { patrol: updated }, corsHeaders);
             return;
           }
           if (method === 'DELETE') {
             patrolEngine.removePatrol(patrolId);
             const deleted = store.deletePatrol(workspaceId, patrolId);
-            sendJson(res, 200, { deleted });
+            sendJson(res, 200, { deleted }, corsHeaders);
             return;
           }
         }
 
         if (parts.length === 6 && parts[5] === 'run' && method === 'POST') {
           const run = await patrolEngine.runPatrol(workspaceId, patrolId);
-          sendJson(res, 200, { run });
+          sendJson(res, 200, { run }, corsHeaders);
           return;
         }
       }
@@ -951,53 +1465,94 @@ export async function startDaemonServer(
           const unacknowledgedOnly = url.searchParams.get('unacknowledged') === 'true';
           const limitParam = url.searchParams.get('limit');
           const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
-          sendJson(res, 200, {
-            alerts: store.listAlerts(workspaceId, { unacknowledgedOnly, limit }),
-          });
+          sendJson(
+            res,
+            200,
+            {
+              alerts: store.listAlerts(workspaceId, { unacknowledgedOnly, limit }),
+            },
+            corsHeaders,
+          );
           return;
         }
         if (parts.length === 6 && parts[5] === 'ack' && method === 'POST') {
           const alertId = parts[4];
           const alert = store.acknowledgeAlert(workspaceId, alertId);
           if (!alert) {
-            sendError(res, 404, 'ALERT_NOT_FOUND', `Alert ${alertId} not found.`);
+            sendError(
+              res,
+              404,
+              'ALERT_NOT_FOUND',
+              `Alert ${alertId} not found.`,
+              undefined,
+              corsHeaders,
+            );
             return;
           }
-          sendJson(res, 200, { alert });
+          sendJson(res, 200, { alert }, corsHeaders);
           return;
         }
       }
     }
 
-    sendError(res, 404, 'NOT_FOUND', `Route ${method} ${pathname} not found.`);
+    sendError(res, 404, 'NOT_FOUND', `Route ${method} ${pathname} not found.`, undefined, corsHeaders);
   };
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = (req.method ?? 'GET').toUpperCase();
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const reqHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const originAllowed = isOriginAllowed(originHeader, reqHost, extraAllowedOrigins, host);
+    const corsHeaders = buildCorsHeaders(originHeader, originAllowed);
+
     if (method === 'OPTIONS') {
-      res.writeHead(204, corsHeaders());
+      if (originHeader && !originAllowed) {
+        sendError(
+          res,
+          403,
+          'ORIGIN_FORBIDDEN',
+          `Origin "${originHeader}" is not allowed.`,
+          undefined,
+          {},
+        );
+        return;
+      }
+      res.writeHead(204, corsHeaders);
       res.end();
       return;
     }
 
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? host}`);
+    const url = parseRequestUrl(req.url, reqHost, host);
 
     // Serve static SPA assets for non-/api and non-/ws requests
     if (!url.pathname.startsWith('/api') && url.pathname !== API_ROUTES.WS) {
       if (tryServeStaticSpa(staticDir, method, url.pathname, res)) {
         return;
       }
-      sendError(res, 404, 'NOT_FOUND', `Path ${url.pathname} not found.`);
+      sendError(res, 404, 'NOT_FOUND', `Path ${url.pathname} not found.`, undefined, corsHeaders);
       return;
     }
 
-    handleApiRequest(req, res, url).catch((err: unknown) => {
+    // Strict browser Origin enforcement on all /api/* routes (blocks cross-origin abuse)
+    if (originHeader && !originAllowed) {
+      sendError(
+        res,
+        403,
+        'ORIGIN_FORBIDDEN',
+        `Origin "${originHeader}" is not allowed.`,
+        undefined,
+        {},
+      );
+      return;
+    }
+
+    handleApiRequest(req, res, url, corsHeaders).catch((err: unknown) => {
       if (err instanceof DaemonHttpError) {
-        sendError(res, err.statusCode, err.code, err.message, err.details);
+        sendError(res, err.statusCode, err.code, err.message, err.details, corsHeaders);
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
-      sendError(res, 500, 'INTERNAL_ERROR', message);
+      sendError(res, 500, 'INTERNAL_ERROR', message, undefined, corsHeaders);
     });
   });
 
@@ -1006,8 +1561,19 @@ export async function startDaemonServer(
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? host}`);
+    const reqHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const url = parseRequestUrl(req.url, reqHost, host);
     if (url.pathname !== API_ROUTES.WS) {
+      socket.destroy();
+      return;
+    }
+
+    // Strict Origin check BEFORE wss.handleUpgrade — blocks CSWSH RCE & DNS rebinding
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!isOriginAllowed(originHeader, reqHost, extraAllowedOrigins, host)) {
+      socket.write(
+        'HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nOrigin not allowed',
+      );
       socket.destroy();
       return;
     }
@@ -1080,13 +1646,13 @@ export async function startDaemonServer(
             const state = ptyManager.getPaneState(pane);
             const ts = new Date().toISOString();
             if (msg.includeBuffer !== false) {
-              const buf = ptyManager.getPaneBuffer(msg.paneId);
-              if (buf.raw.length > 0) {
+              const rawBuf = ptyManager.getPaneRawScrollback(msg.paneId);
+              if (rawBuf.length > 0) {
                 sendWs(ws, {
                   type: 'pty:data',
                   workspaceId: pane.workspaceId,
                   paneId: pane.id,
-                  data: buf.raw,
+                  data: rawBuf,
                   seq: 0,
                   ts,
                 });
@@ -1129,9 +1695,23 @@ export async function startDaemonServer(
   const address = server.address();
   const actualPort =
     typeof address === 'object' && address !== null ? address.port : requestedPort;
-  const actualUrl = `http://${host}:${actualPort}`;
+  const actualUrl = normalizeInternalDaemonUrl(host, actualPort);
   ptyManager.setDaemonUrl(actualUrl);
   patrolEngine.start();
+
+  // Honor `autoStartPanes: true` for persisted workspaces on daemon startup
+  if (enableAutoStartPanes) {
+    for (const ws of store.listWorkspaces()) {
+      if (!ws.autoStartPanes) continue;
+      for (const pane of ws.panes) {
+        try {
+          ptyManager.startPane(ws.id, pane.id);
+        } catch {
+          // non-fatal if CLI binary isn't available at boot
+        }
+      }
+    }
+  }
 
   return {
     server,

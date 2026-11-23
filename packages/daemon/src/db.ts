@@ -2,19 +2,42 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+export const LATEST_SCHEMA_VERSION = 2 as const;
+
+export interface SchemaMigrationRecord {
+  version: number;
+  name: string;
+  appliedAt: string;
+}
+
 export interface DaemonDatabase {
   db: DatabaseSync;
   dbPath: string;
+  schemaVersion: number;
   close(): void;
 }
 
-const SCHEMA_SQL = `
+interface SchemaMigration {
+  version: number;
+  name: string;
+  up(db: DatabaseSync): void;
+}
+
+const BOOTSTRAP_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+);
+`;
+
+const SCHEMA_V1_SQL = `
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -182,8 +205,97 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE INDEX IF NOT EXISTS idx_alerts_workspace ON alerts(workspace_id, acknowledged, created_at);
 `;
 
+function hasColumn(db: DatabaseSync, tableName: string, columnName: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name?: unknown }>;
+  return rows.some((row) => String(row.name) === columnName);
+}
+
+function addColumnIfMissing(
+  db: DatabaseSync,
+  tableName: string,
+  columnName: string,
+  columnDef: string,
+): void {
+  if (!hasColumn(db, tableName, columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef};`);
+  }
+}
+
+const MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    version: 1,
+    name: 'initial_schema',
+    up: (db) => {
+      db.exec(SCHEMA_V1_SQL);
+    },
+  },
+  {
+    version: 2,
+    name: 'wave1_trust_handoff_patrol_columns',
+    up: (db) => {
+      addColumnIfMissing(db, 'workspaces', 'repo_config_trusted', 'INTEGER NOT NULL DEFAULT 1');
+      addColumnIfMissing(db, 'workspaces', 'untrusted_repo_config_json', 'TEXT');
+      addColumnIfMissing(db, 'handoffs', 'delivery_error', 'TEXT');
+      addColumnIfMissing(db, 'patrol_runs', 'exit_code', 'INTEGER');
+      addColumnIfMissing(db, 'patrol_runs', 'error', 'TEXT');
+    },
+  },
+];
+
+export function listSchemaMigrations(db: DatabaseSync): SchemaMigrationRecord[] {
+  const rows = db
+    .prepare('SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC')
+    .all() as Array<{ version?: unknown; name?: unknown; applied_at?: unknown }>;
+  return rows.map((row) => ({
+    version: Number(row.version),
+    name: String(row.name),
+    appliedAt: String(row.applied_at),
+  }));
+}
+
+function runMigrations(db: DatabaseSync): number {
+  db.exec(BOOTSTRAP_SQL);
+
+  const appliedRows = db
+    .prepare('SELECT version FROM schema_migrations')
+    .all() as Array<{ version?: unknown }>;
+  const applied = new Set<number>(appliedRows.map((row) => Number(row.version)));
+
+  for (const migration of MIGRATIONS) {
+    if (applied.has(migration.version)) {
+      continue;
+    }
+
+    const now = new Date().toISOString();
+    db.exec('BEGIN');
+    try {
+      migration.up(db);
+      db.prepare(
+        'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+      ).run(migration.version, migration.name, now);
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback errors
+      }
+      throw err;
+    }
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO meta (key, value, updated_at) VALUES ('schema_version', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(String(LATEST_SCHEMA_VERSION), now);
+
+  return LATEST_SCHEMA_VERSION;
+}
+
 /**
- * Opens a SQLite database using Node 24 / Electron built-in `node:sqlite` (`DatabaseSync`).
+ * Opens a SQLite database using Node 24 / Electron built-in `node:sqlite` (`DatabaseSync`)
+ * and runs idempotent versioned schema migrations (`schema_migrations`).
  * Zero native C++ addon ABI mismatches between plain Node and Electron!
  */
 export function openDaemonDatabase(dbPath: string): DaemonDatabase {
@@ -195,17 +307,13 @@ export function openDaemonDatabase(dbPath: string): DaemonDatabase {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec(SCHEMA_SQL);
 
-  const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO meta (key, value, updated_at) VALUES ('schema_version', '1', ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).run(now);
+  const schemaVersion = runMigrations(db);
 
   return {
     db,
     dbPath,
+    schemaVersion,
     close: () => db.close(),
   };
 }

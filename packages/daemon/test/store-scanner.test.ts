@@ -143,7 +143,7 @@ describe('SQLite DaemonStore CRUD & persistence', () => {
     db2.close();
   });
 
-  it('loads defaults from .24hours/workspace.json and only syncs back when file opts in', () => {
+  it('guards untrusted .24hours/workspace.json executable fields until explicitly trusted and only syncs back when opted in', () => {
     const dir = makeTempDir('24h-wsjson-');
     const repoDir = join(dir, 'repo');
     const cfgDir = join(repoDir, '.24hours');
@@ -161,19 +161,37 @@ describe('SQLite DaemonStore CRUD & persistence', () => {
     const db = openDaemonDatabase(':memory:');
     const store = new DaemonStore(db);
 
-    const ws = store.createWorkspace({
-      name: 'Configured Repo',
+    // Without explicit trust, non-executable defaults load while verifyCommands are blocked
+    const untrustedWs = store.createWorkspace({
+      name: 'Untrusted Repo',
       repoPath: repoDir,
     });
-    expect(ws.defaultBranch).toBe('develop');
-    expect(ws.maxReviewRounds).toBe(3);
-    expect(ws.verifyCommands).toHaveLength(1);
+    expect(untrustedWs.defaultBranch).toBe('develop');
+    expect(untrustedWs.maxReviewRounds).toBe(3);
+    expect(untrustedWs.verifyCommands).toHaveLength(0);
+    expect(untrustedWs.repoConfigTrusted).toBe(false);
+    expect(untrustedWs.untrustedRepoConfigSummary?.hasVerifyCommands).toBe(true);
 
-    store.updateWorkspace(ws.id, { maxReviewRounds: 4 });
+    // Explicit trust applies verifyCommands and allows opt-in sync back
+    const trustedResult = store.setWorkspaceRepoConfigTrust(untrustedWs.id, true)!;
+    expect(trustedResult.workspace.repoConfigTrusted).toBe(true);
+    expect(trustedResult.workspace.untrustedRepoConfigSummary).toBeNull();
+    expect(trustedResult.workspace.verifyCommands).toHaveLength(1);
+
+    store.updateWorkspace(untrustedWs.id, { maxReviewRounds: 4 });
     const synced = JSON.parse(readFileSync(join(cfgDir, 'workspace.json'), 'utf8')) as {
       maxReviewRounds: number;
     };
     expect(synced.maxReviewRounds).toBe(4);
+
+    // Creating with trustRepoConfig: true applies verifyCommands immediately
+    const preTrusted = store.createWorkspace({
+      name: 'Trusted Repo',
+      repoPath: repoDir,
+      trustRepoConfig: true,
+    });
+    expect(preTrusted.repoConfigTrusted).toBe(true);
+    expect(preTrusted.verifyCommands).toHaveLength(1);
 
     // Repo without .24hours/workspace.json is NOT polluted on create/update
     const cleanRepo = join(dir, 'clean-repo');

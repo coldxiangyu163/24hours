@@ -6,6 +6,10 @@ import { wsClient } from './api/ws';
 import { useAppStore } from './store/appStore';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
+import {
+  InsecureNetworkBanner,
+  UntrustedRepoConfigBanner,
+} from './components/layout/SecurityBanners';
 import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
 import { OnboardingEmptyState } from './components/layout/OnboardingEmptyState';
 import { AlertsPopover } from './components/layout/AlertsPopover';
@@ -130,12 +134,14 @@ export function App() {
       <SidebarRail />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <InsecureNetworkBanner />
         <TopBar
           nowMs={nowMs}
           onQuickNewTask={() => {
             setNewTaskModalOpen(true);
           }}
         />
+        <UntrustedRepoConfigBanner />
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {showOnboarding ? (

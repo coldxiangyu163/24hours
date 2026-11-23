@@ -109,14 +109,14 @@ export function SquadSection() {
         await updatePane(editingPaneId, {
           name: form.name.trim(),
           adapterId: form.adapterId,
-          command: form.command.trim() || undefined,
-          args: parsedArgs.length > 0 ? parsedArgs : undefined,
-          model: form.model.trim() || undefined,
-          cwd: form.cwd.trim() || undefined,
+          command: form.command.trim() || null,
+          args: parsedArgs.length > 0 ? parsedArgs : null,
+          model: form.model.trim() || null,
+          cwd: form.cwd.trim() || null,
           permissionScope: form.permissionScope,
           autoRestart: form.autoRestart,
           persistent: form.persistent,
-          systemPrompt: form.systemPrompt.trim() || undefined,
+          systemPrompt: form.systemPrompt.trim() || null,
         });
       }
       setEditingPaneId(null);

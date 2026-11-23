@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  API_ROUTES,
+  BRACKETED_PASTE,
   CLI_ADAPTER_LIST,
   DEFAULT_CLI_ADAPTERS,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_SQUAD_TEMPLATE,
+  HOOK_ENV_VARS,
   KANBAN_COLUMNS,
   PANE_STATUSES,
   getDraftShieldRemainingMs,
@@ -14,9 +17,20 @@ import {
   resolveDefaultDataDir,
   resolvePlatformShell,
   shouldEscalateReview,
+  stripAnsi,
+  validateCreateHandoffRequest,
   validateCreatePatrolRequest,
   validateCreateTaskRequest,
+  validateCreateWorkspaceRequest,
+  validateInspectRepoRequest,
   validateMergeRequest,
+  validateSendPaneMessageRequest,
+  validateTrustRepoConfigRequest,
+  validateUpdatePaneRequest,
+  validateUpdatePatrolRequest,
+  validateUpdateTaskRequest,
+  validateUpdateWorkspaceRequest,
+  type PaneRuntimeState,
 } from '../src/index.js';
 
 describe('@24hours/shared contracts', () => {
@@ -165,5 +179,431 @@ describe('@24hours/shared contracts', () => {
     expect(resolveDefaultDataDir('linux', { XDG_DATA_HOME: '/home/dev/.local/share' })).toBe(
       '/home/dev/.local/share/24hours',
     );
+  });
+
+  it('aligns all 7 CLI adapter presets with empirically verified flags', () => {
+    const agentAdapters = ['claude', 'codex', 'agy', 'omp', 'pi', 'gemini', 'opencode'] as const;
+    for (const id of agentAdapters) {
+      const preset = DEFAULT_CLI_ADAPTERS[id];
+      expect(preset.resumeArgs && preset.resumeArgs.length > 0, `${id}.resumeArgs`).toBe(true);
+      expect(preset.readOnlyArgs && preset.readOnlyArgs.length > 0, `${id}.readOnlyArgs`).toBe(
+        true,
+      );
+    }
+
+    // claude: session-scoped --settings hooks
+    expect(DEFAULT_CLI_ADAPTERS.claude.resumeArgs).toEqual(['--continue']);
+    expect(DEFAULT_CLI_ADAPTERS.claude.systemPromptFlag).toBe('--append-system-prompt');
+    expect(DEFAULT_CLI_ADAPTERS.claude.systemPromptMode).toBe('flag');
+    expect(DEFAULT_CLI_ADAPTERS.claude.readOnlyArgs).toEqual(['--permission-mode', 'plan']);
+    expect(DEFAULT_CLI_ADAPTERS.claude.settingsFlag).toBe('--settings');
+    expect(DEFAULT_CLI_ADAPTERS.claude.supportsScopedSettingsHooks).toBe(true);
+    expect(DEFAULT_CLI_ADAPTERS.claude.scopedHooksFormat).toBe('claude');
+
+    // codex: subcommand resume positioning + TOML developer_instructions + read-only sandbox
+    expect(DEFAULT_CLI_ADAPTERS.codex.resumeArgs).toEqual(['resume', '--last']);
+    expect(DEFAULT_CLI_ADAPTERS.codex.resumePlacement).toBe('subcommand');
+    expect(DEFAULT_CLI_ADAPTERS.codex.systemPromptMode).toBe('codex_config');
+    expect(DEFAULT_CLI_ADAPTERS.codex.systemPromptConfigKey).toBe('developer_instructions');
+    expect(DEFAULT_CLI_ADAPTERS.codex.readOnlyArgs).toEqual(['-s', 'read-only']);
+
+    // agy: plan + sandbox read-only; --settings does NOT accept hooks
+    expect(DEFAULT_CLI_ADAPTERS.agy.resumeArgs).toEqual(['--continue']);
+    expect(DEFAULT_CLI_ADAPTERS.agy.readOnlyArgs).toEqual(['--mode', 'plan', '--sandbox']);
+    expect(DEFAULT_CLI_ADAPTERS.agy.settingsFlag).toBe('--settings');
+    expect(DEFAULT_CLI_ADAPTERS.agy.supportsScopedSettingsHooks).toBe(false);
+
+    // omp: fixed broken --restore -> --continue, append system prompt, safe read-only tool list
+    expect(DEFAULT_CLI_ADAPTERS.omp.resumeArgs).toEqual(['--continue']);
+    expect(DEFAULT_CLI_ADAPTERS.omp.resumeArgs).not.toContain('--restore');
+    expect(DEFAULT_CLI_ADAPTERS.omp.systemPromptFlag).toBe('--append-system-prompt');
+    expect(DEFAULT_CLI_ADAPTERS.omp.systemPromptMode).toBe('flag');
+    expect(DEFAULT_CLI_ADAPTERS.omp.readOnlyArgs).toEqual(['--tools', 'read,grep,glob']);
+
+    // pi: --continue, --append-system-prompt, read-only tool allowlist
+    expect(DEFAULT_CLI_ADAPTERS.pi.resumeArgs).toEqual(['--continue']);
+    expect(DEFAULT_CLI_ADAPTERS.pi.systemPromptFlag).toBe('--append-system-prompt');
+    expect(DEFAULT_CLI_ADAPTERS.pi.systemPromptMode).toBe('flag');
+    expect(DEFAULT_CLI_ADAPTERS.pi.readOnlyArgs).toEqual(['--tools', 'read,grep,find,ls']);
+
+    // gemini: --resume latest, --approval-mode plan
+    expect(DEFAULT_CLI_ADAPTERS.gemini.resumeArgs).toEqual(['--resume', 'latest']);
+    expect(DEFAULT_CLI_ADAPTERS.gemini.readOnlyArgs).toEqual(['--approval-mode', 'plan']);
+
+    // opencode: -c, --agent plan
+    expect(DEFAULT_CLI_ADAPTERS.opencode.resumeArgs).toEqual(['-c']);
+    expect(DEFAULT_CLI_ADAPTERS.opencode.readOnlyArgs).toEqual(['--agent', 'plan']);
+  });
+
+  it('exports Wave 1 security/hook env constants, bracketed paste markers, and routes', () => {
+    expect(HOOK_ENV_VARS.PANE_ID).toBe('TWENTYFOUR_PANE_ID');
+    expect(HOOK_ENV_VARS.BLOCK_PUSH).toBe('TWENTYFOUR_BLOCK_PUSH');
+    expect(HOOK_ENV_VARS.PERMISSION_SCOPE).toBe('TWENTYFOUR_PERMISSION_SCOPE');
+    expect(BRACKETED_PASTE.ENABLE).toBe('\x1b[?2004h');
+    expect(BRACKETED_PASTE.DISABLE).toBe('\x1b[?2004l');
+    expect(BRACKETED_PASTE.START).toBe('\x1b[200~');
+    expect(BRACKETED_PASTE.END).toBe('\x1b[201~');
+    expect(API_ROUTES.WORKSPACES_INSPECT_REPO).toBe('/api/workspaces/inspect-repo');
+    expect(API_ROUTES.workspaceTrustConfig('ws/1')).toBe('/api/workspaces/ws%2F1/trust-config');
+  });
+
+  it('strips CSI, OSC, DCS, and ESC sequences cleanly while preserving UTF-8/Chinese and newlines', () => {
+    expect(stripAnsi('')).toBe('');
+    expect(stripAnsi('plain text\nline 2')).toBe('plain text\nline 2');
+
+    // CSI colors, private modes, bracketed paste
+    expect(
+      stripAnsi('\x1b[31mError:\x1b[0m \x1b[38;2;10;200;50m中文测试🚀\x1b[0m\n\x1b[?2004h第二行\x1b[?2004l'),
+    ).toBe('Error: 中文测试🚀\n第二行');
+    expect(stripAnsi('\x1b[200~multi\nline\x1b[201~')).toBe('multi\nline');
+
+    // OSC (BEL and ST terminated, including OSC 7501 and OSC 8 hyperlinks)
+    expect(
+      stripAnsi(
+        '\x1b]7501;{"status":"idle"}\x07\x1b]0;Window 标题\x07\x1b]8;;https://example.com\x1b\\Click\x1b]8;;\x1b\\',
+      ),
+    ).toBe('Click');
+
+    // DCS and 2/3-byte ESC sequences
+    expect(stripAnsi('\x1bP+q544e\x1b\\\x1b(B\x1b7\x1b=Hello 世界\x1b8\x1b>\r\nOK')).toBe(
+      'Hello 世界\r\nOK',
+    );
+  });
+
+  it('validates PATCH workspace requests including null clearing and numeric bounds', () => {
+    expect(
+      validateUpdateWorkspaceRequest({
+        name: 'Updated Repo',
+        defaultBranch: 'main',
+        worktreeBaseDir: null,
+        worktreeEnabled: true,
+        maxReviewRounds: 3,
+        draftWaitMs: 0,
+        stallTimeoutMs: 1000,
+        autoStartPanes: false,
+        verifyCommands: [{ id: 'v1', name: 'Test', command: 'pnpm test', timeoutMs: 5000 }],
+      }).ok,
+    ).toBe(true);
+
+    expect(validateUpdateWorkspaceRequest(null).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ name: '   ' }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ worktreeBaseDir: 42 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ maxReviewRounds: -1 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ maxReviewRounds: 0 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ draftWaitMs: -1 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ stallTimeoutMs: 0 }).ok).toBe(true);
+    expect(validateUpdateWorkspaceRequest({ stallTimeoutMs: 500 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ stallTimeoutMs: 999 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ stallTimeoutMs: -1 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ stallTimeoutMs: -50 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ stallTimeoutMs: 1000.5 }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ verifyCommands: 'pnpm test' }).ok).toBe(false);
+    expect(
+      validateUpdateWorkspaceRequest({
+        verifyCommands: [{ id: 'v1', name: 'Test', command: 'pnpm test', timeoutMs: 0 }],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('validates POST workspace panes array structure and rejects malformed pane entries', () => {
+    const base = { name: 'My Repo', repoPath: '/tmp/repo' };
+
+    // Accepts valid full and minimal panes arrays (and empty array)
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [
+          {
+            name: 'Dev',
+            role: 'dev',
+            adapterId: 'claude',
+            command: 'claude',
+            args: ['--continue'],
+            model: 'claude-sonnet-4-6',
+            cwd: '/tmp/repo',
+            env: { NODE_ENV: 'test' },
+            systemPrompt: 'Focus on fixes.',
+            permissionScope: 'workspace-write',
+            autoRestart: true,
+            persistent: true,
+            order: 0,
+          },
+          {
+            name: 'Review',
+            role: 'review',
+            adapterId: 'codex',
+          },
+        ],
+      }).ok,
+    ).toBe(true);
+    expect(validateCreateWorkspaceRequest({ ...base, panes: [] }).ok).toBe(true);
+
+    // Rejects non-array panes
+    expect(validateCreateWorkspaceRequest({ ...base, panes: 'dev' }).ok).toBe(false);
+    expect(validateCreateWorkspaceRequest({ ...base, panes: {} }).ok).toBe(false);
+    expect(validateCreateWorkspaceRequest({ ...base, panes: null }).ok).toBe(false);
+    expect(validateCreateWorkspaceRequest({ ...base, panes: 123 }).ok).toBe(false);
+
+    // Rejects non-object pane elements
+    expect(validateCreateWorkspaceRequest({ ...base, panes: [null] }).ok).toBe(false);
+    expect(validateCreateWorkspaceRequest({ ...base, panes: ['dev'] }).ok).toBe(false);
+
+    // Rejects missing/empty name, bad role, bad adapterId
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ role: 'dev', adapterId: 'claude' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: '   ', role: 'dev', adapterId: 'claude' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'architect', adapterId: 'claude' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: '' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 42 }],
+      }).ok,
+    ).toBe(false);
+
+    // Rejects bad optional pane field types
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', command: 123 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', args: '--continue' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', args: ['ok', 42] }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', model: 99 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', cwd: false }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', env: { FOO: 123 } }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', env: ['FOO=bar'] }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', systemPrompt: {} }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', permissionScope: 'admin' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', autoRestart: 'yes' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', persistent: 1 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', order: -1 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        ...base,
+        panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', order: 1.5 }],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('exposes optional worktreePath on PaneRuntimeState', () => {
+    const withWorktree: PaneRuntimeState = {
+      paneId: 'pane_1',
+      workspaceId: 'ws_1',
+      name: 'Dev',
+      role: 'dev',
+      adapterId: 'claude',
+      status: 'idle',
+      statusSource: 'pty_activity',
+      cwd: '/tmp/wt/task-1',
+      worktreePath: '/tmp/wt/task-1',
+      cols: 120,
+      rows: 36,
+      restartCount: 0,
+      stalled: false,
+    };
+    const withoutWorktree: PaneRuntimeState = {
+      ...withWorktree,
+      worktreePath: null,
+    };
+    expect(withWorktree.worktreePath).toBe('/tmp/wt/task-1');
+    expect(withoutWorktree.worktreePath).toBeNull();
+  });
+
+  it('validates PATCH pane requests including null clearing and type checks', () => {
+    expect(
+      validateUpdatePaneRequest({
+        name: 'Reviewer',
+        adapterId: 'omp',
+        command: null,
+        args: null,
+        model: null,
+        cwd: null,
+        env: null,
+        systemPrompt: null,
+        permissionScope: 'read-only',
+        autoRestart: true,
+        persistent: true,
+        order: 0,
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      validateUpdatePaneRequest({
+        args: ['--model', 'sonnet'],
+        env: { FOO: 'bar' },
+      }).ok,
+    ).toBe(true);
+
+    expect(validateUpdatePaneRequest([]).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ name: '' }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ permissionScope: 'admin' }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ args: ['ok', 123] }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ env: { BAD: 123 } }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ order: -1 }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ persistent: 'yes' }).ok).toBe(false);
+  });
+
+  it('validates PATCH patrol requests including null clearing and numeric bounds', () => {
+    expect(
+      validateUpdatePatrolRequest({
+        name: 'Git Watch',
+        enabled: true,
+        intervalSeconds: 5,
+        command: null,
+        url: null,
+        targetPaneId: null,
+        promptTemplate: null,
+        dedupWindowSeconds: 0,
+        timeoutMs: null,
+      }).ok,
+    ).toBe(true);
+
+    expect(validateUpdatePatrolRequest({ intervalSeconds: 4 }).ok).toBe(false);
+    expect(validateUpdatePatrolRequest({ intervalSeconds: -10 }).ok).toBe(false);
+    expect(validateUpdatePatrolRequest({ timeoutMs: 0 }).ok).toBe(false);
+    expect(validateUpdatePatrolRequest({ timeoutMs: -1 }).ok).toBe(false);
+    expect(validateUpdatePatrolRequest({ dedupWindowSeconds: -5 }).ok).toBe(false);
+    expect(validateUpdatePatrolRequest({ command: 123 }).ok).toBe(false);
+    expect(validateUpdatePatrolRequest({ enabled: 'true' }).ok).toBe(false);
+  });
+
+  it('validates PATCH task requests including null clearing and array/object checks', () => {
+    expect(
+      validateUpdateTaskRequest({
+        title: 'Ship Wave 1',
+        status: 'ready',
+        priority: 'high',
+        labels: ['wave1', 'security'],
+        archived: false,
+        assignedPaneId: null,
+        branchName: null,
+        worktreePath: null,
+        maxReviewRounds: 2,
+        metadata: null,
+      }).ok,
+    ).toBe(true);
+
+    expect(validateUpdateTaskRequest({ labels: ['ok', 42] }).ok).toBe(false);
+    expect(validateUpdateTaskRequest({ status: 'invalid' }).ok).toBe(false);
+    expect(validateUpdateTaskRequest({ maxReviewRounds: -1 }).ok).toBe(false);
+    expect(validateUpdateTaskRequest({ assignedPaneId: 99 }).ok).toBe(false);
+    expect(validateUpdateTaskRequest({ metadata: ['not-an-object'] }).ok).toBe(false);
+  });
+
+  it('validates inspect-repo, trust-config, and stopped-pane delivery options', () => {
+    expect(validateInspectRepoRequest({ repoPath: '/tmp/repo' }).ok).toBe(true);
+    expect(validateInspectRepoRequest({ repoPath: '  ' }).ok).toBe(false);
+
+    expect(validateTrustRepoConfigRequest({ trust: true }).ok).toBe(true);
+    expect(validateTrustRepoConfigRequest({ trust: false }).ok).toBe(true);
+    expect(validateTrustRepoConfigRequest({ trust: 'true' }).ok).toBe(false);
+
+    expect(
+      validateSendPaneMessageRequest({
+        text: 'hello',
+        queueIfStopped: true,
+        deliveryMode: 'queue_if_stopped',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateSendPaneMessageRequest({
+        text: 'hello',
+        deliveryMode: 'invalid_mode',
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateCreateHandoffRequest({
+        toPaneId: 'pane_1',
+        kind: 'assign',
+        message: 'Take this task',
+        queueIfStopped: true,
+        deliveryMode: 'auto_start',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreateHandoffRequest({
+        toPaneId: 'pane_1',
+        kind: 'assign',
+        message: 'Take this task',
+        queueIfStopped: 'yes',
+      }).ok,
+    ).toBe(false);
   });
 });

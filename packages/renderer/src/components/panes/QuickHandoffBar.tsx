@@ -60,7 +60,7 @@ export function QuickHandoffBar() {
         respectDraftShield,
         waitForIdle,
       });
-      if (res) {
+      if (res && res.deliveryStatus !== 'failed') {
         setMessage('');
       }
     } finally {
@@ -274,6 +274,11 @@ export function QuickHandoffBar() {
                           </span>
                         </div>
                         <p className="truncate text-[var(--text-secondary)]">{h.message}</p>
+                        {(h.deliveryError || h.error) && (
+                          <p className="truncate text-[10px] text-rose-500">
+                            {h.deliveryError || h.error}
+                          </p>
+                        )}
                       </div>
                       <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
                         {formatRelativeTime(h.createdAt)}
