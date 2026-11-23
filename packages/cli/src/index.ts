@@ -8,8 +8,11 @@ import {
   HANDOFF_KINDS,
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
+  MERGE_STRATEGIES,
   TASK_PRIORITIES,
+  isGitSha,
   isHandoffKind,
+  isMergeStrategy,
   isTaskPriority,
   isTaskStatus,
   stripAnsi,
@@ -25,6 +28,7 @@ import {
   type HookEventResponse,
   type ListTasksResponse,
   type ListWorkspacesResponse,
+  type MergeTaskRequest,
   type PaneBufferResponse,
   type PaneRuntimeState,
   type RecordReviewRequest,
@@ -51,6 +55,8 @@ import {
   DaemonClient,
   resolveAuthToken,
   resolveDaemonUrl,
+  resolveHookToken,
+  resolvePaneId,
   resolvePaneTarget,
   type FetchLike,
 } from './client.js';
@@ -59,9 +65,12 @@ import {
   formatHandoffSummary,
   formatHealth,
   formatHumanReviewEscalation,
+  formatMergePreview,
+  formatMergeResult,
   formatPaneStatus,
   formatReviewResult,
   formatTaskDetail,
+  formatTaskRef,
   formatTasksList,
   formatVerifyResult,
   formatWorkspaces,
@@ -75,6 +84,8 @@ export {
   DaemonClient,
   resolveAuthToken,
   resolveDaemonUrl,
+  resolveHookToken,
+  resolvePaneId,
   resolvePaneTarget,
 } from './client.js';
 
@@ -114,14 +125,19 @@ export function buildHelpText(baseUrl: string): string {
     '      Read ANSI-stripped scrollback lines from another pane (use --ansi / --raw for raw ANSI stream).',
     '  24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue]',
     '      Send text to another pane (respects human typing shield unless --force; --queue queues if stopped).',
-    '  24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <kind>] [--if-idle] [--force] [--queue]',
+    '  24h handoff <to-role-or-pane-id> <message...> [--task <id|#N>] [--kind <kind>] [--if-idle] [--force] [--queue]',
     '      Send a tracked handoff (auto-resolves active task from calling pane; enforces review-round cap).',
-    '  24h escalate <reason...> [--task <id>] [--if-idle] [--force] [--queue]',
+    '  24h escalate <reason...> [--task <id|#N>] [--if-idle] [--force] [--queue]',
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
-    '  24h tasks [list | show <id> | create <title> | move <id> <status> | verify <id> | review <id> <decision> <summary...>]',
+    '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha>]',
     '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
-    '      create: --desc <text> --priority <low|medium|high|urgent> --status <col> --label <l>',
-    '      review: <decision> is approved | changes_requested | escalated (--reviewer <id> --sha <sha>)',
+    '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l>',
+    '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l>',
+    '      archive:       [--unarchive] archive or restore a task',
+    '      conclude:      set a concise 1-line conclusion surfaced on Kanban cards & handoffs',
+    '      review:        <decision> is approved | changes_requested | escalated (--reviewer <id> --sha <sha>)',
+    '      merge-preview: inspect branch, HEAD SHA, ahead/behind, conflicts, and mergeAuthority',
+    '      merge:         --sha <sha> [--strategy merge|squash|ff-only] [--cleanup] [--message <msg>]',
     '  24h hook <event> [--detail <text>]',
     '      Scoped lifecycle hook reporter (silent no-op outside 24hours-managed panes).',
     '  24h help',
@@ -240,6 +256,8 @@ export async function runCli(
     const client = new DaemonClient({
       baseUrl,
       authToken,
+      paneId: resolvePaneId(env),
+      hookToken: resolveHookToken(env),
       fetchImpl: runtime.fetchImpl,
     });
 
@@ -653,7 +671,7 @@ export async function runCli(
       if (sub === 'show') {
         const taskId = rest[1];
         if (!taskId) {
-          throw new CliUsageError('Usage: 24h tasks show <id>');
+          throw new CliUsageError('Usage: 24h tasks show <id|#N>');
         }
         const data = await client.request<TaskDetailResponse | TaskResponse>(
           'GET',
@@ -669,7 +687,7 @@ export async function runCli(
         const title = rest.slice(1).join(' ').trim();
         if (!title) {
           throw new CliUsageError(
-            'Usage: 24h tasks create <title> [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>]',
+            'Usage: 24h tasks create <title> [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>] [--conclusion <text>]',
           );
         }
         const statusRaw = getStringOption(options, 'status');
@@ -684,10 +702,12 @@ export async function runCli(
             `Invalid --priority "${priorityRaw}". Valid priorities: ${TASK_PRIORITIES.join(', ')}`,
           );
         }
+        const conclusionRaw = getStringOption(options, 'conclusion')?.trim();
         const body: CreateTaskRequest = {
           title,
           description:
             getStringOption(options, 'desc') ?? getStringOption(options, 'description') ?? '',
+          ...(conclusionRaw ? { conclusion: conclusionRaw } : {}),
           status: statusRaw,
           priority: priorityRaw,
           source: 'cli',
@@ -699,7 +719,108 @@ export async function runCli(
         printOutput(
           globals.json,
           data,
-          `Created task ${data.task.id} [${data.task.status}] ${data.task.title}`,
+          `Created task ${formatTaskRef(data.task)} [${data.task.status}] ${data.task.title}`,
+        );
+        return 0;
+      }
+
+      if (sub === 'update') {
+        const taskRef = rest[1];
+        if (!taskRef) {
+          throw new CliUsageError(
+            'Usage: 24h tasks update <id|#N> [--title <text>] [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>] [--conclusion <text>]',
+          );
+        }
+
+        const titleRaw = getStringOption(options, 'title');
+        if (titleRaw !== undefined && titleRaw.trim().length === 0) {
+          throw new CliUsageError('Option --title must be a non-empty string.');
+        }
+
+        const descRaw = getStringOption(options, 'desc') ?? getStringOption(options, 'description');
+
+        const statusRaw = getStringOption(options, 'status');
+        if (statusRaw !== undefined && !isTaskStatus(statusRaw)) {
+          throw new CliUsageError(
+            `Invalid --status "${statusRaw}". Valid Kanban columns: ${KANBAN_COLUMNS.join(', ')}`,
+          );
+        }
+
+        const priorityRaw = getStringOption(options, 'priority');
+        if (priorityRaw !== undefined && !isTaskPriority(priorityRaw)) {
+          throw new CliUsageError(
+            `Invalid --priority "${priorityRaw}". Valid priorities: ${TASK_PRIORITIES.join(', ')}`,
+          );
+        }
+
+        const conclusionRaw = getStringOption(options, 'conclusion');
+        const labels = getStringListOption(options, 'label');
+
+        const body: UpdateTaskRequest = {};
+        if (titleRaw !== undefined) body.title = titleRaw.trim();
+        if (descRaw !== undefined) body.description = descRaw;
+        if (priorityRaw !== undefined) body.priority = priorityRaw;
+        if (statusRaw !== undefined) body.status = statusRaw;
+        if (conclusionRaw !== undefined) {
+          body.conclusion = conclusionRaw.trim().length > 0 ? conclusionRaw.trim() : null;
+        }
+        if (labels !== undefined) body.labels = labels;
+
+        if (Object.keys(body).length === 0) {
+          throw new CliUsageError(
+            'Specify at least one field to update: --title, --desc, --priority, --status, --conclusion, or --label.',
+          );
+        }
+
+        const data = await client.request<TaskResponse>(
+          'PATCH',
+          API_ROUTES.task(workspaceId, taskRef),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Updated task ${formatTaskRef(data.task)} [${data.task.status}] ${data.task.title}${data.task.conclusion ? ` — ${data.task.conclusion}` : ''}`,
+        );
+        return 0;
+      }
+
+      if (sub === 'archive') {
+        const taskRef = rest[1];
+        if (!taskRef) {
+          throw new CliUsageError('Usage: 24h tasks archive <id|#N> [--unarchive]');
+        }
+        const archived = !getBoolOption(options, 'unarchive');
+        const body: UpdateTaskRequest = { archived };
+        const data = await client.request<TaskResponse>(
+          'PATCH',
+          API_ROUTES.task(workspaceId, taskRef),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          `${archived ? 'Archived' : 'Unarchived'} task ${formatTaskRef(data.task)} (${data.task.title})`,
+        );
+        return 0;
+      }
+
+      if (sub === 'conclude') {
+        const taskRef = rest[1];
+        const summary = rest.slice(2).join(' ').trim();
+        if (!taskRef || !summary) {
+          throw new CliUsageError('Usage: 24h tasks conclude <id|#N> <summary...>');
+        }
+        const body: UpdateTaskRequest = { conclusion: summary };
+        const data = await client.request<TaskResponse>(
+          'PATCH',
+          API_ROUTES.task(workspaceId, taskRef),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Concluded task ${formatTaskRef(data.task)}: ${data.task.conclusion ?? summary}`,
         );
         return 0;
       }
@@ -709,7 +830,7 @@ export async function runCli(
         const nextStatus = rest[2];
         if (!taskId || !nextStatus) {
           throw new CliUsageError(
-            `Usage: 24h tasks move <id> <${KANBAN_COLUMNS.join('|')}>`,
+            `Usage: 24h tasks move <id|#N> <${KANBAN_COLUMNS.join('|')}>`,
           );
         }
         if (!isTaskStatus(nextStatus)) {
@@ -726,7 +847,7 @@ export async function runCli(
         printOutput(
           globals.json,
           data,
-          `Moved task ${data.task.id} -> ${data.task.status} (${data.task.title})`,
+          `Moved task ${formatTaskRef(data.task)} -> ${data.task.status} (${data.task.title})`,
         );
         return 0;
       }
@@ -734,7 +855,7 @@ export async function runCli(
       if (sub === 'verify') {
         const taskId = rest[1];
         if (!taskId) {
-          throw new CliUsageError('Usage: 24h tasks verify <id>');
+          throw new CliUsageError('Usage: 24h tasks verify <id|#N>');
         }
         const data = await client.request<VerifyTaskResponse>(
           'POST',
@@ -751,7 +872,7 @@ export async function runCli(
         const summary = rest.slice(3).join(' ').trim();
         if (!taskId || !decision || !summary) {
           throw new CliUsageError(
-            'Usage: 24h tasks review <id> <approved|changes_requested|escalated> <summary...>',
+            'Usage: 24h tasks review <id|#N> <approved|changes_requested|escalated> <summary...>',
           );
         }
         if (
@@ -803,8 +924,63 @@ export async function runCli(
         return 0;
       }
 
+      if (sub === 'merge-preview') {
+        const taskRef = rest[1];
+        if (!taskRef) {
+          throw new CliUsageError('Usage: 24h tasks merge-preview <id|#N>');
+        }
+        const data = await client.mergePreviewTask(workspaceId, taskRef);
+        printOutput(globals.json, data, formatMergePreview(data.preview));
+        return 0;
+      }
+
+      if (sub === 'merge') {
+        const taskRef = rest[1];
+        const sha = getStringOption(options, 'sha')?.trim();
+        if (!taskRef || !sha) {
+          throw new CliUsageError(
+            'Usage: 24h tasks merge <id|#N> --sha <sha> [--strategy merge|squash|ff-only] [--cleanup] [--message <msg>]',
+          );
+        }
+        if (!isGitSha(sha)) {
+          throw new CliUsageError(
+            `Invalid --sha "${sha}". Expected a 7-40 character hex Git SHA.`,
+          );
+        }
+
+        const strategyRaw = getStringOption(options, 'strategy');
+        if (strategyRaw !== undefined && !isMergeStrategy(strategyRaw)) {
+          throw new CliUsageError(
+            `Invalid --strategy "${strategyRaw}". Valid strategies: ${MERGE_STRATEGIES.join(', ')}`,
+          );
+        }
+
+        const cleanupWorktree = getBoolOption(options, 'cleanup');
+        const allowUnverified = getBoolOption(options, 'allow-unverified') ? true : undefined;
+        const commitMessage = getStringOption(options, 'message');
+        const callerPaneId = resolvePaneId(env);
+        const hasPaneEnv = Boolean(callerPaneId || resolveHookToken(env));
+
+        const body: MergeTaskRequest = {
+          expectedHeadSha: sha,
+          ...(strategyRaw !== undefined ? { strategy: strategyRaw } : {}),
+          cleanupWorktree,
+          ...(commitMessage !== undefined ? { commitMessage } : {}),
+          ...(allowUnverified !== undefined ? { allowUnverified } : {}),
+          ...(!hasPaneEnv
+            ? { confirmHumanApproval: true }
+            : callerPaneId
+              ? { callerPaneId }
+              : {}),
+        };
+
+        const data = await client.mergeTask(workspaceId, taskRef, body);
+        printOutput(globals.json, data, formatMergeResult(data.result, data.task));
+        return data.result.ok ? 0 : 1;
+      }
+
       throw new CliUsageError(
-        `Unknown tasks subcommand "${sub}". Use: list | show | create | move | verify | review`,
+        `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | conclude | verify | review | merge-preview | merge`,
       );
     }
 

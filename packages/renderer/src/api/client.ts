@@ -31,6 +31,7 @@ import {
   type SendPaneMessageResponse,
   type SquadTemplate,
   type TaskDetailResponse,
+  type TaskDiffResponse,
   type TaskResponse,
   type TrustRepoConfigRequest,
   type UpdatePaneRequest,
@@ -346,6 +347,25 @@ export class DaemonApiClient {
 
   getMergePreview(workspaceId: string, taskId: string): Promise<MergePreviewResponse> {
     return this.request<MergePreviewResponse>(API_ROUTES.taskMergePreview(workspaceId, taskId));
+  }
+
+  async getTaskDiff(
+    workspaceId: string,
+    taskId: string,
+    fileOrOpts?: string | { file?: string; maxBytes?: number; maxLines?: number },
+  ): Promise<TaskDiffResponse> {
+    const params = new URLSearchParams();
+    if (typeof fileOrOpts === 'string') {
+      if (fileOrOpts.trim()) params.set('file', fileOrOpts);
+    } else if (fileOrOpts) {
+      if (fileOrOpts.file?.trim()) params.set('file', fileOrOpts.file);
+      if (typeof fileOrOpts.maxBytes === 'number') params.set('maxBytes', String(fileOrOpts.maxBytes));
+      if (typeof fileOrOpts.maxLines === 'number') params.set('maxLines', String(fileOrOpts.maxLines));
+    }
+    const qs = params.toString();
+    const path = `${API_ROUTES.taskDiff(workspaceId, taskId)}${qs ? `?${qs}` : ''}`;
+    const res = await this.request<TaskDiffResponse | { diff: TaskDiffResponse }>(path);
+    return 'diff' in res && res.diff ? res.diff : (res as TaskDiffResponse);
   }
 
   mergeTask(

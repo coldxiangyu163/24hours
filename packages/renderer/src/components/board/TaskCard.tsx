@@ -4,13 +4,16 @@ import {
   Archive,
   ArrowRight,
   CheckCircle2,
+  ClipboardCheck,
   GitBranch,
   GitMerge,
   Send,
   ShieldCheck,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
-import { shouldEscalateReview, type PaneConfig, type Task } from '@24hours/shared';
+import type { PaneConfig, ReviewVerdict, Task } from '@24hours/shared';
+import { isTaskEscalated } from '../../utils/briefing';
 import { formatRelativeTime, PRIORITY_META, ROLE_META, shortSha } from '../../utils/format';
 
 interface TaskCardProps {
@@ -26,6 +29,44 @@ interface TaskCardProps {
   onQuickDispatch?: (task: Task) => void;
   onQuickReview?: (task: Task) => void;
   onOpenMergeGate?: (task: Task) => void;
+}
+
+function summarizeLatestRoundVerdicts(
+  verdicts: readonly ReviewVerdict[],
+  panes: readonly PaneConfig[],
+): {
+  label: string;
+  tooltip: string;
+  toneClass: string;
+} {
+  const latestRound = verdicts.reduce((max, v) => Math.max(max, v.round), 0);
+  const roundVerdicts = verdicts.filter((v) => v.round === latestRound);
+  const approvedCount = roundVerdicts.filter((v) => v.decision === 'approved').length;
+  const changesCount = roundVerdicts.filter((v) => v.decision === 'changes_requested').length;
+  const escalatedCount = roundVerdicts.filter((v) => v.decision === 'escalated').length;
+
+  const parts: string[] = [];
+  if (approvedCount > 0) parts.push(`${approvedCount} ✓`);
+  if (changesCount > 0) parts.push(`${changesCount} ✗`);
+  if (escalatedCount > 0) parts.push(`${escalatedCount} !`);
+
+  const paneName = (id: string) => panes.find((p) => p.id === id)?.name ?? id;
+  const tooltip = roundVerdicts
+    .map((v) => `R${v.round} ${paneName(v.reviewerPaneId)}: ${v.decision.replace(/_/g, ' ')}`)
+    .join('\n');
+
+  const toneClass =
+    escalatedCount > 0
+      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+      : changesCount > 0
+        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+
+  return {
+    label: `${roundVerdicts.length}v (${parts.join(' · ')})`,
+    tooltip,
+    toneClass,
+  };
 }
 
 export function TaskCard({
@@ -44,11 +85,15 @@ export function TaskCard({
 }: TaskCardProps) {
   const priority = PRIORITY_META[task.priority] ?? PRIORITY_META.medium;
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId);
-  const escalated =
-    task.lastReviewVerdict?.decision === 'escalated' ||
-    (task.reviewRound > 0 && shouldEscalateReview(task.reviewRound, task.maxReviewRounds));
+  const escalated = isTaskEscalated(task);
   const isReady = task.status === 'ready';
+  const isReview = task.status === 'review';
   const isDone = task.status === 'done';
+  const trimmedConclusion = task.conclusion?.trim() || '';
+  const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
+  const verdictSummary = hasVerdicts
+    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes)
+    : null;
 
   const handleDragStart = (e: DragEvent<HTMLDivElement>) => {
     e.dataTransfer.setData('text/plain', task.id);
@@ -88,6 +133,15 @@ export function TaskCard({
       {/* Top badges row */}
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
+          {typeof task.seq === 'number' && (
+            <span
+              data-testid={`task-seq-${task.id}`}
+              className="font-mono-code inline-flex items-center rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]"
+            >
+              #{task.seq}
+            </span>
+          )}
+
           <span
             className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${priority.badgeClass}`}
           >
@@ -122,11 +176,39 @@ export function TaskCard({
         </span>
       </div>
 
+      {/* Prominent Advisor 1-line Conclusion Highlight on Ready & Review cards */}
+      {trimmedConclusion && (isReady || isReview) && (
+        <div
+          data-testid="task-card-conclusion"
+          className={`flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium leading-snug ${
+            isReady
+              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+              : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-800 dark:text-cyan-200'
+          }`}
+        >
+          <Sparkles className="mt-0.5 h-3 w-3 shrink-0" />
+          <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">
+            {trimmedConclusion}
+          </span>
+        </div>
+      )}
+
       {/* Title & description */}
       <div className="min-w-0">
         <h4 className="break-words [overflow-wrap:anywhere] text-xs font-semibold leading-snug text-[var(--text-primary)] group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
           {task.title}
         </h4>
+        {trimmedConclusion && !isReady && !isReview && (
+          <p
+            data-testid="task-card-conclusion"
+            className="mt-1 flex items-start gap-1 text-[11px] font-medium leading-snug text-cyan-700 dark:text-cyan-300"
+          >
+            <Sparkles className="mt-0.5 h-3 w-3 shrink-0" />
+            <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">
+              {trimmedConclusion}
+            </span>
+          </p>
+        )}
         {task.description && (
           <p className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere] text-[11px] leading-relaxed text-[var(--text-secondary)]">
             {task.description}
@@ -134,8 +216,9 @@ export function TaskCard({
         )}
       </div>
 
-      {/* Review / Verify / Branch status chips */}
+      {/* Review / Verdicts / Verify / Branch status chips */}
       {(task.reviewRound > 0 ||
+        Boolean(verdictSummary) ||
         Boolean(task.verifiedSha) ||
         Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed) ||
         Boolean(task.branchName)) && (
@@ -151,6 +234,17 @@ export function TaskCard({
               {escalated && <AlertTriangle className="h-2.5 w-2.5" />}
               R{task.reviewRound}/{task.maxReviewRounds}
               {escalated ? ' · Escalated' : ''}
+            </span>
+          )}
+
+          {verdictSummary && (
+            <span
+              data-testid="task-card-verdicts"
+              title={verdictSummary.tooltip}
+              className={`font-mono-code inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${verdictSummary.toneClass}`}
+            >
+              <ClipboardCheck className="h-2.5 w-2.5" />
+              {verdictSummary.label}
             </span>
           )}
 

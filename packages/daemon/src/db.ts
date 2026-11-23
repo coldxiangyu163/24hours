@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LATEST_SCHEMA_VERSION = 3 as const;
+export const LATEST_SCHEMA_VERSION = 4 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -205,6 +205,13 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE INDEX IF NOT EXISTS idx_alerts_workspace ON alerts(workspace_id, acknowledged, created_at);
 `;
 
+function hasTable(db: DatabaseSync, tableName: string): boolean {
+  const row = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(tableName) as { name?: unknown } | undefined;
+  return Boolean(row?.name);
+}
+
 function hasColumn(db: DatabaseSync, tableName: string, columnName: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name?: unknown }>;
   return rows.some((row) => String(row.name) === columnName);
@@ -245,6 +252,49 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     name: 'wave2_pane_tab_column',
     up: (db) => {
       addColumnIfMissing(db, 'panes', 'tab', 'TEXT');
+    },
+  },
+  {
+    version: 4,
+    name: 'wave3_diff_dual_review_merge_authority_seq_conclusion',
+    up: (db) => {
+      if (hasTable(db, 'workspaces')) {
+        addColumnIfMissing(db, 'workspaces', 'review_mode', `TEXT NOT NULL DEFAULT 'single'`);
+        addColumnIfMissing(db, 'workspaces', 'merge_authority', `TEXT NOT NULL DEFAULT 'human'`);
+      }
+      if (hasTable(db, 'tasks')) {
+        addColumnIfMissing(db, 'tasks', 'seq', 'INTEGER');
+        addColumnIfMissing(db, 'tasks', 'conclusion', 'TEXT');
+        addColumnIfMissing(db, 'tasks', 'review_verdicts_json', 'TEXT');
+
+        // Idempotent per-workspace seq backfill for any existing tasks with seq IS NULL
+        const wsRows = db
+          .prepare('SELECT DISTINCT workspace_id FROM tasks WHERE seq IS NULL')
+          .all() as Array<{ workspace_id?: unknown }>;
+
+        const maxSeqStmt = db.prepare(
+          'SELECT COALESCE(MAX(seq), 0) AS max_seq FROM tasks WHERE workspace_id = ?',
+        );
+        const nullTasksStmt = db.prepare(
+          `SELECT id FROM tasks
+           WHERE workspace_id = ? AND seq IS NULL
+           ORDER BY created_at ASC, id ASC`,
+        );
+        const updateSeqStmt = db.prepare('UPDATE tasks SET seq = ? WHERE id = ?');
+
+        for (const wsRow of wsRows) {
+          const wsId = String(wsRow.workspace_id);
+          const maxRow = maxSeqStmt.get(wsId) as { max_seq?: unknown } | undefined;
+          let nextSeq = Number(maxRow?.max_seq ?? 0);
+          const taskRows = nullTasksStmt.all(wsId) as Array<{ id?: unknown }>;
+          for (const taskRow of taskRows) {
+            nextSeq += 1;
+            updateSeqStmt.run(nextSeq, String(taskRow.id));
+          }
+        }
+
+        db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_workspace_seq ON tasks(workspace_id, seq);');
+      }
     },
   },
 ];

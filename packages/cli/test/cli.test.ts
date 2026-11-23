@@ -6,11 +6,16 @@ import {
   HOOK_ENV_VARS,
   SQUAD_TEMPLATES,
   validateCreateHandoffRequest,
+  validateMergeRequest,
   validateSendPaneMessageRequest,
+  validateUpdateTaskRequest,
   type DaemonHealth,
   type HandoffDeliveryStatus,
+  type MergePreview,
+  type MergeTaskRequest,
   type PaneRuntimeState,
   type Task,
+  type UpdateTaskRequest,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { parseCliArgs, resolvePaneTarget, runCli } from '../src/index.js';
@@ -49,6 +54,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
   return {
     id: 'task-1',
     workspaceId: 'ws-1',
+    seq: 1,
     title: 'Fix login redirect',
     description: 'Ensure callback preserves query params',
     status: 'active',
@@ -172,6 +178,19 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     status: HandoffDeliveryStatus;
     error?: string | null;
   } | null = null;
+  let mockMergePreviewOverride: Partial<MergePreview> | null = null;
+
+  function findMockTask(rawSegment: string): Task | undefined {
+    const decoded = decodeURIComponent(rawSegment);
+    const exact = mockTasks.find((t) => t.id === decoded);
+    if (exact) return exact;
+    const seqMatch = /^#?(\d+)$/.exec(decoded);
+    if (seqMatch) {
+      const seqNum = Number.parseInt(seqMatch[1]!, 10);
+      return mockTasks.find((t) => t.seq === seqNum);
+    }
+    return undefined;
+  }
 
   async function execCli(
     argv: string[],
@@ -363,11 +382,21 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       }
 
       if (method === 'POST' && pathname === '/api/workspaces/ws-1/tasks') {
-        const body = parsedBody as { title: string; description?: string; priority?: Task['priority']; status?: Task['status'] };
+        const body = parsedBody as {
+          title: string;
+          description?: string;
+          conclusion?: string;
+          priority?: Task['priority'];
+          status?: Task['status'];
+        };
+        const nextSeq =
+          mockTasks.reduce((max, t) => Math.max(max, t.seq ?? 0), 0) + 1;
         const created = makeTask({
           id: 'task-new',
+          seq: nextSeq,
           title: body.title,
           description: body.description ?? '',
+          conclusion: body.conclusion ?? null,
           priority: body.priority ?? 'medium',
           status: body.status ?? 'inbox',
         });
@@ -376,158 +405,276 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         return;
       }
 
-      if (method === 'GET' && pathname === '/api/workspaces/ws-1/tasks/task-1') {
-        sendJson(200, {
-          task: mockTasks[0],
-          events: [
-            {
-              id: 'ev-1',
-              taskId: 'task-1',
-              workspaceId: 'ws-1',
-              type: 'created',
-              actor: 'cli',
-              summary: 'Created task',
-              createdAt: '2026-11-21T10:00:00.000Z',
-            },
-          ],
-          handoffs: [],
-        });
-        return;
-      }
+      const taskRouteMatch = /^\/api\/workspaces\/ws-1\/tasks\/([^/]+)(\/[^/]+)?$/.exec(pathname);
+      if (taskRouteMatch) {
+        const rawTaskSegment = taskRouteMatch[1]!;
+        const subAction = taskRouteMatch[2] ?? '';
+        const matchedTask = findMockTask(rawTaskSegment);
 
-      if (method === 'PATCH' && pathname === '/api/workspaces/ws-1/tasks/task-1') {
-        const body = parsedBody as { status?: Task['status'] };
-        const updated = { ...mockTasks[0]!, status: body.status ?? mockTasks[0]!.status };
-        mockTasks[0] = updated;
-        sendJson(200, { task: updated });
-        return;
-      }
-
-      if (method === 'POST' && pathname.startsWith('/api/workspaces/ws-1/tasks/') && pathname.endsWith('/handoff')) {
-        const taskId = pathname.split('/')[5]!;
-        const validated = validateCreateHandoffRequest(parsedBody);
-        if (!validated.ok) {
-          sendJson(400, {
-            error: { code: 'VALIDATION_ERROR', message: validated.errors.join('; ') },
+        if (method === 'GET' && subAction === '') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          sendJson(200, {
+            task: matchedTask,
+            events: [
+              {
+                id: 'ev-1',
+                taskId: matchedTask.id,
+                workspaceId: 'ws-1',
+                type: 'created',
+                actor: 'cli',
+                summary: 'Created task',
+                createdAt: '2026-11-21T10:00:00.000Z',
+              },
+            ],
+            handoffs: [],
           });
           return;
         }
-        const body = parsedBody as {
-          toPaneId: string;
-          kind: string;
-          message: string;
-          fromPaneId?: string;
-          queueIfStopped?: boolean;
-          deliveryMode?: string;
-        };
-        const target = mockPanes.find((p) => p.paneId === body.toPaneId);
-        const escalated = body.kind === 'advisor_escalation' || body.toPaneId === 'p-adv';
-        const hasAdvisorPane = mockPanes.some((p) => p.role === 'advisor');
-        const queueRequested =
-          body.queueIfStopped === true || body.deliveryMode === 'queue_if_stopped';
-        let deliveryStatus: HandoffDeliveryStatus = 'delivered';
-        let deliveryError: string | null = null;
-        if (mockNextDelivery) {
-          deliveryStatus = mockNextDelivery.status;
-          deliveryError = mockNextDelivery.error ?? null;
-        } else if (escalated && !hasAdvisorPane) {
-          deliveryStatus = 'failed';
-          deliveryError =
-            'No Advisor pane is configured in this workspace; human review is required.';
-        } else if (target?.status === 'exited') {
-          if (queueRequested) {
-            deliveryStatus = 'queued';
-          } else {
-            deliveryStatus = 'failed';
-            deliveryError = `Target pane ${body.toPaneId} is stopped`;
+
+        if (method === 'PATCH' && subAction === '') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
           }
-        }
-        const matchedTask = mockTasks.find((t) => t.id === taskId) ?? makeTask({ id: taskId });
-        sendJson(200, {
-          handoff: {
-            id: `hoff-${taskId}`,
-            workspaceId: 'ws-1',
-            taskId,
-            fromPaneId: body.fromPaneId,
-            toPaneId: body.toPaneId,
-            toRole: target?.role ?? (body.toPaneId === 'p-adv' ? 'advisor' : 'review'),
-            kind: body.kind,
-            message: body.message,
-            round: 2,
-            maxRounds: 2,
-            escalatedToAdvisor: escalated,
-            deliveryStatus,
-            deliveryError,
-            respectDraftShield: true,
-            createdAt: '2026-11-21T10:07:00.000Z',
-          },
-          task: {
+          const validated = validateUpdateTaskRequest(parsedBody);
+          if (!validated.ok) {
+            sendJson(400, {
+              error: { code: 'VALIDATION_ERROR', message: validated.errors.join('; ') },
+            });
+            return;
+          }
+          const body = parsedBody as UpdateTaskRequest;
+          const updated: Task = {
             ...matchedTask,
-            status: 'review',
-            reviewRound: 2,
-            ...(escalated && !hasAdvisorPane
-              ? {
-                  metadata: {
-                    ...(matchedTask.metadata ?? {}),
-                    escalatedToAdvisor: true,
-                    needsHumanReview: true,
-                  },
-                }
-              : {}),
-          },
-          escalated,
-        });
-        return;
-      }
+            ...(body.title !== undefined ? { title: body.title } : {}),
+            ...(body.description !== undefined ? { description: body.description } : {}),
+            ...(body.priority !== undefined ? { priority: body.priority } : {}),
+            ...(body.status !== undefined ? { status: body.status } : {}),
+            ...(body.archived !== undefined ? { archived: body.archived } : {}),
+            ...(body.conclusion !== undefined ? { conclusion: body.conclusion } : {}),
+            ...(body.labels !== undefined ? { labels: body.labels } : {}),
+          };
+          const idx = mockTasks.findIndex((t) => t.id === matchedTask.id);
+          if (idx >= 0) mockTasks[idx] = updated;
+          sendJson(200, { task: updated });
+          return;
+        }
 
-      if (method === 'POST' && pathname === '/api/workspaces/ws-1/tasks/task-1/verify') {
-        sendJson(200, {
-          result: {
-            id: 'ver-1',
-            taskId: 'task-1',
-            headSha: 'abc1234',
-            passed: true,
-            steps: [
-              {
-                commandId: 'test',
-                name: 'Unit tests',
-                command: 'pnpm test',
-                exitCode: 0,
-                passed: true,
-                durationMs: 320,
-                outputTail: 'ok',
-              },
+        if (method === 'POST' && subAction === '/handoff') {
+          const decodedTaskId = decodeURIComponent(rawTaskSegment);
+          const validated = validateCreateHandoffRequest(parsedBody);
+          if (!validated.ok) {
+            sendJson(400, {
+              error: { code: 'VALIDATION_ERROR', message: validated.errors.join('; ') },
+            });
+            return;
+          }
+          const body = parsedBody as {
+            toPaneId: string;
+            kind: string;
+            message: string;
+            fromPaneId?: string;
+            queueIfStopped?: boolean;
+            deliveryMode?: string;
+          };
+          const target = mockPanes.find((p) => p.paneId === body.toPaneId);
+          const escalated = body.kind === 'advisor_escalation' || body.toPaneId === 'p-adv';
+          const hasAdvisorPane = mockPanes.some((p) => p.role === 'advisor');
+          const queueRequested =
+            body.queueIfStopped === true || body.deliveryMode === 'queue_if_stopped';
+          let deliveryStatus: HandoffDeliveryStatus = 'delivered';
+          let deliveryError: string | null = null;
+          if (mockNextDelivery) {
+            deliveryStatus = mockNextDelivery.status;
+            deliveryError = mockNextDelivery.error ?? null;
+          } else if (escalated && !hasAdvisorPane) {
+            deliveryStatus = 'failed';
+            deliveryError =
+              'No Advisor pane is configured in this workspace; human review is required.';
+          } else if (target?.status === 'exited') {
+            if (queueRequested) {
+              deliveryStatus = 'queued';
+            } else {
+              deliveryStatus = 'failed';
+              deliveryError = `Target pane ${body.toPaneId} is stopped`;
+            }
+          }
+          const resolvedTask = matchedTask ?? makeTask({ id: decodedTaskId });
+          sendJson(200, {
+            handoff: {
+              id: `hoff-${resolvedTask.id}`,
+              workspaceId: 'ws-1',
+              taskId: resolvedTask.id,
+              fromPaneId: body.fromPaneId,
+              toPaneId: body.toPaneId,
+              toRole: target?.role ?? (body.toPaneId === 'p-adv' ? 'advisor' : 'review'),
+              kind: body.kind,
+              message: body.message,
+              round: 2,
+              maxRounds: 2,
+              escalatedToAdvisor: escalated,
+              deliveryStatus,
+              deliveryError,
+              respectDraftShield: true,
+              createdAt: '2026-11-21T10:07:00.000Z',
+            },
+            task: {
+              ...resolvedTask,
+              status: 'review',
+              reviewRound: 2,
+              ...(escalated && !hasAdvisorPane
+                ? {
+                    metadata: {
+                      ...(resolvedTask.metadata ?? {}),
+                      escalatedToAdvisor: true,
+                      needsHumanReview: true,
+                    },
+                  }
+                : {}),
+            },
+            escalated,
+          });
+          return;
+        }
+
+        if (method === 'POST' && subAction === '/verify') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          sendJson(200, {
+            result: {
+              id: 'ver-1',
+              taskId: matchedTask.id,
+              headSha: 'abc1234',
+              passed: true,
+              steps: [
+                {
+                  commandId: 'test',
+                  name: 'Unit tests',
+                  command: 'pnpm test',
+                  exitCode: 0,
+                  passed: true,
+                  durationMs: 320,
+                  outputTail: 'ok',
+                },
+              ],
+              startedAt: '2026-11-21T10:08:00.000Z',
+              finishedAt: '2026-11-21T10:08:01.000Z',
+            },
+            task: { ...matchedTask, verifiedSha: 'abc1234' },
+          });
+          return;
+        }
+
+        if (method === 'POST' && subAction === '/review') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          const body = parsedBody as {
+            reviewerPaneId: string;
+            decision: 'approved' | 'changes_requested' | 'escalated';
+            summary: string;
+          };
+          sendJson(200, {
+            verdict: {
+              round: 2,
+              decision: body.decision,
+              reviewerPaneId: body.reviewerPaneId,
+              summary: body.summary,
+              createdAt: '2026-11-21T10:09:00.000Z',
+            },
+            task: {
+              ...matchedTask,
+              status: body.decision === 'approved' ? 'ready' : 'review',
+              reviewRound: 2,
+            },
+            escalated: body.decision === 'escalated',
+          });
+          return;
+        }
+
+        if (method === 'GET' && subAction === '/merge-preview') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          const preview: MergePreview = {
+            taskId: matchedTask.id,
+            workspaceId: 'ws-1',
+            sourceBranch: matchedTask.branchName ?? '24h/fix-login-redirect',
+            targetBranch: 'main',
+            worktreePath: '/repo/.24hours/worktrees/task-1',
+            headSha: 'abc1234def5678',
+            targetSha: '11122233344455',
+            verifiedSha: 'abc1234def5678',
+            reviewedSha: 'abc1234def5678',
+            shaMatchesVerification: true,
+            shaMatchesReview: true,
+            verificationOptional: false,
+            canMerge: true,
+            hasWorktreeChanges: false,
+            hasMainRepoChanges: false,
+            aheadCount: 3,
+            behindCount: 1,
+            canFastForward: false,
+            conflictFiles: [],
+            mergeAuthority: 'either',
+            diffStat: ' 2 files changed, 42 insertions(+), 7 deletions(-)',
+            filesChanged: [
+              { path: 'src/auth.ts', insertions: 30, deletions: 5, status: 'M' },
+              { path: 'test/auth.test.ts', insertions: 12, deletions: 2, status: 'M' },
             ],
-            startedAt: '2026-11-21T10:08:00.000Z',
-            finishedAt: '2026-11-21T10:08:01.000Z',
-          },
-          task: { ...mockTasks[0]!, verifiedSha: 'abc1234' },
-        });
-        return;
-      }
+            warnings: [],
+            ...(mockMergePreviewOverride ?? {}),
+          };
+          sendJson(200, { preview });
+          return;
+        }
 
-      if (method === 'POST' && pathname === '/api/workspaces/ws-1/tasks/task-1/review') {
-        const body = parsedBody as {
-          reviewerPaneId: string;
-          decision: 'approved' | 'changes_requested' | 'escalated';
-          summary: string;
-        };
-        sendJson(200, {
-          verdict: {
-            round: 2,
-            decision: body.decision,
-            reviewerPaneId: body.reviewerPaneId,
-            summary: body.summary,
-            createdAt: '2026-11-21T10:09:00.000Z',
-          },
-          task: {
-            ...mockTasks[0]!,
-            status: body.decision === 'approved' ? 'ready' : 'review',
-            reviewRound: 2,
-          },
-          escalated: body.decision === 'escalated',
-        });
-        return;
+        if (method === 'POST' && subAction === '/merge') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          const validated = validateMergeRequest(parsedBody);
+          if (!validated.ok) {
+            sendJson(400, {
+              error: { code: 'VALIDATION_ERROR', message: validated.errors.join('; ') },
+            });
+            return;
+          }
+          const body = parsedBody as MergeTaskRequest;
+          const paneHeader = typeof req.headers['x-pane-id'] === 'string' ? req.headers['x-pane-id'] : undefined;
+          const mergedTask: Task = {
+            ...matchedTask,
+            status: 'done',
+            mergedSha: 'deadbeef1234',
+          };
+          const idx = mockTasks.findIndex((t) => t.id === matchedTask.id);
+          if (idx >= 0) mockTasks[idx] = mergedTask;
+          sendJson(200, {
+            result: {
+              ok: true,
+              taskId: matchedTask.id,
+              mergedSha: 'deadbeef1234',
+              headSha: body.expectedHeadSha,
+              targetBranch: 'main',
+              strategy: body.strategy ?? 'merge',
+              pushed: false,
+              worktreeCleaned: Boolean(body.cleanupWorktree),
+              mergedBy: paneHeader ? 'advisor' : 'human',
+              ...(paneHeader ? { mergedByPaneId: paneHeader } : {}),
+              mergedAt: '2026-11-21T10:12:00.000Z',
+            },
+            task: mergedTask,
+          });
+          return;
+        }
       }
 
       if (method === 'POST' && pathname === '/api/hooks/event') {
@@ -581,6 +728,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       raw: 'line 1: tests running\nline 2: 12 passed\n',
     };
     mockNextDelivery = null;
+    mockMergePreviewOverride = null;
   });
 
   it('prints help and version without network calls', async () => {
@@ -1166,5 +1314,274 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(wtStatus.code).toBe(0);
     expect(wtStatus.stdout).toContain('WORKTREE');
     expect(wtStatus.stdout).toContain('/repo/.24hours/worktrees/task-1');
+  });
+
+  it('forwards X-Pane-Id and X-Hook-Token headers on tasks merge (pane vs human caller)', async () => {
+    // 1. Agent Advisor pane env: forwards X-Pane-Id + X-Hook-Token and sends callerPaneId (no confirmHumanApproval)
+    const advisorMerge = await execCli(
+      [
+        'tasks',
+        'merge',
+        'task-1',
+        '--sha',
+        'abc1234',
+        '--strategy',
+        'squash',
+        '--cleanup',
+        '--message',
+        'Squash login redirect fix',
+      ],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+        [HOOK_ENV_VARS.PANE_ID]: 'p-adv',
+        [HOOK_ENV_VARS.HOOK_TOKEN]: 'advisor-secret-token',
+      },
+    );
+    expect(advisorMerge.code).toBe(0);
+    expect(advisorMerge.stdout).toContain('Merged task #1 (task-1) -> main (squash)');
+    expect(advisorMerge.stdout).toContain('Merged By:    advisor (p-adv)');
+    expect(advisorMerge.stdout).toContain('Pushed: false (local-only)');
+    expect(advisorMerge.stdout).toContain('Worktree:     cleaned');
+
+    const advReq = requests.find((r) => r.method === 'POST' && r.pathname.endsWith('/merge'));
+    expect(advReq).toBeDefined();
+    expect(advReq?.headers['x-pane-id']).toBe('p-adv');
+    expect(advReq?.headers['x-hook-token']).toBe('advisor-secret-token');
+    expect(advReq?.body).toEqual({
+      expectedHeadSha: 'abc1234',
+      strategy: 'squash',
+      cleanupWorktree: true,
+      commitMessage: 'Squash login redirect fix',
+      callerPaneId: 'p-adv',
+    });
+
+    // 2. Human CLI shell (no pane env): sends confirmHumanApproval: true and omits X-Pane-Id / X-Hook-Token
+    requests = [];
+    const humanMerge = await execCli(
+      ['tasks', 'merge', 'task-1', '--sha', 'abc1234', '--strategy', 'ff-only', '-m', 'Fast-forward'],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      },
+    );
+    expect(humanMerge.code).toBe(0);
+    expect(humanMerge.stdout).toContain('Merged By:    human');
+    expect(humanMerge.stdout).toContain('Worktree:     preserved');
+
+    const humanReq = requests.find((r) => r.method === 'POST' && r.pathname.endsWith('/merge'));
+    expect(humanReq).toBeDefined();
+    expect(humanReq?.headers['x-pane-id']).toBeUndefined();
+    expect(humanReq?.headers['x-hook-token']).toBeUndefined();
+    expect(humanReq?.body).toEqual({
+      expectedHeadSha: 'abc1234',
+      strategy: 'ff-only',
+      cleanupWorktree: false,
+      commitMessage: 'Fast-forward',
+      confirmHumanApproval: true,
+    });
+
+    // 3. Invalid --sha or --strategy fails fast with exit code 2
+    const badSha = await execCli(['tasks', 'merge', 'task-1', '--sha', 'not-a-sha'], {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    });
+    expect(badSha.code).toBe(2);
+    expect(badSha.stderr).toContain('Invalid --sha');
+
+    const badStrategy = await execCli(
+      ['tasks', 'merge', 'task-1', '--sha', 'abc1234', '--strategy', 'rebase'],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      },
+    );
+    expect(badStrategy.code).toBe(2);
+    expect(badStrategy.stderr).toContain('Invalid --strategy');
+  });
+
+  it('supports tasks update, archive / --unarchive, conclude, and merge-preview cleanly', async () => {
+    const env = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+
+    // 1. tasks update
+    const updateRes = await execCli(
+      [
+        'tasks',
+        'update',
+        'task-1',
+        '--title',
+        'Fix OAuth callback redirect',
+        '--desc',
+        'Preserve query and state params',
+        '--priority',
+        'urgent',
+        '--status',
+        'review',
+        '--conclusion',
+        'Root cause fixed and covered by tests',
+      ],
+      env,
+    );
+    expect(updateRes.code).toBe(0);
+    expect(updateRes.stdout).toContain('Updated task #1 (task-1) [review] Fix OAuth callback redirect');
+    expect(updateRes.stdout).toContain('Root cause fixed and covered by tests');
+    const patchUpdateReq = requests.find((r) => r.method === 'PATCH');
+    expect(patchUpdateReq?.body).toEqual({
+      title: 'Fix OAuth callback redirect',
+      description: 'Preserve query and state params',
+      priority: 'urgent',
+      status: 'review',
+      conclusion: 'Root cause fixed and covered by tests',
+    });
+
+    // Empty update fails with exit code 2
+    const emptyUpdate = await execCli(['tasks', 'update', 'task-1'], env);
+    expect(emptyUpdate.code).toBe(2);
+    expect(emptyUpdate.stderr).toContain('Specify at least one field');
+
+    // 2. tasks conclude + formatting in tasks list & tasks show
+    requests = [];
+    const concludeRes = await execCli(
+      ['tasks', 'conclude', 'task-1', 'All', 'reviewers', 'approved;', 'ready', 'for', 'merge'],
+      env,
+    );
+    expect(concludeRes.code).toBe(0);
+    expect(concludeRes.stdout).toContain('Concluded task #1 (task-1): All reviewers approved; ready for merge');
+    expect(requests[0]?.body).toEqual({
+      conclusion: 'All reviewers approved; ready for merge',
+    });
+
+    const listRes = await execCli(['tasks', 'list'], env);
+    expect(listRes.code).toBe(0);
+    expect(listRes.stdout).toContain('#1');
+    expect(listRes.stdout).toContain('CONCLUSION');
+    expect(listRes.stdout).toContain('All reviewers approved; ready for merge');
+
+    const showRes = await execCli(['tasks', 'show', 'task-1'], env);
+    expect(showRes.code).toBe(0);
+    expect(showRes.stdout).toContain('Task #1 (task-1): Fix OAuth callback redirect');
+    expect(showRes.stdout).toContain('Conclusion:  All reviewers approved; ready for merge');
+
+    // 3. tasks archive & --unarchive
+    requests = [];
+    const archiveRes = await execCli(['tasks', 'archive', 'task-1'], env);
+    expect(archiveRes.code).toBe(0);
+    expect(archiveRes.stdout).toContain('Archived task #1 (task-1)');
+    expect(requests[0]?.body).toEqual({ archived: true });
+
+    requests = [];
+    const unarchiveRes = await execCli(['tasks', 'archive', 'task-1', '--unarchive'], env);
+    expect(unarchiveRes.code).toBe(0);
+    expect(unarchiveRes.stdout).toContain('Unarchived task #1 (task-1)');
+    expect(requests[0]?.body).toEqual({ archived: false });
+
+    // 4. tasks merge-preview (clean & indeterminate conflict check)
+    requests = [];
+    const previewRes = await execCli(['tasks', 'merge-preview', 'task-1'], env);
+    expect(previewRes.code).toBe(0);
+    expect(previewRes.stdout).toContain('24h/fix-login-redirect -> main');
+    expect(previewRes.stdout).toContain('HEAD SHA:     abc1234def5678');
+    expect(previewRes.stdout).toContain('Ahead/Behind: +3 / -1');
+    expect(previewRes.stdout).toContain('Authority:    either');
+    expect(previewRes.stdout).toContain('Conflicts:    clean (0 conflicts)');
+    expect(previewRes.stdout).toContain('src/auth.ts');
+
+    mockMergePreviewOverride = {
+      conflictCheckIndeterminate: true,
+      conflictCheckError: 'git merge-tree --write-tree unsupported on Git 2.34',
+      warnings: ['Conflict check indeterminate: git < 2.38'],
+      canMerge: false,
+    };
+    const indetPreviewRes = await execCli(['tasks', 'merge-preview', 'task-1'], env);
+    expect(indetPreviewRes.code).toBe(0);
+    expect(indetPreviewRes.stdout).toContain('INDETERMINATE (git merge-tree --write-tree unsupported on Git 2.34)');
+    expect(indetPreviewRes.stdout).toContain('Can Merge: no');
+  });
+
+  it('transparently accepts and URL-encodes #N short refs across all task commands', async () => {
+    mockTasks = [
+      makeTask({ id: 'task-1', seq: 1, title: 'First task' }),
+      makeTask({ id: 'task-2', seq: 2, title: 'Second task' }),
+    ];
+    const env = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      [HOOK_ENV_VARS.PANE_ID]: 'p-dev',
+      [HOOK_ENV_VARS.HOOK_TOKEN]: 'hook-tok-1',
+    };
+
+    // show #1
+    requests = [];
+    const showRes = await execCli(['tasks', 'show', '#1'], env);
+    expect(showRes.code).toBe(0);
+    expect(showRes.stdout).toContain('Task #1 (task-1): First task');
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231');
+
+    // move #2 review
+    requests = [];
+    const moveRes = await execCli(['tasks', 'move', '#2', 'review'], env);
+    expect(moveRes.code).toBe(0);
+    expect(moveRes.stdout).toContain('Moved task #2 (task-2) -> review');
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%232');
+
+    // update #1
+    requests = [];
+    const updateRes = await execCli(['tasks', 'update', '#1', '--priority', 'low'], env);
+    expect(updateRes.code).toBe(0);
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231');
+
+    // archive #2
+    requests = [];
+    const archiveRes = await execCli(['tasks', 'archive', '#2'], env);
+    expect(archiveRes.code).toBe(0);
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%232');
+
+    // conclude #1
+    requests = [];
+    const concludeRes = await execCli(['tasks', 'conclude', '#1', 'Short', 'ref', 'summary'], env);
+    expect(concludeRes.code).toBe(0);
+    expect(concludeRes.stdout).toContain('Short ref summary');
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231');
+
+    // verify #1
+    requests = [];
+    const verifyRes = await execCli(['tasks', 'verify', '#1'], env);
+    expect(verifyRes.code).toBe(0);
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231/verify');
+
+    // review #1
+    requests = [];
+    const reviewRes = await execCli(['tasks', 'review', '#1', 'approved', 'LGTM'], env);
+    expect(reviewRes.code).toBe(0);
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231/review');
+
+    // merge-preview #1
+    requests = [];
+    const previewRes = await execCli(['tasks', 'merge-preview', '#1'], env);
+    expect(previewRes.code).toBe(0);
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231/merge-preview');
+
+    // merge #1
+    requests = [];
+    const mergeRes = await execCli(['tasks', 'merge', '#1', '--sha', 'abc1234'], env);
+    expect(mergeRes.code).toBe(0);
+    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231/merge');
+
+    // handoff --task #1
+    requests = [];
+    const handoffRes = await execCli(['handoff', 'review', 'Check', 'changes', '--task', '#1'], env);
+    expect(handoffRes.code).toBe(0);
+    const hoffReq = requests.find((r) => r.method === 'POST' && r.url.endsWith('/handoff'));
+    expect(hoffReq?.url).toBe('/api/workspaces/ws-1/tasks/%231/handoff');
+
+    // escalate --task #1
+    requests = [];
+    const escRes = await execCli(['escalate', 'Need', 'advisor', 'help', '--task', '#1'], env);
+    expect(escRes.code).toBe(0);
+    const escReq = requests.find((r) => r.method === 'POST' && r.url.endsWith('/handoff'));
+    expect(escReq?.url).toBe('/api/workspaces/ws-1/tasks/%231/handoff');
   });
 });

@@ -2,6 +2,8 @@ import type {
   CliAdapterPreset,
   DaemonHealth,
   HandoffEvent,
+  MergePreview,
+  MergeResult,
   PaneRuntimeState,
   ReviewVerdict,
   SquadTemplate,
@@ -207,18 +209,35 @@ export function formatHandoffSummary(
   return parts.join(' | ');
 }
 
+export function formatTaskRef(task: Pick<Task, 'id' | 'seq'>): string {
+  return task.seq !== undefined ? `#${task.seq} (${task.id})` : task.id;
+}
+
 export function formatTasksList(tasks: readonly Task[]): string {
   if (tasks.length === 0) {
     return 'No tasks found.';
   }
+  const hasSeq = tasks.some((t) => t.seq !== undefined);
+  const hasConclusion = tasks.some((t) => Boolean(t.conclusion?.trim()));
+  const headers = [
+    ...(hasSeq ? ['#'] : []),
+    'ID',
+    'STATUS',
+    'PRIORITY',
+    'REVIEW',
+    'TITLE',
+    ...(hasConclusion ? ['CONCLUSION'] : []),
+  ];
   const rows = tasks.map((t) => [
+    ...(hasSeq ? [t.seq !== undefined ? `#${t.seq}` : '-'] : []),
     t.id,
     t.archived ? `${t.status} (archived)` : t.status,
     t.priority,
     `R${t.reviewRound}/${t.maxReviewRounds}`,
     t.title,
+    ...(hasConclusion ? [t.conclusion?.trim() || '-'] : []),
   ]);
-  return renderTable(['ID', 'STATUS', 'PRIORITY', 'REVIEW', 'TITLE'], rows);
+  return renderTable(headers, rows);
 }
 
 export function formatTaskDetail(
@@ -227,10 +246,13 @@ export function formatTaskDetail(
   handoffs: readonly HandoffEvent[] = [],
 ): string {
   const lines = [
-    `Task ${task.id}: ${task.title}`,
+    `Task ${formatTaskRef(task)}: ${task.title}`,
     `  Status:      ${task.status}${task.archived ? ' (archived)' : ''}  |  Priority: ${task.priority}  |  Source: ${task.source}`,
     `  Review:      round ${task.reviewRound}/${task.maxReviewRounds}${task.lastReviewVerdict ? ` (last: ${task.lastReviewVerdict.decision})` : ''}`,
   ];
+  if (task.conclusion && task.conclusion.trim().length > 0) {
+    lines.push(`  Conclusion:  ${task.conclusion.trim()}`);
+  }
   if (task.assignedPaneId) lines.push(`  Assigned:    ${task.assignedPaneId}`);
   if (task.branchName) lines.push(`  Branch:      ${task.branchName}`);
   if (task.worktreePath) lines.push(`  Worktree:    ${task.worktreePath}`);
@@ -238,6 +260,14 @@ export function formatTaskDetail(
   if (task.reviewedSha) lines.push(`  Reviewed:    ${task.reviewedSha}`);
   if (task.mergedSha) lines.push(`  Merged:      ${task.mergedSha}`);
   if (task.labels.length > 0) lines.push(`  Labels:      ${task.labels.join(', ')}`);
+  if (task.reviewVerdicts && task.reviewVerdicts.length > 0) {
+    lines.push('', `Review Verdicts (${task.reviewVerdicts.length}):`);
+    for (const v of task.reviewVerdicts) {
+      lines.push(
+        `  - R${v.round} [${v.reviewerPaneId}] ${v.decision}${v.headSha ? ` (${v.headSha.slice(0, 7)})` : ''}: ${v.summary}`,
+      );
+    }
+  }
   if (task.description) {
     lines.push('', 'Description:', `  ${task.description}`);
   }
@@ -256,6 +286,62 @@ export function formatTaskDetail(
       lines.push(`  - [${e.createdAt}] ${e.type} (${e.actor}): ${e.summary}`);
     }
   }
+  return lines.join('\n');
+}
+
+export function formatMergePreview(preview: MergePreview): string {
+  const conflictLabel = preview.conflictCheckIndeterminate
+    ? `INDETERMINATE (${preview.conflictCheckError?.trim() || 'git conflict check could not complete'})`
+    : preview.conflictFiles.length > 0
+      ? `${preview.conflictFiles.length} file(s): ${preview.conflictFiles.join(', ')}`
+      : 'clean (0 conflicts)';
+
+  const verifyLabel = preview.shaMatchesVerification
+    ? 'matched'
+    : preview.verificationOptional
+      ? 'optional'
+      : 'unverified';
+
+  const lines = [
+    `Merge Preview for ${preview.taskId}: ${preview.sourceBranch} -> ${preview.targetBranch}`,
+    `  HEAD SHA:     ${preview.headSha}  |  Target SHA: ${preview.targetSha}`,
+    `  Ahead/Behind: +${preview.aheadCount} / -${preview.behindCount}  |  Fast-forward: ${preview.canFastForward ? 'yes' : 'no'}`,
+    `  Authority:    ${preview.mergeAuthority ?? 'human'}  |  Can Merge: ${preview.canMerge ? 'yes' : 'no'}`,
+    `  Checks:       verify=${verifyLabel}, review=${preview.shaMatchesReview ? 'matched' : 'unreviewed'}`,
+    `  Conflicts:    ${conflictLabel}`,
+    `  Worktree:     ${preview.worktreePath}`,
+  ];
+
+  if (preview.warnings.length > 0) {
+    lines.push('', 'Warnings:');
+    for (const w of preview.warnings) {
+      lines.push(`  - ${w}`);
+    }
+  }
+
+  if (preview.filesChanged.length > 0) {
+    lines.push('', `Changed Files (${preview.filesChanged.length}):`);
+    const rows = preview.filesChanged.map((f) => [
+      f.status,
+      `+${f.insertions}`,
+      `-${f.deletions}`,
+      f.path,
+    ]);
+    lines.push(renderTable(['STATUS', 'ADD', 'DEL', 'PATH'], rows));
+  } else if (preview.diffStat.trim().length > 0) {
+    lines.push('', 'Diff Stat:', preview.diffStat.trimEnd());
+  }
+
+  return lines.join('\n');
+}
+
+export function formatMergeResult(result: MergeResult, task: Task): string {
+  const lines = [
+    `Merged task ${formatTaskRef(task)} -> ${result.targetBranch} (${result.strategy})`,
+    `  HEAD SHA:     ${result.headSha}${result.mergedSha ? `  |  Merged SHA: ${result.mergedSha}` : ''}`,
+    `  Merged By:    ${result.mergedBy ?? 'human'}${result.mergedByPaneId ? ` (${result.mergedByPaneId})` : ''}  |  Pushed: false (local-only)`,
+    `  Worktree:     ${result.worktreeCleaned ? 'cleaned' : 'preserved'}  |  Task Status: ${task.status}`,
+  ];
   return lines.join('\n');
 }
 

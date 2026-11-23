@@ -32,7 +32,7 @@ const NAV_ITEMS: Array<{
   icon: typeof Terminal;
 }> = [
   { id: 'panes', label: 'Live Panes', shortcut: '1', icon: Terminal },
-  { id: 'board', label: 'Kanban Board', shortcut: '2', icon: Kanban },
+  { id: 'board', label: 'Kanban', shortcut: '2', icon: Kanban },
   { id: 'patrols', label: '24h Patrols', shortcut: '3', icon: Radar },
   { id: 'settings', label: 'Runtimes & Config', shortcut: '4', icon: Settings },
 ];
@@ -317,10 +317,12 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                         {badge}
                       </span>
                     )}
-                    <span className="font-mono-code shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)] opacity-60">
-                      {modKey}
-                      {item.shortcut}
-                    </span>
+                    {!(item.id === 'board' && readyCount > 0) && (
+                      <span className="font-mono-code shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)] opacity-60">
+                        {modKey}
+                        {item.shortcut}
+                      </span>
+                    )}
                   </div>
                 )}
               </button>

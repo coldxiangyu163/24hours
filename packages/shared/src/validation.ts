@@ -5,6 +5,7 @@ import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   HANDOFF_KINDS,
   KANBAN_COLUMNS,
+  MERGE_AUTHORITIES,
   MERGE_STRATEGIES,
   PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
@@ -12,6 +13,7 @@ import {
   PANE_STATUSES,
   PATROL_KINDS,
   PATROL_OUTCOMES,
+  REVIEW_MODES,
   TASK_PRIORITIES,
   TASK_SOURCES,
 } from './constants.js';
@@ -35,6 +37,7 @@ import type {
   AlertKind,
   AlertSeverity,
   HandoffKind,
+  MergeAuthority,
   MergeStrategy,
   PaneDeliveryMode,
   PanePermissionScope,
@@ -42,6 +45,7 @@ import type {
   PaneStatus,
   PatrolKind,
   PatrolOutcome,
+  ReviewMode,
   TaskPriority,
   TaskSource,
   TaskStatus,
@@ -58,6 +62,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const MAX_PANE_TAB_LENGTH = 64;
+const MAX_TASK_CONCLUSION_LENGTH = 500;
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -67,6 +72,10 @@ function isValidPaneTab(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   return trimmed.length > 0 && trimmed.length <= MAX_PANE_TAB_LENGTH;
+}
+
+function isValidTaskConclusion(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_TASK_CONCLUSION_LENGTH;
 }
 
 function isPositiveInt(value: unknown): value is number {
@@ -229,6 +238,14 @@ export function isMergeStrategy(value: unknown): value is MergeStrategy {
   return typeof value === 'string' && (MERGE_STRATEGIES as readonly string[]).includes(value);
 }
 
+export function isReviewMode(value: unknown): value is ReviewMode {
+  return typeof value === 'string' && (REVIEW_MODES as readonly string[]).includes(value);
+}
+
+export function isMergeAuthority(value: unknown): value is MergeAuthority {
+  return typeof value === 'string' && (MERGE_AUTHORITIES as readonly string[]).includes(value);
+}
+
 export function isGitSha(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-fA-F]{7,40}$/.test(value.trim());
 }
@@ -321,6 +338,12 @@ export function validateCreateWorkspaceRequest(
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
   }
+  if (input.reviewMode !== undefined && !isReviewMode(input.reviewMode)) {
+    errors.push(`reviewMode must be one of: ${REVIEW_MODES.join(', ')}.`);
+  }
+  if (input.mergeAuthority !== undefined && !isMergeAuthority(input.mergeAuthority)) {
+    errors.push(`mergeAuthority must be one of: ${MERGE_AUTHORITIES.join(', ')}.`);
+  }
   if (input.draftWaitMs !== undefined && !isNonNegativeInt(input.draftWaitMs)) {
     errors.push('draftWaitMs must be a non-negative integer.');
   }
@@ -375,6 +398,12 @@ export function validateUpdateWorkspaceRequest(
   }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
+  }
+  if (input.reviewMode !== undefined && !isReviewMode(input.reviewMode)) {
+    errors.push(`reviewMode must be one of: ${REVIEW_MODES.join(', ')}.`);
+  }
+  if (input.mergeAuthority !== undefined && !isMergeAuthority(input.mergeAuthority)) {
+    errors.push(`mergeAuthority must be one of: ${MERGE_AUTHORITIES.join(', ')}.`);
   }
   if (input.draftWaitMs !== undefined && !isNonNegativeInt(input.draftWaitMs)) {
     errors.push('draftWaitMs must be a non-negative integer.');
@@ -552,6 +581,9 @@ export function validateCreateTaskRequest(input: unknown): ValidationResult<Crea
   if (input.description !== undefined && typeof input.description !== 'string') {
     errors.push('description must be a string.');
   }
+  if (input.conclusion !== undefined && !isValidTaskConclusion(input.conclusion)) {
+    errors.push(`conclusion must be a string of at most ${MAX_TASK_CONCLUSION_LENGTH} characters.`);
+  }
   if (input.status !== undefined && !isTaskStatus(input.status)) {
     errors.push(`status must be one of the 5 Kanban states: ${KANBAN_COLUMNS.join(', ')}.`);
   }
@@ -582,6 +614,15 @@ export function validateUpdateTaskRequest(input: unknown): ValidationResult<Upda
   }
   if (input.description !== undefined && typeof input.description !== 'string') {
     errors.push('description must be a string.');
+  }
+  if (
+    input.conclusion !== undefined &&
+    input.conclusion !== null &&
+    !isValidTaskConclusion(input.conclusion)
+  ) {
+    errors.push(
+      `conclusion must be a string of at most ${MAX_TASK_CONCLUSION_LENGTH} characters or null.`,
+    );
   }
   if (input.status !== undefined && !isTaskStatus(input.status)) {
     errors.push(`status must be one of the 5 Kanban states: ${KANBAN_COLUMNS.join(', ')}.`);
@@ -693,14 +734,29 @@ export function validateMergeRequest(input: unknown): ValidationResult<MergeTask
   if (!isGitSha(input.expectedHeadSha)) {
     errors.push('expectedHeadSha must be a valid 7-40 character hex Git SHA.');
   }
-  if (input.confirmHumanApproval !== true) {
-    errors.push('confirmHumanApproval must be true (merges require explicit human confirmation).');
+  if (
+    input.confirmHumanApproval !== undefined &&
+    typeof input.confirmHumanApproval !== 'boolean'
+  ) {
+    errors.push('confirmHumanApproval must be a boolean.');
+  }
+  if (input.callerPaneId !== undefined && !isNonEmptyString(input.callerPaneId)) {
+    errors.push('callerPaneId must be a non-empty string.');
   }
   if (input.strategy !== undefined && !isMergeStrategy(input.strategy)) {
     errors.push(`strategy must be one of: ${MERGE_STRATEGIES.join(', ')}.`);
   }
   if (input.cleanupWorktree !== undefined && typeof input.cleanupWorktree !== 'boolean') {
     errors.push('cleanupWorktree must be a boolean.');
+  }
+  if (input.commitMessage !== undefined && typeof input.commitMessage !== 'string') {
+    errors.push('commitMessage must be a string.');
+  }
+  if (input.allowUnverified !== undefined && typeof input.allowUnverified !== 'boolean') {
+    errors.push('allowUnverified must be a boolean.');
+  }
+  if (input.allowUnverifiedSha !== undefined && typeof input.allowUnverifiedSha !== 'boolean') {
+    errors.push('allowUnverifiedSha must be a boolean.');
   }
 
   if (errors.length > 0) return { ok: false, errors };

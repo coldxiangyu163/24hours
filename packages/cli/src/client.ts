@@ -7,6 +7,9 @@ import {
   type CreateHandoffResponse,
   type ListPanesResponse,
   type ListWorkspacesResponse,
+  type MergePreviewResponse,
+  type MergeTaskRequest,
+  type MergeTaskResponse,
   type PaneRuntimeState,
 } from '@24hours/shared';
 import { CliUsageError, type GlobalFlags } from './args.js';
@@ -16,6 +19,8 @@ export type FetchLike = typeof fetch;
 export interface DaemonClientConfig {
   baseUrl: string;
   authToken?: string;
+  paneId?: string;
+  hookToken?: string;
   fetchImpl?: FetchLike;
 }
 
@@ -53,14 +58,28 @@ export function resolveAuthToken(
   return raw && raw.length > 0 ? raw : undefined;
 }
 
+export function resolvePaneId(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = env[HOOK_ENV_VARS.PANE_ID]?.trim();
+  return raw && raw.length > 0 ? raw : undefined;
+}
+
+export function resolveHookToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = env[HOOK_ENV_VARS.HOOK_TOKEN]?.trim();
+  return raw && raw.length > 0 ? raw : undefined;
+}
+
 export class DaemonClient {
   readonly baseUrl: string;
   readonly authToken?: string;
+  readonly paneId?: string;
+  readonly hookToken?: string;
   private readonly fetchImpl: FetchLike;
 
   constructor(config: DaemonClientConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, '');
     this.authToken = config.authToken;
+    this.paneId = config.paneId?.trim() || undefined;
+    this.hookToken = config.hookToken?.trim() || undefined;
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
   }
 
@@ -79,6 +98,12 @@ export class DaemonClient {
     }
     if (this.authToken) {
       headers.Authorization = `Bearer ${this.authToken}`;
+    }
+    if (this.paneId) {
+      headers['X-Pane-Id'] = this.paneId;
+    }
+    if (this.hookToken) {
+      headers['X-Hook-Token'] = this.hookToken;
     }
 
     let response: Response;
@@ -159,6 +184,28 @@ export class DaemonClient {
     return this.request<CreateHandoffResponse>(
       'POST',
       API_ROUTES.taskHandoff(workspaceId, taskId),
+      body,
+    );
+  }
+
+  async mergePreviewTask(
+    workspaceId: string,
+    taskRef: string,
+  ): Promise<MergePreviewResponse> {
+    return this.request<MergePreviewResponse>(
+      'GET',
+      API_ROUTES.taskMergePreview(workspaceId, taskRef),
+    );
+  }
+
+  async mergeTask(
+    workspaceId: string,
+    taskRef: string,
+    body: MergeTaskRequest,
+  ): Promise<MergeTaskResponse> {
+    return this.request<MergeTaskResponse>(
+      'POST',
+      API_ROUTES.taskMerge(workspaceId, taskRef),
       body,
     );
   }

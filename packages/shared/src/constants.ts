@@ -138,6 +138,16 @@ export const ALERT_KINDS = [
 
 export const MERGE_STRATEGIES = ['merge', 'squash', 'ff-only'] as const;
 
+export const REVIEW_MODES = ['single', 'dual_consensus', 'advisor_synthesizes'] as const;
+export const MERGE_AUTHORITIES = ['human', 'advisor', 'either'] as const;
+
+export const DEFAULT_REVIEW_MODE = 'single' as const;
+export const DEFAULT_MERGE_AUTHORITY = 'human' as const;
+
+/** Default payload size caps for inline task diff responses. */
+export const DEFAULT_DIFF_MAX_BYTES = 200 * 1024;
+export const DEFAULT_DIFF_MAX_LINES = 3000 as const;
+
 /**
  * Env vars injected strictly into 24hours-managed PTY panes.
  * Scoped hooks MUST gate on these variables so global user CLI sessions stay untouched.

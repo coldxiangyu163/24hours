@@ -77,11 +77,17 @@ extraResources:
       - 'dist/**/*'
       - '!**/*.map'
       - '!**/*.d.ts'
+  - from: build
+    to: build
+    filter:
+      - 'icon.png'
+      - 'icon.svg'
 
 extraMetadata:
   main: packages/electron/out/main/index.js
 
 linux:
+  icon: build/icon.png
   target:
     - target: AppImage
       arch:
@@ -102,6 +108,7 @@ linux:
       StartupWMClass: 24hours
 
 mac:
+  icon: build/icon.png
   category: public.app-category.developer-tools
   darkModeSupport: true
   artifactName: '${productName}-${version}-mac-${arch}.${ext}'
@@ -117,6 +124,7 @@ mac:
   hardenedRuntime: false
 
 win:
+  icon: build/icon.png
   artifactName: '${productName}-${version}-win-${arch}.${ext}'
   target:
     - target: nsis

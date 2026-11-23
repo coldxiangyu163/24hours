@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import {
   KANBAN_COLUMNS,
-  shouldEscalateReview,
   type HandoffEvent,
   type Task,
   type TaskEvent,
@@ -32,6 +31,7 @@ import {
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
+import { isTaskEscalated } from '../../utils/briefing';
 import {
   copyToClipboard,
   formatDurationMs,
@@ -68,6 +68,8 @@ export function TaskDetailDrawer({
 
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
+  const [conclusionInput, setConclusionInput] = useState(task.conclusion ?? '');
+  const [savingConclusion, setSavingConclusion] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [newLabelInput, setNewLabelInput] = useState('');
@@ -104,9 +106,10 @@ export function TaskDetailDrawer({
   useEffect(() => {
     setTitle(task.title);
     setDescription(task.description);
+    setConclusionInput(task.conclusion ?? '');
     setPriority(task.priority);
     setStatus(task.status);
-  }, [task.id, task.title, task.description, task.priority, task.status]);
+  }, [task.id, task.title, task.description, task.conclusion, task.priority, task.status]);
 
   useEffect(() => {
     setCopiedWorktree(false);
@@ -160,10 +163,34 @@ export function TaskDetailDrawer({
   if (!activeWorkspace) return null;
 
   const isDirty = title.trim() !== task.title || description !== task.description;
+  const savedConclusion = task.conclusion ?? '';
+  const conclusionDirty = conclusionInput.trim() !== savedConclusion.trim();
 
-  const escalated =
-    task.lastReviewVerdict?.decision === 'escalated' ||
-    (task.reviewRound > 0 && shouldEscalateReview(task.reviewRound, task.maxReviewRounds));
+  const escalated = isTaskEscalated(task);
+
+  const handleSaveConclusion = async (overrideValue?: string | null) => {
+    const rawValue = overrideValue !== undefined ? overrideValue : conclusionInput;
+    const trimmed = typeof rawValue === 'string' ? rawValue.trim() : '';
+    const nextValue = trimmed.length > 0 ? trimmed : null;
+    if ((nextValue ?? '') === savedConclusion.trim()) {
+      setConclusionInput(savedConclusion);
+      return;
+    }
+    setSavingConclusion(true);
+    try {
+      const updated = await updateTask(task.id, { conclusion: nextValue });
+      if (updated) {
+        setConclusionInput(updated.conclusion ?? '');
+        pushToast({
+          title: nextValue ? 'Conclusion updated' : 'Conclusion cleared',
+          tone: 'success',
+        });
+        await loadDetail();
+      }
+    } finally {
+      setSavingConclusion(false);
+    }
+  };
 
   const handleSave = async () => {
     if (!title.trim()) return;
@@ -378,6 +405,14 @@ export function TaskDetailDrawer({
         {/* Drawer Header (Delete moved to bottom Danger Zone away from Close button) */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3">
           <div className="flex items-center gap-2">
+            {typeof task.seq === 'number' && (
+              <span
+                data-testid="drawer-task-seq"
+                className="font-mono-code rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]"
+              >
+                #{task.seq}
+              </span>
+            )}
             <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
               {task.id.slice(0, 8)}
             </span>
@@ -423,6 +458,66 @@ export function TaskDetailDrawer({
 
         {/* Scrollable Content */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          {/* Prominent Editable One-Line Conclusion Card */}
+          <section
+            data-testid="task-conclusion-card"
+            className="space-y-2 rounded-lg border border-cyan-500/35 bg-cyan-500/[0.06] p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="task-conclusion-field"
+                className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-700 dark:text-cyan-300"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>One-Line Conclusion</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                {savedConclusion && (
+                  <button
+                    type="button"
+                    data-testid="task-conclusion-clear"
+                    disabled={savingConclusion}
+                    onClick={() => void handleSaveConclusion(null)}
+                    className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="task-conclusion-save"
+                  disabled={savingConclusion || !conclusionDirty}
+                  onClick={() => void handleSaveConclusion()}
+                  className="inline-flex items-center gap-1 rounded bg-cyan-600 px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-45"
+                >
+                  <Save className="h-2.5 w-2.5" />
+                  <span>{savingConclusion ? 'Saving...' : 'Save'}</span>
+                </button>
+              </div>
+            </div>
+            <input
+              id="task-conclusion-field"
+              type="text"
+              data-testid="task-conclusion-input"
+              maxLength={500}
+              value={conclusionInput}
+              onChange={(e) => setConclusionInput(e.target.value)}
+              onBlur={() => {
+                if (conclusionDirty) {
+                  void handleSaveConclusion();
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveConclusion();
+                }
+              }}
+              placeholder="Concise 1-line Advisor headline or merge readiness conclusion..."
+              className="w-full rounded-md border border-cyan-500/30 bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-cyan-500 focus:outline-none"
+            />
+          </section>
+
           {/* Quick jump to live panes */}
           {panes.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -785,6 +880,70 @@ export function TaskDetailDrawer({
                   >
                     Record Verdict
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* Multi-Reviewer Verdicts */}
+            {task.reviewVerdicts && task.reviewVerdicts.length > 0 && (
+              <div
+                data-testid="drawer-review-verdicts"
+                className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                    <ClipboardCheck className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Reviewer Verdicts ({task.reviewVerdicts.length})</span>
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {task.reviewVerdicts
+                    .slice()
+                    .reverse()
+                    .map((verdict, idx) => {
+                      const reviewerPane = panes.find((p) => p.id === verdict.reviewerPaneId);
+                      const decisionTone =
+                        verdict.decision === 'approved'
+                          ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : verdict.decision === 'escalated'
+                            ? 'border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300'
+                            : 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300';
+                      return (
+                        <div
+                          key={`${verdict.round}-${verdict.reviewerPaneId}-${verdict.createdAt}-${idx}`}
+                          className="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                R{verdict.round}
+                              </span>
+                              <span className="font-medium text-[var(--text-primary)]">
+                                {reviewerPane ? reviewerPane.name : verdict.reviewerPaneId}
+                              </span>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium capitalize ${decisionTone}`}
+                              >
+                                {verdict.decision.replace(/_/g, ' ')}
+                              </span>
+                              {verdict.headSha && (
+                                <code className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                                  @{shortSha(verdict.headSha)}
+                                </code>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              {formatRelativeTime(verdict.createdAt)}
+                            </span>
+                          </div>
+                          {verdict.summary && (
+                            <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                              {verdict.summary}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                 </div>
               </div>
             )}

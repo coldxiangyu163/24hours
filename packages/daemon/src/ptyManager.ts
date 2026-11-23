@@ -902,9 +902,35 @@ export class PtyManager {
     return this.sessions.get(paneId)?.bracketedPaste.isEnabled() ?? false;
   }
 
-  verifyHookToken(paneId: string, providedToken: string | undefined): boolean {
-    if (!providedToken) return false;
-    const expected = this.sessions.get(paneId)?.hookToken;
+  verifyHookToken(paneId: string, providedToken: string | undefined): boolean;
+  verifyHookToken(
+    workspaceId: string,
+    paneId: string,
+    providedToken: string | undefined,
+  ): boolean;
+  verifyHookToken(
+    first: string,
+    second: string | undefined,
+    third?: string | undefined,
+  ): boolean {
+    let workspaceId: string | undefined;
+    let paneId: string;
+    let providedToken: string | undefined;
+
+    if (arguments.length >= 3) {
+      workspaceId = first;
+      paneId = second ?? '';
+      providedToken = third;
+    } else {
+      paneId = first;
+      providedToken = second;
+    }
+
+    if (!paneId || !providedToken) return false;
+    const session = this.sessions.get(paneId);
+    if (!session) return false;
+    if (workspaceId !== undefined && session.workspaceId !== workspaceId) return false;
+    const expected = session.hookToken;
     if (!expected) return false;
     const a = Buffer.from(providedToken, 'utf8');
     const b = Buffer.from(expected, 'utf8');

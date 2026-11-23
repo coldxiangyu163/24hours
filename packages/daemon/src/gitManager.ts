@@ -1,8 +1,15 @@
+import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import {
+  DEFAULT_DIFF_MAX_BYTES,
+  DEFAULT_DIFF_MAX_LINES,
+  DEFAULT_MERGE_AUTHORITY,
   DEFAULT_VERIFY_TIMEOUT_MS,
   type Alert,
+  type DiffHunk,
+  type DiffLine,
   type InspectRepoResponse,
   type MergeDiffFile,
   type MergePreview,
@@ -10,13 +17,44 @@ import {
   type MergeStrategy,
   type MergeTaskRequest,
   type Task,
+  type TaskDiffFile,
+  type TaskDiffResponse,
   type VerifyRunResult,
   type VerifyStepResult,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
-import { execFileCapture, newId, runShellCommand, slugify } from './execUtil.js';
+import {
+  execFileCapture,
+  newId,
+  runShellCommand,
+  slugify,
+  type ExecFileCaptureResult,
+} from './execUtil.js';
 import { inspectRepoWorkspaceConfig, type DaemonStore } from './store.js';
+
+export type GitCommandRunner = (
+  cwd: string,
+  args: string[],
+  timeoutMs?: number,
+) => Promise<ExecFileCaptureResult>;
+
+export interface ConflictCheckResult {
+  conflicts: string[];
+  indeterminate: boolean;
+  error: string | null;
+}
+
+export interface MergeActorContext {
+  actor: 'human' | 'advisor';
+  actorPaneId?: string;
+}
+
+export interface TaskDiffOptions {
+  file?: string;
+  maxBytes?: number;
+  maxLines?: number;
+}
 
 export interface WorktreeCleanupCheckResult {
   safeToRemove: boolean;
@@ -38,19 +76,315 @@ export interface GitManagerCallbacks {
     repoPath: string;
   }) => Promise<WorktreeCleanupCheckResult> | WorktreeCleanupCheckResult;
   onTaskMerged?: (workspaceId: string, task: Task) => void;
+  /** Optional injectable Git command runner for deterministic testing (e.g. Git <2.38 fallback). */
+  gitRunner?: GitCommandRunner;
+}
+
+function unquoteGitPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    const inner = trimmed.slice(1, -1);
+    return inner.replace(/\\(["\\tnr])/g, (_m, ch: string) => {
+      switch (ch) {
+        case 't':
+          return '\t';
+        case 'n':
+          return '\n';
+        case 'r':
+          return '\r';
+        default:
+          return ch;
+      }
+    });
+  }
+  return trimmed;
+}
+
+function parseDiffGitHeaderPaths(line: string): { oldPath: string; newPath: string } | null {
+  const prefix = 'diff --git ';
+  if (!line.startsWith(prefix)) return null;
+  const rest = line.slice(prefix.length).trim();
+
+  // Quoted paths: "a/..." "b/..."
+  const quotedMatch = rest.match(/^"a\/((?:[^"\\]|\\.)+)"\s+"b\/((?:[^"\\]|\\.)+)"$/);
+  if (quotedMatch) {
+    return {
+      oldPath: unquoteGitPath(`"${quotedMatch[1]}"`),
+      newPath: unquoteGitPath(`"${quotedMatch[2]}"`),
+    };
+  }
+
+  // Mixed or unquoted paths
+  const bMarkerIdx = rest.lastIndexOf(' b/');
+  if (rest.startsWith('a/') && bMarkerIdx > 2) {
+    const candidateOld = rest.slice(2, bMarkerIdx);
+    const candidateNew = rest.slice(bMarkerIdx + 3);
+    // If file wasn't renamed, old and new halves match verbatim even with spaces in filename
+    if (candidateOld === candidateNew) {
+      return { oldPath: candidateOld, newPath: candidateNew };
+    }
+    return { oldPath: unquoteGitPath(candidateOld), newPath: unquoteGitPath(candidateNew) };
+  }
+
+  const genericMatch = rest.match(/^(?:"a\/(.+)"|a\/(\S+))\s+(?:"b\/(.+)"|b\/(\S+))$/);
+  if (genericMatch) {
+    return {
+      oldPath: unquoteGitPath(genericMatch[1] ? `"${genericMatch[1]}"` : genericMatch[2] ?? ''),
+      newPath: unquoteGitPath(genericMatch[3] ? `"${genericMatch[3]}"` : genericMatch[4] ?? ''),
+    };
+  }
+
+  return null;
+}
+
+function stripDiffPrefixPath(raw: string, expectedPrefix: 'a/' | 'b/'): string {
+  const unquoted = unquoteGitPath(raw);
+  if (unquoted.startsWith(expectedPrefix)) {
+    return unquoted.slice(expectedPrefix.length);
+  }
+  return unquoted;
+}
+
+/**
+ * Parses `git diff --no-color --unified=3` output into structured `TaskDiffFile[]` entries
+ * with accurate old/new line numbers, hunk coordinates, rename/status tracking, and binary detection.
+ */
+export function parseUnifiedDiff(rawDiff: string): TaskDiffFile[] {
+  if (!rawDiff || rawDiff.trim().length === 0) {
+    return [];
+  }
+
+  const lines = rawDiff.replace(/\r\n/g, '\n').split('\n');
+  // Drop a single trailing empty element caused by final newline
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  const files: TaskDiffFile[] = [];
+  let currentFile:
+    | (TaskDiffFile & {
+        _headerOldPath?: string;
+      })
+    | null = null;
+  let currentHunk: DiffHunk | null = null;
+  let curOldLine = 0;
+  let curNewLine = 0;
+
+  const finalizeCurrentFile = () => {
+    if (!currentFile) return;
+    if (currentFile.isBinary) {
+      currentFile.hunks = [];
+      currentFile.additions = 0;
+      currentFile.deletions = 0;
+    }
+    const { _headerOldPath: _unused, ...cleanFile } = currentFile;
+    if (cleanFile.oldPath && cleanFile.oldPath === cleanFile.path) {
+      delete cleanFile.oldPath;
+    }
+    files.push(cleanFile);
+    currentFile = null;
+    currentHunk = null;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      finalizeCurrentFile();
+      const parsedPaths = parseDiffGitHeaderPaths(line);
+      currentFile = {
+        path: parsedPaths?.newPath ?? '',
+        _headerOldPath: parsedPaths?.oldPath,
+        status: 'modified',
+        additions: 0,
+        deletions: 0,
+        isBinary: false,
+        hunks: [],
+      };
+      continue;
+    }
+
+    if (!currentFile) {
+      continue;
+    }
+
+    // Hunk header starts a new hunk regardless of previous state
+    const hunkMatch = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/);
+    if (hunkMatch) {
+      const oldStart = Number.parseInt(hunkMatch[1], 10);
+      const oldLines = hunkMatch[2] !== undefined ? Number.parseInt(hunkMatch[2], 10) : 1;
+      const newStart = Number.parseInt(hunkMatch[3], 10);
+      const newLines = hunkMatch[4] !== undefined ? Number.parseInt(hunkMatch[4], 10) : 1;
+      currentHunk = {
+        header: line,
+        oldStart,
+        oldLines,
+        newStart,
+        newLines,
+        lines: [],
+      };
+      currentFile.hunks.push(currentHunk);
+      curOldLine = oldStart;
+      curNewLine = newStart;
+      continue;
+    }
+
+    if (currentHunk) {
+      let diffLine: DiffLine | null = null;
+      if (line.startsWith('+')) {
+        diffLine = {
+          kind: 'add',
+          content: line.slice(1),
+          oldLineNumber: null,
+          newLineNumber: curNewLine,
+        };
+        curNewLine += 1;
+        currentFile.additions += 1;
+      } else if (line.startsWith('-')) {
+        diffLine = {
+          kind: 'del',
+          content: line.slice(1),
+          oldLineNumber: curOldLine,
+          newLineNumber: null,
+        };
+        curOldLine += 1;
+        currentFile.deletions += 1;
+      } else if (line.startsWith(' ')) {
+        diffLine = {
+          kind: 'context',
+          content: line.slice(1),
+          oldLineNumber: curOldLine,
+          newLineNumber: curNewLine,
+        };
+        curOldLine += 1;
+        curNewLine += 1;
+      } else if (line.startsWith('\\')) {
+        diffLine = {
+          kind: 'meta',
+          content: line,
+          oldLineNumber: null,
+          newLineNumber: null,
+        };
+      } else if (line === '') {
+        // Rare fallback if trailing space on blank context line was stripped
+        diffLine = {
+          kind: 'context',
+          content: '',
+          oldLineNumber: curOldLine,
+          newLineNumber: curNewLine,
+        };
+        curOldLine += 1;
+        curNewLine += 1;
+      }
+
+      if (diffLine) {
+        currentHunk.lines.push(diffLine);
+      }
+      continue;
+    }
+
+    // File-level metadata headers (before first hunk)
+    if (line.startsWith('new file mode ')) {
+      currentFile.status = 'added';
+    } else if (line.startsWith('deleted file mode ')) {
+      currentFile.status = 'deleted';
+    } else if (line.startsWith('rename from ')) {
+      currentFile.status = 'renamed';
+      currentFile.oldPath = unquoteGitPath(line.slice('rename from '.length));
+    } else if (line.startsWith('rename to ')) {
+      currentFile.status = 'renamed';
+      currentFile.path = unquoteGitPath(line.slice('rename to '.length));
+    } else if (line.startsWith('copy from ')) {
+      currentFile.status = 'copied';
+      currentFile.oldPath = unquoteGitPath(line.slice('copy from '.length));
+    } else if (line.startsWith('copy to ')) {
+      currentFile.status = 'copied';
+      currentFile.path = unquoteGitPath(line.slice('copy to '.length));
+    } else if (
+      (line.startsWith('Binary files ') && line.endsWith(' differ')) ||
+      line === 'GIT binary patch'
+    ) {
+      currentFile.isBinary = true;
+    } else if (line.startsWith('--- ')) {
+      const oldSpec = line.slice(4).trim();
+      if (oldSpec === '/dev/null') {
+        currentFile.status = 'added';
+      } else {
+        const parsedOld = stripDiffPrefixPath(oldSpec, 'a/');
+        if (currentFile.status === 'deleted' && parsedOld) {
+          currentFile.path = parsedOld;
+        }
+      }
+    } else if (line.startsWith('+++ ')) {
+      const newSpec = line.slice(4).trim();
+      if (newSpec === '/dev/null') {
+        currentFile.status = 'deleted';
+      } else {
+        const parsedNew = stripDiffPrefixPath(newSpec, 'b/');
+        if (parsedNew) {
+          currentFile.path = parsedNew;
+        }
+      }
+    }
+  }
+
+  finalizeCurrentFile();
+  return files;
+}
+
+function validateDiffFilePath(rawFile: string): string {
+  if (rawFile.includes('\0')) {
+    throw new DaemonHttpError(400, 'INVALID_FILE_PATH', 'Diff file path must not contain null bytes.');
+  }
+  const normalized = rawFile.trim().replace(/\\/g, '/');
+  if (!normalized) {
+    throw new DaemonHttpError(400, 'INVALID_FILE_PATH', 'Diff file path must not be empty.');
+  }
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+    throw new DaemonHttpError(
+      400,
+      'INVALID_FILE_PATH',
+      'Diff file path must be a repository-relative path.',
+    );
+  }
+  const segments = normalized.split('/');
+  if (segments.some((seg) => seg === '..')) {
+    throw new DaemonHttpError(
+      400,
+      'INVALID_FILE_PATH',
+      'Diff file path must not contain ".." path traversal segments.',
+    );
+  }
+  const cleaned = normalized.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  if (!cleaned) {
+    throw new DaemonHttpError(400, 'INVALID_FILE_PATH', 'Diff file path is invalid.');
+  }
+  return cleaned;
 }
 
 export class GitManager {
   private readonly store: DaemonStore;
   private readonly callbacks: GitManagerCallbacks;
+  private gitRunner: GitCommandRunner;
 
   constructor(store: DaemonStore, callbacks: GitManagerCallbacks = {}) {
     this.store = store;
     this.callbacks = callbacks;
+    this.gitRunner =
+      callbacks.gitRunner ?? ((cwd, args, timeoutMs = 30_000) => execFileCapture('git', args, { cwd, timeoutMs }));
+  }
+
+  /**
+   * Overrides (or resets when undefined) the Git command runner — primarily used by tests
+   * to simulate Git <2.38 or unexpected `git merge-tree` failures deterministically.
+   */
+  setGitRunner(runner?: GitCommandRunner): void {
+    this.gitRunner =
+      runner ??
+      this.callbacks.gitRunner ??
+      ((cwd, args, timeoutMs = 30_000) => execFileCapture('git', args, { cwd, timeoutMs }));
   }
 
   private async git(cwd: string, args: string[], timeoutMs = 30_000) {
-    return execFileCapture('git', args, { cwd, timeoutMs });
+    return this.gitRunner(cwd, args, timeoutMs);
   }
 
   async isGitRepo(dir: string): Promise<boolean> {
@@ -486,20 +820,293 @@ export class GitManager {
     repoPath: string,
     targetBranch: string,
     sourceBranch: string,
-  ): Promise<string[]> {
+  ): Promise<ConflictCheckResult> {
     // Git >= 2.38 supports `merge-tree --write-tree` without touching the working tree
     const res = await this.git(repoPath, ['merge-tree', '--write-tree', targetBranch, sourceBranch]);
-    if (res.exitCode === 0) return [];
+    if (res.exitCode === 0) {
+      return { conflicts: [], indeterminate: false, error: null };
+    }
 
     const conflicts = new Set<string>();
+    let hasConflictMarker = false;
     const combined = `${res.stdout}\n${res.stderr}`;
     for (const line of combined.split(/\r?\n/)) {
-      const match = line.match(/^CONFLICT \([^)]+\): .* in (.+)$/);
-      if (match && match[1]) {
-        conflicts.add(match[1].trim());
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (/^CONFLICT \([^)]+\):/.test(trimmed)) {
+        hasConflictMarker = true;
+        const inMatch = trimmed.match(/^CONFLICT \([^)]+\): .* in (.+)$/);
+        if (inMatch && inMatch[1]) {
+          conflicts.add(inMatch[1].trim());
+        } else {
+          const modDelMatch = trimmed.match(
+            /^CONFLICT \([^)]+\):\s+(.+?)\s+(?:deleted|modified|renamed|added)\s+in\b/,
+          );
+          if (modDelMatch && modDelMatch[1]) {
+            conflicts.add(modDelMatch[1].trim());
+          }
+        }
       }
     }
-    return [...conflicts];
+
+    if (conflicts.size > 0) {
+      return { conflicts: [...conflicts], indeterminate: false, error: null };
+    }
+    if (hasConflictMarker) {
+      return {
+        conflicts: ['(merge conflict detected)'],
+        indeterminate: false,
+        error: null,
+      };
+    }
+
+    // Non-zero exit with zero CONFLICT (...) markers (e.g. Git <2.38 `unknown option 'write-tree'`
+    // or unexpected git error): NEVER silently report zero conflicts!
+    const detail =
+      res.stderr.trim() ||
+      res.stdout.trim() ||
+      `git merge-tree --write-tree exited with code ${res.exitCode}`;
+    return {
+      conflicts: [],
+      indeterminate: true,
+      error: detail,
+    };
+  }
+
+  private execGitDiffBounded(
+    cwd: string,
+    args: string[],
+    opts: { maxBytes: number; maxLines: number; timeoutMs?: number },
+  ): Promise<{
+    diffText: string;
+    truncated: boolean;
+    truncatedReason?: string;
+    rawDiffBytes: number;
+    rawDiffLines: number;
+    exitCode: number;
+    stderr: string;
+  }> {
+    const { maxBytes, maxLines, timeoutMs = 30_000 } = opts;
+
+    return new Promise((resolveRun) => {
+      const child = spawn('git', args, {
+        cwd,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      const decoder = new StringDecoder('utf8');
+      const capturedLines: string[] = [];
+      let pendingLine = '';
+      let capturedBytes = 0;
+      let rawDiffBytes = 0;
+      let rawDiffLines = 0;
+      let truncated = false;
+      let truncatedReason: string | undefined;
+      let killedForLimit = false;
+      let stderr = '';
+      let settled = false;
+
+      const finish = (exitCode: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveRun({
+          diffText: capturedLines.join('\n'),
+          truncated,
+          truncatedReason,
+          rawDiffBytes,
+          rawDiffLines,
+          exitCode: killedForLimit ? 0 : exitCode,
+          stderr,
+        });
+      };
+
+      const stopForLimit = (reason: string) => {
+        if (!truncated) {
+          truncated = true;
+          truncatedReason = reason;
+        }
+        if (!killedForLimit) {
+          killedForLimit = true;
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      const appendLine = (line: string): boolean => {
+        const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+        rawDiffLines += 1;
+        if (capturedLines.length >= maxLines) {
+          stopForLimit(`Diff exceeded maximum line limit (${maxLines} lines).`);
+          return false;
+        }
+        const lineBytes = Buffer.byteLength(clean, 'utf8') + (capturedLines.length > 0 ? 1 : 0);
+        if (capturedBytes + lineBytes > maxBytes) {
+          stopForLimit(`Diff exceeded maximum size limit (${maxBytes} bytes).`);
+          return false;
+        }
+        capturedLines.push(clean);
+        capturedBytes += lineBytes;
+        return true;
+      };
+
+      const timer = setTimeout(() => {
+        stderr += '\ngit diff timed out.';
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        finish(124);
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        rawDiffBytes += buf.length;
+        if (killedForLimit) return;
+
+        const text = pendingLine + decoder.write(buf);
+        const parts = text.split('\n');
+        pendingLine = parts.pop() ?? '';
+
+        for (const line of parts) {
+          if (!appendLine(line)) {
+            pendingLine = '';
+            return;
+          }
+        }
+
+        // Guard against a single huge line without newlines causing unbounded memory growth
+        if (pendingLine.length > 0 && capturedBytes + Buffer.byteLength(pendingLine, 'utf8') > maxBytes) {
+          pendingLine = '';
+          stopForLimit(`Diff exceeded maximum size limit (${maxBytes} bytes).`);
+        }
+      });
+
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        if (stderr.length < 16_384) {
+          stderr += chunk.toString();
+        }
+      });
+
+      child.on('error', (err) => {
+        stderr += err.message;
+        finish(1);
+      });
+
+      child.on('close', (code) => {
+        if (!killedForLimit) {
+          const tail = pendingLine + decoder.end();
+          if (tail.length > 0) {
+            appendLine(tail);
+          }
+        }
+        finish(code ?? 0);
+      });
+    });
+  }
+
+  /**
+   * Computes a bounded, structured unified diff (`baseBranch...sourceBranch`) for a task without OOM.
+   * Supports optional single-file filtering (`opts.file`) and byte/line caps.
+   */
+  async getTaskDiff(
+    workspace: WorkspaceConfig,
+    task: Task,
+    opts: TaskDiffOptions = {},
+  ): Promise<TaskDiffResponse> {
+    const { repoPath, worktreePath, sourceBranch, targetBranch } = await this.resolveMergeBranches(
+      workspace,
+      task,
+    );
+
+    const validatedFile =
+      opts.file !== undefined && opts.file.trim().length > 0
+        ? validateDiffFilePath(opts.file)
+        : undefined;
+    const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES));
+    const maxLines = Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES));
+
+    const [headSha, hasUncommittedChanges, mergeBaseRes] = await Promise.all([
+      this.getHeadSha(worktreePath, sourceBranch),
+      this.hasWorkingTreeChanges(worktreePath),
+      this.git(repoPath, ['merge-base', targetBranch, sourceBranch]),
+    ]);
+
+    const baseSha =
+      mergeBaseRes.exitCode === 0 && mergeBaseRes.stdout.trim()
+        ? mergeBaseRes.stdout.trim()
+        : await this.getHeadSha(repoPath, targetBranch);
+
+    const generatedAt = new Date().toISOString();
+
+    if (sourceBranch === targetBranch) {
+      return {
+        taskId: task.id,
+        workspaceId: workspace.id,
+        baseBranch: targetBranch,
+        headBranch: sourceBranch,
+        baseSha,
+        headSha,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+        totalFiles: 0,
+        truncated: false,
+        rawDiffBytes: 0,
+        rawDiffLines: 0,
+        hasUncommittedChanges,
+        generatedAt,
+      };
+    }
+
+    const diffArgs = [
+      'diff',
+      '--no-color',
+      '--unified=3',
+      `${targetBranch}...${sourceBranch}`,
+      ...(validatedFile ? ['--', validatedFile] : []),
+    ];
+
+    const captured = await this.execGitDiffBounded(repoPath, diffArgs, {
+      maxBytes,
+      maxLines,
+    });
+
+    if (captured.exitCode !== 0 && !captured.truncated) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_DIFF_FAILED',
+        `Failed to compute diff for ${targetBranch}...${sourceBranch}: ${captured.stderr.trim() || `exit code ${captured.exitCode}`}`,
+      );
+    }
+
+    const files = parseUnifiedDiff(captured.diffText);
+    const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0);
+    const totalDeletions = files.reduce((sum, f) => sum + f.deletions, 0);
+
+    return {
+      taskId: task.id,
+      workspaceId: workspace.id,
+      baseBranch: targetBranch,
+      headBranch: sourceBranch,
+      baseSha,
+      headSha,
+      files,
+      totalAdditions,
+      totalDeletions,
+      totalFiles: files.length,
+      truncated: captured.truncated,
+      ...(captured.truncatedReason ? { truncatedReason: captured.truncatedReason } : {}),
+      rawDiffBytes: captured.rawDiffBytes,
+      rawDiffLines: captured.rawDiffLines,
+      hasUncommittedChanges,
+      generatedAt,
+    };
   }
 
   private async collectDiffFiles(
@@ -556,7 +1163,7 @@ export class GitManager {
     const headSha = await this.getHeadSha(worktreePath, sourceBranch);
     const targetSha = await this.getHeadSha(repoPath, targetBranch);
 
-    const [hasWorktreeChanges, hasMainRepoChanges, revListRes, ffRes, conflictFiles, diffInfo] =
+    const [hasWorktreeChanges, hasMainRepoChanges, revListRes, ffRes, conflictCheck, diffInfo] =
       await Promise.all([
         this.hasWorkingTreeChanges(worktreePath),
         this.hasWorkingTreeChanges(repoPath),
@@ -568,12 +1175,20 @@ export class GitManager {
         ]),
         this.git(repoPath, ['merge-base', '--is-ancestor', targetSha, headSha]),
         sourceBranch === targetBranch
-          ? Promise.resolve([])
+          ? Promise.resolve<ConflictCheckResult>({
+              conflicts: [],
+              indeterminate: false,
+              error: null,
+            })
           : this.detectConflicts(repoPath, targetBranch, sourceBranch),
         sourceBranch === targetBranch
           ? Promise.resolve({ diffStat: '', filesChanged: [] })
           : this.collectDiffFiles(repoPath, targetBranch, sourceBranch),
       ]);
+
+    const conflictFiles = conflictCheck.conflicts;
+    const conflictCheckIndeterminate = conflictCheck.indeterminate;
+    const conflictCheckError = conflictCheck.error;
 
     let behindCount = 0;
     let aheadCount = 0;
@@ -613,6 +1228,11 @@ export class GitManager {
     if (conflictFiles.length > 0) {
       warnings.push(`Potential merge conflicts in: ${conflictFiles.join(', ')}`);
     }
+    if (conflictCheckIndeterminate) {
+      warnings.push(
+        `Merge conflict pre-check is indeterminate (Git >= 2.38 required for merge-tree --write-tree): ${conflictCheckError ?? 'unknown error'}. Review diff carefully before merging.`,
+      );
+    }
 
     const canMerge =
       sourceBranch !== targetBranch &&
@@ -642,6 +1262,9 @@ export class GitManager {
       behindCount,
       canFastForward,
       conflictFiles,
+      conflictCheckIndeterminate,
+      conflictCheckError,
+      mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
       diffStat: diffInfo.diffStat,
       filesChanged: diffInfo.filesChanged,
       warnings,
@@ -650,20 +1273,50 @@ export class GitManager {
 
   /**
    * SHA-bound, fail-closed local merge.
-   * Requires `confirmHumanApproval === true`, exact HEAD SHA match, and clean working trees.
+   * Enforces workspace `mergeAuthority` (`human` | `advisor` | `either`), exact HEAD SHA match,
+   * clean working trees, and explicit human approval when invoked by a human.
    * NEVER pushes to any remote (`pushed: false`).
    */
   async mergeTask(
     workspace: WorkspaceConfig,
     task: Task,
     req: MergeTaskRequest,
+    actorCtx: MergeActorContext = { actor: 'human' },
   ): Promise<{ result: MergeResult; task: Task }> {
-    if (req.confirmHumanApproval !== true) {
-      throw new DaemonHttpError(
-        400,
-        'HUMAN_APPROVAL_REQUIRED',
-        'Merge requires explicit confirmHumanApproval: true.',
-      );
+    const actor = actorCtx.actor;
+    const actorPaneId = actor === 'advisor' ? actorCtx.actorPaneId : undefined;
+    const effectiveAuthority = workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+
+    if (actor === 'human') {
+      if (effectiveAuthority === 'advisor') {
+        throw new DaemonHttpError(
+          403,
+          'MERGE_FORBIDDEN_ROLE',
+          'Workspace mergeAuthority is configured as "advisor"; only a verified Advisor pane may execute merges.',
+        );
+      }
+      if (req.confirmHumanApproval !== true) {
+        throw new DaemonHttpError(
+          400,
+          'HUMAN_APPROVAL_REQUIRED',
+          'Merge requires explicit confirmHumanApproval: true.',
+        );
+      }
+    } else {
+      if (effectiveAuthority === 'human') {
+        throw new DaemonHttpError(
+          403,
+          'MERGE_FORBIDDEN_ROLE',
+          'Workspace mergeAuthority is configured as "human"; agent panes are forbidden from merging.',
+        );
+      }
+      if (!actorPaneId) {
+        throw new DaemonHttpError(
+          403,
+          'MERGE_FORBIDDEN_ROLE',
+          'Advisor merge requires a verified Advisor pane identity.',
+        );
+      }
     }
 
     const { repoPath, worktreePath, sourceBranch, targetBranch } = await this.resolveMergeBranches(
@@ -707,9 +1360,10 @@ export class GitManager {
       );
     }
 
+    const allowUnverified = req.allowUnverified === true || req.allowUnverifiedSha === true;
     if (
       workspace.verifyCommands.length > 0 &&
-      !req.allowUnverified &&
+      !allowUnverified &&
       task.verifiedSha !== actualHeadSha
     ) {
       throw new DaemonHttpError(
@@ -862,15 +1516,15 @@ export class GitManager {
           mergedSha,
           worktreePath: worktreeCleaned ? null : task.worktreePath,
         },
-        'human',
+        actor,
       ) ?? task;
 
     this.store.addTaskEvent({
       taskId: task.id,
       workspaceId: workspace.id,
       type: 'merged',
-      actor: 'human',
-      summary: `Merged ${sourceBranch} (${actualHeadSha.slice(0, 8)}) into ${targetBranch} -> ${mergedSha.slice(0, 8)} (local only, not pushed)`,
+      actor,
+      summary: `Merged ${sourceBranch} (${actualHeadSha.slice(0, 8)}) into ${targetBranch} -> ${mergedSha.slice(0, 8)} by ${actor}${actorPaneId ? ` (${actorPaneId})` : ''} (local only, not pushed)`,
       payload: {
         sourceBranch,
         targetBranch,
@@ -879,6 +1533,8 @@ export class GitManager {
         strategy,
         pushed: false,
         worktreeCleaned,
+        mergedBy: actor,
+        ...(actorPaneId ? { mergedByPaneId: actorPaneId } : {}),
       },
     });
 
@@ -891,6 +1547,8 @@ export class GitManager {
       strategy,
       pushed: false,
       worktreeCleaned,
+      mergedBy: actor,
+      ...(actorPaneId ? { mergedByPaneId: actorPaneId } : {}),
       mergedAt: new Date().toISOString(),
     };
 

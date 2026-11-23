@@ -4,15 +4,26 @@ import {
   BRACKETED_PASTE,
   CLI_ADAPTER_LIST,
   DEFAULT_CLI_ADAPTERS,
+  DEFAULT_DIFF_MAX_BYTES,
+  DEFAULT_DIFF_MAX_LINES,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  DEFAULT_MERGE_AUTHORITY,
+  DEFAULT_REVIEW_MODE,
   DEFAULT_SQUAD_TEMPLATE,
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
+  MERGE_AUTHORITIES,
   PANE_STATUSES,
+  REVIEW_MODES,
+  SQUAD_DUAL_REVIEW_TEMPLATE,
+  SQUAD_TEMPLATES,
   WS_SERVER_EVENT_TYPES,
   getDraftShieldRemainingMs,
+  getSquadTemplate,
   isDraftShieldActive,
+  isMergeAuthority,
+  isReviewMode,
   isWsClientMessage,
   isWsServerEvent,
   parseWsServerEvent,
@@ -33,8 +44,15 @@ import {
   validateUpdatePatrolRequest,
   validateUpdateTaskRequest,
   validateUpdateWorkspaceRequest,
+  type MergePreview,
+  type MergeRequest,
+  type MergeResult,
   type PaneConfig,
   type PaneRuntimeState,
+  type RecordReviewResponse,
+  type Task,
+  type TaskDiffResponse,
+  type WorkspaceConfig,
   type WsAlertUpdatedEvent,
   type WsPatrolUpdatedEvent,
   type WsServerEvent,
@@ -95,25 +113,53 @@ describe('@24hours/shared contracts', () => {
     expect(isDraftShieldActive(undefined, 15_000, now)).toBe(false);
   });
 
-  it('validates SHA-bound human merge requests strictly', () => {
-    const valid = validateMergeRequest({
+  it('validates SHA-bound merge requests for human and advisor merge authorities', () => {
+    const validHuman = validateMergeRequest({
       expectedHeadSha: 'abcdef1234567890',
       confirmHumanApproval: true,
       strategy: 'squash',
+      cleanupWorktree: true,
+      commitMessage: 'feat: squash task branch',
+      allowUnverified: false,
+      allowUnverifiedSha: false,
     });
-    expect(valid.ok).toBe(true);
+    expect(validHuman.ok).toBe(true);
 
-    const missingHumanConfirm = validateMergeRequest({
+    // Advisor merges may omit confirmHumanApproval (or pass boolean) while supplying callerPaneId;
+    // daemon enforces workspace mergeAuthority policy.
+    const validAdvisor = validateMergeRequest({
+      expectedHeadSha: 'abcdef1234567890',
+      callerPaneId: 'pane_advisor_1',
+      strategy: 'merge',
+    });
+    expect(validAdvisor.ok).toBe(true);
+
+    const explicitFalseBool = validateMergeRequest({
       expectedHeadSha: 'abcdef1234567890',
       confirmHumanApproval: false,
     });
-    expect(missingHumanConfirm.ok).toBe(false);
+    expect(explicitFalseBool.ok).toBe(true);
+
+    const badConfirmType = validateMergeRequest({
+      expectedHeadSha: 'abcdef1234567890',
+      confirmHumanApproval: 'true',
+    });
+    expect(badConfirmType.ok).toBe(false);
 
     const badSha = validateMergeRequest({
       expectedHeadSha: 'not-a-sha',
       confirmHumanApproval: true,
     });
     expect(badSha.ok).toBe(false);
+
+    expect(validateMergeRequest({ expectedHeadSha: '' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', callerPaneId: '   ' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', callerPaneId: 42 }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', strategy: 'rebase' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', cleanupWorktree: 'yes' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', commitMessage: 123 }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', allowUnverified: 'yes' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', allowUnverifiedSha: 'yes' }).ok).toBe(false);
   });
 
   it('validates task and patrol requests', () => {
@@ -868,5 +914,230 @@ describe('@24hours/shared contracts', () => {
         alert: alertUpdated.alert,
       }),
     ).toBe(false);
+  });
+
+  it('defines Wave 3 dual heterogeneous review squad template and constants', () => {
+    expect(REVIEW_MODES).toEqual(['single', 'dual_consensus', 'advisor_synthesizes']);
+    expect(MERGE_AUTHORITIES).toEqual(['human', 'advisor', 'either']);
+    expect(DEFAULT_REVIEW_MODE).toBe('single');
+    expect(DEFAULT_MERGE_AUTHORITY).toBe('human');
+    expect(DEFAULT_DIFF_MAX_BYTES).toBe(200 * 1024);
+    expect(DEFAULT_DIFF_MAX_LINES).toBe(3000);
+
+    expect(SQUAD_DUAL_REVIEW_TEMPLATE.id).toBe('squad-4pane-dual-review');
+    expect(SQUAD_DUAL_REVIEW_TEMPLATE.name).toBe('4-Pane Dual Heterogeneous Review');
+    expect(SQUAD_DUAL_REVIEW_TEMPLATE.defaultReviewMode).toBe('advisor_synthesizes');
+    expect(SQUAD_TEMPLATES).toContain(SQUAD_DUAL_REVIEW_TEMPLATE);
+    expect(getSquadTemplate('squad-4pane-dual-review')).toEqual(SQUAD_DUAL_REVIEW_TEMPLATE);
+
+    expect(
+      SQUAD_DUAL_REVIEW_TEMPLATE.panes.map((p) => ({
+        name: p.name,
+        role: p.role,
+        adapterId: p.adapterId,
+        tab: p.tab,
+        permissionScope: p.permissionScope,
+      })),
+    ).toEqual([
+      {
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        tab: 'Main',
+        permissionScope: 'workspace-write',
+      },
+      {
+        name: 'Advisor',
+        role: 'advisor',
+        adapterId: 'claude',
+        tab: 'Main',
+        permissionScope: 'read-only',
+      },
+      {
+        name: 'Review A',
+        role: 'review',
+        adapterId: 'omp',
+        tab: 'Review',
+        permissionScope: 'read-only',
+      },
+      {
+        name: 'Review B',
+        role: 'review',
+        adapterId: 'agy',
+        tab: 'Review',
+        permissionScope: 'read-only',
+      },
+    ]);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Dual Review Repo',
+        repoPath: '/tmp/repo',
+        reviewMode: SQUAD_DUAL_REVIEW_TEMPLATE.defaultReviewMode,
+        mergeAuthority: 'either',
+        panes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('validates reviewMode and mergeAuthority guards and workspace requests', () => {
+    for (const mode of REVIEW_MODES) {
+      expect(isReviewMode(mode)).toBe(true);
+      expect(
+        validateCreateWorkspaceRequest({ name: 'Repo', repoPath: '/tmp/repo', reviewMode: mode })
+          .ok,
+      ).toBe(true);
+      expect(validateUpdateWorkspaceRequest({ reviewMode: mode }).ok).toBe(true);
+    }
+    expect(isReviewMode('dual')).toBe(false);
+    expect(isReviewMode(null)).toBe(false);
+    expect(isReviewMode(123)).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({ name: 'Repo', repoPath: '/tmp/repo', reviewMode: 'dual' })
+        .ok,
+    ).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ reviewMode: 'invalid' }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ reviewMode: null }).ok).toBe(false);
+
+    for (const authority of MERGE_AUTHORITIES) {
+      expect(isMergeAuthority(authority)).toBe(true);
+      expect(
+        validateCreateWorkspaceRequest({
+          name: 'Repo',
+          repoPath: '/tmp/repo',
+          mergeAuthority: authority,
+        }).ok,
+      ).toBe(true);
+      expect(validateUpdateWorkspaceRequest({ mergeAuthority: authority }).ok).toBe(true);
+    }
+    expect(isMergeAuthority('auto')).toBe(false);
+    expect(isMergeAuthority(null)).toBe(false);
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Repo',
+        repoPath: '/tmp/repo',
+        mergeAuthority: 'bot',
+      }).ok,
+    ).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ mergeAuthority: 'bot' }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ mergeAuthority: 42 }).ok).toBe(false);
+  });
+
+  it('validates task conclusion bounds (<= 500 chars) and null clearing', () => {
+    const exact500 = 'c'.repeat(500);
+    const over500 = 'c'.repeat(501);
+
+    // CreateTaskRequest: optional string <= 500 chars, null rejected
+    expect(validateCreateTaskRequest({ title: 'T1', conclusion: 'Fixed race condition.' }).ok).toBe(
+      true,
+    );
+    expect(validateCreateTaskRequest({ title: 'T1', conclusion: '' }).ok).toBe(true);
+    expect(validateCreateTaskRequest({ title: 'T1', conclusion: exact500 }).ok).toBe(true);
+    expect(validateCreateTaskRequest({ title: 'T1', conclusion: over500 }).ok).toBe(false);
+    expect(validateCreateTaskRequest({ title: 'T1', conclusion: null }).ok).toBe(false);
+    expect(validateCreateTaskRequest({ title: 'T1', conclusion: 123 }).ok).toBe(false);
+
+    // UpdateTaskRequest: optional string <= 500 chars or null (clear)
+    expect(validateUpdateTaskRequest({ conclusion: 'Ready for merge.' }).ok).toBe(true);
+    expect(validateUpdateTaskRequest({ conclusion: exact500 }).ok).toBe(true);
+    expect(validateUpdateTaskRequest({ conclusion: null }).ok).toBe(true);
+    expect(validateUpdateTaskRequest({ conclusion: over500 }).ok).toBe(false);
+    expect(validateUpdateTaskRequest({ conclusion: 999 }).ok).toBe(false);
+    expect(validateUpdateTaskRequest({ conclusion: {} }).ok).toBe(false);
+  });
+
+  it('exposes API_ROUTES.taskDiff and Wave 3 diff, task, review, and merge contract types', () => {
+    expect(API_ROUTES.taskDiff('ws_1', 'task_1')).toBe('/api/workspaces/ws_1/tasks/task_1/diff');
+    expect(API_ROUTES.taskDiff('ws/1', 'task#2')).toBe(
+      '/api/workspaces/ws%2F1/tasks/task%232/diff',
+    );
+
+    const diff: TaskDiffResponse = {
+      taskId: 'task_1',
+      workspaceId: 'ws_1',
+      baseBranch: 'main',
+      headBranch: 'task/1-fix',
+      baseSha: '1111111',
+      headSha: '2222222',
+      files: [
+        {
+          path: 'src/app.ts',
+          status: 'modified',
+          additions: 1,
+          deletions: 1,
+          isBinary: false,
+          hunks: [
+            {
+              header: '@@ -1,2 +1,2 @@',
+              oldStart: 1,
+              oldLines: 2,
+              newStart: 1,
+              newLines: 2,
+              lines: [
+                { kind: 'context', content: 'const a = 1;', oldLineNumber: 1, newLineNumber: 1 },
+                { kind: 'del', content: 'const b = 2;', oldLineNumber: 2, newLineNumber: null },
+                { kind: 'add', content: 'const b = 3;', oldLineNumber: null, newLineNumber: 2 },
+              ],
+            },
+          ],
+        },
+      ],
+      totalAdditions: 1,
+      totalDeletions: 1,
+      totalFiles: 1,
+      truncated: false,
+      generatedAt: new Date().toISOString(),
+    };
+    expect(diff.files[0]?.hunks[0]?.lines).toHaveLength(3);
+
+    const ws: Pick<WorkspaceConfig, 'reviewMode' | 'mergeAuthority'> = {
+      reviewMode: 'dual_consensus',
+      mergeAuthority: 'either',
+    };
+    const taskFields: Pick<Task, 'seq' | 'conclusion' | 'reviewVerdicts'> = {
+      seq: 1,
+      conclusion: 'Dual review consensus achieved.',
+      reviewVerdicts: [
+        {
+          round: 1,
+          decision: 'approved',
+          reviewerPaneId: 'pane_rev_a',
+          headSha: 'abcdef1',
+          summary: 'LGTM',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    };
+    const previewFields: Pick<
+      MergePreview,
+      'conflictCheckIndeterminate' | 'conflictCheckError' | 'mergeAuthority'
+    > = {
+      conflictCheckIndeterminate: true,
+      conflictCheckError: 'merge-tree failed',
+      mergeAuthority: 'advisor',
+    };
+    const mergeReq: MergeRequest = {
+      expectedHeadSha: 'abcdef1',
+      callerPaneId: 'pane_advisor',
+    };
+    const mergeRes: Pick<MergeResult, 'mergedBy' | 'mergedByPaneId'> = {
+      mergedBy: 'advisor',
+      mergedByPaneId: 'pane_advisor',
+    };
+    const reviewRes: Pick<
+      RecordReviewResponse,
+      'roundVerdicts' | 'consensusReached' | 'pendingReviewerPaneIds'
+    > = {
+      roundVerdicts: taskFields.reviewVerdicts,
+      consensusReached: false,
+      pendingReviewerPaneIds: ['pane_rev_b'],
+    };
+
+    expect(ws.reviewMode).toBe('dual_consensus');
+    expect(taskFields.seq).toBe(1);
+    expect(previewFields.conflictCheckIndeterminate).toBe(true);
+    expect(mergeReq.callerPaneId).toBe('pane_advisor');
+    expect(mergeRes.mergedBy).toBe('advisor');
+    expect(reviewRes.pendingReviewerPaneIds).toEqual(['pane_rev_b']);
   });
 });

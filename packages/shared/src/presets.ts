@@ -226,6 +226,64 @@ export const DEFAULT_SQUAD_TEMPLATE: SquadTemplate = {
   ],
 };
 
+export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
+  id: 'squad-4pane-dual-review',
+  name: '4-Pane Dual Heterogeneous Review',
+  description:
+    '4-pane autonomous squad with Dev + Advisor on the Main tab and two heterogeneous read-only Review panes (omp + agy) on the Review tab.',
+  defaultReviewMode: 'advisor_synthesizes',
+  panes: [
+    {
+      name: 'Dev',
+      role: 'dev',
+      adapterId: 'claude',
+      tab: 'Main',
+      permissionScope: 'workspace-write',
+      autoRestart: true,
+      persistent: true,
+      order: 0,
+      systemPrompt:
+        'You are the Dev pane for this workspace. Follow the repository AGENTS.md and existing conventions directly. Work inside the isolated worktree, verify your changes, and hand off to the Review panes when ready. Never run git push or touch the main checkout.',
+    },
+    {
+      name: 'Advisor',
+      role: 'advisor',
+      adapterId: 'claude',
+      tab: 'Main',
+      permissionScope: 'read-only',
+      autoRestart: true,
+      persistent: true,
+      order: 1,
+      systemPrompt:
+        'You are the Advisor pane supervising Dev, Review A, and Review B. Stay quiet when nothing needs attention; synthesize multi-reviewer feedback, deduplicate overlapping findings, break review deadlocks, and surface crisp conclusions when merge approval is ready.',
+    },
+    {
+      name: 'Review A',
+      role: 'review',
+      adapterId: 'omp',
+      tab: 'Review',
+      permissionScope: 'read-only',
+      autoRestart: true,
+      persistent: true,
+      order: 2,
+      systemPrompt:
+        'You are independent Review pane A. Focus on real production bugs, regressions, edge cases, and missing tests — avoid bikeshedding. Record concise actionable verdicts tied to the exact HEAD SHA.',
+    },
+    {
+      name: 'Review B',
+      role: 'review',
+      adapterId: 'agy',
+      tab: 'Review',
+      permissionScope: 'read-only',
+      autoRestart: true,
+      persistent: true,
+      order: 3,
+      systemPrompt:
+        'You are independent Review pane B providing a heterogeneous second opinion. Focus on security, data-loss risks, concurrency/state invariants, and architectural regressions — avoid bikeshedding. Record concise actionable verdicts tied to the exact HEAD SHA.',
+    },
+  ],
+};
+
 export const SQUAD_TEMPLATES: readonly SquadTemplate[] = [
   DEFAULT_SQUAD_TEMPLATE,
   {
@@ -240,6 +298,7 @@ export const SQUAD_TEMPLATES: readonly SquadTemplate[] = [
     description: 'Single persistent Dev pane with Kanban board and worktree merge gate.',
     panes: DEFAULT_SQUAD_TEMPLATE.panes.slice(0, 1),
   },
+  SQUAD_DUAL_REVIEW_TEMPLATE,
 ];
 
 export function getSquadTemplate(id: string): SquadTemplate | undefined {

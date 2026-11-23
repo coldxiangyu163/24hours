@@ -1,7 +1,31 @@
 import { useState, useEffect, type FormEvent } from 'react';
 import { Plus, Save, Shield, Trash2 } from 'lucide-react';
-import type { VerifyCommandConfig } from '@24hours/shared';
+import {
+  DEFAULT_MERGE_AUTHORITY,
+  DEFAULT_REVIEW_MODE,
+  type MergeAuthority,
+  type ReviewMode,
+  type VerifyCommandConfig,
+} from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
+
+const REVIEW_MODE_DESCRIPTIONS: Record<ReviewMode, string> = {
+  single:
+    'A single independent Review pane approves or requests changes (default for 2-pane/3-pane squads).',
+  dual_consensus:
+    'Requires every configured Review pane to approve the exact same HEAD SHA before moving a task to Ready to Merge.',
+  advisor_synthesizes:
+    'Collects verdicts from all Review panes and routes to the Advisor pane to synthesize findings and issue the final approval.',
+};
+
+const MERGE_AUTHORITY_DESCRIPTIONS: Record<MergeAuthority, string> = {
+  human:
+    'Only explicit human approval in UI or CLI can execute local merges. All agent panes are blocked from merging. Remote git push is never run.',
+  advisor:
+    'Verified Advisor pane may execute local SHA-bound merges autonomously; human UI merge button is disabled. Dev/Review panes remain blocked, and remote git push is never run.',
+  either:
+    'Both explicit human confirmation and a verified Advisor pane may execute local SHA-bound merges. Dev/Review panes remain blocked, and remote git push is never run.',
+};
 
 export function GuardrailsSection() {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
@@ -13,6 +37,8 @@ export function GuardrailsSection() {
   const [worktreeEnabled, setWorktreeEnabled] = useState(true);
   const [worktreeBaseDir, setWorktreeBaseDir] = useState('');
   const [maxReviewRounds, setMaxReviewRounds] = useState(2);
+  const [reviewMode, setReviewMode] = useState<ReviewMode>(DEFAULT_REVIEW_MODE);
+  const [mergeAuthority, setMergeAuthority] = useState<MergeAuthority>(DEFAULT_MERGE_AUTHORITY);
   const [draftWaitSeconds, setDraftWaitSeconds] = useState(15);
   const [stallTimeoutMinutes, setStallTimeoutMinutes] = useState(10);
   const [stallTimeoutDirty, setStallTimeoutDirty] = useState(false);
@@ -28,6 +54,8 @@ export function GuardrailsSection() {
     setWorktreeEnabled(activeWorkspace.worktreeEnabled);
     setWorktreeBaseDir(activeWorkspace.worktreeBaseDir ?? '');
     setMaxReviewRounds(activeWorkspace.maxReviewRounds);
+    setReviewMode(activeWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE);
+    setMergeAuthority(activeWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY);
     setDraftWaitSeconds(Math.round(activeWorkspace.draftWaitMs / 1000));
     setStallTimeoutMinutes(
       activeWorkspace.stallTimeoutMs <= 0
@@ -82,6 +110,8 @@ export function GuardrailsSection() {
         worktreeEnabled,
         worktreeBaseDir: worktreeBaseDir.trim() || null,
         maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
+        reviewMode,
+        mergeAuthority,
         draftWaitMs: Math.max(0, Math.round((Number(draftWaitSeconds) || 0) * 1000)),
         stallTimeoutMs,
         autoStartPanes,
@@ -201,6 +231,61 @@ export function GuardrailsSection() {
               }}
               className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
             />
+          </div>
+        </div>
+
+        {/* Review Mode & Merge Authority Governance */}
+        <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 p-3.5 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label
+              htmlFor="guardrails-review-mode-select"
+              className="block text-xs font-medium text-[var(--text-secondary)]"
+            >
+              Review Mode
+            </label>
+            <select
+              id="guardrails-review-mode-select"
+              data-testid="guardrails-review-mode"
+              value={reviewMode}
+              onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+            >
+              <option value="single">Single Reviewer (Default)</option>
+              <option value="dual_consensus">Dual Consensus (All Reviewers Must Approve)</option>
+              <option value="advisor_synthesizes">Advisor Synthesizes (Multi-Reviewer)</option>
+            </select>
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+              {REVIEW_MODE_DESCRIPTIONS[reviewMode]}
+            </p>
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="guardrails-merge-authority-select"
+              className="block text-xs font-medium text-[var(--text-secondary)]"
+            >
+              Merge Authority
+            </label>
+            <select
+              id="guardrails-merge-authority-select"
+              data-testid="guardrails-merge-authority"
+              value={mergeAuthority}
+              onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+            >
+              <option value="human">Human Only (Default · Recommended)</option>
+              <option value="advisor">Advisor Autonomous (Verified Advisor Pane)</option>
+              <option value="either">Human or Advisor</option>
+            </select>
+            <p
+              className={`text-[11px] leading-relaxed ${
+                mergeAuthority === 'human'
+                  ? 'text-[var(--text-muted)]'
+                  : 'text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              {MERGE_AUTHORITY_DESCRIPTIONS[mergeAuthority]}
+            </p>
           </div>
         </div>
 

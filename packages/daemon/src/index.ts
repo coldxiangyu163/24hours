@@ -42,7 +42,16 @@ export {
   type OscStatusSignal,
   type ResolvedPaneSpawnSpec,
 } from './ptyManager.js';
-export { GitManager, type GitManagerCallbacks, type WorktreeCleanupCheckResult } from './gitManager.js';
+export {
+  GitManager,
+  parseUnifiedDiff,
+  type ConflictCheckResult,
+  type GitCommandRunner,
+  type GitManagerCallbacks,
+  type MergeActorContext,
+  type TaskDiffOptions,
+  type WorktreeCleanupCheckResult,
+} from './gitManager.js';
 export { Orchestrator } from './orchestrator.js';
 export { PatrolEngine } from './patrolEngine.js';
 export {

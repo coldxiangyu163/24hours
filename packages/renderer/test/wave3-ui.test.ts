@@ -1,0 +1,451 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  Alert,
+  PaneConfig,
+  PaneRuntimeState,
+  PatrolRun,
+  Task,
+  WorkspaceConfig,
+} from '@24hours/shared';
+import {
+  computeMorningBriefingStats,
+  type TaskWithOptionalEscalation,
+} from '../src/utils/briefing';
+import { extractAndStripUrlToken } from '../src/utils/urlToken';
+import { useAppStore } from '../src/store/appStore';
+
+function makeTask(
+  overrides: Partial<TaskWithOptionalEscalation> & { id: string },
+): TaskWithOptionalEscalation {
+  return {
+    workspaceId: 'ws-1',
+    title: 'Sample task',
+    description: '',
+    status: 'inbox',
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makePaneRuntime(
+  overrides: Partial<PaneRuntimeState> & { paneId: string },
+): PaneRuntimeState {
+  return {
+    workspaceId: 'ws-1',
+    name: 'Dev',
+    role: 'dev',
+    adapterId: 'claude',
+    status: 'working',
+    statusSource: 'pty_activity',
+    cwd: '/tmp/repo',
+    cols: 120,
+    rows: 36,
+    restartCount: 0,
+    stalled: false,
+    ...overrides,
+  };
+}
+
+function makePatrolRun(
+  overrides: Partial<PatrolRun> & { id: string; outcome: PatrolRun['outcome'] },
+): PatrolRun {
+  return {
+    patrolId: 'pat-1',
+    workspaceId: 'ws-1',
+    durationMs: 120,
+    startedAt: '2026-01-01T00:00:00.000Z',
+    finishedAt: '2026-01-01T00:00:00.120Z',
+    ...overrides,
+  };
+}
+
+function makeWorkspace(panes: PaneConfig[]): WorkspaceConfig {
+  return {
+    id: 'ws-1',
+    name: 'demo-repo',
+    repoPath: '/tmp/demo-repo',
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    panes,
+    patrols: [],
+    autoStartPanes: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+describe('computeMorningBriefingStats', () => {
+  it('returns an empty quiet summary when nothing needs attention and no patrols have run', () => {
+    const stats = computeMorningBriefingStats(
+      [
+        makeTask({ id: 't-active', status: 'active' }),
+        makeTask({ id: 't-done', status: 'done', escalatedToAdvisor: true }),
+        makeTask({ id: 't-archived', status: 'ready', archived: true }),
+      ],
+      [
+        makePaneRuntime({ paneId: 'p-1', status: 'working' }),
+        makePaneRuntime({ paneId: 'p-2', status: 'idle' }),
+        makePaneRuntime({ paneId: 'p-3', status: 'done' }),
+      ],
+      [],
+    );
+
+    expect(stats.readyTasks).toEqual([]);
+    expect(stats.needsAttentionPanes).toEqual([]);
+    expect(stats.escalatedTasks).toEqual([]);
+    expect(stats.patrolTotalRuns).toBe(0);
+    expect(stats.patrolQuietRuns).toBe(0);
+    expect(stats.patrolQuietRatePct).toBe(0);
+    expect(stats.hasHighlights).toBe(false);
+  });
+
+  it('counts ready tasks, waiting_input/blocked panes, escalated non-done tasks, and 1-decimal 0-token patrol ROI', () => {
+    const tasks: TaskWithOptionalEscalation[] = [
+      makeTask({ id: 't-ready-1', status: 'ready', seq: 1 }),
+      makeTask({ id: 't-ready-2', status: 'ready', seq: 2 }),
+      makeTask({ id: 't-ready-archived', status: 'ready', archived: true }),
+      makeTask({ id: 't-esc-direct', status: 'review', escalatedToAdvisor: true }),
+      makeTask({
+        id: 't-esc-meta',
+        status: 'active',
+        metadata: { escalatedToAdvisor: true },
+      }),
+      makeTask({
+        id: 't-esc-verdict',
+        status: 'review',
+        lastReviewVerdict: {
+          round: 2,
+          decision: 'escalated',
+          reviewerPaneId: 'p-rev',
+          summary: 'Need advisor decision',
+          createdAt: '2026-01-01T01:00:00.000Z',
+        },
+      }),
+      makeTask({ id: 't-esc-done', status: 'done', escalatedToAdvisor: true }),
+      makeTask({ id: 't-esc-archived', status: 'review', archived: true, escalatedToAdvisor: true }),
+    ];
+
+    const panes: PaneRuntimeState[] = [
+      makePaneRuntime({ paneId: 'p-dev', name: 'Dev', status: 'working' }),
+      makePaneRuntime({ paneId: 'p-wait', name: 'Review A', status: 'waiting_input' }),
+      makePaneRuntime({ paneId: 'p-block', name: 'Advisor', status: 'blocked' }),
+      makePaneRuntime({ paneId: 'p-exit', name: 'Aux', status: 'exited' }),
+    ];
+
+    // 12 quiet out of 14 total runs -> 85.7%
+    const patrolRuns: PatrolRun[] = [
+      ...Array.from({ length: 12 }, (_, idx) =>
+        makePatrolRun({ id: `r-quiet-${idx}`, outcome: 'quiet' }),
+      ),
+      makePatrolRun({ id: 'r-trig-1', outcome: 'triggered' }),
+      makePatrolRun({ id: 'r-err-1', outcome: 'error' }),
+    ];
+
+    const stats = computeMorningBriefingStats(tasks, panes, patrolRuns);
+
+    expect(stats.readyTasks.map((t) => t.id)).toEqual(['t-ready-1', 't-ready-2']);
+    expect(stats.needsAttentionPanes.map((p) => p.paneId)).toEqual(['p-wait', 'p-block']);
+    expect(stats.escalatedTasks.map((t) => t.id)).toEqual([
+      't-esc-direct',
+      't-esc-meta',
+      't-esc-verdict',
+    ]);
+    expect(stats.patrolTotalRuns).toBe(14);
+    expect(stats.patrolQuietRuns).toBe(12);
+    expect(stats.patrolQuietRatePct).toBe(85.7);
+    expect(stats.hasHighlights).toBe(true);
+  });
+
+  it('marks hasHighlights true when patrol stats exist even with zero attention items', () => {
+    const stats = computeMorningBriefingStats(
+      [],
+      [],
+      [
+        makePatrolRun({ id: 'r-1', outcome: 'quiet' }),
+        makePatrolRun({ id: 'r-2', outcome: 'skipped' }),
+      ],
+    );
+
+    expect(stats.patrolTotalRuns).toBe(2);
+    expect(stats.patrolQuietRuns).toBe(2);
+    expect(stats.patrolQuietRatePct).toBe(100);
+    expect(stats.hasHighlights).toBe(true);
+  });
+});
+
+describe('extractAndStripUrlToken', () => {
+  it('extracts and strips ?token=secret cleanly', () => {
+    const res = extractAndStripUrlToken('http://100.64.0.5:24042/?token=secret');
+    expect(res).toEqual({
+      token: 'secret',
+      cleanedUrl: 'http://100.64.0.5:24042/',
+    });
+  });
+
+  it('preserves surrounding query params when stripping ?foo=1&token=secret&bar=2', () => {
+    const res = extractAndStripUrlToken(
+      'https://workstation.tailnet.ts.net:24042/app?foo=1&token=secret&bar=2#settings-daemon',
+    );
+    expect(res).toEqual({
+      token: 'secret',
+      cleanedUrl: 'https://workstation.tailnet.ts.net:24042/app?foo=1&bar=2#settings-daemon',
+    });
+  });
+
+  it('extracts and strips #token=secret and preserves other hash params', () => {
+    expect(extractAndStripUrlToken('http://192.168.1.20:24042/#token=secret')).toEqual({
+      token: 'secret',
+      cleanedUrl: 'http://192.168.1.20:24042/',
+    });
+
+    expect(
+      extractAndStripUrlToken('http://192.168.1.20:24042/?x=1#foo=1&token=hashSecret&bar=2'),
+    ).toEqual({
+      token: 'hashSecret',
+      cleanedUrl: 'http://192.168.1.20:24042/?x=1#foo=1&bar=2',
+    });
+  });
+
+  it('passes through URLs without a token unchanged', () => {
+    const url = 'https://24hours.local:24042/board?filter=ready#section-top';
+    expect(extractAndStripUrlToken(url)).toEqual({
+      token: null,
+      cleanedUrl: url,
+    });
+  });
+});
+
+describe('appStore desktop notifications & deep-link click routing', () => {
+  const originalWindow = globalThis.window;
+  const originalNotification = globalThis.Notification;
+
+  beforeEach(() => {
+    const panes: PaneConfig[] = [
+      {
+        id: 'p-dev',
+        workspaceId: 'ws-1',
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        permissionScope: 'workspace-write',
+        autoRestart: true,
+        persistent: true,
+        order: 0,
+      },
+      {
+        id: 'p-rev',
+        workspaceId: 'ws-1',
+        name: 'Review A',
+        role: 'review',
+        adapterId: 'omp',
+        tab: 'Review',
+        permissionScope: 'read-only',
+        autoRestart: true,
+        persistent: true,
+        order: 1,
+      },
+    ];
+    const ws = makeWorkspace(panes);
+    useAppStore.setState({
+      activeView: 'panes',
+      selectedTaskId: null,
+      focusedPaneId: 'p-dev',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      panes: [makePaneRuntime({ paneId: 'p-dev', status: 'working' })],
+      tasks: [makeTask({ id: 't-100', status: 'review', seq: 7 }) as Task],
+      alerts: [],
+      toasts: [],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Object.defineProperty(globalThis, 'window', {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'Notification', {
+      value: originalNotification,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it('routes notification deep-link targets to board task or terminal pane', () => {
+    useAppStore.getState().handleNotificationTarget({
+      workspaceId: 'ws-1',
+      taskId: 't-100',
+      view: 'board',
+    });
+    expect(useAppStore.getState().activeView).toBe('board');
+    expect(useAppStore.getState().selectedTaskId).toBe('t-100');
+
+    useAppStore.getState().handleNotificationTarget({
+      workspaceId: 'ws-1',
+      paneId: 'p-rev',
+      view: 'panes',
+    });
+    expect(useAppStore.getState().activeView).toBe('panes');
+    expect(useAppStore.getState().focusedPaneId).toBe('p-rev');
+  });
+
+  it('dispatches Electron notifications with target for merge_ready, alert kinds, and waiting_input', () => {
+    const showNotification = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        twentyFourHours: {
+          platform: 'linux',
+          showNotification,
+        },
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    // 1. board:updated transitioning task to ready triggers merge_ready notification
+    useAppStore.getState().handleWsEvent({
+      type: 'board:updated',
+      workspaceId: 'ws-1',
+      reason: 'task_updated',
+      taskId: 't-100',
+      task: makeTask({
+        id: 't-100',
+        seq: 7,
+        status: 'ready',
+        title: 'Ship Wave 3',
+        conclusion: 'All checks passed cleanly',
+      }) as Task,
+      ts: '2026-01-01T00:05:00.000Z',
+    });
+
+    expect(showNotification).toHaveBeenCalledWith(
+      'Ready to Merge: #7 Ship Wave 3',
+      'All checks passed cleanly',
+      { workspaceId: 'ws-1', taskId: 't-100', view: 'board' },
+    );
+
+    // 2. alert:created for review_escalated triggers notification with taskId target
+    const escAlert: Alert = {
+      id: 'al-esc-1',
+      workspaceId: 'ws-1',
+      kind: 'review_escalated',
+      severity: 'warning',
+      title: 'Review Escalated',
+      message: 'Reached max rounds on #7',
+      taskId: 't-100',
+      acknowledged: false,
+      createdAt: '2026-01-01T00:06:00.000Z',
+    };
+    useAppStore.getState().handleWsEvent({
+      type: 'alert:created',
+      workspaceId: 'ws-1',
+      alert: escAlert,
+      ts: '2026-01-01T00:06:00.000Z',
+    });
+
+    expect(showNotification).toHaveBeenCalledWith(
+      'Review Escalated',
+      'Reached max rounds on #7',
+      { workspaceId: 'ws-1', taskId: 't-100', paneId: undefined, view: 'board' },
+    );
+
+    // 3. pty:status transitioning to waiting_input triggers notification with paneId target
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status',
+      workspaceId: 'ws-1',
+      paneId: 'p-dev',
+      state: makePaneRuntime({
+        paneId: 'p-dev',
+        name: 'Dev',
+        status: 'waiting_input',
+        statusDetail: 'Awaiting approval for migration',
+      }),
+      ts: '2026-01-01T00:07:00.000Z',
+    });
+
+    expect(showNotification).toHaveBeenCalledWith(
+      'Dev waiting for input',
+      'Awaiting approval for migration',
+      { workspaceId: 'ws-1', paneId: 'p-dev', view: 'panes' },
+    );
+  });
+
+  it('falls back to browser Notification API when Electron bridge is absent and handles onclick deep-link', () => {
+    const createdInstances: Array<{
+      title: string;
+      options?: NotificationOptions;
+      onclick: (() => void) | null;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class FakeNotification {
+      static permission: NotificationPermission = 'granted';
+      title: string;
+      options?: NotificationOptions;
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+
+      constructor(title: string, options?: NotificationOptions) {
+        this.title = title;
+        this.options = options;
+        createdInstances.push(this);
+      }
+    }
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        focus: vi.fn(),
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+      },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'Notification', {
+      value: FakeNotification,
+      configurable: true,
+      writable: true,
+    });
+
+    useAppStore.getState().handleWsEvent({
+      type: 'alert:created',
+      workspaceId: 'ws-1',
+      alert: {
+        id: 'al-stalled-1',
+        workspaceId: 'ws-1',
+        kind: 'pane_stalled',
+        severity: 'warning',
+        title: 'Pane Stalled',
+        message: 'Review A produced no output for 10m',
+        paneId: 'p-rev',
+        acknowledged: false,
+        createdAt: '2026-01-01T00:10:00.000Z',
+      },
+      ts: '2026-01-01T00:10:00.000Z',
+    });
+
+    expect(createdInstances).toHaveLength(1);
+    expect(createdInstances[0].title).toBe('Pane Stalled');
+    expect(createdInstances[0].options?.body).toBe('Review A produced no output for 10m');
+
+    // Simulate user clicking the browser notification -> jumps directly to pane
+    useAppStore.setState({ activeView: 'settings', focusedPaneId: 'p-dev' });
+    createdInstances[0].onclick?.();
+    expect(useAppStore.getState().activeView).toBe('panes');
+    expect(useAppStore.getState().focusedPaneId).toBe('p-rev');
+    expect(createdInstances[0].close).toHaveBeenCalledTimes(1);
+  });
+});

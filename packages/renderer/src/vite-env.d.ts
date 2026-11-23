@@ -19,6 +19,17 @@ export interface DaemonBridgeInfo {
   connected?: boolean;
 }
 
+export interface NotificationTarget {
+  workspaceId?: string;
+  taskId?: string;
+  paneId?: string;
+  view?: string;
+}
+
+export interface DesktopPreferences {
+  minimizeToTrayOnClose: boolean;
+}
+
 export interface TwentyFourHoursBridge {
   isElectron?: boolean;
   daemonUrl?: string;
@@ -35,7 +46,16 @@ export interface TwentyFourHoursBridge {
   getDaemonInfo?: () => Promise<DaemonBridgeInfo>;
   setDaemonTarget?: (config: DaemonTargetConfig) => Promise<DaemonBridgeInfo | { ok: boolean }>;
   openExternal?: (url: string) => Promise<void> | void;
-  showNotification?: (title: string, body: string) => Promise<void> | void;
+  showNotification?: (
+    title: string,
+    body: string,
+    target?: NotificationTarget,
+  ) => Promise<void> | void;
+  onNotificationClick?: (cb: (target: NotificationTarget) => void) => () => void;
+  getDesktopPreferences?: () => Promise<DesktopPreferences>;
+  setDesktopPreferences?: (patch: {
+    minimizeToTrayOnClose?: boolean;
+  }) => Promise<DesktopPreferences>;
   onNavigate?: (cb: (view: string) => void) => () => void;
 }
 

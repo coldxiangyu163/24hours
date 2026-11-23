@@ -5,6 +5,7 @@ import type {
   DaemonHealth,
   HandoffEvent,
   HandoffKind,
+  MergeAuthority,
   MergePreview,
   MergeRequest,
   MergeResult,
@@ -18,10 +19,12 @@ import type {
   PatrolKind,
   PatrolRun,
   RepoConfigTrustSummary,
+  ReviewMode,
   ReviewVerdict,
   SquadTemplate,
   StatusSignalSource,
   Task,
+  TaskDiffResponse,
   TaskEvent,
   TaskPriority,
   TaskSource,
@@ -30,6 +33,8 @@ import type {
   VerifyRunResult,
   WorkspaceConfig,
 } from './domain.js';
+
+export type { TaskDiffResponse };
 
 /**
  * Canonical REST & WebSocket route constants shared by daemon, CLI, and renderer.
@@ -70,6 +75,8 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/verify`,
   taskReview: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/review`,
+  taskDiff: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/diff`,
   taskMergePreview: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/merge-preview`,
   taskMerge: (workspaceId: string, taskId: string) =>
@@ -131,6 +138,8 @@ export interface CreateWorkspaceRequest {
   worktreeBaseDir?: string;
   worktreeEnabled?: boolean;
   maxReviewRounds?: number;
+  reviewMode?: ReviewMode;
+  mergeAuthority?: MergeAuthority;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   verifyCommands?: VerifyCommandConfig[];
@@ -147,6 +156,8 @@ export interface UpdateWorkspaceRequest {
   worktreeBaseDir?: string | null;
   worktreeEnabled?: boolean;
   maxReviewRounds?: number;
+  reviewMode?: ReviewMode;
+  mergeAuthority?: MergeAuthority;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   verifyCommands?: VerifyCommandConfig[];
@@ -266,6 +277,7 @@ export interface ReportPaneStatusRequest {
 export interface CreateTaskRequest {
   title: string;
   description?: string;
+  conclusion?: string;
   status?: TaskStatus;
   priority?: TaskPriority;
   source?: TaskSource;
@@ -281,6 +293,7 @@ export interface CreateTaskRequest {
 export interface UpdateTaskRequest {
   title?: string;
   description?: string;
+  conclusion?: string | null;
   status?: TaskStatus;
   priority?: TaskPriority;
   labels?: string[];
@@ -348,6 +361,12 @@ export interface RecordReviewResponse {
   task: Task;
   escalated: boolean;
   handoff?: HandoffEvent;
+  /** All reviewer verdicts collected for the current round / HEAD SHA. */
+  roundVerdicts?: ReviewVerdict[];
+  /** True when multi-reviewer consensus criteria are satisfied for the current SHA. */
+  consensusReached?: boolean;
+  /** Reviewer pane IDs that have not yet submitted a verdict for the current round / SHA. */
+  pendingReviewerPaneIds?: string[];
 }
 
 export interface MergePreviewResponse {

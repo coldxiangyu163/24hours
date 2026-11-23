@@ -5,7 +5,9 @@ import {
   type AppInfo,
   type DaemonInfo,
   type DaemonTargetConfig,
+  type DesktopPreferences,
   type NavigateView,
+  type NotificationTarget,
   type PickDirectoryOptions,
   type TwentyFourHoursBridge,
 } from '../shared/ipc.js';
@@ -58,8 +60,30 @@ const bridge: TwentyFourHoursBridge = {
     return ipcRenderer.invoke(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, url);
   },
 
-  showNotification(title: string, body: string): Promise<boolean> {
-    return ipcRenderer.invoke(IPC_CHANNELS.NOTIFY_SHOW, title, body);
+  async showNotification(
+    title: string,
+    body: string,
+    target?: NotificationTarget,
+  ): Promise<void> {
+    await ipcRenderer.invoke(IPC_CHANNELS.NOTIFY_SHOW, title, body, target);
+  },
+
+  onNotificationClick(callback: (target: NotificationTarget) => void): () => void {
+    const listener = (_event: IpcRendererEvent, target: NotificationTarget) => {
+      callback(target);
+    };
+    ipcRenderer.on(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, listener);
+    };
+  },
+
+  getDesktopPreferences(): Promise<DesktopPreferences> {
+    return ipcRenderer.invoke(IPC_CHANNELS.PREFS_GET);
+  },
+
+  setDesktopPreferences(patch: Partial<DesktopPreferences>): Promise<DesktopPreferences> {
+    return ipcRenderer.invoke(IPC_CHANNELS.PREFS_SET, patch);
   },
 
   getAppInfo(): Promise<AppInfo> {

@@ -150,6 +150,30 @@ export class DaemonBridge {
     return this.getInfo();
   }
 
+  async getActivePaneCount(timeoutMs: number = 1200): Promise<number> {
+    const cleanUrl = this.info.url.replace(/\/+$/, '');
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (this.info.authToken) {
+      headers.Authorization = `Bearer ${this.info.authToken}`;
+    }
+
+    try {
+      const res = await fetch(`${cleanUrl}${API_ROUTES.HEALTH}`, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return 0;
+      const data = (await res.json()) as Partial<DaemonHealth> & { activePanes?: number };
+      const rawCount = data.activePaneCount ?? data.activePanes ?? 0;
+      return typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0
+        ? Math.floor(rawCount)
+        : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   async startOrConnect(
     config: DaemonTargetConfig,
     options: { respectEnvOverrides?: boolean } = {},

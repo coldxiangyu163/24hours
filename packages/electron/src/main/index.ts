@@ -15,7 +15,9 @@ import {
   IPC_CHANNELS,
   type AppInfo,
   type DaemonTargetConfig,
+  type DesktopPreferences,
   type NavigateView,
+  type NotificationTarget,
   type PickDirectoryOptions,
 } from '../shared/ipc.js';
 import {
@@ -28,7 +30,7 @@ import {
 } from './config.js';
 import { DaemonBridge } from './daemonBridge.js';
 import { buildApplicationMenu } from './menu.js';
-import { createAppTray } from './tray.js';
+import { createAppTray, loadAppIconImage, shouldHideToTrayOnClose } from './tray.js';
 
 // Note: electron-vite injects `__dirname` in ESM main bundles; never redeclare `const __dirname`.
 const mainDir = dirname(fileURLToPath(import.meta.url));
@@ -46,6 +48,9 @@ let mainWindow: BrowserWindow | null = null;
 let appTray: Tray | null = null;
 let desktopConfig: DesktopConfig = structuredClone(DEFAULT_DESKTOP_CONFIG);
 let daemonBridge: DaemonBridge | null = null;
+let isQuitting = false;
+let isConfirmingQuit = false;
+let quitConfirmed = false;
 let isShuttingDown = false;
 let shutdownComplete = false;
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -112,6 +117,7 @@ function sendNavigateToRenderer(view: NavigateView): void {
 
 function createMainWindow(): BrowserWindow {
   const restored = resolveVisibleWindowBounds(desktopConfig.window);
+  const windowIcon = loadAppIconImage(mainDir);
 
   const win = new BrowserWindow({
     x: restored.x,
@@ -121,6 +127,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 960,
     minHeight: 640,
     title: APP_NAME,
+    icon: windowIcon.isEmpty() ? undefined : windowIcon,
     backgroundColor: '#0b0d12',
     show: false,
     webPreferences: {
@@ -148,7 +155,20 @@ function createMainWindow(): BrowserWindow {
   win.on('move', () => scheduleSaveWindowState(win));
   win.on('maximize', () => scheduleSaveWindowState(win));
   win.on('unmaximize', () => scheduleSaveWindowState(win));
-  win.on('close', () => flushSaveWindowState(win));
+  win.on('close', (event) => {
+    flushSaveWindowState(win);
+    const hasTray = Boolean(appTray && !appTray.isDestroyed());
+    if (
+      shouldHideToTrayOnClose({
+        minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+        isQuitting,
+        hasTray,
+      })
+    ) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
@@ -272,22 +292,57 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.NOTIFY_SHOW,
-    async (_event, title: string, body: string): Promise<boolean> => {
+    async (_event, title: string, body: string, target?: NotificationTarget): Promise<void> => {
       if (!Notification.isSupported()) {
-        return false;
+        return;
       }
+      const icon = loadAppIconImage(mainDir);
       const notification = new Notification({
         title: String(title || APP_NAME),
         body: String(body || ''),
+        ...(icon.isEmpty() ? {} : { icon }),
       });
       notification.on('click', () => {
         const win = ensureMainWindow();
         if (!win.isVisible()) win.show();
         if (win.isMinimized()) win.restore();
         win.focus();
+        if (target && !win.isDestroyed()) {
+          if (win.webContents.isLoading()) {
+            win.webContents.once('did-finish-load', () => {
+              if (!win.isDestroyed()) {
+                win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
+              }
+            });
+          } else {
+            win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
+          }
+        }
       });
       notification.show();
-      return true;
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.PREFS_GET,
+    async (): Promise<DesktopPreferences> => ({
+      minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+    }),
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.PREFS_SET,
+    async (_event, patch?: Partial<DesktopPreferences>): Promise<DesktopPreferences> => {
+      if (patch && typeof patch.minimizeToTrayOnClose === 'boolean') {
+        desktopConfig = {
+          ...desktopConfig,
+          minimizeToTrayOnClose: patch.minimizeToTrayOnClose,
+        };
+        saveDesktopConfig(desktopConfig);
+      }
+      return {
+        minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+      };
     },
   );
 
@@ -334,6 +389,50 @@ async function performShutdown(): Promise<void> {
   }
 }
 
+async function handleQuitRequest(options: { force?: boolean } = {}): Promise<void> {
+  if (shutdownComplete || isShuttingDown) return;
+
+  const forceQuit = Boolean(options.force || quitConfirmed);
+  if (!forceQuit && daemonBridge) {
+    isConfirmingQuit = true;
+    try {
+      const activePaneCount = await daemonBridge.getActivePaneCount(1200);
+      if (activePaneCount > 0) {
+        const daemonInfo = daemonBridge.getInfo();
+        const detail = daemonInfo.embedded
+          ? `Quitting ${APP_NAME} will stop the embedded daemon and terminate ${activePaneCount} active agent pane${activePaneCount === 1 ? '' : 's'}.`
+          : `There ${activePaneCount === 1 ? 'is' : 'are'} ${activePaneCount} active agent pane${activePaneCount === 1 ? '' : 's'} running on the connected daemon. Close the desktop app anyway?`;
+        const parent =
+          mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+            ? mainWindow
+            : undefined;
+        const dialogOptions: Electron.MessageBoxOptions = {
+          type: 'warning',
+          buttons: ['Cancel', `Quit ${APP_NAME}`],
+          defaultId: 0,
+          cancelId: 0,
+          title: `Quit ${APP_NAME}?`,
+          message: `${activePaneCount} active agent pane${activePaneCount === 1 ? '' : 's'} currently running`,
+          detail,
+        };
+        const result = parent
+          ? await dialog.showMessageBox(parent, dialogOptions)
+          : await dialog.showMessageBox(dialogOptions);
+        if (result.response !== 1) {
+          return;
+        }
+      }
+    } finally {
+      isConfirmingQuit = false;
+    }
+  }
+
+  quitConfirmed = true;
+  isQuitting = true;
+  await performShutdown();
+  app.quit();
+}
+
 if (gotSingleInstanceLock) {
   app.on('second-instance', () => {
     const win = ensureMainWindow();
@@ -344,14 +443,11 @@ if (gotSingleInstanceLock) {
 
   app.on('before-quit', (event) => {
     if (shutdownComplete) return;
-    if (isShuttingDown) {
-      event.preventDefault();
+    event.preventDefault();
+    if (isShuttingDown || isConfirmingQuit) {
       return;
     }
-    event.preventDefault();
-    void performShutdown().finally(() => {
-      app.quit();
-    });
+    void handleQuitRequest();
   });
 
   app.on('window-all-closed', () => {
@@ -361,6 +457,8 @@ if (gotSingleInstanceLock) {
   });
 
   const handleSignal = () => {
+    quitConfirmed = true;
+    isQuitting = true;
     void performShutdown().finally(() => {
       app.exit(0);
     });
@@ -383,9 +481,13 @@ if (gotSingleInstanceLock) {
     createMainWindow();
 
     appTray = createAppTray({
+      mainDir,
       getMainWindow: () => mainWindow,
       ensureMainWindow,
       onNavigate: sendNavigateToRenderer,
+      onQuit: () => {
+        void handleQuitRequest();
+      },
     });
 
     app.on('activate', () => {

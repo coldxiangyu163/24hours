@@ -6,9 +6,23 @@ export const IPC_CHANNELS = {
   NOTIFY_SHOW: 'notify:show',
   APP_GET_INFO: 'app:getInfo',
   NAVIGATE_EVENT: 'app:navigate',
+  NOTIFICATION_CLICK_EVENT: 'app:notificationClick',
+  PREFS_GET: 'prefs:get',
+  PREFS_SET: 'prefs:set',
 } as const;
 
 export type NavigateView = 'panes' | 'board' | 'patrols' | 'settings';
+
+export interface NotificationTarget {
+  workspaceId?: string;
+  taskId?: string;
+  paneId?: string;
+  view?: string;
+}
+
+export interface DesktopPreferences {
+  minimizeToTrayOnClose: boolean;
+}
 
 export type DaemonConnectionMode = 'embedded' | 'attached' | 'remote';
 
@@ -69,7 +83,10 @@ export interface TwentyFourHoursBridge {
   getDaemonInfo(): Promise<DaemonInfo>;
   setDaemonTarget(config: DaemonTargetConfig): Promise<DaemonInfo>;
   openExternal(url: string): Promise<boolean>;
-  showNotification(title: string, body: string): Promise<boolean>;
+  showNotification(title: string, body: string, target?: NotificationTarget): Promise<void>;
+  onNotificationClick(callback: (target: NotificationTarget) => void): () => void;
+  getDesktopPreferences(): Promise<DesktopPreferences>;
+  setDesktopPreferences(patch: Partial<DesktopPreferences>): Promise<DesktopPreferences>;
   getAppInfo(): Promise<AppInfo>;
   onNavigate(callback: (view: NavigateView) => void): () => void;
 }

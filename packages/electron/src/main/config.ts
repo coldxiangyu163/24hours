@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app, screen, type Rectangle } from 'electron';
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@24hours/shared';
@@ -15,6 +15,7 @@ export interface WindowBoundsState {
 export interface DesktopConfig {
   daemon: DaemonTargetConfig;
   window: WindowBoundsState;
+  minimizeToTrayOnClose: boolean;
 }
 
 export const DEFAULT_WINDOW_STATE: WindowBoundsState = {
@@ -30,6 +31,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
     port: DEFAULT_DAEMON_PORT,
   },
   window: { ...DEFAULT_WINDOW_STATE },
+  minimizeToTrayOnClose: true,
 };
 
 export function getDesktopConfigPath(): string {
@@ -85,7 +87,12 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
       isMaximized: Boolean(winRaw.isMaximized),
     };
 
-    return { daemon, window };
+    const minimizeToTrayOnClose =
+      typeof parsed.minimizeToTrayOnClose === 'boolean'
+        ? parsed.minimizeToTrayOnClose
+        : DEFAULT_DESKTOP_CONFIG.minimizeToTrayOnClose;
+
+    return { daemon, window, minimizeToTrayOnClose };
   } catch {
     return structuredClone(DEFAULT_DESKTOP_CONFIG);
   }
@@ -99,11 +106,30 @@ export function saveDesktopConfig(
     mkdirSync(dirname(configPath), { recursive: true });
     const serialized = `${JSON.stringify(config, null, 2)}\n`;
     const tmpPath = `${configPath}.tmp`;
-    writeFileSync(tmpPath, serialized, 'utf8');
+    const isPosix = process.platform !== 'win32';
+    writeFileSync(
+      tmpPath,
+      serialized,
+      isPosix ? { encoding: 'utf8', mode: 0o600 } : 'utf8',
+    );
+    if (isPosix) {
+      try {
+        chmodSync(tmpPath, 0o600);
+      } catch {
+        // Best-effort tighten before atomic rename
+      }
+    }
     try {
       renameSync(tmpPath, configPath);
     } catch {
-      writeFileSync(configPath, serialized, 'utf8');
+      writeFileSync(
+        configPath,
+        serialized,
+        isPosix ? { encoding: 'utf8', mode: 0o600 } : 'utf8',
+      );
+    }
+    if (isPosix) {
+      chmodSync(configPath, 0o600);
     }
   } catch {
     // Non-fatal: do not crash app if userData is read-only

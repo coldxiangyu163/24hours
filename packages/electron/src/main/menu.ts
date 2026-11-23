@@ -1,12 +1,12 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   Menu,
-  shell,
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
-import { APP_NAME } from '@24hours/shared';
+import { APP_NAME, APP_VERSION } from '@24hours/shared';
 import { IPC_CHANNELS, type NavigateView } from '../shared/ipc.js';
 
 export interface AppMenuCallbacks {
@@ -18,6 +18,39 @@ function withFocusedWebContents(action: (wc: WebContents) => void): void {
   const win = BrowserWindow.getFocusedWindow();
   if (win && !win.isDestroyed()) {
     action(win.webContents);
+  }
+}
+
+export function showAboutAndShortcutsDialog(parent?: BrowserWindow): void {
+  const detail = [
+    `${APP_NAME} v${APP_VERSION} — Cross-platform multi-agent persistent pane workbench`,
+    '',
+    'Keyboard Shortcuts:',
+    '  Cmd/Ctrl + K         Command Palette (quick jump, tasks, panes)',
+    '  Cmd/Ctrl + 1         Live Panes',
+    '  Cmd/Ctrl + 2         Kanban Board',
+    '  Cmd/Ctrl + 3         24h Patrols',
+    '  Cmd/Ctrl + 4         Runtimes & Settings',
+    '  Cmd/Ctrl + ,         Settings',
+    '  Cmd/Ctrl + Q         Quit 24hours (confirms when agent panes are active)',
+    '',
+    '24/7 Background & Terminal Notes:',
+    '  • Closing the window minimizes to system tray to keep agents running.',
+    '  • On Linux/Windows, Ctrl+C sends SIGINT to the focused terminal pane;',
+    '    use Ctrl+Shift+C / Ctrl+Shift+V (Cmd+C / Cmd+V on macOS) for clipboard.',
+  ].join('\n');
+
+  const options: Electron.MessageBoxOptions = {
+    type: 'info',
+    buttons: ['OK'],
+    title: `About ${APP_NAME}`,
+    message: `${APP_NAME} v${APP_VERSION}`,
+    detail,
+  };
+  if (parent && !parent.isDestroyed()) {
+    void dialog.showMessageBox(parent, options);
+  } else {
+    void dialog.showMessageBox(options);
   }
 }
 
@@ -182,9 +215,10 @@ export function buildApplicationMenuTemplate(
       role: 'help',
       submenu: [
         {
-          label: '24hours Documentation',
+          label: 'About & Keyboard Shortcuts',
           click: () => {
-            void shell.openExternal('https://github.com/24hours-dev/24hours');
+            const parent = BrowserWindow.getFocusedWindow() ?? callbacks.ensureMainWindow();
+            showAboutAndShortcutsDialog(parent);
           },
         },
       ],

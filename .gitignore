@@ -6,7 +6,9 @@ node_modules/
 dist/
 out/
 release/
-build/
+build/*
+!build/icon.png
+!build/icon.svg
 *.tsbuildinfo
 
 # Local runtime & database artifacts

@@ -3,11 +3,15 @@ import { join, resolve } from 'node:path';
 import {
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  DEFAULT_MERGE_AUTHORITY,
   DEFAULT_PATROL_DEDUP_SECONDS,
+  DEFAULT_REVIEW_MODE,
   DEFAULT_SQUAD_TEMPLATE,
   DEFAULT_STALL_TIMEOUT_MS,
   SQUAD_TEMPLATES,
   getSquadTemplate,
+  isMergeAuthority,
+  isReviewMode,
   isTaskStatus,
   type Alert,
   type AlertKind,
@@ -19,6 +23,7 @@ import {
   type HandoffDeliveryStatus,
   type HandoffEvent,
   type HandoffKind,
+  type MergeAuthority,
   type PaneConfig,
   type PanePermissionScope,
   type PaneRole,
@@ -27,6 +32,7 @@ import {
   type PatrolOutcome,
   type PatrolRun,
   type RepoConfigTrustSummary,
+  type ReviewMode,
   type ReviewVerdict,
   type Task,
   type TaskEvent,
@@ -91,6 +97,8 @@ export interface RepoWorkspaceFile {
   worktreeBaseDir?: string;
   worktreeEnabled?: boolean;
   maxReviewRounds?: number;
+  reviewMode?: ReviewMode;
+  mergeAuthority?: MergeAuthority;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   verifyCommands?: VerifyCommandConfig[];
@@ -349,6 +357,7 @@ export interface InternalTaskUpdatePatch extends UpdateTaskRequest {
   mergedSha?: string | null;
   lastVerifyResult?: VerifyRunResult | null;
   lastReviewVerdict?: ReviewVerdict | null;
+  reviewVerdicts?: ReviewVerdict[] | null;
 }
 
 export class DaemonStore {
@@ -405,6 +414,8 @@ export class DaemonStore {
         worktreeBaseDir: workspace.worktreeBaseDir,
         worktreeEnabled: workspace.worktreeEnabled,
         maxReviewRounds: workspace.maxReviewRounds,
+        reviewMode: workspace.reviewMode ?? DEFAULT_REVIEW_MODE,
+        mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
         draftWaitMs: workspace.draftWaitMs,
         stallTimeoutMs: workspace.stallTimeoutMs,
         verifyCommands: workspace.verifyCommands,
@@ -477,6 +488,12 @@ export class DaemonStore {
     const untrustedRepoConfigSummary = row.untrusted_repo_config_json
       ? parseJson<RepoConfigTrustSummary | null>(row.untrusted_repo_config_json, null)
       : null;
+    const reviewMode: ReviewMode = isReviewMode(row.review_mode)
+      ? row.review_mode
+      : DEFAULT_REVIEW_MODE;
+    const mergeAuthority: MergeAuthority = isMergeAuthority(row.merge_authority)
+      ? row.merge_authority
+      : DEFAULT_MERGE_AUTHORITY;
 
     return {
       id,
@@ -486,6 +503,8 @@ export class DaemonStore {
       worktreeBaseDir: asOptionalString(row.worktree_base_dir),
       worktreeEnabled: toBool(row.worktree_enabled),
       maxReviewRounds: Number(row.max_review_rounds),
+      reviewMode,
+      mergeAuthority,
       draftWaitMs: Number(row.draft_wait_ms),
       stallTimeoutMs: Number(row.stall_timeout_ms),
       verifyCommands: parseJson<VerifyCommandConfig[]>(row.verify_commands_json, []),
@@ -502,11 +521,19 @@ export class DaemonStore {
   private mapTask(row: Row): Task {
     const statusRaw = String(row.status);
     const status: TaskStatus = isTaskStatus(statusRaw) ? statusRaw : 'inbox';
+    const seq = asOptionalNumber(row.seq);
+    const conclusion = asTrimmedOptionalString(row.conclusion) ?? null;
+    const reviewVerdicts = row.review_verdicts_json
+      ? parseJson<ReviewVerdict[] | undefined>(row.review_verdicts_json, undefined)
+      : undefined;
+
     return {
       id: String(row.id),
       workspaceId: String(row.workspace_id),
+      ...(seq !== undefined ? { seq } : {}),
       title: String(row.title),
       description: String(row.description ?? ''),
+      conclusion,
       status,
       priority: String(row.priority) as TaskPriority,
       source: String(row.source) as TaskSource,
@@ -527,6 +554,7 @@ export class DaemonStore {
       lastReviewVerdict: row.last_review_verdict_json
         ? parseJson<ReviewVerdict | undefined>(row.last_review_verdict_json, undefined)
         : undefined,
+      ...(reviewVerdicts !== undefined ? { reviewVerdicts } : {}),
       fingerprint: asOptionalString(row.fingerprint),
       metadata: row.metadata_json
         ? parseJson<Record<string, unknown> | undefined>(row.metadata_json, undefined)
@@ -656,6 +684,23 @@ export class DaemonStore {
           ? repoCfg.verifyCommands
           : [];
 
+    const selectedTemplate = req.squadTemplateId
+      ? (getSquadTemplate(req.squadTemplateId) ?? DEFAULT_SQUAD_TEMPLATE)
+      : undefined;
+    const repoReviewMode = isReviewMode(repoCfg?.reviewMode) ? repoCfg.reviewMode : undefined;
+    const reviewMode: ReviewMode =
+      req.reviewMode ??
+      selectedTemplate?.defaultReviewMode ??
+      repoReviewMode ??
+      DEFAULT_REVIEW_MODE;
+    // Never silently escalate mergeAuthority from an untrusted .24hours/workspace.json
+    const repoMergeAuthority =
+      repoConfigTrusted && isMergeAuthority(repoCfg?.mergeAuthority)
+        ? repoCfg.mergeAuthority
+        : undefined;
+    const mergeAuthority: MergeAuthority =
+      req.mergeAuthority ?? repoMergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+
     const autoStartPanes =
       req.autoStartPanes ?? (repoConfigTrusted ? repoCfg?.autoStartPanes : undefined) ?? false;
 
@@ -665,12 +710,11 @@ export class DaemonStore {
         req.trustRepoConfig === true && repoCfg?.panes && repoCfg.panes.length > 0
           ? mergeTrustedRepoPaneFields(req.panes, repoCfg.panes)
           : req.panes;
-    } else if (req.squadTemplateId) {
-      const tpl = getSquadTemplate(req.squadTemplateId) ?? DEFAULT_SQUAD_TEMPLATE;
+    } else if (selectedTemplate) {
       initialPanes =
         req.trustRepoConfig === true && repoCfg?.panes && repoCfg.panes.length > 0
-          ? mergeTrustedRepoPaneFields([...tpl.panes], repoCfg.panes)
-          : [...tpl.panes];
+          ? mergeTrustedRepoPaneFields([...selectedTemplate.panes], repoCfg.panes)
+          : [...selectedTemplate.panes];
     } else if (repoCfg?.panes && repoCfg.panes.length > 0) {
       initialPanes = repoConfigTrusted
         ? repoCfg.panes
@@ -693,10 +737,10 @@ export class DaemonStore {
         .prepare(
           `INSERT INTO workspaces (
             id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
-            max_review_rounds, draft_wait_ms, stall_timeout_ms, verify_commands_json,
-            auto_start_panes, repo_config_trusted, untrusted_repo_config_json,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            max_review_rounds, review_mode, merge_authority, draft_wait_ms, stall_timeout_ms,
+            verify_commands_json, auto_start_panes, repo_config_trusted,
+            untrusted_repo_config_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -706,6 +750,8 @@ export class DaemonStore {
           worktreeBaseDir ?? null,
           worktreeEnabled ? 1 : 0,
           maxReviewRounds,
+          reviewMode,
+          mergeAuthority,
           draftWaitMs,
           stallTimeoutMs,
           JSON.stringify(verifyCommands),
@@ -890,6 +936,8 @@ export class DaemonStore {
     });
     const worktreeEnabled = req.worktreeEnabled ?? existing.worktreeEnabled;
     const maxReviewRounds = req.maxReviewRounds ?? existing.maxReviewRounds;
+    const reviewMode = req.reviewMode ?? existing.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const mergeAuthority = req.mergeAuthority ?? existing.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
     const draftWaitMs = req.draftWaitMs ?? existing.draftWaitMs;
     const stallTimeoutMs = req.stallTimeoutMs ?? existing.stallTimeoutMs;
     const verifyCommands = req.verifyCommands ?? existing.verifyCommands;
@@ -899,7 +947,8 @@ export class DaemonStore {
       .prepare(
         `UPDATE workspaces SET
           name = ?, default_branch = ?, worktree_base_dir = ?, worktree_enabled = ?,
-          max_review_rounds = ?, draft_wait_ms = ?, stall_timeout_ms = ?,
+          max_review_rounds = ?, review_mode = ?, merge_authority = ?,
+          draft_wait_ms = ?, stall_timeout_ms = ?,
           verify_commands_json = ?, auto_start_panes = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -909,6 +958,8 @@ export class DaemonStore {
         worktreeBaseDir ?? null,
         worktreeEnabled ? 1 : 0,
         maxReviewRounds,
+        reviewMode,
+        mergeAuthority,
         draftWaitMs,
         stallTimeoutMs,
         JSON.stringify(verifyCommands),
@@ -1100,11 +1151,35 @@ export class DaemonStore {
     return row ? this.mapTask(row) : undefined;
   }
 
-  getTaskInWorkspace(workspaceId: string, taskId: string): Task | undefined {
-    const row = this.db
+  /**
+   * Resolves a task inside `workspaceId` by either exact `task.id` OR workspace-scoped
+   * short sequence reference (`#1`, `1`, `#12`, `12`).
+   */
+  resolveTask(workspaceId: string, taskRef: string): Task | undefined {
+    const trimmed = taskRef.trim();
+    if (!trimmed) return undefined;
+
+    const byId = this.db
       .prepare('SELECT * FROM tasks WHERE workspace_id = ? AND id = ?')
-      .get(workspaceId, taskId) as Row | undefined;
-    return row ? this.mapTask(row) : undefined;
+      .get(workspaceId, trimmed) as Row | undefined;
+    if (byId) return this.mapTask(byId);
+
+    const seqMatch = trimmed.match(/^#?([1-9]\d*)$/);
+    if (seqMatch) {
+      const seq = Number.parseInt(seqMatch[1], 10);
+      if (Number.isSafeInteger(seq) && seq > 0) {
+        const bySeq = this.db
+          .prepare('SELECT * FROM tasks WHERE workspace_id = ? AND seq = ? LIMIT 1')
+          .get(workspaceId, seq) as Row | undefined;
+        if (bySeq) return this.mapTask(bySeq);
+      }
+    }
+
+    return undefined;
+  }
+
+  getTaskInWorkspace(workspaceId: string, taskRef: string): Task | undefined {
+    return this.resolveTask(workspaceId, taskRef);
   }
 
   findTaskByFingerprint(workspaceId: string, fingerprint: string): Task | undefined {
@@ -1124,21 +1199,30 @@ export class DaemonStore {
     const now = new Date().toISOString();
     const status: TaskStatus = req.status && isTaskStatus(req.status) ? req.status : 'inbox';
     const maxReviewRounds = req.maxReviewRounds ?? ws.maxReviewRounds;
+    const conclusion = asTrimmedOptionalString(req.conclusion) ?? null;
 
     return this.runInTransaction(() => {
+      const maxSeqRow = this.db
+        .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM tasks WHERE workspace_id = ?')
+        .get(workspaceId) as Row | undefined;
+      const seq = Number(maxSeqRow?.max_seq ?? 0) + 1;
+
       this.db
         .prepare(
           `INSERT INTO tasks (
-            id, workspace_id, title, description, status, priority, source, source_ref,
+            id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
             labels_json, archived, assigned_pane_id, branch_name, worktree_path,
-            review_round, max_review_rounds, fingerprint, metadata_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, ?, ?, ?, ?)`,
+            review_round, max_review_rounds, review_verdicts_json, fingerprint, metadata_json,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?)`,
         )
         .run(
           id,
           workspaceId,
+          seq,
           req.title.trim(),
           req.description ?? '',
+          conclusion,
           status,
           req.priority ?? 'medium',
           req.source ?? 'manual',
@@ -1167,16 +1251,26 @@ export class DaemonStore {
 
   updateTask(
     workspaceId: string,
-    taskId: string,
+    taskRef: string,
     patch: InternalTaskUpdatePatch,
     actor = 'user',
   ): Task | undefined {
-    const existing = this.getTaskInWorkspace(workspaceId, taskId);
+    const existing = this.resolveTask(workspaceId, taskRef);
     if (!existing) return undefined;
+    const resolvedTaskId = existing.id;
 
     const now = new Date().toISOString();
     const title = patch.title !== undefined ? patch.title.trim() : existing.title;
     const description = patch.description !== undefined ? patch.description : existing.description;
+    let conclusion: string | null;
+    if (patch.conclusion === undefined) {
+      conclusion = existing.conclusion ?? null;
+    } else if (patch.conclusion === null) {
+      conclusion = null;
+    } else {
+      const trimmed = patch.conclusion.trim();
+      conclusion = trimmed.length > 0 ? trimmed : null;
+    }
     const status = patch.status !== undefined ? patch.status : existing.status;
     const priority = patch.priority !== undefined ? patch.priority : existing.priority;
     const labels = patch.labels !== undefined ? patch.labels : existing.labels;
@@ -1208,6 +1302,10 @@ export class DaemonStore {
       patch.lastReviewVerdict !== undefined
         ? (patch.lastReviewVerdict ?? undefined)
         : existing.lastReviewVerdict;
+    const reviewVerdicts =
+      patch.reviewVerdicts !== undefined
+        ? (patch.reviewVerdicts ?? undefined)
+        : existing.reviewVerdicts;
     const metadata =
       patch.metadata === undefined ? existing.metadata : (patch.metadata ?? undefined);
 
@@ -1215,16 +1313,17 @@ export class DaemonStore {
       this.db
         .prepare(
           `UPDATE tasks SET
-            title = ?, description = ?, status = ?, priority = ?, labels_json = ?,
+            title = ?, description = ?, conclusion = ?, status = ?, priority = ?, labels_json = ?,
             archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
             review_round = ?, max_review_rounds = ?, verified_sha = ?, reviewed_sha = ?,
             merged_sha = ?, last_verify_result_json = ?, last_review_verdict_json = ?,
-            metadata_json = ?, updated_at = ?
+            review_verdicts_json = ?, metadata_json = ?, updated_at = ?
            WHERE workspace_id = ? AND id = ?`,
         )
         .run(
           title,
           description,
+          conclusion,
           status,
           priority,
           JSON.stringify(labels),
@@ -1239,15 +1338,16 @@ export class DaemonStore {
           mergedSha ?? null,
           lastVerifyResult ? JSON.stringify(lastVerifyResult) : null,
           lastReviewVerdict ? JSON.stringify(lastReviewVerdict) : null,
+          reviewVerdicts ? JSON.stringify(reviewVerdicts) : null,
           metadata ? JSON.stringify(metadata) : null,
           now,
           workspaceId,
-          taskId,
+          resolvedTaskId,
         );
 
       if (status !== existing.status) {
         this.addTaskEvent({
-          taskId,
+          taskId: resolvedTaskId,
           workspaceId,
           type: 'status_changed',
           actor,
@@ -1257,7 +1357,7 @@ export class DaemonStore {
       }
       if (archived !== existing.archived) {
         this.addTaskEvent({
-          taskId,
+          taskId: resolvedTaskId,
           workspaceId,
           type: archived ? 'archived' : 'unarchived',
           actor,
@@ -1266,7 +1366,7 @@ export class DaemonStore {
       }
       if (assignedPaneId !== existing.assignedPaneId && assignedPaneId) {
         this.addTaskEvent({
-          taskId,
+          taskId: resolvedTaskId,
           workspaceId,
           type: 'assigned',
           actor,
@@ -1275,14 +1375,16 @@ export class DaemonStore {
         });
       }
 
-      return this.getTask(taskId)!;
+      return this.getTask(resolvedTaskId)!;
     });
   }
 
-  deleteTask(workspaceId: string, taskId: string): boolean {
+  deleteTask(workspaceId: string, taskRef: string): boolean {
+    const existing = this.resolveTask(workspaceId, taskRef);
+    if (!existing) return false;
     const res = this.db
       .prepare('DELETE FROM tasks WHERE workspace_id = ? AND id = ?')
-      .run(workspaceId, taskId);
+      .run(workspaceId, existing.id);
     return Number(res.changes ?? 0) > 0;
   }
 

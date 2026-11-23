@@ -10,6 +10,7 @@ import {
   APP_VERSION,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
+  DEFAULT_MERGE_AUTHORITY,
   SQUAD_TEMPLATES,
   isPaneStatus,
   isTaskStatus,
@@ -280,7 +281,7 @@ function buildCorsHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hook-Token',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hook-Token, X-Pane-Id',
   };
   if (origin && origin.trim().length > 0 && originAllowed) {
     headers['Access-Control-Allow-Origin'] = origin.trim();
@@ -393,7 +394,51 @@ function tryServeStaticSpa(
   pathname: string,
   res: ServerResponse,
 ): boolean {
-  if (!staticRoot || (method !== 'GET' && method !== 'HEAD')) {
+  if (method !== 'GET' && method !== 'HEAD') {
+    return false;
+  }
+
+  // Eliminate browser /favicon.ico 404 noise:
+  // 1) Serve favicon.ico if present in staticRoot
+  // 2) Fall back to favicon.svg (image/svg+xml) if present in staticRoot
+  // 3) Otherwise return 204 No Content (never 404)
+  if (pathname === '/favicon.ico') {
+    if (staticRoot) {
+      const icoPath = join(staticRoot, 'favicon.ico');
+      if (existsSync(icoPath) && statSync(icoPath).isFile()) {
+        const body = readFileSync(icoPath);
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES['.ico'],
+          'Content-Length': String(body.length),
+          'Cache-Control': 'public, max-age=3600',
+        });
+        if (method === 'HEAD') res.end();
+        else res.end(body);
+        return true;
+      }
+
+      const svgPath = join(staticRoot, 'favicon.svg');
+      if (existsSync(svgPath) && statSync(svgPath).isFile()) {
+        const body = readFileSync(svgPath);
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES['.svg'],
+          'Content-Length': String(body.length),
+          'Cache-Control': 'public, max-age=3600',
+        });
+        if (method === 'HEAD') res.end();
+        else res.end(body);
+        return true;
+      }
+    }
+
+    res.writeHead(204, {
+      'Cache-Control': 'public, max-age=3600',
+    });
+    res.end();
+    return true;
+  }
+
+  if (!staticRoot) {
     return false;
   }
 
@@ -736,7 +781,7 @@ export async function startDaemonServer(
         return;
       }
 
-      const validPaneHook = ptyManager.verifyHookToken(body.paneId, providedToken);
+      const validPaneHook = ptyManager.verifyHookToken(body.workspaceId, body.paneId, providedToken);
       const validDaemonAuth = authToken ? safeTokenEquals(providedToken, authToken) : false;
 
       if (!validPaneHook && !validDaemonAuth) {
@@ -1201,16 +1246,17 @@ export async function startDaemonServer(
           }
         }
 
-        const taskId = parts[4];
-        if (!taskId) {
+        const taskRef = parts[4];
+        if (!taskRef) {
           sendError(res, 404, 'NOT_FOUND', 'Task ID required.', undefined, corsHeaders);
           return;
         }
-        const task = store.getTaskInWorkspace(workspaceId, taskId);
+        const task = store.resolveTask(workspaceId, taskRef);
         if (!task) {
-          sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`, undefined, corsHeaders);
+          sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskRef} not found.`, undefined, corsHeaders);
           return;
         }
+        const taskId = task.id;
 
         if (parts.length === 5) {
           if (method === 'GET') {
@@ -1311,6 +1357,43 @@ export async function startDaemonServer(
             sendJson(res, 200, result, corsHeaders);
             return;
           }
+          if (action === 'diff' && method === 'GET') {
+            const fileParam = url.searchParams.get('file');
+            const file = fileParam && fileParam.trim().length > 0 ? fileParam.trim() : undefined;
+
+            const parsePositiveIntParam = (name: string, maxVal: number): number | undefined => {
+              const rawVal = url.searchParams.get(name);
+              if (rawVal === null || rawVal.trim() === '') return undefined;
+              const trimmed = rawVal.trim();
+              if (!/^\d+$/.test(trimmed)) {
+                throw new DaemonHttpError(
+                  400,
+                  'VALIDATION_ERROR',
+                  `Query parameter "${name}" must be a positive integer.`,
+                );
+              }
+              const parsed = Number.parseInt(trimmed, 10);
+              if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+                throw new DaemonHttpError(
+                  400,
+                  'VALIDATION_ERROR',
+                  `Query parameter "${name}" must be a positive integer.`,
+                );
+              }
+              return Math.min(parsed, maxVal);
+            };
+
+            const maxBytes = parsePositiveIntParam('maxBytes', 2 * 1024 * 1024);
+            const maxLines = parsePositiveIntParam('maxLines', 50_000);
+
+            const diff = await gitManager.getTaskDiff(workspace, task, {
+              file,
+              maxBytes,
+              maxLines,
+            });
+            sendJson(res, 200, diff, corsHeaders);
+            return;
+          }
           if (action === 'merge-preview' && method === 'GET') {
             const preview = await gitManager.getMergePreview(workspace, task);
             sendJson(res, 200, { preview }, corsHeaders);
@@ -1330,7 +1413,140 @@ export async function startDaemonServer(
               );
               return;
             }
-            const result = await gitManager.mergeTask(workspace, task, validated.data);
+
+            const hasHeaderPaneId = req.headers['x-pane-id'] !== undefined;
+            const hasHeaderHookToken = req.headers['x-hook-token'] !== undefined;
+            const hasBodyCallerPaneId = validated.data.callerPaneId !== undefined;
+            const hasPaneIdentityClaim =
+              hasHeaderPaneId || hasHeaderHookToken || hasBodyCallerPaneId;
+
+            const headerPaneId =
+              typeof req.headers['x-pane-id'] === 'string'
+                ? req.headers['x-pane-id'].trim()
+                : '';
+            const headerHookToken =
+              typeof req.headers['x-hook-token'] === 'string'
+                ? req.headers['x-hook-token'].trim()
+                : '';
+            const bodyCallerPaneId =
+              typeof validated.data.callerPaneId === 'string'
+                ? validated.data.callerPaneId.trim()
+                : '';
+
+            const effectiveAuthority = workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+
+            if (hasPaneIdentityClaim) {
+              if (headerPaneId && bodyCallerPaneId && headerPaneId !== bodyCallerPaneId) {
+                sendError(
+                  res,
+                  403,
+                  'MERGE_FORBIDDEN_ROLE',
+                  'Conflicting X-Pane-Id header and callerPaneId body field.',
+                  undefined,
+                  corsHeaders,
+                );
+                return;
+              }
+
+              const callerPaneId = headerPaneId || bodyCallerPaneId;
+              if (!callerPaneId || !headerHookToken) {
+                sendError(
+                  res,
+                  403,
+                  'MERGE_FORBIDDEN_ROLE',
+                  'Agent merge calls require valid X-Pane-Id and X-Hook-Token credentials.',
+                  undefined,
+                  corsHeaders,
+                );
+                return;
+              }
+
+              const callerPane = store.getPaneInWorkspace(workspaceId, callerPaneId);
+              if (!callerPane) {
+                sendError(
+                  res,
+                  403,
+                  'MERGE_FORBIDDEN_ROLE',
+                  `Caller pane ${callerPaneId} not found in workspace ${workspaceId}.`,
+                  undefined,
+                  corsHeaders,
+                );
+                return;
+              }
+
+              if (!ptyManager.verifyHookToken(workspaceId, callerPane.id, headerHookToken)) {
+                sendError(
+                  res,
+                  403,
+                  'MERGE_FORBIDDEN_ROLE',
+                  `Invalid or missing X-Hook-Token for pane ${callerPane.id}.`,
+                  undefined,
+                  corsHeaders,
+                );
+                return;
+              }
+
+              // Agents with non-advisor roles (dev, review, custom) may NEVER self-merge
+              if (callerPane.role !== 'advisor') {
+                sendError(
+                  res,
+                  403,
+                  'MERGE_FORBIDDEN_ROLE',
+                  `Pane "${callerPane.name}" has role "${callerPane.role}" and is forbidden from merging.`,
+                  undefined,
+                  corsHeaders,
+                );
+                return;
+              }
+
+              if (effectiveAuthority === 'human') {
+                sendError(
+                  res,
+                  403,
+                  'MERGE_FORBIDDEN_ROLE',
+                  `Workspace mergeAuthority is "human"; Advisor pane "${callerPane.name}" is not authorized to merge.`,
+                  undefined,
+                  corsHeaders,
+                );
+                return;
+              }
+
+              const result = await gitManager.mergeTask(workspace, task, validated.data, {
+                actor: 'advisor',
+                actorPaneId: callerPane.id,
+              });
+              sendJson(res, 200, result, corsHeaders);
+              return;
+            }
+
+            // Human caller (no pane headers / callerPaneId)
+            if (effectiveAuthority === 'advisor') {
+              sendError(
+                res,
+                403,
+                'MERGE_FORBIDDEN_ROLE',
+                'Workspace mergeAuthority is configured as "advisor"; only a verified Advisor pane may execute merges.',
+                undefined,
+                corsHeaders,
+              );
+              return;
+            }
+
+            if (validated.data.confirmHumanApproval !== true) {
+              sendError(
+                res,
+                400,
+                'HUMAN_APPROVAL_REQUIRED',
+                'Merge requires explicit confirmHumanApproval: true.',
+                undefined,
+                corsHeaders,
+              );
+              return;
+            }
+
+            const result = await gitManager.mergeTask(workspace, task, validated.data, {
+              actor: 'human',
+            });
             sendJson(res, 200, result, corsHeaders);
             return;
           }
@@ -1339,7 +1555,8 @@ export async function startDaemonServer(
 
       // --- HANDOFFS ---
       if (section === 'handoffs' && parts.length === 4 && method === 'GET') {
-        const taskId = url.searchParams.get('taskId') ?? undefined;
+        const rawTaskId = url.searchParams.get('taskId') ?? undefined;
+        const taskId = rawTaskId ? (store.resolveTask(workspaceId, rawTaskId)?.id ?? rawTaskId) : undefined;
         const limitParam = url.searchParams.get('limit');
         const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
         sendJson(

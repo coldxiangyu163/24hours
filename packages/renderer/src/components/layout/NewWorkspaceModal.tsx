@@ -219,11 +219,13 @@ export function WorkspaceCreatorForm({
 
     setSubmitting(true);
     try {
+      const selectedTemplate = availableTemplates.find((t) => t.id === templateId);
       await createWorkspace({
         name: name.trim(),
         repoPath: trimmedRepoPath,
         defaultBranch: defaultBranch.trim() || 'main',
         squadTemplateId: useTrustedRepoPanes ? undefined : templateId,
+        reviewMode: useTrustedRepoPanes ? undefined : selectedTemplate?.defaultReviewMode,
         panes: useTrustedRepoPanes ? undefined : paneDrafts,
         worktreeEnabled,
         maxReviewRounds: Math.max(1, Math.min(10, Number(maxReviewRounds) || 2)),
@@ -440,7 +442,7 @@ export function WorkspaceCreatorForm({
         <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
           Squad Template
         </label>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {availableTemplates.map((tmpl) => {
             const selected = tmpl.id === templateId;
             return (
@@ -458,19 +460,25 @@ export function WorkspaceCreatorForm({
                     : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 hover:border-[var(--border-strong)]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-semibold text-[var(--text-primary)]">
-                    {tmpl.id === 'squad-3pane'
-                      ? '3-Pane Autopilot'
-                      : tmpl.id === 'squad-2pane'
-                        ? '2-Pane Dev + Review'
-                        : 'Solo Agent'}
+                <div className="flex items-start justify-between gap-1.5">
+                  <span className="text-xs font-semibold leading-snug text-[var(--text-primary)]">
+                    {tmpl.name}
                   </span>
-                  {selected && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />}
+                  <div className="flex shrink-0 items-center gap-1">
+                    <span className="font-mono-code rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)]">
+                      {tmpl.panes.length}p
+                    </span>
+                    {selected && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />}
+                  </div>
                 </div>
                 <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
                   {tmpl.description}
                 </p>
+                {tmpl.defaultReviewMode && tmpl.defaultReviewMode !== 'single' && (
+                  <span className="mt-1.5 inline-flex w-fit items-center rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300">
+                    Review mode: {tmpl.defaultReviewMode.replace(/_/g, ' ')}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -490,25 +498,35 @@ export function WorkspaceCreatorForm({
         <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5">
           {paneDrafts.map((pane, idx) => {
             const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
+            const firstIdxForRole = paneDrafts.findIndex((p) => p.role === pane.role);
+            const adapterTestId =
+              idx === firstIdxForRole
+                ? `role-adapter-${pane.role}`
+                : `role-adapter-${pane.role}-${idx}`;
             return (
               <div
-                key={`${pane.role}-${idx}`}
+                key={`${pane.role}-${pane.name}-${idx}`}
                 className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12"
               >
-                <div className="flex items-center gap-2 sm:col-span-3">
+                <div className="flex min-w-0 items-center gap-1.5 sm:col-span-3">
                   <span
-                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${roleMeta.badgeClass}`}
+                    className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${roleMeta.badgeClass}`}
                   >
                     {roleMeta.shortLabel}
                   </span>
                   <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                     {pane.name}
                   </span>
+                  {pane.tab && (
+                    <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)]">
+                      {pane.tab}
+                    </span>
+                  )}
                 </div>
 
                 <div className="sm:col-span-5">
                   <select
-                    data-testid={`role-adapter-${pane.role}`}
+                    data-testid={adapterTestId}
                     value={pane.adapterId}
                     onChange={(e) => handlePaneField(idx, { adapterId: e.target.value })}
                     className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"

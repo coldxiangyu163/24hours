@@ -85,7 +85,9 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     if (!includeArchived && t.archived) return false;
     if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
     if (query) {
-      const hay = `${t.title} ${t.description} ${t.labels.join(' ')} ${t.branchName ?? ''}`.toLowerCase();
+      const seqToken = typeof t.seq === 'number' ? `#${t.seq} ${t.seq}` : '';
+      const hay =
+        `${seqToken} ${t.title} ${t.conclusion ?? ''} ${t.description} ${t.labels.join(' ')} ${t.branchName ?? ''}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;

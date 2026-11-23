@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="24hours">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#071713" />
+      <stop offset="52%" stop-color="#0b261e" />
+      <stop offset="100%" stop-color="#05120f" />
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="22%" r="60%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#10b981" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#059669" stop-opacity="0.45" />
+    </linearGradient>
+    <linearGradient id="arcGrad" x1="15%" y1="85%" x2="85%" y2="10%">
+      <stop offset="0%" stop-color="#059669" stop-opacity="0.45" />
+      <stop offset="60%" stop-color="#10b981" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#6ee7b7" stop-opacity="1" />
+    </linearGradient>
+    <clipPath id="squircleClip">
+      <rect x="16" y="16" width="480" height="480" rx="112" />
+    </clipPath>
+  </defs>
+
+  <!-- Dark-emerald rounded square base -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGrad)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#topGlow)" clip-path="url(#squircleClip)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="none" stroke="url(#borderGrad)" stroke-width="6" />
+
+  <!-- Continuous 24h orbital ring -->
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#10b981" stroke-opacity="0.16" stroke-width="10" />
+  <path
+    d="M 452 256 A 196 196 0 1 1 256 60"
+    fill="none"
+    stroke="url(#arcGrad)"
+    stroke-width="10"
+    stroke-linecap="round"
+  />
+  <circle cx="256" cy="60" r="22" fill="#10b981" fill-opacity="0.26" />
+  <circle cx="256" cy="60" r="11" fill="#6ee7b7" />
+
+  <!-- Geometric "24h" monogram (font-independent paths) -->
+  <g fill="none" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 2 -->
+    <path d="M 127.1 217.5 A 33 33 0 1 1 187.6 242.5 L 126 322 L 192 322" stroke="#ecfdf5" />
+    <!-- 4 -->
+    <path d="M 278 322 L 278 194 L 226 286 L 296 286" stroke="#ecfdf5" />
+    <!-- h -->
+    <path d="M 330 194 L 330 322 M 330 266 A 28 28 0 0 1 386 266 L 386 322" stroke="#34d399" />
+  </g>
+</svg>

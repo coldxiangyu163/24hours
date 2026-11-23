@@ -1,0 +1,1058 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  API_ROUTES,
+  type MergeAuthority,
+  type MergePreviewResponse,
+  type MergeTaskResponse,
+  type RecordReviewResponse,
+  type Task,
+  type TaskDetailResponse,
+  type TaskDiffResponse,
+  type WorkspaceConfig,
+} from '@24hours/shared';
+import { execFileCapture } from '../src/execUtil.js';
+import {
+  DaemonStore,
+  LATEST_SCHEMA_VERSION,
+  listSchemaMigrations,
+  openDaemonDatabase,
+  parseUnifiedDiff,
+  startDaemonServer,
+  type DaemonServerHandle,
+} from '../src/index.js';
+
+const handles: DaemonServerHandle[] = [];
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function initTempGitRepo(branch = 'main'): string {
+  const repoDir = makeTempDir('24h-w3-repo-');
+  git(repoDir, ['init', '-b', branch]);
+  git(repoDir, ['config', 'user.email', 'test@24hours.local']);
+  git(repoDir, ['config', 'user.name', '24hours Test']);
+  writeFileSync(join(repoDir, 'README.md'), 'line 1\nline 2\nline 3\n', 'utf8');
+  writeFileSync(join(repoDir, 'keep.txt'), 'alpha\nbeta\ngamma\n', 'utf8');
+  writeFileSync(join(repoDir, 'obsolete.txt'), 'remove me\n', 'utf8');
+  git(repoDir, ['add', '.']);
+  git(repoDir, ['commit', '-m', 'Initial commit']);
+  return repoDir;
+}
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    await handles.pop()!.stop();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('Wave 3: Bounded Unified Diff API & parser', () => {
+  it('parses unified diff hunks, meta lines, renames, binary markers, and edge-case hunk lines starting with ---/+++', () => {
+    const sample = [
+      'diff --git a/src/old name.ts b/src/new name.ts',
+      'similarity index 80%',
+      'rename from src/old name.ts',
+      'rename to src/new name.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/old name.ts',
+      '+++ b/src/new name.ts',
+      '@@ -1,3 +1,3 @@ export function demo() {',
+      ' const keep = 1;',
+      '---decrement;',
+      '+++increment;',
+      '\\ No newline at end of file',
+      'diff --git a/assets/icon.png b/assets/icon.png',
+      'new file mode 100644',
+      'index 0000000..9999999',
+      'Binary files /dev/null and b/assets/icon.png differ',
+      '',
+    ].join('\n');
+
+    const parsed = parseUnifiedDiff(sample);
+    expect(parsed).toHaveLength(2);
+
+    const renamed = parsed[0];
+    expect(renamed.status).toBe('renamed');
+    expect(renamed.oldPath).toBe('src/old name.ts');
+    expect(renamed.path).toBe('src/new name.ts');
+    expect(renamed.isBinary).toBe(false);
+    expect(renamed.additions).toBe(1);
+    expect(renamed.deletions).toBe(1);
+    expect(renamed.hunks).toHaveLength(1);
+    expect(renamed.hunks[0].oldStart).toBe(1);
+    expect(renamed.hunks[0].oldLines).toBe(3);
+    expect(renamed.hunks[0].newStart).toBe(1);
+    expect(renamed.hunks[0].newLines).toBe(3);
+    expect(renamed.hunks[0].lines).toEqual([
+      { kind: 'context', content: 'const keep = 1;', oldLineNumber: 1, newLineNumber: 1 },
+      { kind: 'del', content: '--decrement;', oldLineNumber: 2, newLineNumber: null },
+      { kind: 'add', content: '++increment;', oldLineNumber: null, newLineNumber: 2 },
+      { kind: 'meta', content: '\\ No newline at end of file', oldLineNumber: null, newLineNumber: null },
+    ]);
+
+    const binary = parsed[1];
+    expect(binary.path).toBe('assets/icon.png');
+    expect(binary.status).toBe('added');
+    expect(binary.isBinary).toBe(true);
+    expect(binary.hunks).toEqual([]);
+    expect(binary.additions).toBe(0);
+    expect(binary.deletions).toBe(0);
+  });
+
+  it('serves multi-file unified diff with hunks, ?file filter, binary detection, path traversal rejection, and maxBytes/maxLines truncation', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-diff-data-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Diff WS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+    });
+    const task = daemon.store.createTask(ws.id, { title: 'Implement diff feature' })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(ws, task);
+
+    // 1. Modify keep.txt, add added.ts, delete obsolete.txt, add binary blob.bin
+    writeFileSync(join(worktreePath, 'keep.txt'), 'alpha\nbeta-edited\ngamma\ndelta\n', 'utf8');
+    const bigLines = Array.from({ length: 120 }, (_, i) => `export const line_${i} = ${i};`).join('\n');
+    writeFileSync(join(worktreePath, 'added.ts'), `${bigLines}\n`, 'utf8');
+    rmSync(join(worktreePath, 'obsolete.txt'));
+    writeFileSync(
+      join(worktreePath, 'blob.bin'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02, 0xff]),
+    );
+
+    git(worktreePath, ['add', '-A']);
+    git(worktreePath, ['commit', '-m', 'Multi-file diff commit']);
+    const headSha = git(worktreePath, ['rev-parse', 'HEAD']);
+
+    // Full multi-file diff
+    const fullRes = await fetch(`${daemon.url}${API_ROUTES.taskDiff(ws.id, task.id)}`);
+    expect(fullRes.status).toBe(200);
+    const fullDiff = (await fullRes.json()) as TaskDiffResponse;
+    expect(fullDiff.taskId).toBe(task.id);
+    expect(fullDiff.workspaceId).toBe(ws.id);
+    expect(fullDiff.baseBranch).toBe('main');
+    expect(fullDiff.headSha).toBe(headSha);
+    expect(fullDiff.truncated).toBe(false);
+    expect(fullDiff.totalFiles).toBe(4);
+    expect(fullDiff.files).toHaveLength(4);
+
+    const keepFile = fullDiff.files.find((f) => f.path === 'keep.txt')!;
+    expect(keepFile.status).toBe('modified');
+    expect(keepFile.isBinary).toBe(false);
+    expect(keepFile.additions).toBe(2);
+    expect(keepFile.deletions).toBe(1);
+    expect(keepFile.hunks).toHaveLength(1);
+    const delLine = keepFile.hunks[0].lines.find((l) => l.kind === 'del')!;
+    expect(delLine.content).toBe('beta');
+    expect(delLine.oldLineNumber).toBe(2);
+    expect(delLine.newLineNumber).toBeNull();
+    const addLines = keepFile.hunks[0].lines.filter((l) => l.kind === 'add');
+    expect(addLines.map((l) => [l.content, l.newLineNumber])).toEqual([
+      ['beta-edited', 2],
+      ['delta', 4],
+    ]);
+
+    const addedFile = fullDiff.files.find((f) => f.path === 'added.ts')!;
+    expect(addedFile.status).toBe('added');
+    expect(addedFile.additions).toBe(120);
+
+    const deletedFile = fullDiff.files.find((f) => f.path === 'obsolete.txt')!;
+    expect(deletedFile.status).toBe('deleted');
+    expect(deletedFile.deletions).toBe(1);
+
+    const binaryFile = fullDiff.files.find((f) => f.path === 'blob.bin')!;
+    expect(binaryFile.status).toBe('added');
+    expect(binaryFile.isBinary).toBe(true);
+    expect(binaryFile.hunks).toEqual([]);
+
+    // Single-file filter (?file=keep.txt)
+    const singleRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskDiff(ws.id, task.id)}?file=keep.txt`,
+    );
+    expect(singleRes.status).toBe(200);
+    const singleDiff = (await singleRes.json()) as TaskDiffResponse;
+    expect(singleDiff.files).toHaveLength(1);
+    expect(singleDiff.files[0].path).toBe('keep.txt');
+    expect(singleDiff.truncated).toBe(false);
+
+    // Path traversal rejection (?file=../README.md)
+    const traversalRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskDiff(ws.id, task.id)}?file=../README.md`,
+    );
+    expect(traversalRes.status).toBe(400);
+    expect(((await traversalRes.json()) as { error: { code: string } }).error.code).toBe(
+      'INVALID_FILE_PATH',
+    );
+
+    // Truncation via maxLines cap
+    const truncLinesRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskDiff(ws.id, task.id)}?file=added.ts&maxLines=20`,
+    );
+    expect(truncLinesRes.status).toBe(200);
+    const truncLinesDiff = (await truncLinesRes.json()) as TaskDiffResponse;
+    expect(truncLinesDiff.truncated).toBe(true);
+    expect(truncLinesDiff.truncatedReason).toContain('max');
+    expect(truncLinesDiff.files).toHaveLength(1);
+    expect(truncLinesDiff.files[0].additions).toBeLessThan(120);
+
+    // Truncation via maxBytes cap
+    const truncBytesRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskDiff(ws.id, task.id)}?file=added.ts&maxBytes=400`,
+    );
+    expect(truncBytesRes.status).toBe(200);
+    const truncBytesDiff = (await truncBytesRes.json()) as TaskDiffResponse;
+    expect(truncBytesDiff.truncated).toBe(true);
+    expect(truncBytesDiff.truncatedReason).toContain('400');
+    expect(truncBytesDiff.totalAdditions).toBeLessThan(120);
+  });
+});
+
+describe('Wave 3: Git <2.38 conflict detection fallback & real conflict reporting', () => {
+  it('flags conflictCheckIndeterminate + warning when merge-tree --write-tree exits non-zero without CONFLICT lines, and still detects real conflicts cleanly', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-conflict-data-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Conflict WS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      mergeAuthority: 'either',
+      verifyCommands: [],
+    });
+    const task = daemon.store.createTask(ws.id, { title: 'Test conflict fallback' })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(ws, task);
+
+    writeFileSync(join(worktreePath, 'README.md'), 'branch change\nline 2\nline 3\n', 'utf8');
+    git(worktreePath, ['add', 'README.md']);
+    git(worktreePath, ['commit', '-m', 'Edit README on branch']);
+
+    // 1. Simulate Git <2.38 returning exit code 129 (`unknown option 'write-tree'`) with NO CONFLICT lines
+    daemon.gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+      if (args[0] === 'merge-tree' && args[1] === '--write-tree') {
+        return {
+          stdout: '',
+          stderr: "error: unknown option `write-tree'\nusage: git merge-tree <base-tree> <branch1> <branch2>",
+          exitCode: 129,
+        };
+      }
+      return execFileCapture('git', args, { cwd, timeoutMs });
+    });
+
+    const fallbackRes = await fetch(`${daemon.url}${API_ROUTES.taskMergePreview(ws.id, task.id)}`);
+    expect(fallbackRes.status).toBe(200);
+    const { preview: fallbackPreview } = (await fallbackRes.json()) as MergePreviewResponse;
+    expect(fallbackPreview.conflictFiles).toEqual([]);
+    expect(fallbackPreview.conflictCheckIndeterminate).toBe(true);
+    expect(fallbackPreview.conflictCheckError).toContain('write-tree');
+    expect(fallbackPreview.mergeAuthority).toBe('either');
+    expect(
+      fallbackPreview.warnings.some((w) => w.toLowerCase().includes('indeterminate')),
+    ).toBe(true);
+
+    // 2. Restore real git runner and introduce a true conflicting edit on main -> conflictFiles populated, indeterminate: false
+    daemon.gitManager.setGitRunner(undefined);
+    writeFileSync(join(repoDir, 'README.md'), 'main conflicting change\nline 2\nline 3\n', 'utf8');
+    git(repoDir, ['add', 'README.md']);
+    git(repoDir, ['commit', '-m', 'Conflicting change on main']);
+
+    const conflictRes = await fetch(`${daemon.url}${API_ROUTES.taskMergePreview(ws.id, task.id)}`);
+    expect(conflictRes.status).toBe(200);
+    const { preview: realConflict } = (await conflictRes.json()) as MergePreviewResponse;
+    expect(realConflict.conflictCheckIndeterminate).toBe(false);
+    expect(realConflict.conflictCheckError).toBeNull();
+    expect(realConflict.conflictFiles).toContain('README.md');
+    expect(realConflict.canMerge).toBe(false);
+  });
+});
+
+describe('Wave 3: SQLite v4 migration, seq backfill, conclusion, dual-review template defaults, and #N REST resolution', () => {
+  it('upgrades a legacy v3 DB to v4 with deterministic idempotent seq backfill, persists Wave 3 fields, and resolves #N short refs across REST endpoints', async () => {
+    const dir = makeTempDir('24h-w3-mig-');
+    const dbPath = join(dir, 'legacy-v3.db');
+    const repoDir = initTempGitRepo('main');
+
+    // Construct an authentic legacy v3 database (migrations 1, 2, 3 applied; missing v4 columns)
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO meta (key, value, updated_at) VALUES ('schema_version', '3', '2026-01-03T00:00:00.000Z');
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, name, applied_at) VALUES
+        (1, 'initial_schema', '2026-01-01T00:00:00.000Z'),
+        (2, 'wave1_trust_handoff_patrol_columns', '2026-01-02T00:00:00.000Z'),
+        (3, 'wave2_pane_tab_column', '2026-01-03T00:00:00.000Z');
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_path TEXT NOT NULL,
+        default_branch TEXT NOT NULL DEFAULT 'main', worktree_base_dir TEXT,
+        worktree_enabled INTEGER NOT NULL DEFAULT 1, max_review_rounds INTEGER NOT NULL DEFAULT 2,
+        draft_wait_ms INTEGER NOT NULL DEFAULT 15000, stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
+        verify_commands_json TEXT NOT NULL DEFAULT '[]', auto_start_panes INTEGER NOT NULL DEFAULT 0,
+        repo_config_trusted INTEGER NOT NULL DEFAULT 1, untrusted_repo_config_json TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE panes (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
+        adapter_id TEXT NOT NULL, command TEXT, args_json TEXT, model TEXT, cwd TEXT,
+        env_json TEXT, system_prompt TEXT, tab TEXT,
+        permission_scope TEXT NOT NULL DEFAULT 'workspace-write',
+        auto_restart INTEGER NOT NULL DEFAULT 1, persistent INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'inbox',
+        priority TEXT NOT NULL DEFAULT 'medium', source TEXT NOT NULL DEFAULT 'manual',
+        source_ref TEXT, labels_json TEXT NOT NULL DEFAULT '[]', archived INTEGER NOT NULL DEFAULT 0,
+        assigned_pane_id TEXT, branch_name TEXT, worktree_path TEXT,
+        review_round INTEGER NOT NULL DEFAULT 0, max_review_rounds INTEGER NOT NULL DEFAULT 2,
+        verified_sha TEXT, reviewed_sha TEXT, merged_sha TEXT,
+        last_verify_result_json TEXT, last_review_verdict_json TEXT,
+        fingerprint TEXT, metadata_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE task_events (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+        type TEXT NOT NULL, actor TEXT NOT NULL, summary TEXT NOT NULL,
+        payload_json TEXT, created_at TEXT NOT NULL
+      );
+      CREATE TABLE handoffs (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, task_id TEXT,
+        from_pane_id TEXT, from_role TEXT, to_pane_id TEXT NOT NULL, to_role TEXT NOT NULL,
+        kind TEXT NOT NULL, message TEXT NOT NULL, round INTEGER, max_rounds INTEGER,
+        escalated_to_advisor INTEGER NOT NULL DEFAULT 0, delivery_status TEXT NOT NULL DEFAULT 'queued',
+        respect_draft_shield INTEGER NOT NULL DEFAULT 1, wait_for_idle INTEGER NOT NULL DEFAULT 0,
+        delivered_at TEXT, error TEXT, delivery_error TEXT, created_at TEXT NOT NULL
+      );
+      CREATE TABLE patrols (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1, kind TEXT NOT NULL, interval_seconds INTEGER NOT NULL DEFAULT 60,
+        command TEXT, url TEXT, target_pane_id TEXT,
+        create_task_on_trigger INTEGER NOT NULL DEFAULT 1, wake_pane_on_trigger INTEGER NOT NULL DEFAULT 1,
+        prompt_template TEXT, dedup_window_seconds INTEGER NOT NULL DEFAULT 600, timeout_ms INTEGER,
+        last_run_at TEXT, last_output_hash TEXT, last_outcome TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE patrol_runs (
+        id TEXT PRIMARY KEY, patrol_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+        outcome TEXT NOT NULL, output_hash TEXT, output_snippet TEXT, exit_code INTEGER,
+        duration_ms INTEGER NOT NULL DEFAULT 0, triggered_task_id TEXT, triggered_handoff_id TEXT,
+        error TEXT, started_at TEXT NOT NULL, finished_at TEXT NOT NULL
+      );
+      CREATE TABLE alerts (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, kind TEXT NOT NULL,
+        severity TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL,
+        pane_id TEXT, task_id TEXT, patrol_id TEXT, acknowledged INTEGER NOT NULL DEFAULT 0,
+        fingerprint TEXT, created_at TEXT NOT NULL, acknowledged_at TEXT
+      );
+      INSERT INTO workspaces (id, name, repo_path, created_at, updated_at)
+      VALUES ('ws_v3', 'Legacy V3 WS', '${repoDir.replace(/'/g, "''")}', '2026-01-03T00:00:00.000Z', '2026-01-03T00:00:00.000Z');
+      INSERT INTO tasks (id, workspace_id, title, created_at, updated_at) VALUES
+        ('task_second', 'ws_v3', 'Second created task', '2026-01-03T02:00:00.000Z', '2026-01-03T02:00:00.000Z'),
+        ('task_first',  'ws_v3', 'First created task',  '2026-01-03T01:00:00.000Z', '2026-01-03T01:00:00.000Z');
+    `);
+    legacy.close();
+
+    // Upgrade via openDaemonDatabase -> v4 applied & seq backfilled in created_at ASC order
+    const db1 = openDaemonDatabase(dbPath);
+    expect(db1.schemaVersion).toBe(4);
+    expect(LATEST_SCHEMA_VERSION).toBe(4);
+    expect(listSchemaMigrations(db1.db).map((m) => m.version)).toEqual([1, 2, 3, 4]);
+
+    const store1 = new DaemonStore(db1);
+    const legacyWs = store1.getWorkspace('ws_v3')!;
+    expect(legacyWs.reviewMode).toBe('single');
+    expect(legacyWs.mergeAuthority).toBe('human');
+
+    const firstTask = store1.getTask('task_first')!;
+    const secondTask = store1.getTask('task_second')!;
+    expect(firstTask.seq).toBe(1);
+    expect(secondTask.seq).toBe(2);
+
+    // New task automatically receives seq = 3
+    const thirdTask = store1.createTask('ws_v3', {
+      title: 'Third task with conclusion',
+      conclusion: 'Initial conclusion',
+    })!;
+    expect(thirdTask.seq).toBe(3);
+    expect(thirdTask.conclusion).toBe('Initial conclusion');
+
+    // Update conclusion & clear with explicit null
+    const updatedConclusion = store1.updateTask('ws_v3', '#3', {
+      conclusion: 'Updated conclusion',
+    })!;
+    expect(updatedConclusion.id).toBe(thirdTask.id);
+    expect(updatedConclusion.conclusion).toBe('Updated conclusion');
+
+    const clearedConclusion = store1.updateTask('ws_v3', '3', { conclusion: null })!;
+    expect(clearedConclusion.conclusion).toBeNull();
+
+    // Update workspace reviewMode & mergeAuthority
+    const updatedWs = store1.updateWorkspace('ws_v3', {
+      reviewMode: 'dual_consensus',
+      mergeAuthority: 'either',
+    })!;
+    expect(updatedWs.reviewMode).toBe('dual_consensus');
+    expect(updatedWs.mergeAuthority).toBe('either');
+
+    // Squad template defaultReviewMode applied when creating workspace with squad-4pane-dual-review
+    const dualWs = store1.createWorkspace({
+      name: 'Dual Squad WS',
+      repoPath: repoDir,
+      squadTemplateId: 'squad-4pane-dual-review',
+    });
+    expect(dualWs.reviewMode).toBe('advisor_synthesizes');
+    expect(dualWs.mergeAuthority).toBe('human');
+    expect(dualWs.panes).toHaveLength(4);
+    expect(dualWs.panes.filter((p) => p.role === 'review')).toHaveLength(2);
+
+    db1.close();
+
+    // Reopen through live daemon server -> migration is idempotent & #1/#2/#3 work on REST endpoints!
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-v4-srv-'),
+      dbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+    expect(listSchemaMigrations(daemon.database.db).map((m) => m.version)).toEqual([1, 2, 3, 4]);
+
+    // Provision a branch commit on #1 so merge-preview & diff return real data
+    const task1 = daemon.store.resolveTask('ws_v3', '#1')!;
+    expect(task1.id).toBe('task_first');
+    const wsV3 = daemon.store.getWorkspace('ws_v3')!;
+    const ensured = await daemon.gitManager.ensureTaskWorktree(wsV3, task1);
+    writeFileSync(join(ensured.worktreePath, 'seq-one.txt'), 'resolved via #1\n', 'utf8');
+    git(ensured.worktreePath, ['add', 'seq-one.txt']);
+    git(ensured.worktreePath, ['commit', '-m', 'Add seq-one.txt']);
+
+    // GET /tasks/%231
+    const getRes = await fetch(`${daemon.url}${API_ROUTES.task('ws_v3', '#1')}`);
+    expect(getRes.status).toBe(200);
+    const getDetail = (await getRes.json()) as TaskDetailResponse;
+    expect(getDetail.task.id).toBe('task_first');
+    expect(getDetail.task.seq).toBe(1);
+
+    // PATCH /tasks/%231 (conclusion + null clear)
+    const patchRes = await fetch(`${daemon.url}${API_ROUTES.task('ws_v3', '#1')}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conclusion: 'Ready for review' }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as { task: Task };
+    expect(patched.task.id).toBe('task_first');
+    expect(patched.task.conclusion).toBe('Ready for review');
+
+    const patchNullRes = await fetch(`${daemon.url}${API_ROUTES.task('ws_v3', '1')}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conclusion: null }),
+    });
+    expect(patchNullRes.status).toBe(200);
+    expect(((await patchNullRes.json()) as { task: Task }).task.conclusion).toBeNull();
+
+    // GET /tasks/%231/merge-preview
+    const previewRes = await fetch(`${daemon.url}${API_ROUTES.taskMergePreview('ws_v3', '#1')}`);
+    expect(previewRes.status).toBe(200);
+    const { preview } = (await previewRes.json()) as MergePreviewResponse;
+    expect(preview.taskId).toBe('task_first');
+    expect(preview.filesChanged.some((f) => f.path === 'seq-one.txt')).toBe(true);
+
+    // GET /tasks/%231/diff
+    const diffRes = await fetch(`${daemon.url}${API_ROUTES.taskDiff('ws_v3', '#1')}`);
+    expect(diffRes.status).toBe(200);
+    const diff = (await diffRes.json()) as TaskDiffResponse;
+    expect(diff.taskId).toBe('task_first');
+    expect(diff.files.some((f) => f.path === 'seq-one.txt')).toBe(true);
+
+    // DELETE /tasks/%232
+    const delRes = await fetch(`${daemon.url}${API_ROUTES.task('ws_v3', '#2')}`, {
+      method: 'DELETE',
+    });
+    expect(delRes.status).toBe(200);
+    expect(daemon.store.getTask('task_second')).toBeUndefined();
+  });
+});
+
+describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)', () => {
+  it('enforces dual_consensus approval gating and avoids double round-counting on same SHA', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-dual-cons-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Dual Consensus WS',
+      repoPath: repoDir,
+      squadTemplateId: 'squad-4pane-dual-review',
+      reviewMode: 'dual_consensus',
+      maxReviewRounds: 2,
+      worktreeEnabled: false,
+    });
+    const [reviewA, reviewB] = ws.panes.filter((p) => p.role === 'review');
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    expect(reviewA).toBeTruthy();
+    expect(reviewB).toBeTruthy();
+
+    const sha1 = '1111111111111111111111111111111111111111';
+    const sha2 = '2222222222222222222222222222222222222222';
+
+    // --- Part A: Consensus approval requires BOTH reviewers ---
+    const taskApprove = daemon.store.createTask(ws.id, {
+      title: 'Dual approval task',
+      status: 'review',
+    })!;
+
+    // 1st approved (Review A) MUST NOT flip status to 'ready'
+    const a1Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, taskApprove.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewA.id,
+        decision: 'approved',
+        summary: 'Review A LGTM',
+        headSha: sha1,
+      }),
+    });
+    expect(a1Res.status).toBe(200);
+    const a1 = (await a1Res.json()) as RecordReviewResponse;
+    expect(a1.task.status).toBe('review');
+    expect(a1.consensusReached).toBe(false);
+    expect(a1.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    expect(a1.roundVerdicts).toHaveLength(1);
+    expect(a1.task.reviewVerdicts).toHaveLength(1);
+    expect(a1.task.reviewedSha).toBeUndefined();
+
+    // 2nd approved (Review B on SAME SHA) flips status to 'ready'
+    const a2Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, taskApprove.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewB.id,
+        decision: 'approved',
+        summary: 'Review B LGTM',
+        headSha: sha1,
+      }),
+    });
+    expect(a2Res.status).toBe(200);
+    const a2 = (await a2Res.json()) as RecordReviewResponse;
+    expect(a2.task.status).toBe('ready');
+    expect(a2.consensusReached).toBe(true);
+    expect(a2.pendingReviewerPaneIds).toEqual([]);
+    expect(a2.roundVerdicts).toHaveLength(2);
+    expect(a2.task.reviewedSha).toBe(sha1);
+
+    // --- Part B: No double round-counting when BOTH reviewers request changes on SAME SHA ---
+    const taskBounce = daemon.store.createTask(ws.id, {
+      title: 'Dual changes requested task',
+      status: 'review',
+    })!;
+
+    const c1Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, taskBounce.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewA.id,
+        decision: 'changes_requested',
+        summary: 'Missing null check',
+        headSha: sha1,
+      }),
+    });
+    const c1 = (await c1Res.json()) as RecordReviewResponse;
+    expect(c1.escalated).toBe(false);
+    expect(c1.task.reviewRound).toBe(1);
+    expect(c1.task.status).toBe('active');
+    expect(c1.consensusReached).toBe(false);
+
+    // Review B also requests changes on SAME sha1 -> MUST NOT increment reviewRound to 2 or escalate!
+    const c2Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, taskBounce.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewB.id,
+        decision: 'changes_requested',
+        summary: 'Missing edge case test',
+        headSha: sha1,
+      }),
+    });
+    const c2 = (await c2Res.json()) as RecordReviewResponse;
+    expect(c2.escalated).toBe(false);
+    expect(c2.task.reviewRound).toBe(1);
+    expect(c2.task.status).toBe('active');
+    expect(c2.roundVerdicts).toHaveLength(2);
+
+    // Round 2 on new commit sha2: Review A requests changes -> hits maxReviewRounds (2) -> auto-escalates to Advisor
+    const c3Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, taskBounce.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewA.id,
+        decision: 'changes_requested',
+        summary: 'Still leaking file handles on sha2',
+        headSha: sha2,
+      }),
+    });
+    const c3 = (await c3Res.json()) as RecordReviewResponse;
+    expect(c3.escalated).toBe(true);
+    expect(c3.task.reviewRound).toBe(2);
+    expect(c3.task.status).toBe('review');
+    expect(c3.handoff?.toPaneId).toBe(advisorPane.id);
+
+    // Review B on same sha2 keeps reviewRound at 2 (not 3!) and preserves full verdict history across sha1 & sha2
+    const c4Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, taskBounce.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewB.id,
+        decision: 'changes_requested',
+        summary: 'Also seeing timeout issue on sha2',
+        headSha: sha2,
+      }),
+    });
+    const c4 = (await c4Res.json()) as RecordReviewResponse;
+    expect(c4.task.reviewRound).toBe(2);
+    expect(c4.task.reviewVerdicts).toHaveLength(4);
+  });
+
+  it('routes reviews to Advisor without flipping status to ready in advisor_synthesizes mode until Advisor decides', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-adv-synth-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Advisor Synthesizes WS',
+      repoPath: repoDir,
+      squadTemplateId: 'squad-4pane-dual-review', // defaults to reviewMode: 'advisor_synthesizes'
+      worktreeEnabled: false,
+    });
+    expect(ws.reviewMode).toBe('advisor_synthesizes');
+
+    const [reviewA, reviewB] = ws.panes.filter((p) => p.role === 'review');
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Synthesized review task',
+      status: 'review',
+    })!;
+
+    // Review A approves -> stays 'review', routes synthesis summary to Advisor
+    const r1Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewA.id,
+        decision: 'approved',
+        summary: 'Logic looks clean',
+        headSha: sha,
+      }),
+    });
+    const r1 = (await r1Res.json()) as RecordReviewResponse;
+    expect(r1.task.status).toBe('review');
+    expect(r1.consensusReached).toBe(false);
+    expect(r1.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    expect(r1.handoff?.toPaneId).toBe(advisorPane.id);
+    expect(r1.handoff?.message).toContain('Advisor Synthesis');
+
+    // Review B approves -> STILL stays 'review' (Advisor must synthesize), routes both verdicts to Advisor
+    const r2Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewB.id,
+        decision: 'approved',
+        summary: 'Security checks pass',
+        headSha: sha,
+      }),
+    });
+    const r2 = (await r2Res.json()) as RecordReviewResponse;
+    expect(r2.task.status).toBe('review');
+    expect(r2.consensusReached).toBe(false);
+    expect(r2.pendingReviewerPaneIds).toEqual([]);
+    expect(r2.roundVerdicts).toHaveLength(2);
+    expect(r2.handoff?.toPaneId).toBe(advisorPane.id);
+
+    // Advisor finalizes synthesis approval -> flips to 'ready'
+    const r3Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: advisorPane.id,
+        decision: 'approved',
+        summary: 'Synthesized both reviews; ready for merge',
+        headSha: sha,
+      }),
+    });
+    const r3 = (await r3Res.json()) as RecordReviewResponse;
+    expect(r3.task.status).toBe('ready');
+    expect(r3.consensusReached).toBe(true);
+    expect(r3.task.reviewedSha).toBe(sha);
+  });
+});
+
+describe('Wave 3: mergeAuthority & Per-Pane Hook Token Authorization Matrix', () => {
+  async function createMergeableTask(
+    daemon: DaemonServerHandle,
+    ws: WorkspaceConfig,
+    fileName: string,
+  ): Promise<{ task: Task; headSha: string }> {
+    const task = daemon.store.createTask(ws.id, { title: `Task ${fileName}` })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(ws, task);
+    writeFileSync(join(worktreePath, fileName), `content for ${fileName}\n`, 'utf8');
+    git(worktreePath, ['add', fileName]);
+    git(worktreePath, ['commit', '-m', `Add ${fileName}`]);
+    const headSha = git(worktreePath, ['rev-parse', 'HEAD']);
+    return { task: daemon.store.getTask(task.id)!, headSha };
+  }
+
+  it('enforces the full mergeAuthority matrix across human, either, advisor, dev, review, and forged tokens', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-merge-auth-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Merge Auth WS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      mergeAuthority: 'human',
+      verifyCommands: [],
+    });
+    const otherWs = daemon.store.createWorkspace({
+      name: 'Other WS',
+      repoPath: initTempGitRepo('main'),
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      mergeAuthority: 'advisor',
+    });
+
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const otherAdvisor = otherWs.panes.find((p) => p.role === 'advisor')!;
+
+    // Initialize pane sessions so each pane receives its real per-pane hook token
+    for (const p of [devPane, reviewPane, advisorPane, otherAdvisor]) {
+      daemon.ptyManager.getPaneState(p);
+    }
+    const devToken = daemon.ptyManager.getPaneHookToken(devPane.id)!;
+    const reviewToken = daemon.ptyManager.getPaneHookToken(reviewPane.id)!;
+    const advisorToken = daemon.ptyManager.getPaneHookToken(advisorPane.id)!;
+    const otherAdvisorToken = daemon.ptyManager.getPaneHookToken(otherAdvisor.id)!;
+    expect(advisorToken).toBeTruthy();
+
+    // Helper to assert dev, review, forged token, and cross-workspace token are ALWAYS rejected with 403 MERGE_FORBIDDEN_ROLE
+    const assertAlwaysForbiddenAgents = async (
+      mode: MergeAuthority,
+      taskId: string,
+      headSha: string,
+    ) => {
+      daemon.store.updateWorkspace(ws.id, { mergeAuthority: mode });
+
+      const forbiddenAttempts: Array<{
+        label: string;
+        headers: Record<string, string>;
+        body: Record<string, unknown>;
+      }> = [
+        {
+          label: `${mode}: dev pane`,
+          headers: { 'X-Pane-Id': devPane.id, 'X-Hook-Token': devToken },
+          body: { expectedHeadSha: headSha, confirmHumanApproval: true },
+        },
+        {
+          label: `${mode}: review pane`,
+          headers: { 'X-Pane-Id': reviewPane.id, 'X-Hook-Token': reviewToken },
+          body: { expectedHeadSha: headSha, confirmHumanApproval: true },
+        },
+        {
+          label: `${mode}: forged advisor token`,
+          headers: { 'X-Pane-Id': advisorPane.id, 'X-Hook-Token': 'forged-bad-token' },
+          body: { expectedHeadSha: headSha },
+        },
+        {
+          label: `${mode}: callerPaneId without hook token`,
+          headers: {},
+          body: { expectedHeadSha: headSha, callerPaneId: advisorPane.id },
+        },
+        {
+          label: `${mode}: cross-workspace advisor pane`,
+          headers: { 'X-Pane-Id': otherAdvisor.id, 'X-Hook-Token': otherAdvisorToken },
+          body: { expectedHeadSha: headSha },
+        },
+      ];
+
+      for (const attempt of forbiddenAttempts) {
+        const res = await fetch(`${daemon.url}${API_ROUTES.taskMerge(ws.id, taskId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...attempt.headers },
+          body: JSON.stringify(attempt.body),
+        });
+        expect(res.status, attempt.label).toBe(403);
+        const err = (await res.json()) as { error: { code: string } };
+        expect(err.error.code, attempt.label).toBe('MERGE_FORBIDDEN_ROLE');
+      }
+    };
+
+    // --- Mode 1: mergeAuthority = 'human' ---
+    const tHuman = await createMergeableTask(daemon, ws, 'human-mode.txt');
+    await assertAlwaysForbiddenAgents('human', tHuman.task.id, tHuman.headSha);
+
+    // Verified Advisor is REJECTED in 'human' mode
+    const advInHumanRes = await fetch(`${daemon.url}${API_ROUTES.taskMerge(ws.id, tHuman.task.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Pane-Id': advisorPane.id,
+        'X-Hook-Token': advisorToken,
+      },
+      body: JSON.stringify({ expectedHeadSha: tHuman.headSha }),
+    });
+    expect(advInHumanRes.status).toBe(403);
+    expect(((await advInHumanRes.json()) as { error: { code: string } }).error.code).toBe(
+      'MERGE_FORBIDDEN_ROLE',
+    );
+
+    // Human without confirmHumanApproval: true -> 400 HUMAN_APPROVAL_REQUIRED
+    const noConfirmRes = await fetch(`${daemon.url}${API_ROUTES.taskMerge(ws.id, tHuman.task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedHeadSha: tHuman.headSha }),
+    });
+    expect(noConfirmRes.status).toBe(400);
+    expect(((await noConfirmRes.json()) as { error: { code: string } }).error.code).toBe(
+      'HUMAN_APPROVAL_REQUIRED',
+    );
+
+    // Human WITH confirmHumanApproval: true -> SUCCEEDS
+    const humanOkRes = await fetch(`${daemon.url}${API_ROUTES.taskMerge(ws.id, tHuman.task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: tHuman.headSha,
+        confirmHumanApproval: true,
+        cleanupWorktree: true,
+      }),
+    });
+    expect(humanOkRes.status).toBe(200);
+    const humanOk = (await humanOkRes.json()) as MergeTaskResponse;
+    expect(humanOk.result.ok).toBe(true);
+    expect(humanOk.result.mergedBy).toBe('human');
+    expect(humanOk.result.mergedByPaneId).toBeUndefined();
+    expect(humanOk.result.pushed).toBe(false);
+    const humanEvents = daemon.store.listTaskEvents(tHuman.task.id);
+    expect(humanEvents.find((e) => e.type === 'merged')?.actor).toBe('human');
+
+    // --- Mode 2: mergeAuthority = 'either' ---
+    const tEitherAdv = await createMergeableTask(daemon, ws, 'either-adv.txt');
+    await assertAlwaysForbiddenAgents('either', tEitherAdv.task.id, tEitherAdv.headSha);
+
+    // Verified Advisor SUCCEEDS in 'either' mode (local-only, pushed: false)
+    const advEitherRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskMerge(ws.id, tEitherAdv.task.id)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Pane-Id': advisorPane.id,
+          'X-Hook-Token': advisorToken,
+        },
+        body: JSON.stringify({
+          expectedHeadSha: tEitherAdv.headSha,
+          cleanupWorktree: true,
+        }),
+      },
+    );
+    expect(advEitherRes.status).toBe(200);
+    const advEither = (await advEitherRes.json()) as MergeTaskResponse;
+    expect(advEither.result.ok).toBe(true);
+    expect(advEither.result.mergedBy).toBe('advisor');
+    expect(advEither.result.mergedByPaneId).toBe(advisorPane.id);
+    expect(advEither.result.pushed).toBe(false);
+    expect(daemon.store.listTaskEvents(tEitherAdv.task.id).find((e) => e.type === 'merged')?.actor).toBe(
+      'advisor',
+    );
+
+    // Human ALSO SUCCEEDS in 'either' mode
+    const tEitherHuman = await createMergeableTask(daemon, ws, 'either-human.txt');
+    const humanEitherRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskMerge(ws.id, tEitherHuman.task.id)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          expectedHeadSha: tEitherHuman.headSha,
+          confirmHumanApproval: true,
+          cleanupWorktree: true,
+        }),
+      },
+    );
+    expect(humanEitherRes.status).toBe(200);
+    const humanEither = (await humanEitherRes.json()) as MergeTaskResponse;
+    expect(humanEither.result.mergedBy).toBe('human');
+    expect(humanEither.result.pushed).toBe(false);
+
+    // --- Mode 3: mergeAuthority = 'advisor' ---
+    const tAdvisor = await createMergeableTask(daemon, ws, 'advisor-only.txt');
+    await assertAlwaysForbiddenAgents('advisor', tAdvisor.task.id, tAdvisor.headSha);
+
+    // Human is REJECTED with 403 MERGE_FORBIDDEN_ROLE in 'advisor' mode
+    const humanInAdvRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskMerge(ws.id, tAdvisor.task.id)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          expectedHeadSha: tAdvisor.headSha,
+          confirmHumanApproval: true,
+        }),
+      },
+    );
+    expect(humanInAdvRes.status).toBe(403);
+    expect(((await humanInAdvRes.json()) as { error: { code: string } }).error.code).toBe(
+      'MERGE_FORBIDDEN_ROLE',
+    );
+
+    // Verified Advisor SUCCEEDS in 'advisor' mode
+    const advOnlyRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskMerge(ws.id, tAdvisor.task.id)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Pane-Id': advisorPane.id,
+          'X-Hook-Token': advisorToken,
+        },
+        body: JSON.stringify({
+          expectedHeadSha: tAdvisor.headSha,
+          cleanupWorktree: true,
+        }),
+      },
+    );
+    expect(advOnlyRes.status).toBe(200);
+    const advOnly = (await advOnlyRes.json()) as MergeTaskResponse;
+    expect(advOnly.result.ok).toBe(true);
+    expect(advOnly.result.mergedBy).toBe('advisor');
+    expect(advOnly.result.mergedByPaneId).toBe(advisorPane.id);
+    expect(advOnly.result.pushed).toBe(false);
+    expect(daemon.store.listTaskEvents(tAdvisor.task.id).find((e) => e.type === 'merged')?.actor).toBe(
+      'advisor',
+    );
+  });
+});
+
+describe('Wave 3: Static /favicon.ico 404 elimination', () => {
+  it('falls back to favicon.svg (200 image/svg+xml) when present and returns 204 when absent (never 404)', async () => {
+    // 1. Static dir with favicon.svg (no favicon.ico) -> 200 image/svg+xml
+    const staticWithSvg = makeTempDir('24h-w3-static-svg-');
+    writeFileSync(join(staticWithSvg, 'index.html'), '<!doctype html><h1>SPA</h1>', 'utf8');
+    writeFileSync(
+      join(staticWithSvg, 'favicon.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>',
+      'utf8',
+    );
+
+    const daemonSvg = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-fav-svg-data-'),
+      dbPath: ':memory:',
+      staticDir: staticWithSvg,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemonSvg);
+
+    const svgRes = await fetch(`${daemonSvg.url}/favicon.ico`);
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('content-type')).toContain('image/svg+xml');
+    expect(await svgRes.text()).toContain('<svg');
+
+    const headSvgRes = await fetch(`${daemonSvg.url}/favicon.ico`, { method: 'HEAD' });
+    expect(headSvgRes.status).toBe(200);
+
+    // 2. Static dir with NO favicon.ico and NO favicon.svg -> 204 No Content (never 404)
+    const staticEmpty = makeTempDir('24h-w3-static-empty-');
+    mkdirSync(staticEmpty, { recursive: true });
+    writeFileSync(join(staticEmpty, 'index.html'), '<!doctype html><h1>SPA</h1>', 'utf8');
+
+    const daemonNoIcon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-fav-empty-data-'),
+      dbPath: ':memory:',
+      staticDir: staticEmpty,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemonNoIcon);
+
+    const noIconRes = await fetch(`${daemonNoIcon.url}/favicon.ico`);
+    expect(noIconRes.status).toBe(204);
+
+    // 3. No staticDir (or staticDir lacking favicon) -> 204 (or 200 if repo renderer/dist exists), NEVER 404!
+    const daemonDefault = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-fav-default-data-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemonDefault);
+
+    const defaultRes = await fetch(`${daemonDefault.url}/favicon.ico`);
+    expect([200, 204]).toContain(defaultRes.status);
+    expect(defaultRes.status).not.toBe(404);
+  });
+});

@@ -4,6 +4,7 @@ import type {
   HANDOFF_DELIVERY_STATUSES,
   HANDOFF_KINDS,
   KANBAN_COLUMNS,
+  MERGE_AUTHORITIES,
   MERGE_STRATEGIES,
   PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
@@ -11,6 +12,7 @@ import type {
   PANE_STATUSES,
   PATROL_KINDS,
   PATROL_OUTCOMES,
+  REVIEW_MODES,
   STATUS_SIGNAL_SOURCES,
   TASK_PRIORITIES,
   TASK_SOURCES,
@@ -36,6 +38,8 @@ export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
 export type AlertKind = (typeof ALERT_KINDS)[number];
 
 export type MergeStrategy = (typeof MERGE_STRATEGIES)[number];
+export type ReviewMode = (typeof REVIEW_MODES)[number];
+export type MergeAuthority = (typeof MERGE_AUTHORITIES)[number];
 
 export type KnownAdapterId =
   | 'claude'
@@ -213,8 +217,12 @@ export interface ReviewVerdict {
 export interface Task {
   id: string;
   workspaceId: string;
+  /** Workspace-scoped monotonically increasing sequence number (`#1`, `#2`, ...). */
+  seq?: number;
   title: string;
   description: string;
+  /** Concise one-line summary/conclusion surfaced on cards and handoffs. */
+  conclusion?: string | null;
   status: TaskStatus;
   priority: TaskPriority;
   source: TaskSource;
@@ -236,6 +244,8 @@ export interface Task {
   mergedSha?: string;
   lastVerifyResult?: VerifyRunResult;
   lastReviewVerdict?: ReviewVerdict;
+  /** Per-round / per-SHA multi-reviewer verdicts recorded for this task. */
+  reviewVerdicts?: ReviewVerdict[];
   /** Optional dedup fingerprint for patrol-generated or webhook-generated tasks. */
   fingerprint?: string;
   metadata?: Record<string, unknown>;
@@ -370,6 +380,53 @@ export interface MergeDiffFile {
   status: string;
 }
 
+export type DiffLineKind = 'context' | 'add' | 'del' | 'meta';
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  content: string;
+  oldLineNumber?: number | null;
+  newLineNumber?: number | null;
+}
+
+export interface DiffHunk {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffLine[];
+}
+
+export interface TaskDiffFile {
+  path: string;
+  oldPath?: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'untracked' | (string & {});
+  additions: number;
+  deletions: number;
+  isBinary: boolean;
+  hunks: DiffHunk[];
+}
+
+export interface TaskDiffResponse {
+  taskId: string;
+  workspaceId: string;
+  baseBranch: string;
+  headBranch?: string;
+  baseSha?: string;
+  headSha: string;
+  files: TaskDiffFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  totalFiles: number;
+  truncated: boolean;
+  truncatedReason?: string;
+  rawDiffBytes?: number;
+  rawDiffLines?: number;
+  hasUncommittedChanges?: boolean;
+  generatedAt: string;
+}
+
 export interface MergePreview {
   taskId: string;
   workspaceId: string;
@@ -393,13 +450,20 @@ export interface MergePreview {
   behindCount: number;
   canFastForward: boolean;
   conflictFiles: string[];
+  /** True when the daemon could not conclusively verify merge conflicts (e.g. git merge-tree failure). */
+  conflictCheckIndeterminate?: boolean;
+  /** Optional diagnostic message explaining why conflict checking was indeterminate. */
+  conflictCheckError?: string | null;
+  /** Effective workspace merge authority governing who may execute this merge. */
+  mergeAuthority?: MergeAuthority;
   diffStat: string;
   filesChanged: MergeDiffFile[];
   warnings: string[];
 }
 
 /**
- * Explicit human-approved merge request bound to a specific Git HEAD SHA.
+ * Explicit SHA-bound merge request from a task worktree.
+ * Daemon enforces `confirmHumanApproval === true` for human merges (`mergeAuthority === 'human'`).
  * 24hours never auto-pushes to any remote.
  */
 export interface MergeRequest {
@@ -408,8 +472,11 @@ export interface MergeRequest {
   commitMessage?: string;
   cleanupWorktree?: boolean;
   allowUnverified?: boolean;
-  /** Must be literally `true` to confirm explicit human approval. */
-  confirmHumanApproval: true;
+  allowUnverifiedSha?: boolean;
+  /** Must be `true` for human merges (strictly enforced by daemon when `mergeAuthority === 'human'`). */
+  confirmHumanApproval?: boolean;
+  /** Optional pane ID when an authorized Advisor pane invokes the merge gate. */
+  callerPaneId?: string;
 }
 
 export interface MergeResult {
@@ -422,6 +489,8 @@ export interface MergeResult {
   /** Always false: 24hours never auto-pushes remote branches. */
   pushed: false;
   worktreeCleaned: boolean;
+  mergedBy?: 'human' | 'advisor';
+  mergedByPaneId?: string;
   error?: string;
   mergedAt: string;
 }
@@ -452,6 +521,10 @@ export interface WorkspaceConfig {
   worktreeBaseDir?: string;
   worktreeEnabled: boolean;
   maxReviewRounds: number;
+  /** Multi-reviewer orchestration mode (defaults to `'single'`). */
+  reviewMode?: ReviewMode;
+  /** Merge authority governing who may invoke the SHA-bound merge gate (defaults to `'human'`). */
+  mergeAuthority?: MergeAuthority;
   draftWaitMs: number;
   stallTimeoutMs: number;
   verifyCommands: VerifyCommandConfig[];
@@ -473,6 +546,8 @@ export interface SquadTemplate {
   id: string;
   name: string;
   description: string;
+  /** Optional default review mode applied when initializing a workspace from this template. */
+  defaultReviewMode?: ReviewMode;
   panes: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
 }
 

@@ -1,7 +1,27 @@
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { app, BrowserWindow, Menu, nativeImage, Tray } from 'electron';
 import { APP_NAME } from '@24hours/shared';
 import type { NavigateView } from '../shared/ipc.js';
+
+export interface CloseBehaviorContext {
+  minimizeToTrayOnClose: boolean;
+  isQuitting: boolean;
+  hasTray: boolean;
+}
+
+/**
+ * Pure decision helper determining whether closing the main window should hide it
+ * to the system tray (keeping the embedded daemon & agent panes alive 24/7) instead
+ * of closing/quitting.
+ */
+export function shouldHideToTrayOnClose(ctx: CloseBehaviorContext): boolean {
+  if (ctx.isQuitting) return false;
+  if (!ctx.minimizeToTrayOnClose) return false;
+  if (!ctx.hasTray) return false;
+  return true;
+}
 
 function crc32(buf: Buffer): number {
   let crc = 0xffffffff;
@@ -24,10 +44,10 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /**
- * Builds a crisp, self-contained 16x16 RGBA PNG icon so system tray never fails
- * due to missing external asset paths across Linux, macOS, and Windows.
+ * Builds a crisp, self-contained 16x16 RGBA PNG fallback icon so system tray / window
+ * icons never fail due to missing external asset paths across Linux, macOS, and Windows.
  */
-function createTrayIconImage(): Electron.NativeImage {
+function createFallbackTrayIconImage(): Electron.NativeImage {
   const size = 16;
   const raw = Buffer.alloc((size * 4 + 1) * size);
   for (let y = 0; y < size; y += 1) {
@@ -88,10 +108,83 @@ function createTrayIconImage(): Electron.NativeImage {
   return img;
 }
 
+/**
+ * Resolves the repository/packaged `build/icon.png` asset if present on disk.
+ */
+export function resolveAppIconPath(mainDir?: string): string | undefined {
+  const candidates: string[] = [];
+  if (app?.isPackaged) {
+    if (process.resourcesPath) {
+      candidates.push(join(process.resourcesPath, 'build', 'icon.png'));
+      candidates.push(join(process.resourcesPath, 'icon.png'));
+    }
+    if (typeof app.getAppPath === 'function') {
+      candidates.push(join(app.getAppPath(), 'build', 'icon.png'));
+    }
+  }
+  if (mainDir) {
+    candidates.push(resolve(mainDir, '../../../../build/icon.png'));
+    candidates.push(resolve(mainDir, '../../../build/icon.png'));
+  }
+  if (typeof app?.getAppPath === 'function') {
+    candidates.push(resolve(app.getAppPath(), 'build', 'icon.png'));
+  }
+  candidates.push(resolve(process.cwd(), 'build', 'icon.png'));
+
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Loads `build/icon.png` when available, falling back gracefully to the embedded PNG.
+ */
+export function loadAppIconImage(mainDir?: string): Electron.NativeImage {
+  const iconPath = resolveAppIconPath(mainDir);
+  if (iconPath) {
+    try {
+      const img = nativeImage.createFromPath(iconPath);
+      if (!img.isEmpty()) {
+        return img;
+      }
+    } catch {
+      // Fall back to embedded PNG below
+    }
+  }
+  return createFallbackTrayIconImage();
+}
+
+function createTrayIconImage(mainDir?: string): Electron.NativeImage {
+  const appIcon = loadAppIconImage(mainDir);
+  if (!appIcon.isEmpty()) {
+    try {
+      const resized = appIcon.resize({ width: 16, height: 16 });
+      if (!resized.isEmpty()) {
+        if (process.platform === 'darwin') {
+          resized.setTemplateImage(false);
+        }
+        return resized;
+      }
+    } catch {
+      // Fall back to full image or embedded PNG
+    }
+    if (process.platform === 'darwin') {
+      appIcon.setTemplateImage(false);
+    }
+    return appIcon;
+  }
+  return createFallbackTrayIconImage();
+}
+
 export interface TrayCallbacks {
+  mainDir?: string;
   getMainWindow: () => BrowserWindow | null;
   ensureMainWindow: () => BrowserWindow;
   onNavigate: (view: NavigateView) => void;
+  onQuit?: () => void;
 }
 
 /**
@@ -104,7 +197,7 @@ export function createAppTray(callbacks: TrayCallbacks): Tray | null {
   }
 
   try {
-    const icon = createTrayIconImage();
+    const icon = createTrayIconImage(callbacks.mainDir);
     if (icon.isEmpty()) return null;
 
     const tray = new Tray(icon);
@@ -141,7 +234,16 @@ export function createAppTray(callbacks: TrayCallbacks): Tray | null {
       { label: '24h Patrols', click: () => showAndNavigate('patrols') },
       { label: 'Runtimes & Settings', click: () => showAndNavigate('settings') },
       { type: 'separator' },
-      { label: 'Quit 24hours', click: () => app.quit() },
+      {
+        label: 'Quit 24hours',
+        click: () => {
+          if (callbacks.onQuit) {
+            callbacks.onQuit();
+          } else {
+            app.quit();
+          }
+        },
+      },
     ]);
 
     tray.setContextMenu(contextMenu);

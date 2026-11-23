@@ -6,6 +6,7 @@ import { wsClient } from './api/ws';
 import { useAppStore } from './store/appStore';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
+import { MorningBriefingBar } from './components/layout/MorningBriefingBar';
 import { CommandPalette } from './components/layout/CommandPalette';
 import {
   InsecureNetworkBanner,
@@ -42,6 +43,7 @@ export function App() {
   const setWsStatus = useAppStore((s) => s.setWsStatus);
   const handleWsEvent = useAppStore((s) => s.handleWsEvent);
   const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
+  const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
 
   const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
@@ -73,10 +75,15 @@ export function App() {
       }
     });
 
+    const unsubNotif = bridge.onNotificationClick?.((target) => {
+      handleNotificationTarget(target);
+    });
+
     return () => {
       unsubNav?.();
+      unsubNotif?.();
     };
-  }, [setActiveView, setDaemonTarget]);
+  }, [setActiveView, setDaemonTarget, handleNotificationTarget]);
 
   // Global Cmd/Ctrl+1..4 navigation shortcuts and Cmd/Ctrl+K Command Palette
   useEffect(() => {
@@ -160,6 +167,9 @@ export function App() {
           onOpenMobileNav={() => setMobileNavOpen(true)}
         />
         <UntrustedRepoConfigBanner />
+        {!showOnboarding &&
+          activeWorkspace &&
+          (activeView === 'panes' || activeView === 'board') && <MorningBriefingBar />}
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {showOnboarding ? (

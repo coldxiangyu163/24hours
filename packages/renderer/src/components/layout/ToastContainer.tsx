@@ -5,15 +5,14 @@ export function ToastContainer() {
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
-  const railCollapsed = useAppStore((s) => s.railCollapsed);
 
   if (toasts.length === 0) return null;
 
+  // Position top-right below TopBar so toasts never cover QuickHandoffBar's bottom-right Send button.
+  // When the right-side TaskDetailDrawer (max-w-xl = 36rem) is open, shift left out of its path.
   const positionClass = selectedTaskId
-    ? railCollapsed
-      ? 'bottom-4 left-16'
-      : 'bottom-4 left-4 sm:left-60'
-    : 'bottom-4 right-4';
+    ? 'top-14 left-4 lg:left-auto lg:right-[37rem]'
+    : 'top-14 right-4';
 
   return (
     <div

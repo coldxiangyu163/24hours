@@ -28,7 +28,8 @@ import {
 import { apiClient, ApiClientError } from '../api/client';
 import { wsClient, type WsConnectionStatus } from '../api/ws';
 import type { DetectedAdapter } from '../utils/format';
-import type { NavViewId } from '../vite-env';
+import { extractAndStripUrlToken } from '../utils/urlToken';
+import type { NavViewId, NotificationTarget } from '../vite-env';
 
 export type ThemeMode = 'dark' | 'light';
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
@@ -43,7 +44,19 @@ export interface ToastItem {
 
 const MAX_TOASTS = 3;
 const TOAST_DEDUP_WINDOW_MS = 4000;
+const DESKTOP_NOTIF_DEDUP_WINDOW_MS = 10_000;
 const recentToastKeys = new Map<string, number>();
+const recentDesktopNotifKeys = new Map<string, number>();
+
+const DESKTOP_NOTIFY_ALERT_KINDS: ReadonlySet<Alert['kind']> = new Set([
+  'merge_ready',
+  'review_escalated',
+  'pane_exited',
+  'pane_stalled',
+  'human_input_needed',
+]);
+
+const VALID_NAV_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
 const STORAGE_KEYS = {
   theme: '24hours:theme',
@@ -150,11 +163,85 @@ function resolveInitialDaemonUrl(): string {
 
 function resolveInitialAuthToken(): string {
   if (typeof window === 'undefined') return '';
+
+  // Extract ?token= / #token= on startup, persist to localStorage, and erase from the URL bar immediately
+  let urlToken: string | null = null;
+  if (window.location?.href) {
+    const extracted = extractAndStripUrlToken(window.location.href);
+    if (extracted.cleanedUrl !== window.location.href) {
+      try {
+        window.history?.replaceState?.(null, '', extracted.cleanedUrl);
+      } catch {
+        // ignore history API errors in restricted environments
+      }
+    }
+    if (extracted.token) {
+      urlToken = extracted.token;
+      writeStorage(STORAGE_KEYS.authToken, extracted.token);
+    }
+  }
+
   if (window.twentyFourHours?.authToken) return window.twentyFourHours.authToken;
-  const params = new URLSearchParams(window.location.search);
-  const queryToken = params.get('token');
-  if (queryToken) return queryToken;
+  if (urlToken) return urlToken;
   return readStorage(STORAGE_KEYS.authToken) ?? '';
+}
+
+function shouldEmitDesktopNotification(): boolean {
+  if (typeof document === 'undefined') return true;
+  if (document.hidden) return true;
+  if (typeof document.hasFocus === 'function') {
+    return !document.hasFocus();
+  }
+  return false;
+}
+
+function emitDesktopNotification(
+  title: string,
+  body: string,
+  target: NotificationTarget,
+  dedupKey: string,
+  onClickTarget: (target: NotificationTarget) => void,
+): void {
+  if (!shouldEmitDesktopNotification()) return;
+
+  const now = Date.now();
+  const prevTs = recentDesktopNotifKeys.get(dedupKey);
+  if (prevTs !== undefined && now - prevTs < DESKTOP_NOTIF_DEDUP_WINDOW_MS) {
+    return;
+  }
+  recentDesktopNotifKeys.set(dedupKey, now);
+  if (recentDesktopNotifKeys.size > 50) {
+    for (const [k, ts] of recentDesktopNotifKeys) {
+      if (now - ts >= DESKTOP_NOTIF_DEDUP_WINDOW_MS) recentDesktopNotifKeys.delete(k);
+    }
+  }
+
+  const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+  if (bridge?.showNotification) {
+    void bridge.showNotification(title, body, target);
+    return;
+  }
+
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      const notif = new Notification(title, { body });
+      notif.onclick = () => {
+        try {
+          if (typeof window !== 'undefined') window.focus?.();
+        } catch {
+          // ignore focus restrictions
+        }
+        onClickTarget(target);
+        try {
+          notif.close();
+        } catch {
+          // ignore close errors
+        }
+      };
+    } catch {
+      // ignore Notification constructor errors in restricted browsers
+    }
+  }
 }
 
 function resolveInitialTheme(): ThemeMode {
@@ -232,6 +319,7 @@ export interface AppState {
   setQuickSendTargetPaneId: (paneId: string | null) => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
+  handleNotificationTarget: (target: NotificationTarget) => void;
 
   // Actions: Connection & Sync
   setDaemonTarget: (daemonUrl: string, authToken?: string) => Promise<void>;
@@ -510,6 +598,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
   },
 
+  handleNotificationTarget: (target) => {
+    const applyNavigation = () => {
+      if (target.taskId) {
+        set({ activeView: 'board', selectedTaskId: target.taskId });
+        return;
+      }
+      if (target.paneId) {
+        get().jumpToPane(target.paneId);
+        return;
+      }
+      if (target.view && VALID_NAV_VIEWS.has(target.view)) {
+        set({ activeView: target.view as NavViewId });
+      }
+    };
+
+    if (target.workspaceId && target.workspaceId !== get().activeWorkspaceId) {
+      void get()
+        .selectWorkspace(target.workspaceId)
+        .then(() => {
+          applyNavigation();
+        });
+      return;
+    }
+
+    applyNavigation();
+  },
+
   setDaemonTarget: async (rawUrl, rawToken = '') => {
     const daemonUrl = rawUrl.trim().replace(/\/+$/, '');
     const authToken = rawToken.trim();
@@ -735,6 +850,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     switch (event.type) {
       case 'pty:status': {
         if (activeId && event.workspaceId !== activeId) return;
+        const prevPane = get().panes.find((p) => p.paneId === event.paneId);
         set((state) => {
           const exists = state.panes.some((p) => p.paneId === event.paneId);
           const panes = exists
@@ -742,6 +858,22 @@ export const useAppStore = create<AppState>((set, get) => ({
             : [...state.panes, event.state];
           return { panes };
         });
+        if (
+          event.state.status === 'waiting_input' &&
+          prevPane?.status !== 'waiting_input'
+        ) {
+          emitDesktopNotification(
+            `${event.state.name} waiting for input`,
+            event.state.statusDetail || 'Interactive pane requires your input.',
+            {
+              workspaceId: event.workspaceId,
+              paneId: event.paneId,
+              view: 'panes',
+            },
+            `waiting_input:${event.paneId}`,
+            (target) => get().handleNotificationTarget(target),
+          );
+        }
         break;
       }
 
@@ -755,6 +887,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }));
         } else if (event.task) {
           const updated = event.task;
+          const prevTask = get().tasks.find((t) => t.id === updated.id);
           set((state) => {
             const exists = state.tasks.some((t) => t.id === updated.id);
             return {
@@ -763,6 +896,24 @@ export const useAppStore = create<AppState>((set, get) => ({
                 : [updated, ...state.tasks],
             };
           });
+          if (
+            updated.status === 'ready' &&
+            !updated.archived &&
+            prevTask?.status !== 'ready'
+          ) {
+            const prefix = typeof updated.seq === 'number' ? `#${updated.seq} ` : '';
+            emitDesktopNotification(
+              `Ready to Merge: ${prefix}${updated.title}`,
+              updated.conclusion || 'Verified & reviewed — ready for local merge.',
+              {
+                workspaceId: event.workspaceId,
+                taskId: updated.id,
+                view: 'board',
+              },
+              `merge_ready:${updated.id}`,
+              (target) => get().handleNotificationTarget(target),
+            );
+          }
         } else {
           void get().refreshActiveWorkspace();
         }
@@ -850,15 +1001,25 @@ export const useAppStore = create<AppState>((set, get) => ({
                 : 'info',
           dedupKey,
         });
-        if (
-          typeof document !== 'undefined' &&
-          document.hidden &&
-          window.twentyFourHours?.showNotification &&
-          (alert.severity === 'warning' ||
-            alert.severity === 'error' ||
-            alert.severity === 'critical')
-        ) {
-          void window.twentyFourHours.showNotification(alert.title, alert.message);
+        if (DESKTOP_NOTIFY_ALERT_KINDS.has(alert.kind)) {
+          const notifDedupKey =
+            alert.kind === 'merge_ready' && alert.taskId
+              ? `merge_ready:${alert.taskId}`
+              : alert.kind === 'human_input_needed' && alert.paneId
+                ? `waiting_input:${alert.paneId}`
+                : `alert:${alert.id}`;
+          emitDesktopNotification(
+            alert.title,
+            alert.message,
+            {
+              workspaceId: alert.workspaceId,
+              taskId: alert.taskId,
+              paneId: alert.paneId,
+              view: alert.taskId ? 'board' : alert.paneId ? 'panes' : undefined,
+            },
+            notifDedupKey,
+            (target) => get().handleNotificationTarget(target),
+          );
         }
         break;
       }
