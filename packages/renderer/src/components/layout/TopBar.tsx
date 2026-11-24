@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { GitBranch, Layers, Menu, Plus, RefreshCw, Search, Shield } from 'lucide-react';
+import { GitBranch, Menu, Plus, RefreshCw, Search, Shield } from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
-import { PANE_STATUS_META, ROLE_META } from '../../utils/format';
+import { PANE_STATUS_META } from '../../utils/format';
 
 interface TopBarProps {
   onQuickNewTask: () => void;
@@ -68,7 +68,7 @@ function DraftShieldTimer({ draftShieldUntil }: DraftShieldTimerProps) {
       aria-label="Human-Typing Shield active"
     >
       <Shield className="h-3 w-3 text-amber-500" />
-      <span className="font-mono-code hidden sm:inline">{remainingSec}s</span>
+      <span className="font-mono-code tabular-nums hidden sm:inline">{remainingSec}s</span>
     </span>
   );
 }
@@ -79,11 +79,12 @@ export function TopBar({
   onOpenMobileNav,
 }: TopBarProps) {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const railCollapsed = useAppStore((s) => s.railCollapsed);
   const panes = useAppStore((s) => s.panes);
   const activeView = useAppStore((s) => s.activeView);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
-  const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const loadingSnapshot = useAppStore((s) => s.loadingSnapshot);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
@@ -105,56 +106,74 @@ export function TopBar({
   return (
     <header
       data-testid="top-bar"
-      className="flex h-12 w-full max-w-full shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 sm:gap-3 sm:px-4"
+      className="flex h-11 w-full max-w-full shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 sm:gap-3 sm:px-3.5"
     >
-      {/* Left: Mobile drawer trigger + Workspace & Git metadata */}
-      <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2.5">
+      {/* Left: Mobile drawer trigger + quiet workspace/branch breadcrumb */}
+      <div className="flex min-w-0 shrink-0 items-center gap-2">
         <button
           type="button"
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
           aria-label="Open navigation menu"
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] md:hidden"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:hidden"
         >
-          <Menu className="h-4 w-4" />
+          <Menu className="h-3.5 w-3.5" />
         </button>
 
         {activeWorkspace ? (
-          <>
-            <h1 className="max-w-[92px] truncate text-xs font-semibold tracking-tight text-[var(--text-primary)] sm:max-w-[180px] sm:text-sm">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {/* Show workspace name ONLY when desktop rail is collapsed or on mobile (< md) */}
+            <h1
+              className={`max-w-[110px] truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] sm:max-w-[180px] ${
+                railCollapsed ? '' : 'md:hidden'
+              }`}
+            >
               {activeWorkspace.name}
             </h1>
-            <span className="hidden items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] sm:inline-flex">
-              <GitBranch className="h-3 w-3 text-emerald-500" />
-              <span className="font-mono-code max-w-[100px] truncate">
+            <span
+              aria-hidden="true"
+              className={`hidden text-[var(--text-faint)] sm:inline ${
+                railCollapsed ? '' : 'md:hidden'
+              }`}
+            >
+              /
+            </span>
+            <div
+              className="hidden min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)] sm:flex"
+              title={
+                activeWorkspace.worktreeEnabled
+                  ? `Branch ${activeWorkspace.defaultBranch} · Isolated git worktree enabled`
+                  : `Branch ${activeWorkspace.defaultBranch}`
+              }
+            >
+              <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
+              <span className="font-mono-code max-w-[140px] truncate text-[12px] text-[var(--text-secondary)]">
                 {activeWorkspace.defaultBranch}
               </span>
-            </span>
-            {activeWorkspace.worktreeEnabled && (
-              <span
-                className="hidden items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 lg:inline-flex"
-                title="Isolated git worktree enabled — main checkout stays clean"
-              >
-                <Layers className="h-3 w-3" />
-                <span>worktree</span>
-              </span>
-            )}
-          </>
+              {activeWorkspace.worktreeEnabled && (
+                <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] lg:inline-flex">
+                  <span aria-hidden="true" className="text-[var(--text-faint)]">
+                    ·
+                  </span>
+                  <span>worktree</span>
+                </span>
+              )}
+            </div>
+          </div>
         ) : (
-          <span className="truncate text-xs font-medium text-[var(--text-secondary)] sm:text-sm">
+          <span className="truncate text-xs font-medium text-[var(--text-muted)]">
             Welcome to 24hours
           </span>
         )}
       </div>
 
-      {/* Center: Clickable Live Pane Status Pills (jump straight to terminal from ANY view) */}
+      {/* Center: Clickable Live Pane Status Chips */}
       <div
         data-testid="top-pane-pills"
-        className="flex min-w-0 flex-1 items-center justify-start gap-1 overflow-x-auto py-1 sm:justify-center sm:gap-1.5"
+        className="flex min-w-0 flex-1 items-center justify-start gap-1 overflow-x-auto py-1 sm:justify-center"
       >
         {orderedPanes.map(({ config, runtime }) => {
           const status = runtime?.status ?? 'exited';
-          const roleMeta = ROLE_META[config.role] ?? ROLE_META.custom;
           const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
           const isCurrentFocus = activeView === 'panes' && focusedPaneId === config.id;
           const draftShieldUntil = resolveDraftShieldUntilMs(
@@ -172,71 +191,66 @@ export function TopBar({
               data-pane-status={status}
               onClick={() => jumpToPane(config.id)}
               title={`Jump to ${config.name} (${config.role} · ${config.adapterId}) — ${statusMeta.label}`}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition sm:gap-1.5 sm:px-2.5 sm:py-1 sm:text-xs ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition ${
                 isCurrentFocus
-                  ? roleMeta.pillActiveClass
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                  ? 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                  : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <span className={`h-2 w-2 rounded-full ${statusMeta.dotClass}`} />
-              <span className="font-mono-code hidden text-[10px] font-semibold uppercase tracking-wide opacity-75 sm:inline">
-                {roleMeta.shortLabel}
-              </span>
-              <span className="max-w-16 truncate sm:max-w-24">{config.name}</span>
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
+              <span className="max-w-20 truncate sm:max-w-28">{config.name}</span>
               <DraftShieldTimer draftShieldUntil={draftShieldUntil} />
             </button>
           );
         })}
       </div>
 
-      {/* Right: Command Palette & Quick contextual actions */}
-      <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+      {/* Right: Sync indicator (loading only), Command Palette & Quick contextual actions */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        {loadingSnapshot && (
+          <RefreshCw
+            className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]"
+            aria-label="Refreshing workspace state"
+          />
+        )}
+
         <button
           type="button"
           data-testid="command-palette-trigger"
           onClick={onOpenCommandPalette}
           title={`Command Palette (${modKey})`}
           aria-label="Open Command Palette"
-          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="hidden lg:inline">Commands</span>
-          <kbd className="font-mono-code hidden rounded bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] md:inline-block">
+          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-muted)] md:inline-block">
             {modKey}
           </kbd>
         </button>
 
         {activeWorkspace ? (
-          <>
-            <button
-              type="button"
-              data-testid="topbar-new-task"
-              onClick={onQuickNewTask}
-              title="New Task"
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-app)] sm:px-2.5"
-            >
-              <Plus className="h-3.5 w-3.5 text-emerald-500" />
-              <span className="hidden sm:inline">Task</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void refreshActiveWorkspace()}
-              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              title="Refresh workspace state"
-              aria-label="Refresh workspace state"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingSnapshot ? 'animate-spin' : ''}`} />
-            </button>
-          </>
-        ) : (
           <button
             type="button"
-            onClick={() => setNewWorkspaceModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500 sm:px-3"
+            data-testid="topbar-new-task"
+            onClick={onQuickNewTask}
+            title="New Task"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] sm:px-2.5"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">New Workspace</span>
+            <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span className="hidden sm:inline">Task</span>
           </button>
+        ) : (
+          workspaces.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setNewWorkspaceModalOpen(true)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
+            >
+              <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <span className="hidden sm:inline">New Workspace</span>
+            </button>
+          )
         )}
       </div>
     </header>

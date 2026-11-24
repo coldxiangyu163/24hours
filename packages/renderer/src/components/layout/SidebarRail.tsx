@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import {
   Bell,
+  Check,
   ChevronDown,
   FolderGit2,
   Kanban,
@@ -12,8 +13,6 @@ import {
   Settings,
   Sun,
   Terminal,
-  Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
@@ -109,51 +108,45 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           mobileOpen
             ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
             : 'hidden'
-        } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] transition-all duration-150 md:static md:z-auto md:flex md:shadow-none ${
-          railCollapsed ? 'md:w-14' : 'md:w-56'
+        } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] transition-[width] duration-150 md:static md:z-auto md:flex md:shadow-none ${
+          railCollapsed ? 'md:w-12' : 'md:w-52'
         }`}
       >
-        {/* Brand header */}
-        <div className="flex h-12 items-center justify-between border-b border-[var(--border-subtle)] px-3">
+        {/* Brand header (h-11 = 44px aligned with TopBar) */}
+        <div
+          className={`flex h-11 shrink-0 items-center border-b border-[var(--border-subtle)] ${
+            effectiveCollapsed ? 'justify-center px-1' : 'justify-between px-2.5'
+          }`}
+        >
           <button
             type="button"
             onClick={() => {
               setActiveView('panes');
               closeDrawer();
             }}
-            className="flex items-center gap-2.5 overflow-hidden text-left"
+            className="flex min-w-0 items-center gap-2 overflow-hidden text-left"
             title={`${APP_NAME} v${APP_VERSION}`}
           >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-600 ring-1 ring-emerald-500/35 dark:text-emerald-400">
-              <span className="font-mono-code text-[11px] font-bold tracking-tighter">24h</span>
-            </span>
+            <img src="/favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
             {!effectiveCollapsed && (
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold tracking-tight text-[var(--text-primary)]">
-                    {APP_NAME}
-                  </span>
-                  <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
-                    v{APP_VERSION}
-                  </span>
-                </div>
-              </div>
+              <span className="truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                {APP_NAME}
+              </span>
             )}
           </button>
 
-          {/* Desktop collapse toggle */}
-          <button
-            type="button"
-            onClick={toggleRailCollapsed}
-            className="hidden rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:inline-flex"
-            title={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {railCollapsed ? (
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            ) : (
+          {/* Desktop collapse toggle (shown in header when expanded) */}
+          {!effectiveCollapsed && (
+            <button
+              type="button"
+              onClick={toggleRailCollapsed}
+              className="hidden rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:inline-flex"
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+            >
               <PanelLeftClose className="h-3.5 w-3.5" />
-            )}
-          </button>
+            </button>
+          )}
 
           {/* Mobile drawer close button */}
           {mobileOpen && (
@@ -170,13 +163,18 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         </div>
 
         {/* Workspace switcher */}
-        <div ref={dropdownRef} className="relative border-b border-[var(--border-subtle)] p-2">
+        <div
+          ref={dropdownRef}
+          className={`relative border-b border-[var(--border-subtle)] ${
+            effectiveCollapsed ? 'p-1.5' : 'p-2'
+          }`}
+        >
           <button
             type="button"
             data-testid="workspace-switcher"
             onClick={() => setWsDropdownOpen((v) => !v)}
-            className={`flex w-full items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-left text-xs transition hover:border-[var(--border-strong)] ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between'
+            className={`flex w-full items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 text-left text-xs transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] ${
+              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
             }`}
             title={
               activeWorkspace
@@ -185,7 +183,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             }
           >
             <div className="flex min-w-0 items-center gap-2">
-              <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               {!effectiveCollapsed && (
                 <span className="truncate font-medium text-[var(--text-primary)]">
                   {activeWorkspace ? activeWorkspace.name : 'No Workspace'}
@@ -193,17 +191,18 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               )}
             </div>
             {!effectiveCollapsed && (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
             )}
           </button>
 
           {wsDropdownOpen && (
             <div
               data-testid="workspace-switcher-menu"
-              className="absolute left-2 top-full z-40 mt-1 w-60 max-w-[calc(100vw-2rem)] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl sm:w-64"
+              className="absolute left-2 top-full z-40 mt-1 w-60 max-w-[calc(100vw-2rem)] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 shadow-xl sm:w-64"
             >
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Workspaces ({workspaces.length})
+              <div className="flex items-center justify-between px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                <span>Workspaces</span>
+                <span className="font-mono-code tabular-nums">{workspaces.length}</span>
               </div>
               <div className="max-h-56 space-y-0.5 overflow-y-auto">
                 {workspaces.map((ws) => {
@@ -219,17 +218,22 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       }}
                       className={`flex w-full flex-col rounded-md px-2 py-1.5 text-left transition ${
                         isSelected
-                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-medium">{ws.name}</span>
-                        <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {isSelected && (
+                            <Check className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                          )}
+                          <span className="truncate text-xs font-medium">{ws.name}</span>
+                        </div>
+                        <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
                           {ws.panes.length}p
                         </span>
                       </div>
-                      <span className="font-mono-code truncate text-[10px] text-[var(--text-muted)]">
+                      <span className="font-mono-code truncate text-[10px] text-[var(--text-faint)]">
                         {ws.repoPath}
                       </span>
                     </button>
@@ -249,7 +253,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     closeDrawer();
                     setNewWorkspaceModalOpen(true);
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>New Workspace...</span>
@@ -260,21 +264,29 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         </div>
 
         {/* Primary navigation */}
-        <nav className="flex-1 space-y-1 p-2" aria-label="Primary navigation">
+        <nav
+          className={`flex-1 space-y-0.5 ${effectiveCollapsed ? 'p-1.5' : 'px-1.5 py-2'}`}
+          aria-label="Primary navigation"
+        >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeView === item.id;
             let badge: string | null = null;
-            let badgeTone = 'bg-[var(--bg-elevated)] text-[var(--text-muted)]';
+            let badgeTitle: string | undefined;
+            let badgeTone = 'bg-[var(--bg-hover)] text-[var(--text-muted)]';
 
             if (item.id === 'board' && openBoardCount > 0) {
-              badge = readyCount > 0 ? `${readyCount} ready` : String(openBoardCount);
               if (readyCount > 0) {
-                badgeTone =
-                  'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30';
+                badge = String(readyCount);
+                badgeTitle = `${readyCount} ready to merge`;
+                badgeTone = 'bg-[var(--accent-soft)] text-[var(--accent-fg)]';
+              } else {
+                badge = String(openBoardCount);
+                badgeTitle = `${openBoardCount} open tasks`;
               }
             } else if (item.id === 'patrols' && enabledPatrolCount > 0) {
               badge = String(enabledPatrolCount);
+              badgeTitle = `${enabledPatrolCount} active patrols`;
             }
 
             return (
@@ -287,19 +299,26 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   closeDrawer();
                 }}
                 title={`${item.label} (${modKey}${item.shortcut})`}
-                className={`group flex w-full items-center rounded-md py-2 text-xs font-medium transition ${
+                className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
                   effectiveCollapsed ? 'justify-center px-0' : 'justify-between gap-1.5 px-2'
                 } ${
                   active
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-strong)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
                 }`}
               >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r-full bg-[var(--accent)]"
+                  />
+                )}
+
                 <div className="flex min-w-0 items-center gap-2">
                   <Icon
-                    className={`h-4 w-4 shrink-0 ${
+                    className={`h-3.5 w-3.5 shrink-0 ${
                       active
-                        ? 'text-emerald-500'
+                        ? 'text-[var(--text-primary)]'
                         : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                     }`}
                   />
@@ -309,20 +328,19 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 </div>
 
                 {!effectiveCollapsed && (
-                  <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                     {badge && (
                       <span
-                        className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium ${badgeTone}`}
+                        title={badgeTitle}
+                        className={`tabular-nums inline-flex min-w-[16px] shrink-0 items-center justify-center rounded px-1 py-0.5 text-[10px] font-medium leading-none ${badgeTone}`}
                       >
                         {badge}
                       </span>
                     )}
-                    {!(item.id === 'board' && readyCount > 0) && (
-                      <span className="font-mono-code shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)] opacity-60">
-                        {modKey}
-                        {item.shortcut}
-                      </span>
-                    )}
+                    <span className="font-mono-code tabular-nums shrink-0 text-right text-[10px] text-[var(--text-faint)]">
+                      {modKey}
+                      {item.shortcut}
+                    </span>
                   </div>
                 )}
               </button>
@@ -331,7 +349,24 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         </nav>
 
         {/* Bottom utilities */}
-        <div className="space-y-1 border-t border-[var(--border-subtle)] p-2">
+        <div
+          className={`space-y-0.5 border-t border-[var(--border-subtle)] ${
+            effectiveCollapsed ? 'p-1.5' : 'px-1.5 py-2'
+          }`}
+        >
+          {/* Desktop expand toggle when rail is collapsed */}
+          {effectiveCollapsed && (
+            <button
+              type="button"
+              onClick={toggleRailCollapsed}
+              className="hidden w-full items-center justify-center rounded-md py-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:flex"
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            </button>
+          )}
+
           {/* Alerts trigger */}
           <button
             type="button"
@@ -340,50 +375,68 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               setAlertsPopoverOpen(!alertsPopoverOpen);
               closeDrawer();
             }}
-            className={`flex w-full items-center rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between'
+            className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
+              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
             } ${
-              unackedAlertCount > 0
-                ? 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+              alertsPopoverOpen
+                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                : unackedAlertCount > 0
+                  ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
             }`}
             title="Alerts & Escalations"
           >
-            <div className="flex items-center gap-2.5">
-              <Bell className="h-3.5 w-3.5 shrink-0" />
+            <div className="flex items-center gap-2">
+              <Bell
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  unackedAlertCount > 0
+                    ? 'text-amber-500'
+                    : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                }`}
+              />
               {!effectiveCollapsed && <span>Alerts</span>}
             </div>
-            {unackedAlertCount > 0 && (
-              <span
-                data-testid="alerts-count"
-                className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-zinc-950"
-              >
-                {unackedAlertCount}
-              </span>
-            )}
+            {unackedAlertCount > 0 &&
+              (effectiveCollapsed ? (
+                <span
+                  data-testid="alerts-count"
+                  className="tabular-nums absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-zinc-950"
+                >
+                  {unackedAlertCount}
+                </span>
+              ) : (
+                <span
+                  data-testid="alerts-count"
+                  className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-zinc-950"
+                >
+                  {unackedAlertCount}
+                </span>
+              ))}
           </button>
 
-          {/* Theme Toggle */}
+          {/* Theme Toggle (monochrome icon) */}
           <button
             type="button"
             data-testid="theme-toggle"
             onClick={toggleTheme}
-            className={`flex w-full items-center rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between'
+            className={`group flex w-full items-center rounded-md py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
+              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
             }`}
             title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               {theme === 'dark' ? (
-                <Sun className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <Sun className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]" />
               ) : (
-                <Moon className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                <Moon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]" />
               )}
-              {!effectiveCollapsed && <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>}
+              {!effectiveCollapsed && (
+                <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+              )}
             </div>
           </button>
 
-          {/* Daemon status */}
+          {/* Daemon status: single 6px dot + muted label */}
           <button
             type="button"
             data-testid="daemon-status"
@@ -391,35 +444,32 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               setActiveView('settings');
               closeDrawer();
             }}
-            className={`flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[11px] transition hover:bg-[var(--bg-elevated)] ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between'
+            className={`flex w-full items-center rounded-md py-1.5 text-left text-[11px] transition hover:bg-[var(--bg-elevated)] ${
+              effectiveCollapsed ? 'justify-center px-0' : 'gap-2 px-2'
             }`}
             title={`Daemon: ${daemonUrl} (HTTP: ${isOnline ? 'online' : 'offline'}, WS: ${wsStatus})`}
           >
-            <div className="flex min-w-0 items-center gap-2">
-              {isOnline && isWsLive ? (
-                <Wifi className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-              ) : isOnline ? (
-                <Wifi className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-              ) : (
-                <WifiOff className="h-3.5 w-3.5 shrink-0 text-rose-500" />
-              )}
-              {!effectiveCollapsed && (
-                <span className="truncate text-[var(--text-secondary)]">
-                  {isOnline ? (isWsLive ? 'Daemon Live' : 'WS Reconnecting') : 'Daemon Offline'}
-                </span>
-              )}
-            </div>
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                isOnline && isWsLive
+                  ? 'bg-emerald-500'
+                  : isOnline
+                    ? 'bg-amber-500 animate-pulse'
+                    : 'bg-rose-500'
+              }`}
+            />
             {!effectiveCollapsed && (
               <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
+                className={`truncate ${
                   isOnline && isWsLive
-                    ? 'bg-emerald-400'
+                    ? 'text-[var(--text-muted)]'
                     : isOnline
-                      ? 'bg-amber-400 animate-pulse'
-                      : 'bg-rose-500'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-rose-600 dark:text-rose-400'
                 }`}
-              />
+              >
+                {isOnline ? (isWsLive ? 'Daemon live' : 'WS reconnecting') : 'Daemon offline'}
+              </span>
             )}
           </button>
         </div>

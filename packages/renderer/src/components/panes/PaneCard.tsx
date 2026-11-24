@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Folder,
   GitBranch,
-  Link2,
   Lock,
   Maximize2,
   Minimize2,
@@ -15,10 +14,19 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
-import type { PaneConfig, PaneRuntimeState } from '@24hours/shared';
+import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
-import { PANE_STATUS_META, ROLE_META } from '../../utils/format';
+import { PANE_STATUS_META } from '../../utils/format';
 import { TerminalView } from './TerminalView';
+
+const SHORT_STATUS_LABELS: Record<PaneStatus, string> = {
+  working: 'Working',
+  idle: 'Idle',
+  waiting_input: 'Waiting',
+  blocked: 'Blocked',
+  done: 'Done',
+  exited: 'Stopped',
+};
 
 function computeShieldUntilMs(
   draftProtectedUntil: string | undefined,
@@ -80,11 +88,11 @@ function DraftShieldBadge({
   return (
     <span
       data-testid={`pane-shield-${paneId}`}
-      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+      className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
       title="Human-Typing Shield active: automated sends are deferred while you type"
     >
-      <Shield className="h-2.5 w-2.5" />
-      <span className="font-mono-code">{remainingSec}s</span>
+      <Shield className="h-2.5 w-2.5 shrink-0" />
+      <span className="font-mono-code tabular-nums">{remainingSec}s</span>
     </span>
   );
 }
@@ -133,9 +141,9 @@ export function PaneCard({
 
   const [searchRequestSeq, setSearchRequestSeq] = useState(0);
 
-  const status = runtime?.status ?? 'exited';
-  const roleMeta = ROLE_META[config.role] ?? ROLE_META.custom;
+  const status: PaneStatus = runtime?.status ?? 'exited';
   const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
+  const shortStatusLabel = SHORT_STATUS_LABELS[status] ?? statusMeta.label;
   const isRunning = status !== 'exited';
   const isReadOnly = config.permissionScope === 'read-only';
 
@@ -144,14 +152,24 @@ export function PaneCard({
   const isWorktree = Boolean(runtime?.worktreePath);
   const statusDetail = runtime?.statusDetail?.trim() || '';
 
-  const statusDetailTone =
-    status === 'blocked'
-      ? 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-      : status === 'waiting_input'
-        ? 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-        : status === 'exited'
-          ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/80 text-[var(--text-muted)]'
-          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 text-[var(--text-secondary)]';
+  // Exception-only sub-strip: surface inline ONLY for waiting_input or blocked
+  const showStatusDetailStrip =
+    Boolean(statusDetail) && (status === 'waiting_input' || status === 'blocked');
+
+  const headerTooltip = runtime
+    ? `${statusMeta.label} (${runtime.statusSource})${statusDetail ? ` — ${statusDetail}` : ''}`
+    : 'Stopped';
+
+  const activeTaskChipLabel =
+    activeTask?.seq !== undefined
+      ? `#${activeTask.seq}`
+      : activeTaskId
+        ? `#${activeTaskId.slice(0, 6)}`
+        : '';
+
+  const secondaryActionsVisibility = isFocused
+    ? 'mr-0.5 max-w-[140px] opacity-75 group-hover:opacity-100'
+    : 'max-w-0 opacity-0 overflow-hidden group-hover:mr-0.5 group-hover:max-w-[140px] group-hover:opacity-100 group-focus-within:mr-0.5 group-focus-within:max-w-[140px] group-focus-within:opacity-100';
 
   return (
     <section
@@ -159,66 +177,71 @@ export function PaneCard({
       data-pane-role={config.role}
       data-pane-status={status}
       onMouseDown={onFocus}
-      className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-t-2 bg-[var(--bg-surface)] transition ${
-        roleMeta.borderAccent
-      } ${
+      className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-[var(--bg-surface)] transition-colors ${
         isFocused
-          ? 'border-[var(--border-strong)] ring-1 ring-emerald-500/35'
-          : 'border-[var(--border-subtle)]'
+          ? 'border border-[var(--border-strong)] border-t-2 border-t-[var(--accent)]'
+          : 'border border-[var(--border-subtle)]'
       }`}
     >
-      {/* Slim Pane Header */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 sm:px-2.5">
+      {/* Slim h-8 (32px) Pane Header */}
+      <div
+        title={headerTooltip}
+        className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5"
+      >
+        {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <span
-            className={`inline-flex shrink-0 items-center rounded border px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wide sm:px-1.5 ${roleMeta.badgeClass}`}
-          >
-            {roleMeta.label}
-          </span>
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`}
+            aria-hidden="true"
+          />
 
           <span
             title={config.name}
-            className="min-w-0 shrink truncate text-xs font-semibold text-[var(--text-primary)] sm:max-w-[130px] sm:shrink-0"
+            className="shrink-0 max-w-[140px] truncate text-xs font-medium text-[var(--text-primary)]"
           >
             {config.name}
+          </span>
+
+          <span
+            title={config.model ? `${config.adapterId}/${config.model}` : config.adapterId}
+            className="font-mono-code hidden @[380px]:inline min-w-0 truncate text-[11px] text-[var(--text-muted)]"
+          >
+            {config.adapterId}
+            {config.model ? `/${config.model}` : ''}
           </span>
 
           {isReadOnly && (
             <span
               data-testid="pane-ro-badge"
-              className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/12 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300"
+              className="inline-flex shrink-0 items-center text-[var(--text-muted)]"
               title="Read-only permission scope"
+              aria-label="Read-only"
             >
-              <Lock className="h-2.5 w-2.5" />
-              <span>RO</span>
+              <Lock className="h-3 w-3" />
             </span>
           )}
-
-          <span className="font-mono-code hidden min-w-0 max-w-[110px] shrink truncate rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] sm:inline-block">
-            {config.adapterId}
-            {config.model ? ` · ${config.model}` : ''}
-          </span>
 
           {dirBasename && (
             <span
               data-testid={`pane-dir-${config.id}`}
               data-worktree={isWorktree ? 'true' : 'false'}
-              title={isWorktree ? `Isolated worktree: ${effectiveDir}` : `Directory: ${effectiveDir}`}
-              className={`font-mono-code hidden min-w-0 max-w-[130px] shrink items-center gap-1 overflow-hidden rounded border px-1.5 py-0.5 text-[10px] sm:inline-flex ${
-                isWorktree
-                  ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
-              }`}
+              title={
+                isWorktree ? `Isolated worktree: ${effectiveDir}` : `Directory: ${effectiveDir}`
+              }
+              className="font-mono-code hidden @[500px]:inline-flex min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-[11px] text-[var(--text-muted)]"
             >
               {isWorktree ? (
-                <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                <GitBranch className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" />
               ) : (
-                <Folder className="h-2.5 w-2.5 shrink-0" />
+                <Folder className="h-3 w-3 shrink-0" />
               )}
               <span className="truncate">{dirBasename}</span>
             </span>
           )}
+        </div>
 
+        {/* Right: Active task chip + Shield/Stalled + Plain semantic status + Quiet actions */}
+        <div className="flex shrink-0 items-center gap-1.5">
           {activeTaskId && (
             <button
               type="button"
@@ -230,20 +253,15 @@ export function PaneCard({
               }}
               title={
                 activeTask
-                  ? `Active task: ${activeTask.title} (${activeTaskId}) — click to inspect`
+                  ? `${activeTask.seq !== undefined ? `#${activeTask.seq} ` : ''}${activeTask.title} — click to inspect`
                   : `Active task: ${activeTaskId} — click to inspect`
               }
-              className="hidden min-w-0 max-w-[130px] shrink items-center gap-1 overflow-hidden rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 transition hover:bg-sky-500/20 sm:inline-flex dark:text-sky-300"
+              className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              <Link2 className="h-2.5 w-2.5 shrink-0" />
-              <span className="truncate">
-                {activeTask ? activeTask.title : activeTaskId.slice(0, 8)}
-              </span>
+              {activeTaskChipLabel}
             </button>
           )}
-        </div>
 
-        <div className="flex shrink-0 items-center gap-1">
           {/* Self-contained leaf Draft Shield countdown (zero parent 1Hz re-renders) */}
           <DraftShieldBadge
             paneId={config.id}
@@ -252,140 +270,145 @@ export function PaneCard({
             draftWaitMs={draftWaitMs}
           />
 
-          {/* Stall badge */}
+          {/* Stall badge (exception only) */}
           {runtime?.stalled && (
             <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300"
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300"
               title="Pane exceeded stall timeout"
             >
-              <AlertTriangle className="h-2.5 w-2.5" />
+              <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
               <span>Stalled</span>
             </span>
           )}
 
-          {/* Status indicator */}
+          {/* Plain semantic status text (no bordered pill) */}
           <span
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium ring-1 ring-[var(--border-subtle)]"
-            title={
-              runtime
-                ? `Status: ${statusMeta.label} (${runtime.statusSource})${statusDetail ? ` — ${statusDetail}` : ''}`
-                : 'Stopped'
-            }
+            className={`shrink-0 text-[11px] font-medium ${statusMeta.textClass}`}
+            title={headerTooltip}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`} />
-            <span className={statusMeta.textClass}>{statusMeta.label}</span>
+            {shortStatusLabel}
           </span>
 
-          {/* Actions */}
-          <div className="ml-0.5 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1">
-            {!isRunning ? (
+          {/* Quiet monochrome action icons */}
+          <div className="flex items-center pl-0.5">
+            <div
+              className={`flex items-center gap-0.5 transition-[max-width,opacity] duration-150 ${secondaryActionsVisibility}`}
+            >
+              {!isRunning ? (
+                <button
+                  type="button"
+                  data-testid={`pane-start-${config.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void paneAction(config.id, 'start');
+                  }}
+                  className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)]"
+                  title="Start pane"
+                >
+                  <Play className="h-3 w-3" />
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    data-testid={`pane-interrupt-${config.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void paneAction(config.id, 'interrupt');
+                    }}
+                    className="rounded p-1 text-[var(--text-muted)] transition hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400"
+                    title="Interrupt (Ctrl+C)"
+                  >
+                    <Zap className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`pane-stop-${config.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void paneAction(config.id, 'stop');
+                    }}
+                    className="rounded p-1 text-[var(--text-muted)] transition hover:bg-rose-500/15 hover:text-rose-500"
+                    title="Stop pane"
+                  >
+                    <Square className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+
               <button
                 type="button"
-                data-testid={`pane-start-${config.id}`}
+                data-testid={`pane-restart-${config.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void paneAction(config.id, 'start');
+                  void paneAction(config.id, 'restart');
                 }}
-                className="rounded p-1 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400"
-                title="Start pane"
+                className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                title="Restart pane"
               >
-                <Play className="h-3 w-3" />
+                <RotateCw className="h-3 w-3" />
               </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  data-testid={`pane-interrupt-${config.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void paneAction(config.id, 'interrupt');
-                  }}
-                  className="rounded p-1 text-amber-600 hover:bg-amber-500/15 dark:text-amber-400"
-                  title="Interrupt (Ctrl+C)"
-                >
-                  <Zap className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  data-testid={`pane-stop-${config.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void paneAction(config.id, 'stop');
-                  }}
-                  className="rounded p-1 text-rose-500 hover:bg-rose-500/15"
-                  title="Stop pane"
-                >
-                  <Square className="h-3 w-3" />
-                </button>
-              </>
-            )}
 
-            <button
-              type="button"
-              data-testid={`pane-restart-${config.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                void paneAction(config.id, 'restart');
-              }}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-              title="Restart pane"
-            >
-              <RotateCw className="h-3 w-3" />
-            </button>
+              <button
+                type="button"
+                data-testid={`pane-quicksend-${config.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickSend();
+                }}
+                className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                title="Send message / handoff to this pane"
+              >
+                <Send className="h-3 w-3" />
+              </button>
+            </div>
 
-            <button
-              type="button"
-              data-testid={`pane-search-${config.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onFocus();
-                setSearchRequestSeq((n) => n + 1);
-              }}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-              title="Search terminal (Cmd/Ctrl+F)"
-            >
-              <Search className="h-3 w-3" />
-            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                data-testid={`pane-search-${config.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onFocus();
+                  setSearchRequestSeq((n) => n + 1);
+                }}
+                className="rounded p-1 text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                title="Search terminal (Cmd/Ctrl+F)"
+              >
+                <Search className="h-3 w-3" />
+              </button>
 
-            <button
-              type="button"
-              data-testid={`pane-quicksend-${config.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onQuickSend();
-              }}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-cyan-500"
-              title="Send message / handoff to this pane"
-            >
-              <Send className="h-3 w-3" />
-            </button>
-
-            <button
-              type="button"
-              data-testid={`pane-maximize-${config.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleMaximizePane(config.id);
-              }}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-              title={isMaximized ? 'Restore layout' : 'Maximize pane'}
-            >
-              {isMaximized ? (
-                <Minimize2 className="h-3 w-3" />
-              ) : (
-                <Maximize2 className="h-3 w-3" />
-              )}
-            </button>
+              <button
+                type="button"
+                data-testid={`pane-maximize-${config.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMaximizePane(config.id);
+                }}
+                className="rounded p-1 text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                title={isMaximized ? 'Restore layout' : 'Maximize pane'}
+              >
+                {isMaximized ? (
+                  <Minimize2 className="h-3 w-3" />
+                ) : (
+                  <Maximize2 className="h-3 w-3" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Inline statusDetail sub-strip whenever present */}
-      {statusDetail && (
+      {/* Exception-Only 24px (h-6) statusDetail sub-strip for waiting_input or blocked */}
+      {showStatusDetailStrip && (
         <div
           data-testid={`pane-status-detail-${config.id}`}
           title={statusDetail}
-          className={`flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1 text-[11px] ${statusDetailTone}`}
+          className={`flex h-6 shrink-0 items-center gap-1.5 border-b border-b-[var(--border-subtle)] border-l-2 px-2.5 text-[11px] ${
+            status === 'blocked'
+              ? 'border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              : 'border-l-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+          }`}
         >
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
           <span className="truncate">{statusDetail}</span>
@@ -393,7 +416,7 @@ export function PaneCard({
       )}
 
       {/* Terminal Body */}
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1 bg-[var(--bg-terminal)]">
         <TerminalView
           paneId={config.id}
           isFocused={isFocused}
@@ -405,17 +428,19 @@ export function PaneCard({
 
         {/* Subtle non-blocking banner if pane exited (bottom-left so Jump to Bottom keeps bottom-right) */}
         {!isRunning && (
-          <div className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs shadow-lg backdrop-blur-xs">
+          <div className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur-xs">
             <span className="text-[var(--text-secondary)]">
-              Pane exited
-              {runtime?.exitCode !== undefined && runtime.exitCode !== null
-                ? ` (code ${runtime.exitCode})`
-                : ''}
+              Pane stopped
+              {runtime?.exitCode !== undefined && runtime.exitCode !== null ? (
+                <span className="font-mono-code tabular-nums"> (code {runtime.exitCode})</span>
+              ) : (
+                ''
+              )}
             </span>
             <button
               type="button"
               onClick={() => void paneAction(config.id, 'start')}
-              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-500"
+              className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:brightness-110"
             >
               <Play className="h-2.5 w-2.5" />
               <span>Start</span>

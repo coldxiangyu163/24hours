@@ -9,70 +9,73 @@ import { wsClient } from '../../api/ws';
 import { useAppStore, type ThemeMode } from '../../store/appStore';
 import { copyToClipboard } from '../../utils/format';
 
+// Byte-identical to --bg-terminal in packages/renderer/src/index.css (.dark)
 const DARK_XTERM_THEME: ITheme = {
-  background: '#0a0d14',
-  foreground: '#e4eaf5',
+  background: '#0a0a0c',
+  foreground: '#e4e4e7',
   cursor: '#34d399',
-  cursorAccent: '#0a0d14',
-  selectionBackground: 'rgba(52, 211, 153, 0.25)',
-  black: '#161b26',
+  cursorAccent: '#0a0a0c',
+  selectionBackground: 'rgba(16, 185, 129, 0.28)',
+  black: '#18181b',
   red: '#f87171',
   green: '#34d399',
   yellow: '#fbbf24',
   blue: '#60a5fa',
   magenta: '#c084fc',
   cyan: '#22d3ee',
-  white: '#d4dce8',
-  brightBlack: '#52607a',
+  white: '#d4d4d8',
+  brightBlack: '#71717a',
   brightRed: '#fca5a5',
   brightGreen: '#6ee7b7',
   brightYellow: '#fcd34d',
   brightBlue: '#93c5fd',
   brightMagenta: '#d8b4fe',
   brightCyan: '#67e8f9',
-  brightWhite: '#f8fafc',
+  brightWhite: '#f4f4f6',
 };
 
+// Byte-identical to --bg-terminal in packages/renderer/src/index.css (:root)
+// Deepened ANSI palette for WCAG AA contrast on #fafafa paper light canvas
 const LIGHT_XTERM_THEME: ITheme = {
-  background: '#ffffff',
-  foreground: '#1e293b',
+  background: '#fafafa',
+  foreground: '#18181b',
   cursor: '#059669',
-  cursorAccent: '#ffffff',
-  selectionBackground: 'rgba(16, 185, 129, 0.2)',
-  black: '#0f172a',
-  red: '#dc2626',
-  green: '#059669',
-  yellow: '#d97706',
-  blue: '#2563eb',
-  magenta: '#9333ea',
-  cyan: '#0891b2',
-  white: '#e2e8f0',
-  brightBlack: '#64748b',
-  brightRed: '#ef4444',
-  brightGreen: '#10b981',
-  brightYellow: '#f59e0b',
-  brightBlue: '#3b82f6',
-  brightMagenta: '#a855f7',
-  brightCyan: '#06b6d4',
-  brightWhite: '#0f172a',
+  cursorAccent: '#fafafa',
+  selectionBackground: 'rgba(5, 150, 105, 0.20)',
+  black: '#18181b',
+  red: '#b91c1c',
+  green: '#047857',
+  yellow: '#b45309',
+  blue: '#1d4ed8',
+  magenta: '#7e22ce',
+  cyan: '#0e7490',
+  white: '#52525b',
+  brightBlack: '#52525b',
+  brightRed: '#dc2626',
+  brightGreen: '#057a55',
+  brightYellow: '#a16207',
+  brightBlue: '#2563eb',
+  brightMagenta: '#9333ea',
+  brightCyan: '#0c7792',
+  brightWhite: '#09090b',
 };
 
 const SEARCH_DECORATIONS_DARK: NonNullable<ISearchOptions['decorations']> = {
-  matchBackground: '#334155',
-  matchBorder: '#64748b',
-  matchOverviewRuler: '#64748b',
+  matchBackground: '#27272a',
+  matchBorder: '#52525b',
+  matchOverviewRuler: '#52525b',
   activeMatchBackground: '#10b981',
   activeMatchBorder: '#34d399',
   activeMatchColorOverviewRuler: '#34d399',
 };
 
 const SEARCH_DECORATIONS_LIGHT: NonNullable<ISearchOptions['decorations']> = {
-  matchBackground: '#e2e8f0',
-  matchBorder: '#94a3b8',
-  matchOverviewRuler: '#94a3b8',
-  activeMatchBackground: '#10b981',
-  activeMatchBorder: '#059669',
-  activeMatchColorOverviewRuler: '#059669',
+  matchBackground: '#e4e4e7',
+  matchBorder: '#a1a1aa',
+  matchOverviewRuler: '#a1a1aa',
+  activeMatchBackground: '#059669',
+  activeMatchBorder: '#047857',
+  activeMatchColorOverviewRuler: '#047857',
 };
 
 function getXtermTheme(theme: ThemeMode): ITheme {
@@ -188,8 +191,7 @@ export function TerminalView({
 
     const initialState = useAppStore.getState();
     const term = new Terminal({
-      fontFamily:
-        "'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace",
+      fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace",
       fontSize: initialState.terminalFontSize ?? 13,
       lineHeight: 1.32,
       cursorBlink: true,
@@ -489,7 +491,7 @@ export function TerminalView({
         <div
           data-testid="terminal-search-bar"
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs"
+          className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs"
         >
           <input
             ref={searchInputRef}
@@ -515,14 +517,14 @@ export function TerminalView({
                 runSearch(e.shiftKey ? 'prev' : 'next');
               }
             }}
-            placeholder="Find in terminal..."
-            className="w-36 min-w-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500 focus:outline-none sm:w-44"
+            placeholder="Find in terminal…"
+            className="w-36 min-w-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-44"
           />
 
           {matchLabel && (
             <span
               data-testid="terminal-search-count"
-              className="font-mono-code shrink-0 px-1 text-[10px] text-[var(--text-muted)]"
+              className="font-mono-code tabular-nums shrink-0 px-1 text-[10px] text-[var(--text-muted)]"
             >
               {matchLabel}
             </span>
@@ -540,8 +542,8 @@ export function TerminalView({
             }}
             className={`font-mono-code rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
               caseSensitive
-                ? 'bg-emerald-500/20 text-emerald-600 ring-1 ring-emerald-500/40 dark:text-emerald-300'
-                : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-[var(--accent-border)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             }`}
             title="Toggle case sensitivity"
           >
@@ -553,7 +555,7 @@ export function TerminalView({
             data-testid="terminal-search-prev"
             disabled={!searchQuery}
             onClick={() => runSearch('prev')}
-            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             title="Previous match (Shift+Enter)"
           >
             <ChevronUp className="h-3.5 w-3.5" />
@@ -564,7 +566,7 @@ export function TerminalView({
             data-testid="terminal-search-next"
             disabled={!searchQuery}
             onClick={() => runSearch('next')}
-            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             title="Next match (Enter)"
           >
             <ChevronDown className="h-3.5 w-3.5" />
@@ -574,7 +576,7 @@ export function TerminalView({
             type="button"
             data-testid="terminal-search-close"
             onClick={closeSearch}
-            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             title="Close search (Esc)"
           >
             <X className="h-3.5 w-3.5" />
@@ -593,10 +595,10 @@ export function TerminalView({
             setScrolledUp(false);
             termRef.current?.focus();
           }}
-          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-medium text-emerald-700 shadow-md backdrop-blur-xs transition hover:bg-emerald-500/15 dark:text-emerald-300"
+          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
           title="Jump to latest output"
         >
-          <ArrowDown className="h-3 w-3" />
+          <ArrowDown className="h-3 w-3 text-[var(--accent-fg)]" />
           <span>Jump to Bottom</span>
         </button>
       )}

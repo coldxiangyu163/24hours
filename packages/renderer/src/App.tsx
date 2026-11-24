@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -31,6 +31,7 @@ const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', '
 export function App() {
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const railCollapsed = useAppStore((s) => s.railCollapsed);
   const daemonUrl = useAppStore((s) => s.daemonUrl);
   const authToken = useAppStore((s) => s.authToken);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
@@ -149,9 +150,14 @@ export function App() {
   const showOnboarding =
     !loadingWorkspaces && workspaces.length === 0 && activeView !== 'settings';
 
+  const appShellStyle = {
+    '--rail-width': railCollapsed ? '48px' : '208px',
+  } as CSSProperties;
+
   return (
     <div
       data-testid="app-shell"
+      style={appShellStyle}
       className="flex h-full w-full max-w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
     >
       <SidebarRail

@@ -41,12 +41,13 @@ export interface PanesViewProps {
 const LAYOUT_OPTIONS: Array<{
   id: PaneLayoutMode;
   label: string;
+  title: string;
   icon: typeof PanelRight;
 }> = [
-  { id: 'autopilot', label: '3-Pane Autopilot', icon: PanelRight },
-  { id: 'split3', label: '3-Col Split', icon: Columns3 },
-  { id: 'split2', label: '2-Pane Split', icon: Columns2 },
-  { id: 'grid', label: 'Grid', icon: LayoutGrid },
+  { id: 'autopilot', label: 'Autopilot', title: '3-Pane Autopilot', icon: PanelRight },
+  { id: 'split3', label: '3-Col', title: '3-Column Split', icon: Columns3 },
+  { id: 'split2', label: '2-Col', title: '2-Column Split', icon: Columns2 },
+  { id: 'grid', label: 'Grid', title: 'Grid Layout', icon: LayoutGrid },
 ];
 
 function useIsCompactViewport(): boolean {
@@ -261,11 +262,11 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
 
   return (
     <div data-testid="panes-view" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Sub-toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {/* Layout Switcher */}
-          <div className="flex items-center gap-1">
+      {/* Slim h-8 (32px) Sub-Toolbar */}
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+          {/* Segmented Layout Track */}
+          <div className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5">
             {LAYOUT_OPTIONS.map((opt) => {
               const Icon = opt.icon;
               const active = !validMaximizedPaneId && paneLayout === opt.id;
@@ -275,13 +276,14 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                   type="button"
                   data-testid={`layout-${opt.id}`}
                   onClick={() => setPaneLayout(opt.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  title={opt.title}
+                  className={`inline-flex h-[20px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition ${
                     active
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-strong)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3 w-3 shrink-0" />
                   <span className="hidden sm:inline">{opt.label}</span>
                 </button>
               );
@@ -294,7 +296,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               data-testid="pane-tab-bar"
               role="tablist"
               aria-label="Pane tab groups"
-              className="flex items-center gap-1 border-l border-[var(--border-subtle)] pl-2"
+              className="flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] pl-2"
             >
               {tabGroups.map((group) => {
                 const isActiveTab = resolvedTab === group.name && !validMaximizedPaneId;
@@ -308,12 +310,12 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                 const dotClass = hasBlocked
                   ? 'bg-rose-500 animate-pulse'
                   : hasWaiting
-                    ? 'bg-amber-400 animate-pulse'
+                    ? 'bg-amber-500 animate-pulse'
                     : hasWorking
-                      ? 'bg-emerald-400 status-pulse-working'
+                      ? 'bg-emerald-500 status-pulse-working'
                       : hasRunning
-                        ? 'bg-emerald-500/60'
-                        : 'bg-zinc-400/50';
+                        ? 'bg-emerald-500/70'
+                        : 'border border-zinc-400 dark:border-zinc-500 bg-transparent';
 
                 return (
                   <button
@@ -331,15 +333,15 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                         toggleMaximizePane(validMaximizedPaneId);
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                    className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
                       isActiveTab
-                        ? 'bg-emerald-500/15 text-emerald-700 ring-1 ring-emerald-500/35 dark:text-emerald-200'
-                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                        ? 'border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
                     <span>{group.name}</span>
-                    <span className="font-mono-code rounded bg-[var(--bg-surface)]/80 px-1 text-[10px] text-[var(--text-muted)]">
+                    <span className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
                       {group.paneIds.length}
                     </span>
                   </button>
@@ -353,7 +355,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               type="button"
               data-testid="exit-pane-maximize"
               onClick={() => toggleMaximizePane(validMaximizedPaneId)}
-              className="ml-1 inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[11px] font-medium text-[var(--accent-fg)] transition hover:brightness-110"
             >
               <Minimize2 className="h-3 w-3" />
               <span>Exit Focus</span>
@@ -361,18 +363,18 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {/* Terminal Font Size Zoom Controls */}
+        {/* Right Utility Cluster: Borderless Font Stepper + Ghost Lifecycle & Squad Actions */}
+        <div className="flex shrink-0 items-center gap-1">
           <div
             data-testid="terminal-font-controls"
-            className="inline-flex items-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+            className="inline-flex items-center gap-0.5 text-[var(--text-muted)]"
           >
             <button
               type="button"
               data-testid="terminal-font-decrease"
               disabled={terminalFontSize <= 10}
               onClick={() => adjustTerminalFontSize?.(-1)}
-              className="px-1.5 py-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-6 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
               title="Decrease terminal font size (Cmd/Ctrl+-)"
             >
               <Minus className="h-3 w-3" />
@@ -381,7 +383,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               type="button"
               data-testid="terminal-font-reset"
               onClick={() => resetTerminalFontSize?.()}
-              className="font-mono-code border-x border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="font-mono-code tabular-nums inline-flex h-6 items-center rounded px-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               title="Reset terminal font size to 13px (Cmd/Ctrl+0)"
             >
               {terminalFontSize}px
@@ -391,44 +393,47 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               data-testid="terminal-font-increase"
               disabled={terminalFontSize >= 22}
               onClick={() => adjustTerminalFontSize?.(1)}
-              className="px-1.5 py-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-6 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
               title="Increase terminal font size (Cmd/Ctrl+=)"
             >
               <Plus className="h-3 w-3" />
             </button>
           </div>
 
+          <span className="mx-0.5 h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+
           <button
             type="button"
             data-testid="start-all-panes"
             onClick={() => void handleStartAll()}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-emerald-600 hover:border-emerald-500/40 dark:text-emerald-400"
+            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)]"
           >
             <Play className="h-3 w-3" />
-            <span>Start All</span>
+            <span className="hidden md:inline">Start All</span>
           </button>
           <button
             type="button"
             data-testid="stop-all-panes"
             onClick={() => void handleStopAll()}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-rose-500/40 hover:text-rose-500"
+            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-rose-500/10 hover:text-rose-500"
           >
             <Square className="h-3 w-3" />
-            <span>Stop All</span>
+            <span className="hidden md:inline">Stop All</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveView('settings')}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            title="Manage Squad"
+            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Plus className="h-3 w-3" />
-            <span className="hidden sm:inline">Manage Squad</span>
+            <span className="hidden sm:inline">Squad</span>
           </button>
         </div>
       </div>
 
       {/* Live Terminal Panes Area — SINGLE FLAT CONTAINER (Zero-Unmount Persistent React Tree) */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1.5">
         {orderedConfigs.length === 0 ? (
           <div className="m-1 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center">
             <p className="text-sm font-medium text-[var(--text-primary)]">
@@ -440,7 +445,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
             <button
               type="button"
               onClick={() => setActiveView('settings')}
-              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:brightness-110"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Configure Squad</span>
@@ -452,7 +457,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
             data-testid="panes-stage"
             className={`${
               isCompactViewport
-                ? 'flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden p-1'
+                ? 'flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overflow-x-hidden'
                 : 'relative min-h-0 flex-1 overflow-hidden'
             } ${draggingDividerId ? 'select-none' : ''}`}
           >
@@ -473,7 +478,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                         ? isSingleOrMax
                           ? 'flex min-h-0 w-full flex-1 flex-col'
                           : 'flex w-full shrink-0 flex-col'
-                        : `absolute box-border flex flex-col p-1 ${
+                        : `absolute box-border flex flex-col p-[3px] ${
                             draggingDividerId ? 'pointer-events-none' : ''
                           }`
                   }
@@ -524,7 +529,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     title="Drag to resize · Double-click to reset"
                     onPointerDown={(e) => handleDividerPointerDown(divider, e)}
                     onDoubleClick={() => handleDividerDoubleClick(divider)}
-                    className={`group absolute ${zClass} flex items-center justify-center touch-none ${
+                    className={`group/divider absolute ${zClass} flex items-center justify-center touch-none ${
                       isVertical
                         ? '-translate-x-1/2 w-2.5 cursor-col-resize py-2'
                         : '-translate-y-1/2 h-2.5 cursor-row-resize px-2'
@@ -554,8 +559,8 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                         isVertical ? 'h-full w-0.5' : 'h-0.5 w-full'
                       } ${
                         isDragging
-                          ? 'bg-emerald-500'
-                          : 'bg-transparent group-hover:bg-emerald-500/60'
+                          ? 'bg-[var(--accent)]'
+                          : 'bg-transparent group-hover/divider:bg-[var(--border-strong)]'
                       }`}
                     />
                   </div>
@@ -565,7 +570,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         )}
       </div>
 
-      {/* Quick Handoff & Live Activity Bar */}
+      {/* Unified Single-Row Quick Handoff Dock */}
       <QuickHandoffBar />
     </div>
   );

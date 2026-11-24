@@ -29,6 +29,9 @@ export interface AdapterBadge {
   className: string;
 }
 
+const MONOCHROME_BADGE_CLASS =
+  'border bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
+
 /**
  * Returns capability badges that genuinely belong to an individual CLI adapter.
  * Note: Git worktree isolation is a workspace-level capability available to all adapters,
@@ -42,28 +45,28 @@ export function getAdapterBadges(
     badges.push({
       id: 'hooks',
       label: 'hooks',
-      className: 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300',
+      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.resume) {
     badges.push({
       id: 'resume',
       label: 'resume',
-      className: 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300',
+      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.osc) {
     badges.push({
       id: 'osc',
       label: 'osc-7501',
-      className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.readOnly) {
     badges.push({
       id: 'readOnly',
       label: 'read-only',
-      className: 'bg-zinc-500/12 text-[var(--text-secondary)]',
+      className: MONOCHROME_BADGE_CLASS,
     });
   }
   return badges;
@@ -139,6 +142,11 @@ export function normalizeAdapters(rawResponse: unknown): DetectedAdapter[] {
   });
 }
 
+const ROLE_BADGE_CLASS =
+  'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
+const ROLE_PILL_ACTIVE_CLASS =
+  'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-primary)] shadow-2xs';
+
 export const ROLE_META: Record<
   PaneRole,
   {
@@ -153,42 +161,34 @@ export const ROLE_META: Record<
   dev: {
     label: 'Dev',
     shortLabel: 'DEV',
-    badgeClass:
-      'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
-    dotClass: 'bg-emerald-500',
-    borderAccent: 'border-t-emerald-500/70',
-    pillActiveClass:
-      'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-200',
+    badgeClass: ROLE_BADGE_CLASS,
+    dotClass: 'bg-[var(--text-muted)]',
+    borderAccent: 'border-t-transparent',
+    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
   },
   review: {
     label: 'Review',
     shortLabel: 'REV',
-    badgeClass:
-      'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
-    dotClass: 'bg-amber-500',
-    borderAccent: 'border-t-amber-500/70',
-    pillActiveClass:
-      'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-200',
+    badgeClass: ROLE_BADGE_CLASS,
+    dotClass: 'bg-[var(--text-muted)]',
+    borderAccent: 'border-t-transparent',
+    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
   },
   advisor: {
     label: 'Advisor',
     shortLabel: 'ADV',
-    badgeClass:
-      'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/30',
-    dotClass: 'bg-cyan-500',
-    borderAccent: 'border-t-cyan-500/70',
-    pillActiveClass:
-      'bg-cyan-500/15 border-cyan-500/40 text-cyan-700 dark:text-cyan-200',
+    badgeClass: ROLE_BADGE_CLASS,
+    dotClass: 'bg-[var(--text-muted)]',
+    borderAccent: 'border-t-transparent',
+    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
   },
   custom: {
     label: 'Custom',
     shortLabel: 'AUX',
-    badgeClass:
-      'bg-slate-500/12 text-slate-700 dark:text-slate-300 border-slate-500/30',
-    dotClass: 'bg-slate-400',
-    borderAccent: 'border-t-slate-400/70',
-    pillActiveClass:
-      'bg-slate-500/15 border-slate-500/40 text-slate-700 dark:text-slate-200',
+    badgeClass: ROLE_BADGE_CLASS,
+    dotClass: 'bg-[var(--text-muted)]',
+    borderAccent: 'border-t-transparent',
+    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
   },
 };
 
@@ -199,40 +199,44 @@ export const PANE_STATUS_META: Record<
     dotClass: string;
     textClass: string;
     animated?: boolean;
+    pulse?: boolean;
   }
 > = {
   working: {
     label: 'Working',
-    dotClass: 'bg-emerald-400 status-pulse-working',
-    textClass: 'text-emerald-600 dark:text-emerald-400',
+    dotClass: 'bg-emerald-500 status-pulse-working',
+    textClass: 'text-[var(--accent-fg)]',
     animated: true,
+    pulse: true,
   },
   idle: {
     label: 'Idle',
     dotClass: 'bg-zinc-400 dark:bg-zinc-500',
-    textClass: 'text-zinc-500 dark:text-zinc-400',
+    textClass: 'text-[var(--text-muted)]',
   },
   waiting_input: {
     label: 'Waiting Input',
-    dotClass: 'bg-amber-400 animate-pulse',
+    dotClass: 'bg-amber-500 animate-pulse',
     textClass: 'text-amber-600 dark:text-amber-400',
     animated: true,
+    pulse: true,
   },
   blocked: {
     label: 'Blocked',
     dotClass: 'bg-rose-500 animate-pulse',
     textClass: 'text-rose-600 dark:text-rose-400',
     animated: true,
+    pulse: true,
   },
   done: {
     label: 'Done',
-    dotClass: 'bg-sky-400',
-    textClass: 'text-sky-600 dark:text-sky-400',
+    dotClass: 'bg-emerald-500/70',
+    textClass: 'text-[var(--text-secondary)]',
   },
   exited: {
     label: 'Exited',
-    dotClass: 'bg-zinc-400/50 ring-1 ring-zinc-500/60',
-    textClass: 'text-zinc-500 dark:text-zinc-500',
+    dotClass: 'border border-zinc-400 dark:border-zinc-500 bg-transparent',
+    textClass: 'text-[var(--text-muted)]',
   },
 };
 
@@ -285,21 +289,28 @@ export const HANDOFF_DELIVERY_META: Record<
   HandoffDeliveryStatus,
   { label: string; className: string }
 > = {
-  queued: { label: 'Queued', className: 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-300' },
+  queued: { label: 'Queued', className: MONOCHROME_BADGE_CLASS },
   waiting_draft_shield: {
     label: 'Draft Shield',
-    className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
+    className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
   },
   waiting_idle: {
     label: 'Waiting Idle',
-    className: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
+    className: MONOCHROME_BADGE_CLASS,
   },
   delivered: {
     label: 'Delivered',
-    className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+    className: MONOCHROME_BADGE_CLASS,
   },
-  failed: { label: 'Failed', className: 'bg-rose-500/15 text-rose-600 dark:text-rose-300' },
-  cancelled: { label: 'Cancelled', className: 'bg-zinc-500/15 text-zinc-500' },
+  failed: {
+    label: 'Failed',
+    className: 'border bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    className:
+      'border bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]',
+  },
 };
 
 export const PATROL_KIND_LABELS: Record<PatrolKind, string> = {

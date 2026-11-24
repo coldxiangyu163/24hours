@@ -1,6 +1,15 @@
-import { AlertTriangle, Check, CheckCheck, ExternalLink, X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Bell, Check, CheckCheck, ExternalLink, X } from 'lucide-react';
+import type { AlertSeverity } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
-import { ALERT_SEVERITY_CLASSES, formatRelativeTime } from '../../utils/format';
+import { formatRelativeTime } from '../../utils/format';
+
+const SEVERITY_DOT_CLASSES: Record<AlertSeverity, string> = {
+  info: 'bg-zinc-400 dark:bg-zinc-500',
+  warning: 'bg-amber-500',
+  error: 'bg-rose-500',
+  critical: 'bg-rose-500 ring-2 ring-rose-500/30',
+};
 
 export function AlertsPopover() {
   const open = useAppStore((s) => s.alertsPopoverOpen);
@@ -12,122 +21,149 @@ export function AlertsPopover() {
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
 
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (popoverRef.current?.contains(target)) return;
+      // Let the sidebar alerts button handle its own toggle click cleanly
+      if (target?.closest?.('[data-testid="alerts-button"]')) return;
+      setOpen(false);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, setOpen]);
+
   if (!open) return null;
 
   const unacked = alerts.filter((a) => !a.acknowledged);
 
   return (
     <div
+      ref={popoverRef}
       data-testid="alerts-popover"
-      className="fixed inset-0 z-40 flex items-end justify-start bg-black/30 p-3 sm:items-end sm:p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setOpen(false);
-      }}
+      role="dialog"
+      aria-label="Alerts and Escalations"
+      className="fixed bottom-3 left-3 right-3 z-50 flex max-h-[75vh] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl md:left-[calc(var(--rail-width,208px)+12px)] md:right-auto md:w-96"
     >
-      <div className="flex max-h-[75vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl md:ml-12">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-amber-500" />
-            <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-              Alerts & Escalations
-            </h3>
-            <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-              {unacked.length} unread
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            {unacked.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void ackAllAlerts()}
-                className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
-              >
-                <CheckCheck className="h-3 w-3" />
-                <span>Ack all</span>
-              </button>
-            )}
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div className="flex items-center gap-2">
+          <Bell className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+            Alerts &amp; Escalations
+          </h3>
+          <span className="tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+            {unacked.length} unread
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          {unacked.length > 0 && (
             <button
               type="button"
-              onClick={() => setOpen(false)}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
+              onClick={() => void ackAllAlerts()}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-3.5 w-3.5" />
+              <CheckCheck className="h-3 w-3" />
+              <span>Ack all</span>
             </button>
-          </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            aria-label="Close alerts"
+            className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
+      </div>
 
-        <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
-          {alerts.length === 0 ? (
-            <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-              All quiet — no alerts or escalations.
-            </div>
-          ) : (
-            alerts.map((alert) => (
-              <div
-                key={alert.id}
-                className={`space-y-1.5 px-4 py-3 ${alert.acknowledged ? 'opacity-60' : ''}`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${ALERT_SEVERITY_CLASSES[alert.severity]}`}
-                    >
-                      {alert.severity}
-                    </span>
-                    <span className="text-xs font-medium text-[var(--text-primary)]">
-                      {alert.title}
-                    </span>
-                  </div>
-                  <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
-                    {formatRelativeTime(alert.createdAt)}
+      <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
+        {alerts.length === 0 ? (
+          <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
+            All quiet — no alerts or escalations.
+          </div>
+        ) : (
+          alerts.map((alert) => (
+            <div
+              key={alert.id}
+              className={`space-y-1.5 px-3.5 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT_CLASSES[alert.severity]}`}
+                    title={alert.severity}
+                    aria-label={alert.severity}
+                  />
+                  <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                    {alert.title}
                   </span>
                 </div>
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {alert.message}
-                </p>
-                <div className="flex items-center gap-2 pt-0.5">
-                  {alert.paneId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        jumpToPane(alert.paneId!);
-                        setOpen(false);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-600 hover:underline dark:text-cyan-400"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      <span>Open Pane</span>
-                    </button>
-                  )}
-                  {alert.taskId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveView('board');
-                        setSelectedTaskId(alert.taskId!);
-                        setOpen(false);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      <span>Open Task</span>
-                    </button>
-                  )}
-                  {!alert.acknowledged && (
-                    <button
-                      type="button"
-                      onClick={() => void ackAlert(alert.id)}
-                      className="ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    >
-                      <Check className="h-3 w-3" />
-                      <span>Ack</span>
-                    </button>
-                  )}
-                </div>
+                <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
+                  {formatRelativeTime(alert.createdAt)}
+                </span>
               </div>
-            ))
-          )}
-        </div>
+              <p className="pl-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                {alert.message}
+              </p>
+              <div className="flex items-center gap-2.5 pl-3.5 pt-0.5">
+                {alert.paneId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      jumpToPane(alert.paneId!);
+                      setOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] hover:underline"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Open Pane</span>
+                  </button>
+                )}
+                {alert.taskId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('board');
+                      setSelectedTaskId(alert.taskId!);
+                      setOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-fg)] transition hover:underline"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Open Task</span>
+                  </button>
+                )}
+                {!alert.acknowledged && (
+                  <button
+                    type="button"
+                    onClick={() => void ackAlert(alert.id)}
+                    className="ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    <Check className="h-3 w-3" />
+                    <span>Ack</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

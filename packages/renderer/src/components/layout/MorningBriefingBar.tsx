@@ -1,13 +1,5 @@
-import { useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  GitMerge,
-  Radar,
-  Terminal,
-} from 'lucide-react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 
@@ -50,10 +42,11 @@ export function MorningBriefingBar() {
     [tasks, panes, recentPatrolRuns],
   );
 
-  if (!activeWorkspace) return null;
-
   const attentionCount =
     stats.readyTasks.length + stats.needsAttentionPanes.length + stats.escalatedTasks.length;
+
+  // Zero-height when quiet — never dedicate a banner to announce "All quiet"
+  if (!activeWorkspace || attentionCount === 0) return null;
 
   const toggleCollapsed = () => {
     const next = !collapsed;
@@ -66,135 +59,148 @@ export function MorningBriefingBar() {
     setSelectedTaskId(taskId);
   };
 
-  const patrolSummaryText =
+  const patrolReadout =
     stats.patrolTotalRuns > 0
-      ? `${stats.patrolQuietRuns}/${stats.patrolTotalRuns} quiet · ${stats.patrolQuietRatePct.toFixed(1)}% 0-token saved`
-      : '0 patrol runs';
+      ? stats.patrolQuietRuns === stats.patrolTotalRuns
+        ? `${stats.patrolQuietRuns}/${stats.patrolTotalRuns} quiet · 0 tok`
+        : `${stats.patrolQuietRuns}/${stats.patrolTotalRuns} quiet · ${stats.patrolQuietRatePct.toFixed(0)}% 0-tok`
+      : '0 patrols';
 
-  // Minimal single-line bar when collapsed or when workspace is completely quiet
+  const patrolTooltip =
+    stats.patrolTotalRuns > 0
+      ? `Open 24h Patrols (${stats.patrolQuietRuns}/${stats.patrolTotalRuns} quiet · ${stats.patrolQuietRatePct.toFixed(1)}% 0-token saved)`
+      : 'Open 24h Patrols & Triggers';
+
   if (collapsed) {
     return (
       <div
         data-testid="morning-briefing"
         data-collapsed="true"
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 px-3 py-1 text-[11px] text-[var(--text-muted)] sm:px-4"
+        className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3 text-[11px] text-[var(--text-muted)]"
       >
         <div className="flex min-w-0 items-center gap-2 truncate">
-          <span className="font-semibold text-[var(--text-secondary)]">24h Briefing</span>
-          <span className="truncate">
-            {attentionCount > 0
-              ? `${attentionCount} item${attentionCount === 1 ? '' : 's'} need attention`
-              : 'All quiet'}
-            {stats.patrolTotalRuns > 0 ? ` · ${patrolSummaryText}` : ''}
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+          <span className="tabular-nums truncate text-[var(--text-secondary)]">
+            {attentionCount} item{attentionCount === 1 ? '' : 's'} need attention
           </span>
         </div>
         <button
           type="button"
           data-testid="briefing-collapse-toggle"
           onClick={toggleCollapsed}
+          title="Expand briefing"
           aria-label="Expand 24h briefing"
-          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
-          <span>Expand</span>
+          <span>Show</span>
           <ChevronDown className="h-3 w-3" />
         </button>
       </div>
     );
   }
 
+  const allBlockedOnly =
+    stats.needsAttentionPanes.length > 0 &&
+    stats.needsAttentionPanes.every((p) => p.status === 'blocked');
+
+  const actionLinks: Array<{ key: string; node: ReactNode }> = [];
+
+  if (stats.readyTasks.length > 0) {
+    actionLinks.push({
+      key: 'ready',
+      node: (
+        <button
+          type="button"
+          data-testid="briefing-ready-chip"
+          onClick={() => openBoardTask(stats.readyTasks[0].id)}
+          title={`Inspect first ready task: ${stats.readyTasks[0].title}`}
+          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+          <span className="tabular-nums">{stats.readyTasks.length} Ready to Merge</span>
+        </button>
+      ),
+    });
+  }
+
+  if (stats.needsAttentionPanes.length > 0) {
+    actionLinks.push({
+      key: 'attention',
+      node: (
+        <button
+          type="button"
+          data-testid="briefing-attention-chip"
+          onClick={() => jumpToPane(stats.needsAttentionPanes[0].paneId)}
+          title={`Jump to pane: ${stats.needsAttentionPanes[0].name} (${stats.needsAttentionPanes[0].status})`}
+          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+          <span className="tabular-nums">
+            {stats.needsAttentionPanes.length} {allBlockedOnly ? 'Blocked' : 'Waiting Input'}
+          </span>
+        </button>
+      ),
+    });
+  }
+
+  if (stats.escalatedTasks.length > 0) {
+    actionLinks.push({
+      key: 'escalated',
+      node: (
+        <button
+          type="button"
+          data-testid="briefing-escalated-chip"
+          onClick={() => openBoardTask(stats.escalatedTasks[0].id)}
+          title={`Inspect escalated task: ${stats.escalatedTasks[0].title}`}
+          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
+          <span className="tabular-nums">{stats.escalatedTasks.length} Escalated</span>
+        </button>
+      ),
+    });
+  }
+
   return (
     <div
       data-testid="morning-briefing"
       data-collapsed="false"
-      className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 sm:px-4 ${
-        attentionCount > 0
-          ? 'bg-[var(--bg-surface)]/95 py-1.5'
-          : 'bg-[var(--bg-rail)]/65 py-1'
-      }`}
+      className="flex h-7 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
-        <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-          24h Briefing
-        </span>
+      <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+        {actionLinks.map((entry, idx) => (
+          <Fragment key={entry.key}>
+            {idx > 0 && (
+              <span aria-hidden="true" className="text-[var(--text-faint)]">
+                ·
+              </span>
+            )}
+            {entry.node}
+          </Fragment>
+        ))}
+      </div>
 
-        {attentionCount === 0 && (
-          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-            <CheckCircle2 className="h-3 w-3 text-emerald-500/80" />
-            <span>All quiet</span>
-          </span>
-        )}
-
-        {stats.readyTasks.length > 0 && (
-          <button
-            type="button"
-            data-testid="briefing-ready-chip"
-            onClick={() => openBoardTask(stats.readyTasks[0].id)}
-            title={`Inspect first ready task: ${stats.readyTasks[0].title}`}
-            className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
-          >
-            <GitMerge className="h-3 w-3" />
-            <span>
-              {stats.readyTasks.length} Ready to Merge
-            </span>
-          </button>
-        )}
-
-        {stats.needsAttentionPanes.length > 0 && (
-          <button
-            type="button"
-            data-testid="briefing-attention-chip"
-            onClick={() => jumpToPane(stats.needsAttentionPanes[0].paneId)}
-            title={`Jump to pane: ${stats.needsAttentionPanes[0].name} (${stats.needsAttentionPanes[0].status})`}
-            className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
-          >
-            <Terminal className="h-3 w-3" />
-            <span>
-              {stats.needsAttentionPanes.length} Waiting / Blocked
-            </span>
-          </button>
-        )}
-
-        {stats.escalatedTasks.length > 0 && (
-          <button
-            type="button"
-            data-testid="briefing-escalated-chip"
-            onClick={() => openBoardTask(stats.escalatedTasks[0].id)}
-            title={`Inspect escalated task: ${stats.escalatedTasks[0].title}`}
-            className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/12 px-2 py-0.5 font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
-          >
-            <AlertTriangle className="h-3 w-3" />
-            <span>
-              {stats.escalatedTasks.length} Escalated
-            </span>
-          </button>
-        )}
-
+      <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
           data-testid="briefing-patrol-chip"
           onClick={() => setActiveView('patrols')}
-          title="Open 24h Patrols & Triggers"
-          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition ${
-            stats.patrolTotalRuns > 0
-              ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/18 dark:text-cyan-300'
-              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-          }`}
+          title={patrolTooltip}
+          className="font-mono-code tabular-nums hidden text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)] sm:inline"
         >
-          <Radar className="h-3 w-3" />
-          <span className="font-mono-code text-[10.5px]">{patrolSummaryText}</span>
+          {patrolReadout}
+        </button>
+        <button
+          type="button"
+          data-testid="briefing-collapse-toggle"
+          onClick={toggleCollapsed}
+          title="Collapse 24h briefing"
+          aria-label="Collapse 24h briefing"
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+        >
+          <ChevronUp className="h-3 w-3" />
         </button>
       </div>
-
-      <button
-        type="button"
-        data-testid="briefing-collapse-toggle"
-        onClick={toggleCollapsed}
-        title="Collapse 24h briefing"
-        aria-label="Collapse 24h briefing"
-        className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-      >
-        <ChevronUp className="h-3 w-3" />
-      </button>
     </div>
   );
 }

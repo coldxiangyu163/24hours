@@ -41,24 +41,27 @@ export function InsecureNetworkBanner() {
     <div
       data-testid="insecure-network-banner"
       role="alert"
-      className="shrink-0 border-b border-rose-500/60 bg-rose-600/15 px-4 py-2.5 text-xs text-rose-900 dark:bg-rose-950/85 dark:text-rose-100"
+      className="shrink-0 border-b border-[var(--border-subtle)] border-l-2 border-l-rose-500 bg-[var(--bg-surface)] px-3.5 py-2 text-xs text-[var(--text-primary)]"
     >
       <div className="flex items-start gap-2.5">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="font-semibold">
+          <div className="font-semibold text-[var(--text-primary)]">
             HIGH SECURITY RISK: Daemon is exposed on{' '}
-            <code className="font-mono-code rounded bg-rose-500/20 px-1 py-0.5">{host}</code>{' '}
-            without <code className="font-mono-code">TWENTYFOUR_AUTH_TOKEN</code>.
+            <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px]">
+              {host}
+            </code>{' '}
+            without{' '}
+            <code className="font-mono-code text-[11px]">TWENTYFOUR_AUTH_TOKEN</code>.
           </div>
-          <p className="text-[11px] leading-relaxed text-rose-800 dark:text-rose-200/90">
+          <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
             Anyone who can reach this network address can invoke the daemon API/WebSocket and
             execute arbitrary shell commands inside your PTY panes. Restart the daemon with{' '}
             <code className="font-mono-code">TWENTYFOUR_AUTH_TOKEN</code> configured or bind to{' '}
             <code className="font-mono-code">127.0.0.1</code>.
           </p>
           {warnings.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-rose-800 dark:text-rose-200">
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[var(--text-secondary)]">
               {warnings.map((warning, idx) => (
                 <li key={idx}>{warning}</li>
               ))}
@@ -95,24 +98,26 @@ export function UntrustedRepoConfigBanner() {
     <div
       data-testid="untrusted-repo-config-banner"
       role="status"
-      className="shrink-0 border-b border-amber-500/45 bg-amber-500/12 px-4 py-2.5 text-xs text-amber-950 dark:bg-amber-950/60 dark:text-amber-100"
+      className="shrink-0 border-b border-[var(--border-subtle)] border-l-2 border-l-amber-500 bg-[var(--bg-surface)] px-3.5 py-2 text-xs text-[var(--text-primary)]"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
           <div className="min-w-0 space-y-0.5">
-            <div className="font-semibold">
+            <div className="font-semibold text-[var(--text-primary)]">
               Untrusted repository config paused:{' '}
-              <code className="font-mono-code rounded bg-amber-500/20 px-1 py-0.5 text-[11px]">
+              <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px]">
                 {summary.sourcePath || '.24hours/workspace.json'}
               </code>
             </div>
-            <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200/90">
+            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
               {pausedFields.length > 0 ? (
                 <>
                   Paused untrusted fields:{' '}
-                  <span className="font-medium">{pausedFields.join(', ')}</span>, plus repo{' '}
-                  <code className="font-mono-code">autoStartPanes</code>.
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {pausedFields.join(', ')}
+                  </span>
+                  , plus repo <code className="font-mono-code">autoStartPanes</code>.
                 </>
               ) : (
                 <>
@@ -136,7 +141,7 @@ export function UntrustedRepoConfigBanner() {
           data-testid="trust-repo-config-button"
           disabled={trusting}
           onClick={() => void handleTrust()}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-600/40 bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-amber-500 disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-amber-500 disabled:opacity-50"
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           <span>{trusting ? 'Applying...' : 'Trust & Apply Repo Config'}</span>

@@ -8,11 +8,11 @@ export function ToastContainer() {
 
   if (toasts.length === 0) return null;
 
-  // Position top-right below TopBar so toasts never cover QuickHandoffBar's bottom-right Send button.
+  // Position top-right below 44px TopBar (top-13 = 52px) so toasts never cover QuickHandoffBar.
   // When the right-side TaskDetailDrawer (max-w-xl = 36rem) is open, shift left out of its path.
   const positionClass = selectedTaskId
-    ? 'top-14 left-4 lg:left-auto lg:right-[37rem]'
-    : 'top-14 right-4';
+    ? 'top-13 left-4 lg:left-auto lg:right-[37rem]'
+    : 'top-13 right-4';
 
   return (
     <div
@@ -28,24 +28,24 @@ export function ToastContainer() {
               : toast.tone === 'error'
                 ? XCircle
                 : Info;
-        const accent =
+        const iconTone =
           toast.tone === 'success'
-            ? 'border-emerald-500/40 text-emerald-500'
+            ? 'text-emerald-500'
             : toast.tone === 'warning'
-              ? 'border-amber-500/40 text-amber-500'
+              ? 'text-amber-500'
               : toast.tone === 'error'
-                ? 'border-rose-500/40 text-rose-500'
-                : 'border-sky-500/40 text-sky-500';
+                ? 'text-rose-500'
+                : 'text-[var(--text-muted)]';
 
         return (
           <div
             key={toast.id}
             role="status"
-            className={`pointer-events-auto flex items-start gap-2.5 rounded-lg border bg-[var(--bg-surface)] px-3 py-2.5 shadow-xl ${accent}`}
+            className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-xl"
           >
-            <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+            <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[var(--text-primary)]">{toast.title}</div>
+              <div className="text-xs font-medium text-[var(--text-primary)]">{toast.title}</div>
               {toast.description && (
                 <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
                   {toast.description}
@@ -55,7 +55,8 @@ export function ToastContainer() {
             <button
               type="button"
               onClick={() => dismissToast(toast.id)}
-              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              aria-label="Dismiss notification"
+              className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>

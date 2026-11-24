@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   FolderGit2,
   Kanban,
@@ -6,6 +6,7 @@ import {
   Play,
   Plus,
   Radar,
+  RefreshCw,
   RotateCw,
   Search,
   Settings,
@@ -32,7 +33,7 @@ interface PaletteItem {
   keywords?: string;
   shortcut?: string;
   icon: typeof Terminal;
-  accentClass?: string;
+  statusDotClass?: string;
   run: () => void;
 }
 
@@ -68,6 +69,23 @@ function scoreMatch(query: string, item: PaletteItem): number {
   return 0;
 }
 
+function renderHighlightedTitle(title: string, rawQuery: string): ReactNode {
+  const q = rawQuery.trim();
+  if (!q) return title;
+  const idx = title.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return title;
+
+  return (
+    <>
+      {title.slice(0, idx)}
+      <mark className="rounded-xs bg-[var(--accent-soft)] px-0.5 text-[var(--accent-fg)]">
+        {title.slice(idx, idx + q.length)}
+      </mark>
+      {title.slice(idx + q.length)}
+    </>
+  );
+}
+
 export function CommandPalette({
   open,
   onClose,
@@ -81,6 +99,7 @@ export function CommandPalette({
 
   const setActiveView = useAppStore((s) => s.setActiveView);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
+  const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const paneAction = useAppStore((s) => s.paneAction);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
@@ -102,7 +121,7 @@ export function CommandPalette({
         id: 'view-panes',
         category: 'Views',
         title: 'Live Panes',
-        subtitle: 'Switch to persistent interactive PTY terminals',
+        subtitle: 'Interactive PTY terminals',
         keywords: 'terminal shell view',
         shortcut: `${modKey}1`,
         icon: Terminal,
@@ -112,7 +131,7 @@ export function CommandPalette({
         id: 'view-board',
         category: 'Views',
         title: 'Kanban Board',
-        subtitle: 'Switch to 5-column task workflow & merge gate',
+        subtitle: 'Task workflow & merge gate',
         keywords: 'tasks board columns kanban',
         shortcut: `${modKey}2`,
         icon: Kanban,
@@ -122,7 +141,7 @@ export function CommandPalette({
         id: 'view-patrols',
         category: 'Views',
         title: '24h Patrols',
-        subtitle: 'Switch to quiet-by-default background loops',
+        subtitle: 'Quiet-by-default background loops',
         keywords: 'triggers cron monitors',
         shortcut: `${modKey}3`,
         icon: Radar,
@@ -132,7 +151,7 @@ export function CommandPalette({
         id: 'view-settings',
         category: 'Views',
         title: 'Runtimes & Config',
-        subtitle: 'Manage CLI adapters, squad roles, and guardrails',
+        subtitle: 'CLI adapters, squad roles & guardrails',
         keywords: 'settings preferences config',
         shortcut: `${modKey}4`,
         icon: Settings,
@@ -140,27 +159,25 @@ export function CommandPalette({
       },
     ];
 
-    // Create actions
+    // Create actions (New Workspace merged into Create — no orphan 1-item group)
     if (activeWorkspace) {
       result.push(
         {
           id: 'action-new-task',
           category: 'Create',
           title: 'New Task',
-          subtitle: `Create a task in ${activeWorkspace.name}`,
+          subtitle: activeWorkspace.name,
           keywords: 'add ticket issue card',
           icon: Plus,
-          accentClass: 'text-emerald-500',
           run: () => onNewTask(),
         },
         {
           id: 'action-new-patrol',
           category: 'Create',
           title: 'New Patrol',
-          subtitle: `Create a 24h patrol trigger in ${activeWorkspace.name}`,
+          subtitle: activeWorkspace.name,
           keywords: 'add watchdog monitor trigger',
           icon: Plus,
-          accentClass: 'text-emerald-500',
           run: () => onNewPatrol(),
         },
       );
@@ -168,12 +185,11 @@ export function CommandPalette({
 
     result.push({
       id: 'action-new-workspace',
-      category: 'Workspaces',
+      category: 'Create',
       title: 'New Workspace...',
-      subtitle: 'Configure a new Git repository workspace',
-      keywords: 'create repo project',
+      subtitle: 'Configure a Git repository squad',
+      keywords: 'create repo project workspace',
       icon: Plus,
-      accentClass: 'text-emerald-500',
       run: () => setNewWorkspaceModalOpen(true),
     });
 
@@ -188,43 +204,46 @@ export function CommandPalette({
         const status = rt?.status ?? 'exited';
         const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
         const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
-        const tabSuffix = pane.tab?.trim() ? ` · Tab: ${pane.tab.trim()}` : '';
+        const tabSuffix = pane.tab?.trim() ? ` · ${pane.tab.trim()}` : '';
 
         result.push({
           id: `jump-pane-${pane.id}`,
           category: 'Jump to Pane',
-          title: `Jump to Pane: ${pane.name}`,
+          title: pane.name,
           subtitle: `${roleMeta.label} · ${pane.adapterId} · ${statusMeta.label}${tabSuffix}`,
-          keywords: `${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} focus terminal`,
+          keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} focus terminal`,
           icon: Terminal,
+          statusDotClass: statusMeta.dotClass,
           run: () => jumpToPane(pane.id),
         });
       }
 
       for (const pane of orderedPanes) {
         const rt = panes.find((p) => p.paneId === pane.id);
-        const isRunning = (rt?.status ?? 'exited') !== 'exited';
+        const status = rt?.status ?? 'exited';
+        const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
+        const isRunning = status !== 'exited';
 
         if (!isRunning) {
           result.push({
             id: `start-pane-${pane.id}`,
             category: 'Pane Controls',
-            title: `Start Pane: ${pane.name}`,
-            subtitle: `Launch ${pane.adapterId} (${pane.role})`,
-            keywords: `${pane.role} ${pane.name} launch boot`,
+            title: `Start ${pane.name}`,
+            subtitle: `${pane.adapterId} (${pane.role})`,
+            keywords: `start pane ${pane.role} ${pane.name} launch boot`,
             icon: Play,
-            accentClass: 'text-emerald-500',
+            statusDotClass: statusMeta.dotClass,
             run: () => void paneAction(pane.id, 'start'),
           });
         } else {
           result.push({
             id: `stop-pane-${pane.id}`,
             category: 'Pane Controls',
-            title: `Stop Pane: ${pane.name}`,
-            subtitle: `Stop running ${pane.adapterId} (${pane.role})`,
-            keywords: `${pane.role} ${pane.name} halt kill`,
+            title: `Stop ${pane.name}`,
+            subtitle: `${pane.adapterId} (${pane.role})`,
+            keywords: `stop pane ${pane.role} ${pane.name} halt kill`,
             icon: Square,
-            accentClass: 'text-rose-500',
+            statusDotClass: statusMeta.dotClass,
             run: () => void paneAction(pane.id, 'stop'),
           });
         }
@@ -232,10 +251,11 @@ export function CommandPalette({
         result.push({
           id: `restart-pane-${pane.id}`,
           category: 'Pane Controls',
-          title: `Restart Pane: ${pane.name}`,
-          subtitle: `Restart ${pane.adapterId} (${pane.role})`,
-          keywords: `${pane.role} ${pane.name} reboot reload`,
+          title: `Restart ${pane.name}`,
+          subtitle: `${pane.adapterId} (${pane.role})`,
+          keywords: `restart pane ${pane.role} ${pane.name} reboot reload`,
           icon: RotateCw,
+          statusDotClass: statusMeta.dotClass,
           run: () => void paneAction(pane.id, 'restart'),
         });
       }
@@ -247,24 +267,35 @@ export function CommandPalette({
       result.push({
         id: `workspace-${ws.id}`,
         category: 'Switch Workspace',
-        title: `Switch Workspace: ${ws.name}${isCurrent ? ' (Current)' : ''}`,
-        subtitle: ws.repoPath,
-        keywords: `repo project ${ws.defaultBranch}`,
+        title: ws.name,
+        subtitle: isCurrent ? `Current · ${ws.repoPath}` : ws.repoPath,
+        keywords: `switch workspace repo project ${ws.defaultBranch}`,
         icon: FolderGit2,
-        accentClass: isCurrent ? 'text-emerald-500' : undefined,
+        statusDotClass: isCurrent ? 'bg-[var(--accent)]' : undefined,
         run: () => void selectWorkspace(ws.id),
       });
     }
 
-    // Preferences
+    // System & Appearance
+    if (activeWorkspace) {
+      result.push({
+        id: 'action-refresh-workspace',
+        category: 'System',
+        title: 'Refresh Workspace',
+        subtitle: `Sync snapshot for ${activeWorkspace.name}`,
+        keywords: 'reload sync refresh snapshot daemon',
+        icon: RefreshCw,
+        run: () => void refreshActiveWorkspace(),
+      });
+    }
+
     result.push({
       id: 'action-toggle-theme',
-      category: 'Appearance',
-      title: `Toggle Theme (${theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'})`,
-      subtitle: `Currently using ${theme} mode`,
-      keywords: 'dark light mode theme appearance',
+      category: 'System',
+      title: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+      subtitle: `Currently ${theme}`,
+      keywords: 'toggle theme dark light mode appearance',
       icon: theme === 'dark' ? Sun : Moon,
-      accentClass: theme === 'dark' ? 'text-amber-400' : 'text-indigo-500',
       run: () => toggleTheme(),
     });
 
@@ -277,6 +308,7 @@ export function CommandPalette({
     modKey,
     setActiveView,
     selectWorkspace,
+    refreshActiveWorkspace,
     jumpToPane,
     paneAction,
     toggleTheme,
@@ -330,12 +362,12 @@ export function CommandPalette({
       role="dialog"
       aria-modal="true"
       aria-label="Command Palette"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-3 pt-[12vh] backdrop-blur-xs sm:px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[72vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+      <div className="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Search Input */}
         <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
           <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
@@ -365,7 +397,7 @@ export function CommandPalette({
               }
             }}
             placeholder="Type a command, view, workspace, or pane..."
-            className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           {query && (
             <button
@@ -377,12 +409,12 @@ export function CommandPalette({
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block">
-            ESC
+          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-muted)] sm:inline-block">
+            Esc
           </kbd>
         </div>
 
-        {/* Results */}
+        {/* High-density single-line results (~14 rows above the fold) */}
         <div ref={listRef} className="flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
@@ -398,7 +430,11 @@ export function CommandPalette({
               return (
                 <div key={item.id}>
                   {showCategory && (
-                    <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] first:pt-1">
+                    <div
+                      className={`px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
+                        idx === 0 ? 'pt-1' : 'pt-2.5'
+                      }`}
+                    >
                       {item.category}
                     </div>
                   )}
@@ -408,32 +444,40 @@ export function CommandPalette({
                     data-testid={`command-item-${item.id}`}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition ${
+                    className={`relative flex h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 text-left transition ${
                       isSelected
-                        ? 'bg-emerald-500/12 text-[var(--text-primary)] ring-1 ring-emerald-500/35'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
+                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70'
                     }`}
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
+                    {isSelected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r-full bg-[var(--accent)]"
+                      />
+                    )}
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
                       <Icon
-                        className={`h-4 w-4 shrink-0 ${
-                          item.accentClass ??
-                          (isSelected ? 'text-emerald-500' : 'text-[var(--text-muted)]')
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                         }`}
                       />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-                          {item.title}
-                        </div>
-                        {item.subtitle && (
-                          <div className="truncate text-[11px] text-[var(--text-muted)]">
-                            {item.subtitle}
-                          </div>
-                        )}
-                      </div>
+                      {item.statusDotClass && (
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.statusDotClass}`}
+                        />
+                      )}
+                      <span className="shrink-0 text-[12.5px] font-medium text-[var(--text-primary)]">
+                        {renderHighlightedTitle(item.title, query)}
+                      </span>
+                      {item.subtitle && (
+                        <span className="ml-2 min-w-0 truncate text-[11px] text-[var(--text-faint)]">
+                          {item.subtitle}
+                        </span>
+                      )}
                     </div>
                     {item.shortcut && (
-                      <kbd className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                      <kbd className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-muted)]">
                         {item.shortcut}
                       </kbd>
                     )}
@@ -444,14 +488,32 @@ export function CommandPalette({
           )}
         </div>
 
-        {/* Footer hints */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3.5 py-1.5 text-[10px] text-[var(--text-muted)]">
+        {/* Footer hints with 10px <kbd> keycaps + tabular-nums command count */}
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-[10px] text-[var(--text-muted)]">
           <div className="flex items-center gap-3">
-            <span>↑↓ Navigate</span>
-            <span>↵ Select</span>
-            <span>Esc Close</span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+                ↑
+              </kbd>
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+                ↓
+              </kbd>
+              <span>Navigate</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+                ↵
+              </kbd>
+              <span>Select</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+                Esc
+              </kbd>
+              <span>Close</span>
+            </span>
           </div>
-          <span>{filtered.length} commands</span>
+          <span className="font-mono-code tabular-nums">{filtered.length} commands</span>
         </div>
       </div>
     </div>
