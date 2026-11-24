@@ -61,6 +61,7 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
+  overflow: hidden;
   background-color: var(--bg-app);
   color: var(--text-primary);
   font-family: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -71,7 +72,8 @@ body,
 
 .font-mono-code {
   font-family: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
-  font-feature-settings: 'liga' 0;
+  font-feature-settings: 'liga' 0, 'calt' 0;
+  font-variant-ligatures: none;
 }
 
 .tabular-nums {

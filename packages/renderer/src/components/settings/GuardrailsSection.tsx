@@ -1,13 +1,16 @@
-import { useState, useEffect, type FormEvent } from 'react';
-import { Plus, Save, Shield, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
   type MergeAuthority,
   type ReviewMode,
   type VerifyCommandConfig,
+  type WorkspaceConfig,
 } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
+import { Switch } from '../common/Switch';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
 
 const REVIEW_MODE_DESCRIPTIONS: Record<ReviewMode, string> = {
   single:
@@ -27,6 +30,36 @@ const MERGE_AUTHORITY_DESCRIPTIONS: Record<MergeAuthority, string> = {
     'Both explicit human confirmation and a verified Advisor pane may execute local SHA-bound merges. Dev/Review panes remain blocked, and remote git push is never run.',
 };
 
+const INPUT_CLASS =
+  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20';
+
+function formatInitialStallMinutes(stallTimeoutMs: number): number {
+  return stallTimeoutMs <= 0
+    ? 0
+    : Math.max(0.02, Number((stallTimeoutMs / 60_000).toFixed(2)));
+}
+
+function areVerifyCommandsEqual(
+  a: VerifyCommandConfig[],
+  b: VerifyCommandConfig[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.id !== right.id ||
+      left.name !== right.name ||
+      left.command !== right.command ||
+      Boolean(left.optional) !== Boolean(right.optional) ||
+      left.timeoutMs !== right.timeoutMs
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function GuardrailsSection() {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateWorkspace = useAppStore((s) => s.updateWorkspace);
@@ -45,28 +78,66 @@ export function GuardrailsSection() {
   const [autoStartPanes, setAutoStartPanes] = useState(true);
   const [verifyCommands, setVerifyCommands] = useState<VerifyCommandConfig[]>([]);
   const [saving, setSaving] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deletingWorkspace, setDeletingWorkspace] = useState(false);
+
+  const syncFromWorkspace = useCallback((ws: WorkspaceConfig) => {
+    setName(ws.name);
+    setDefaultBranch(ws.defaultBranch);
+    setWorktreeEnabled(ws.worktreeEnabled);
+    setWorktreeBaseDir(ws.worktreeBaseDir ?? '');
+    setMaxReviewRounds(ws.maxReviewRounds);
+    setReviewMode(ws.reviewMode ?? DEFAULT_REVIEW_MODE);
+    setMergeAuthority(ws.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY);
+    setDraftWaitSeconds(Math.round(ws.draftWaitMs / 1000));
+    setStallTimeoutMinutes(formatInitialStallMinutes(ws.stallTimeoutMs));
+    setStallTimeoutDirty(false);
+    setAutoStartPanes(ws.autoStartPanes);
+    setVerifyCommands(ws.verifyCommands.map((v) => ({ ...v })));
+    setDeleteDialogOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!activeWorkspace) return;
-    setName(activeWorkspace.name);
-    setDefaultBranch(activeWorkspace.defaultBranch);
-    setWorktreeEnabled(activeWorkspace.worktreeEnabled);
-    setWorktreeBaseDir(activeWorkspace.worktreeBaseDir ?? '');
-    setMaxReviewRounds(activeWorkspace.maxReviewRounds);
-    setReviewMode(activeWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE);
-    setMergeAuthority(activeWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY);
-    setDraftWaitSeconds(Math.round(activeWorkspace.draftWaitMs / 1000));
-    setStallTimeoutMinutes(
-      activeWorkspace.stallTimeoutMs <= 0
-        ? 0
-        : Math.max(0.02, Number((activeWorkspace.stallTimeoutMs / 60_000).toFixed(2))),
+    syncFromWorkspace(activeWorkspace);
+  }, [activeWorkspace, syncFromWorkspace]);
+
+  const isDirty = useMemo(() => {
+    if (!activeWorkspace) return false;
+    const initialDraftWaitSeconds = Math.round(activeWorkspace.draftWaitMs / 1000);
+    const initialStallMinutes = formatInitialStallMinutes(activeWorkspace.stallTimeoutMs);
+    const initialReviewMode = activeWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const initialMergeAuthority = activeWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+
+    return (
+      name !== activeWorkspace.name ||
+      defaultBranch !== activeWorkspace.defaultBranch ||
+      worktreeEnabled !== activeWorkspace.worktreeEnabled ||
+      worktreeBaseDir !== (activeWorkspace.worktreeBaseDir ?? '') ||
+      autoStartPanes !== activeWorkspace.autoStartPanes ||
+      reviewMode !== initialReviewMode ||
+      mergeAuthority !== initialMergeAuthority ||
+      maxReviewRounds !== activeWorkspace.maxReviewRounds ||
+      draftWaitSeconds !== initialDraftWaitSeconds ||
+      (stallTimeoutDirty && stallTimeoutMinutes !== initialStallMinutes) ||
+      !areVerifyCommandsEqual(verifyCommands, activeWorkspace.verifyCommands)
     );
-    setStallTimeoutDirty(false);
-    setAutoStartPanes(activeWorkspace.autoStartPanes);
-    setVerifyCommands(activeWorkspace.verifyCommands.map((v) => ({ ...v })));
-    setConfirmDelete(false);
-  }, [activeWorkspace]);
+  }, [
+    activeWorkspace,
+    name,
+    defaultBranch,
+    worktreeEnabled,
+    worktreeBaseDir,
+    autoStartPanes,
+    reviewMode,
+    mergeAuthority,
+    maxReviewRounds,
+    draftWaitSeconds,
+    stallTimeoutDirty,
+    stallTimeoutMinutes,
+    verifyCommands,
+  ]);
 
   if (!activeWorkspace) return null;
 
@@ -122,307 +193,443 @@ export function GuardrailsSection() {
     }
   };
 
+  const handleConfirmDeleteWorkspace = async () => {
+    setDeletingWorkspace(true);
+    try {
+      await deleteWorkspace(activeWorkspace.id);
+      setDeleteDialogOpen(false);
+    } finally {
+      setDeletingWorkspace(false);
+    }
+  };
+
   return (
     <section
       id="settings-guardrails"
       data-testid="guardrails-section"
-      className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
+      className="scroll-mt-14 space-y-5 lg:scroll-mt-6"
     >
       <div>
-        <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-          <Shield className="h-4 w-4 text-amber-500" />
-          <span>Guardrails & Workspace Policy</span>
+        <h3 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+          Guardrails &amp; Workspace Policy
         </h3>
-        <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-          Lightweight safety boundaries: isolated worktree, bounded review rounds with automatic
-          Advisor escalation, human-typing shield, and optional deterministic verification steps.
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          Safety boundaries for Git worktree isolation, review governance, loop safeguards, and
+          SHA-bound deterministic merge checks.
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Workspace Name
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Default Target Branch
-            </label>
-            <input
-              type="text"
-              data-testid="guardrails-branch-input"
-              value={defaultBranch}
-              onChange={(e) => setDefaultBranch(e.target.value)}
-              className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Worktree Base Dir (optional)
-            </label>
-            <input
-              type="text"
-              value={worktreeBaseDir}
-              onChange={(e) => setWorktreeBaseDir(e.target.value)}
-              placeholder=".24hours/worktrees"
-              className="font-mono-code w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Max Review Rounds (before Advisor)
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={10}
-              data-testid="guardrails-max-rounds"
-              value={maxReviewRounds}
-              onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
-              className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Human-Typing Shield (seconds)
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={300}
-              data-testid="guardrails-draft-wait"
-              value={draftWaitSeconds}
-              onChange={(e) => setDraftWaitSeconds(Number(e.target.value))}
-              className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
-              <span>Stall Watchdog Timeout (minutes)</span>
-              <span className="text-[10px] font-normal text-[var(--text-muted)]">
-                {stallTimeoutMinutes <= 0 ? 'Disabled' : '0 = disabled'}
-              </span>
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={180}
-              step="any"
-              data-testid="guardrails-stall-timeout"
-              value={stallTimeoutMinutes}
-              onChange={(e) => {
-                setStallTimeoutDirty(true);
-                setStallTimeoutMinutes(Number(e.target.value));
-              }}
-              className="font-mono-code w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-          </div>
-        </div>
-
-        {/* Review Mode & Merge Authority Governance */}
-        <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 p-3.5 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label
-              htmlFor="guardrails-review-mode-select"
-              className="block text-xs font-medium text-[var(--text-secondary)]"
-            >
-              Review Mode
-            </label>
-            <select
-              id="guardrails-review-mode-select"
-              data-testid="guardrails-review-mode"
-              value={reviewMode}
-              onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            >
-              <option value="single">Single Reviewer (Default)</option>
-              <option value="dual_consensus">Dual Consensus (All Reviewers Must Approve)</option>
-              <option value="advisor_synthesizes">Advisor Synthesizes (Multi-Reviewer)</option>
-            </select>
-            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-              {REVIEW_MODE_DESCRIPTIONS[reviewMode]}
-            </p>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="guardrails-merge-authority-select"
-              className="block text-xs font-medium text-[var(--text-secondary)]"
-            >
-              Merge Authority
-            </label>
-            <select
-              id="guardrails-merge-authority-select"
-              data-testid="guardrails-merge-authority"
-              value={mergeAuthority}
-              onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            >
-              <option value="human">Human Only (Default · Recommended)</option>
-              <option value="advisor">Advisor Autonomous (Verified Advisor Pane)</option>
-              <option value="either">Human or Advisor</option>
-            </select>
-            <p
-              className={`text-[11px] leading-relaxed ${
-                mergeAuthority === 'human'
-                  ? 'text-[var(--text-muted)]'
-                  : 'text-amber-700 dark:text-amber-300'
-              }`}
-            >
-              {MERGE_AUTHORITY_DESCRIPTIONS[mergeAuthority]}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3.5 py-2.5 text-xs text-[var(--text-primary)]">
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={worktreeEnabled}
-              onChange={(e) => setWorktreeEnabled(e.target.checked)}
-              className="h-3.5 w-3.5 accent-emerald-500"
-            />
-            <span>Isolate coding panes in dedicated Git worktree</span>
-          </label>
-
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={autoStartPanes}
-              onChange={(e) => setAutoStartPanes(e.target.checked)}
-              className="h-3.5 w-3.5 accent-emerald-500"
-            />
-            <span>Auto-start squad panes on workspace boot</span>
-          </label>
-        </div>
-
-        {/* Optional Verify Commands Editor */}
-        <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 p-3.5">
-          <div className="flex items-center justify-between">
+      <form onSubmit={handleSubmit}>
+        <div className="divide-y divide-[var(--border-subtle)]">
+          {/* 1. General & Git */}
+          <div className="space-y-4 pb-6">
             <div>
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
-                Optional Verify Commands
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">
+                General &amp; Git
+              </h4>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                Workspace identity, merge target branch, and worktree isolation behavior.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  Workspace Name
+                </label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className={INPUT_CLASS}
+                />
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                Leave empty to let agents run project checks freely, or add deterministic commands
-                for the SHA-bound merge gate.
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  Default Target Branch
+                </label>
+                <input
+                  type="text"
+                  data-testid="guardrails-branch-input"
+                  value={defaultBranch}
+                  onChange={(e) => setDefaultBranch(e.target.value)}
+                  className={`font-mono-code ${INPUT_CLASS}`}
+                />
               </div>
             </div>
-            <button
-              type="button"
-              data-testid="add-verify-command"
-              onClick={addVerifyCommand}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
-            >
-              <Plus className="h-3 w-3" />
-              <span>Add Command</span>
-            </button>
+
+            <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+              <div className="space-y-3 px-3.5 py-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      Worktree Isolation
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Isolate coding panes in a dedicated Git worktree per task branch.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={worktreeEnabled}
+                    onChange={setWorktreeEnabled}
+                    aria-label="Isolate coding panes in dedicated Git worktree"
+                  />
+                </div>
+
+                {worktreeEnabled && (
+                  <div className="border-t border-[var(--border-subtle)] pt-2.5">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                      Worktree Base Directory (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={worktreeBaseDir}
+                      onChange={(e) => setWorktreeBaseDir(e.target.value)}
+                      placeholder=".24hours/worktrees"
+                      className={`font-mono-code ${INPUT_CLASS}`}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    Auto-start squad panes
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Launch configured CLI panes automatically when this workspace boots.
+                  </p>
+                </div>
+                <Switch
+                  checked={autoStartPanes}
+                  onChange={setAutoStartPanes}
+                  aria-label="Auto-start squad panes on workspace boot"
+                />
+              </div>
+            </div>
           </div>
 
-          {verifyCommands.length > 0 && (
-            <div className="space-y-2 pt-1">
-              {verifyCommands.map((cmd, idx) => (
-                <div
-                  key={cmd.id}
-                  className="grid grid-cols-1 items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 sm:grid-cols-12"
-                >
-                  <input
-                    type="text"
-                    value={cmd.name}
-                    onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
-                    placeholder="Step Name"
-                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs text-[var(--text-primary)] sm:col-span-3"
-                  />
-                  <input
-                    type="text"
-                    value={cmd.command}
-                    onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
-                    placeholder="e.g. pnpm typecheck && pnpm test"
-                    className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs text-[var(--text-primary)] sm:col-span-6"
-                  />
-                  <div className="flex items-center justify-between gap-2 sm:col-span-3">
-                    <label className="flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-secondary)]">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(cmd.optional)}
-                        onChange={(e) => updateVerifyRow(idx, { optional: e.target.checked })}
-                        className="h-3 w-3 accent-amber-500"
-                      />
-                      <span>Optional</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => removeVerifyRow(idx)}
-                      className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/15 hover:text-rose-500"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+          {/* 2. Review & Merge Governance */}
+          <div className="space-y-4 py-6">
+            <div>
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">
+                Review &amp; Merge Governance
+              </h4>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                Control multi-reviewer consensus and who may execute SHA-bound local merges.
+              </p>
             </div>
-          )}
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          {/* Danger zone */}
-          <div>
-            {!confirmDelete ? (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-rose-500 hover:underline"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>Delete workspace</span>
-              </button>
-            ) : (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-rose-500">Delete &ldquo;{activeWorkspace.name}&rdquo;?</span>
-                <button
-                  type="button"
-                  onClick={() => void deleteWorkspace(activeWorkspace.id)}
-                  className="rounded bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-500"
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="guardrails-review-mode-select"
+                  className="block text-xs font-medium text-[var(--text-secondary)]"
                 >
-                  Confirm Delete
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="text-[var(--text-muted)] hover:underline"
+                  Review Mode
+                </label>
+                <select
+                  id="guardrails-review-mode-select"
+                  data-testid="guardrails-review-mode"
+                  value={reviewMode}
+                  onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
+                  className={INPUT_CLASS}
                 >
-                  Cancel
-                </button>
+                  <option value="single">Single Reviewer (Default)</option>
+                  <option value="dual_consensus">Dual Consensus (All Reviewers Must Approve)</option>
+                  <option value="advisor_synthesizes">Advisor Synthesizes (Multi-Reviewer)</option>
+                </select>
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {REVIEW_MODE_DESCRIPTIONS[reviewMode]}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="guardrails-merge-authority-select"
+                  className="block text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  Merge Authority
+                </label>
+                <select
+                  id="guardrails-merge-authority-select"
+                  data-testid="guardrails-merge-authority"
+                  value={mergeAuthority}
+                  onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
+                  className={INPUT_CLASS}
+                >
+                  <option value="human">Human Only (Default · Recommended)</option>
+                  <option value="advisor">Advisor Autonomous (Verified Advisor Pane)</option>
+                  <option value="either">Human or Advisor</option>
+                </select>
+                {mergeAuthority === 'human' && (
+                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                    {MERGE_AUTHORITY_DESCRIPTIONS.human}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {mergeAuthority !== 'human' && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>{MERGE_AUTHORITY_DESCRIPTIONS[mergeAuthority]}</span>
               </div>
             )}
           </div>
 
-          <button
-            type="submit"
-            data-testid="save-guardrails-button"
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span>{saving ? 'Saving...' : 'Save Policy'}</span>
-          </button>
+          {/* 3. Loop & Stall Safeguards */}
+          <div className="space-y-4 py-6">
+            <div>
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">
+                Loop &amp; Stall Safeguards
+              </h4>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                Bound autonomous review loops, protect active human typing, and detect stalled PTYs.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  Max Review Rounds
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    data-testid="guardrails-max-rounds"
+                    value={maxReviewRounds}
+                    onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
+                    className={`font-mono-code tabular-nums pr-14 ${INPUT_CLASS}`}
+                  />
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                    rounds
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  Escalates to Advisor after limit
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  Human-Typing Shield
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min={0}
+                    max={300}
+                    data-testid="guardrails-draft-wait"
+                    value={draftWaitSeconds}
+                    onChange={(e) => setDraftWaitSeconds(Number(e.target.value))}
+                    className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS}`}
+                  />
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                    sec
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  Pauses queued handoffs while typing
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  Stall Watchdog
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    step="any"
+                    data-testid="guardrails-stall-timeout"
+                    value={stallTimeoutMinutes}
+                    onChange={(e) => {
+                      setStallTimeoutDirty(true);
+                      setStallTimeoutMinutes(Number(e.target.value));
+                    }}
+                    className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS}`}
+                  />
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                    min
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  {stallTimeoutMinutes <= 0 ? 'Disabled (watchdog off)' : 'Set 0 to disable'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* 4. Deterministic Verify Commands */}
+          <div id="settings-verify" className="scroll-mt-14 space-y-3 py-6 lg:scroll-mt-6">
+            <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <h4 className="text-xs font-semibold text-[var(--text-primary)]">
+                    Deterministic Verify Commands
+                  </h4>
+                  {verifyCommands.length > 0 && (
+                    <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                      {verifyCommands.length}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  Leave empty to let agents run checks freely, or add deterministic commands for the
+                  SHA-bound merge gate.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                data-testid="add-verify-command"
+                onClick={addVerifyCommand}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+              >
+                <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>Add Command</span>
+              </button>
+            </div>
+
+            <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
+              {verifyCommands.length > 0 ? (
+                <>
+                  <div className="hidden bg-[var(--bg-elevated)]/50 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_84px_32px] sm:gap-2.5">
+                    <span>Step Name</span>
+                    <span>Shell Command</span>
+                    <span className="text-center">Optional</span>
+                    <span className="sr-only">Remove</span>
+                  </div>
+
+                  {verifyCommands.map((cmd, idx) => (
+                    <div
+                      key={cmd.id}
+                      className="grid grid-cols-1 items-center gap-2 px-3 py-2 sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_84px_32px] sm:gap-2.5"
+                    >
+                      <input
+                        type="text"
+                        value={cmd.name}
+                        onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
+                        placeholder="Step Name"
+                        aria-label="Verify step name"
+                        className="w-full rounded-md border border-transparent bg-[var(--bg-app)]/70 px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={cmd.command}
+                        onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
+                        placeholder="e.g. pnpm typecheck && pnpm test"
+                        aria-label="Verify shell command"
+                        className="font-mono-code w-full rounded-md border border-transparent bg-[var(--bg-app)]/70 px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
+                      />
+                      <div className="flex items-center justify-between sm:justify-center">
+                        <span className="text-[11px] text-[var(--text-muted)] sm:hidden">
+                          Optional
+                        </span>
+                        <Switch
+                          size="sm"
+                          checked={Boolean(cmd.optional)}
+                          onChange={(checked) => updateVerifyRow(idx, { optional: checked })}
+                          aria-label={`Mark ${cmd.name || 'verify step'} as optional`}
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => removeVerifyRow(idx)}
+                          aria-label={`Remove ${cmd.name || 'verify step'}`}
+                          title="Remove command"
+                          className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <div className="px-3.5 py-3 text-xs text-[var(--text-muted)]">
+                  No deterministic verify commands configured — agents will run project checks
+                  freely.
+                </div>
+              )}
+            </div>
+          </div>
         </div>
+
+        {/* Sticky Dirty-State Save Bar — shown ONLY when policy differs from saved workspace */}
+        {isDirty && (
+          <div
+            data-testid="guardrails-dirty-bar"
+            className="sticky bottom-3 z-20 mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-lg backdrop-blur-xs"
+          >
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+              <span>Unsaved policy changes</span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => syncFromWorkspace(activeWorkspace)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+              <button
+                type="submit"
+                data-testid="save-guardrails-button"
+                disabled={saving}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{saving ? 'Saving...' : 'Save Policy'}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </form>
+
+      {/* Calm Danger Zone */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-5 sm:flex-nowrap">
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-semibold text-[var(--text-primary)]">Danger Zone</div>
+          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+            Remove <span className="font-medium text-[var(--text-secondary)]">{activeWorkspace.name}</span>{' '}
+            from 24hours and stop its panes. Your local Git repository files remain untouched.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          data-testid="delete-workspace-button"
+          onClick={() => setDeleteDialogOpen(true)}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/35 bg-transparent px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:text-rose-400"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          <span>Delete workspace</span>
+        </button>
+      </div>
+
+      <ConfirmDialog
+        open={deleteDialogOpen}
+        title="Delete Workspace"
+        description={`Remove "${activeWorkspace.name}" from 24hours? Active PTY panes, tasks, and patrol schedules for this workspace will be stopped and removed from the daemon database. Your Git repository on disk will not be deleted.`}
+        confirmLabel="Delete Workspace"
+        destructive
+        busy={deletingWorkspace}
+        onConfirm={handleConfirmDeleteWorkspace}
+        onCancel={() => setDeleteDialogOpen(false)}
+      />
     </section>
   );
 }

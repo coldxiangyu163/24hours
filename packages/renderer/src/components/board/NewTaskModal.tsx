@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
-import { Plus, Send, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { GitBranch, Send, Tag, X } from 'lucide-react';
 import { KANBAN_COLUMNS, type TaskPriority, type TaskStatus } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
 import { TASK_STATUS_LABELS } from '../../utils/format';
+import { Switch } from '../common/Switch';
 
 interface NewTaskModalProps {
   open: boolean;
@@ -23,13 +24,27 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [dispatchToDev, setDispatchToDev] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, submitting, onClose]);
+
   if (!open || !activeWorkspace) return null;
 
   const devPane = activeWorkspace.panes.find((p) => p.role === 'dev') ?? activeWorkspace.panes[0];
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+  const submitShortcut = isMac ? '⌘↵' : 'Ctrl↵';
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!title.trim()) return;
+  const submitTask = async () => {
+    if (!title.trim() || submitting) return;
     setSubmitting(true);
     try {
       const labels = labelsInput
@@ -68,31 +83,57 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     }
   };
 
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitTask();
+  };
+
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void submitTask();
+    }
+  };
+
   return (
     <div
       data-testid="new-task-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="new-task-modal-title"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-xs"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Create Task</h3>
+      <div className="w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
+        {/* Quiet Breadcrumb Header */}
+        <div className="flex items-center justify-between px-5 pb-2 pt-3.5">
+          <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--text-secondary)]">
+              {activeWorkspace.name}
+            </span>
+            <span aria-hidden="true" className="text-[var(--text-faint)]">
+              /
+            </span>
+            <h3 id="new-task-modal-title" className="font-medium text-[var(--text-primary)]">
+              New Task
+            </h3>
+          </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
-            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
+            aria-label="Close new task modal"
+            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Title
-            </label>
+        <form onSubmit={handleSubmit} onKeyDown={handleComposerKeyDown}>
+          {/* Linear-Style Borderless Composer Body */}
+          <div className="space-y-2 px-5 pb-4 pt-1">
             <input
               type="text"
               autoFocus
@@ -100,51 +141,48 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               data-testid="task-title-input"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Fix WebSocket reconnect race on workspace switch"
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500 focus:outline-none"
+              placeholder="Task title"
+              aria-label="Task title"
+              className="w-full bg-transparent text-[15px] font-medium tracking-[-0.01em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none"
             />
-          </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Description & Context
-            </label>
             <textarea
               rows={4}
               data-testid="task-desc-input"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Describe the issue, expected outcome, or constraints..."
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500 focus:outline-none"
+              placeholder="Add description, reproduction notes, or acceptance criteria..."
+              aria-label="Task description"
+              className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] focus:outline-none"
             />
-          </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                Priority
-              </label>
+            {/* Compact Property Pill Row */}
+            <div className="flex flex-wrap items-center gap-2 pt-2">
               <select
                 data-testid="task-priority-select"
+                aria-label="Priority"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
               >
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
                 <option value="urgent">Urgent</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
               </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                Initial Column
-              </label>
+
               <select
                 data-testid="task-status-select"
-                value={status}
+                aria-label="Initial column"
+                disabled={dispatchToDev}
+                title={
+                  dispatchToDev
+                    ? 'Dispatched tasks start in In Progress'
+                    : 'Initial Kanban column'
+                }
+                value={dispatchToDev ? 'active' : status}
                 onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-55"
               >
                 {KANBAN_COLUMNS.map((col) => (
                   <option key={col} value={col}>
@@ -152,66 +190,86 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   </option>
                 ))}
               </select>
+
+              <div className="relative flex items-center">
+                <Tag
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-faint)]"
+                />
+                <input
+                  type="text"
+                  value={labelsInput}
+                  onChange={(e) => setLabelsInput(e.target.value)}
+                  placeholder="Labels (a, b)"
+                  aria-label="Labels"
+                  className="h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="relative flex min-w-[148px] flex-1 items-center">
+                <GitBranch
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-faint)]"
+                />
+                <input
+                  type="text"
+                  value={branchName}
+                  onChange={(e) => setBranchName(e.target.value)}
+                  placeholder="Branch (auto)"
+                  aria-label="Branch name"
+                  className="font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                Labels (comma-separated)
-              </label>
-              <input
-                type="text"
-                value={labelsInput}
-                onChange={(e) => setLabelsInput(e.target.value)}
-                placeholder="bug, backend"
-                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                Branch (optional)
-              </label>
-              <input
-                type="text"
-                value={branchName}
-                onChange={(e) => setBranchName(e.target.value)}
-                placeholder="auto-generated worktree branch"
-                className="font-mono-code w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
-              />
-            </div>
-          </div>
+          {/* Footer: Dispatch Switch on left, Cancel & Create Task on right */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-5 py-3">
+            {devPane ? (
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="new-task-dispatch-switch"
+                  size="sm"
+                  checked={dispatchToDev}
+                  onChange={setDispatchToDev}
+                  disabled={submitting}
+                  aria-label={`Dispatch to ${devPane.name}`}
+                />
+                <label
+                  htmlFor="new-task-dispatch-switch"
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] select-none"
+                >
+                  <Send className="h-3 w-3 text-[var(--accent-fg)]" />
+                  <span>Dispatch to {devPane.name}</span>
+                </label>
+              </div>
+            ) : (
+              <span />
+            )}
 
-          {devPane && (
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-xs text-[var(--text-primary)]">
-              <input
-                type="checkbox"
-                checked={dispatchToDev}
-                onChange={(e) => setDispatchToDev(e.target.checked)}
-                className="h-3.5 w-3.5 accent-emerald-500"
-              />
-              <Send className="h-3.5 w-3.5 text-emerald-500" />
-              <span>Dispatch immediately to {devPane.name} pane</span>
-            </label>
-          )}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              data-testid="create-task-submit"
-              disabled={submitting || !title.trim()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{submitting ? 'Creating...' : 'Create Task'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onClose}
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                data-testid="create-task-submit"
+                disabled={submitting || !title.trim()}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <span>{submitting ? 'Creating...' : 'Create Task'}</span>
+                {!submitting && (
+                  <kbd className="font-mono-code rounded bg-white/15 px-1 py-0.5 text-[10px] font-normal leading-none text-white/90">
+                    {submitShortcut}
+                  </kbd>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>

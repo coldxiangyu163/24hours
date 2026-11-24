@@ -4,19 +4,24 @@ import {
   Archive,
   ArchiveRestore,
   ArrowRight,
+  ArrowUpRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   Copy,
-  ExternalLink,
   FolderGit2,
   GitBranch,
+  GitMerge,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
   Plus,
   Save,
   Send,
   ShieldCheck,
   Sparkles,
-  Tag,
   Trash2,
   X,
   XCircle,
@@ -33,17 +38,16 @@ import { apiClient } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
 import { isTaskEscalated } from '../../utils/briefing';
 import {
-  copyToClipboard,
   formatDurationMs,
   formatRelativeTime,
   HANDOFF_DELIVERY_META,
   HANDOFF_KIND_LABELS,
-  ROLE_META,
   shortSha,
   TASK_STATUS_LABELS,
 } from '../../utils/format';
+import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
-import { MergeGateCard } from './MergeGateCard';
+import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 
 interface TaskDetailDrawerProps {
   task: Task;
@@ -51,6 +55,16 @@ interface TaskDetailDrawerProps {
   onMergeGateScrolled?: () => void;
   onClose: () => void;
 }
+
+type DrawerTabId = 'overview' | 'changes' | 'activity';
+
+const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
+  inbox: 'bg-zinc-400 dark:bg-zinc-500',
+  active: 'bg-emerald-500',
+  review: 'bg-amber-500',
+  ready: 'bg-cyan-500',
+  done: 'bg-sky-500',
+};
 
 export function TaskDetailDrawer({
   task,
@@ -66,15 +80,22 @@ export function TaskDetailDrawer({
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const [activeTab, setActiveTab] = useState<DrawerTabId>(() =>
+    scrollToMergeGate || task.status === 'ready' ? 'changes' : 'overview',
+  );
+  const [wideOverride, setWideOverride] = useState<boolean | null>(null);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const [mergeSummary, setMergeSummary] = useState<MergePreviewSummary | null>(null);
+
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
   const [conclusionInput, setConclusionInput] = useState(task.conclusion ?? '');
+  const [conclusionFocused, setConclusionFocused] = useState(false);
   const [savingConclusion, setSavingConclusion] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [newLabelInput, setNewLabelInput] = useState('');
   const [saving, setSaving] = useState(false);
-  const [copiedWorktree, setCopiedWorktree] = useState(false);
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -83,6 +104,9 @@ export function TaskDetailDrawer({
   const [taskHandoffs, setTaskHandoffs] = useState<HandoffEvent[]>([]);
   const [verifying, setVerifying] = useState(false);
   const [dispatching, setDispatching] = useState(false);
+
+  // Expanded verification step outputs (failed steps default expanded)
+  const [expandedVerifySteps, setExpandedVerifySteps] = useState<Record<string, boolean>>({});
 
   // Record review verdict form
   const [reviewFormOpen, setReviewFormOpen] = useState(false);
@@ -96,12 +120,14 @@ export function TaskDetailDrawer({
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
   const [advisorPrompt, setAdvisorPrompt] = useState('');
 
-  const mergeGateSectionRef = useRef<HTMLDivElement>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
+  const { copied: copiedTaskId, copy: copyTaskId } = useCopyFeedback(2000);
 
   const panes = activeWorkspace?.panes ?? [];
   const devPane = panes.find((p) => p.role === 'dev');
   const reviewPane = panes.find((p) => p.role === 'review');
   const advisorPane = panes.find((p) => p.role === 'advisor');
+  const assignedPane = panes.find((p) => p.id === task.assignedPaneId) ?? null;
 
   useEffect(() => {
     setTitle(task.title);
@@ -111,11 +137,40 @@ export function TaskDetailDrawer({
     setStatus(task.status);
   }, [task.id, task.title, task.description, task.conclusion, task.priority, task.status]);
 
+  // Context-smart tab selection when switching tasks
   useEffect(() => {
-    setCopiedWorktree(false);
+    setActiveTab(scrollToMergeGate || task.status === 'ready' ? 'changes' : 'overview');
+    setWideOverride(null);
+    setOverflowOpen(false);
+    setMergeSummary(null);
     setConfirmDeleteOpen(false);
     setNewLabelInput('');
+    setExpandedVerifySteps({});
+    setReviewFormOpen(false);
+    setAdvisorPromptOpen(false);
   }, [task.id]);
+
+  // Switch directly to Changes & Merge when triggered via Open Merge Gate
+  useEffect(() => {
+    if (!scrollToMergeGate) return;
+    setActiveTab('changes');
+    onMergeGateScrolled?.();
+  }, [scrollToMergeGate, onMergeGateScrolled]);
+
+  // Default expand failed verification steps when verify result updates
+  useEffect(() => {
+    const steps = task.lastVerifyResult?.steps ?? [];
+    if (steps.length === 0) return;
+    setExpandedVerifySteps((prev) => {
+      const next = { ...prev };
+      for (const step of steps) {
+        if (!(step.commandId in next) && !step.passed && step.outputTail) {
+          next[step.commandId] = true;
+        }
+      }
+      return next;
+    });
+  }, [task.lastVerifyResult]);
 
   useEffect(() => {
     if (!reviewerPaneId) {
@@ -125,6 +180,18 @@ export function TaskDetailDrawer({
       }
     }
   }, [reviewerPaneId, reviewPane, advisorPane, panes]);
+
+  // Close overflow menu on outside click
+  useEffect(() => {
+    if (!overflowOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target as Node)) {
+        setOverflowOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [overflowOpen]);
 
   const loadDetail = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -142,30 +209,27 @@ export function TaskDetailDrawer({
   }, [loadDetail, task.updatedAt]);
 
   useEffect(() => {
-    if (!scrollToMergeGate) return;
-    const frame = window.requestAnimationFrame(() => {
-      mergeGateSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      onMergeGateScrolled?.();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [scrollToMergeGate, task.id, onMergeGateScrolled]);
-
-  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !confirmDeleteOpen) {
-        onClose();
+      if (e.key === 'Escape') {
+        if (overflowOpen) {
+          setOverflowOpen(false);
+          return;
+        }
+        if (!confirmDeleteOpen) {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, confirmDeleteOpen]);
+  }, [onClose, confirmDeleteOpen, overflowOpen]);
 
   if (!activeWorkspace) return null;
 
+  const isWide = wideOverride !== null ? wideOverride : activeTab === 'changes';
   const isDirty = title.trim() !== task.title || description !== task.description;
   const savedConclusion = task.conclusion ?? '';
   const conclusionDirty = conclusionInput.trim() !== savedConclusion.trim();
-
   const escalated = isTaskEscalated(task);
 
   const handleSaveConclusion = async (overrideValue?: string | null) => {
@@ -243,20 +307,6 @@ export function TaskDetailDrawer({
   const handleRemoveLabel = async (labelToRemove: string) => {
     const nextLabels = task.labels.filter((l) => l !== labelToRemove);
     await updateTask(task.id, { labels: nextLabels });
-  };
-
-  const handleCopyWorktree = async () => {
-    if (!task.worktreePath) return;
-    const ok = await copyToClipboard(task.worktreePath);
-    if (ok) {
-      setCopiedWorktree(true);
-      pushToast({
-        title: 'Copied worktree path',
-        description: task.worktreePath,
-        tone: 'info',
-      });
-      window.setTimeout(() => setCopiedWorktree(false), 2000);
-    }
   };
 
   const handleConfirmDelete = async () => {
@@ -378,6 +428,7 @@ export function TaskDetailDrawer({
       actor: ev.actor,
       text: ev.summary,
       escalated: ev.type === 'escalated',
+      positive: ev.type === 'merged' || ev.type === 'verify_passed',
       deliveryStatus: undefined as HandoffEvent['deliveryStatus'] | undefined,
       deliveryError: undefined as string | undefined,
     })),
@@ -388,291 +439,538 @@ export function TaskDetailDrawer({
       actor: `${h.fromRole ?? 'human'} → ${h.toRole}`,
       text: h.message,
       escalated: h.escalatedToAdvisor,
+      positive: h.kind === 'review_approved',
       deliveryStatus: h.deliveryStatus,
       deliveryError: h.deliveryError || h.error || undefined,
     })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
+  // Determine primary workflow button styling based on status
+  const primaryActionKey: 'dispatch' | 'review' | 'verdict' | 'advisor' | 'merge' | null =
+    task.status === 'inbox'
+      ? 'dispatch'
+      : task.status === 'active'
+        ? 'review'
+        : task.status === 'review'
+          ? escalated
+            ? 'advisor'
+            : 'verdict'
+          : task.status === 'ready'
+            ? 'merge'
+            : null;
+
+  const primaryBtnClass =
+    'inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45';
+  const secondaryBtnClass =
+    'inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
+
+  const conclusionBarClass = escalated
+    ? 'border-l-rose-500 bg-rose-500/[0.06]'
+    : task.status === 'ready'
+      ? 'border-l-emerald-500 bg-emerald-500/[0.06]'
+      : 'border-l-[var(--border-strong)] bg-[var(--bg-elevated)]/45';
+
   return (
     <div
       data-testid="task-detail-drawer"
-      className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[1px]"
+      className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[1px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !confirmDeleteOpen) onClose();
       }}
     >
-      <aside className="flex h-full w-full max-w-xl flex-col border-l border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-        {/* Drawer Header (Delete moved to bottom Danger Zone away from Close button) */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3">
-          <div className="flex items-center gap-2">
+      <aside
+        className={`flex h-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
+          isWide ? 'w-[920px] max-w-[94vw]' : 'w-[680px] max-w-[92vw]'
+        }`}
+      >
+        {/* Clean Sticky Header (h-12) */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
+          <div className="flex min-w-0 items-center gap-2">
             {typeof task.seq === 'number' && (
               <span
                 data-testid="drawer-task-seq"
-                className="font-mono-code rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]"
+                className="font-mono-code tabular-nums shrink-0 text-xs font-semibold text-[var(--text-muted)]"
               >
                 #{task.seq}
               </span>
             )}
-            <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
-              {task.id.slice(0, 8)}
-            </span>
+
+            {/* Clickable Status Selector */}
+            <div className="relative inline-flex shrink-0 items-center">
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute left-2 h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`}
+              />
+              <select
+                data-testid="drawer-status-select"
+                aria-label="Task status"
+                value={status}
+                onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
+                className="h-7 cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-5 pr-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+              >
+                {KANBAN_COLUMNS.map((col) => (
+                  <option key={col} value={col}>
+                    {TASK_STATUS_LABELS[col]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Clickable Priority Selector */}
+            <select
+              data-testid="drawer-priority-select"
+              aria-label="Task priority"
+              value={priority}
+              onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
+              className="h-7 shrink-0 cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            >
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+
+            {/* Review Round / Escalation Indicator */}
             <span
               data-testid="drawer-review-rounds"
-              className={`font-mono-code inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
                 escalated
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                  ? 'bg-rose-500/[0.10] text-rose-600 dark:text-rose-400'
+                  : task.reviewRound > 0
+                    ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
+                    : 'text-[var(--text-muted)]'
               }`}
             >
-              {escalated && <AlertTriangle className="h-3 w-3" />}
-              R{task.reviewRound}/{task.maxReviewRounds}
-              {escalated ? ' · Escalated' : ''}
+              {escalated && <AlertTriangle className="h-3 w-3 shrink-0" />}
+              <span>
+                R{task.reviewRound}/{task.maxReviewRounds}
+                {escalated ? ' · Escalated' : ''}
+              </span>
             </span>
+
+            {/* Subtle Hover/Copy Internal ID Trigger */}
+            <CopyButton
+              text={task.id}
+              iconOnly
+              variant="ghost"
+              size="xs"
+              title={`Copy task ID (${task.id})`}
+              aria-label="Copy task ID"
+              className="text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
+            />
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
+            {/* Wide / Compact Drawer Toggle */}
             <button
               type="button"
-              data-testid="task-archive-button"
-              onClick={() => void updateTask(task.id, { archived: !task.archived })}
-              className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              title={task.archived ? 'Unarchive task' : 'Archive task'}
+              data-testid="drawer-width-toggle"
+              onClick={() => setWideOverride(!isWide)}
+              title={isWide ? 'Switch to compact width' : 'Expand to wide view'}
+              aria-label={isWide ? 'Switch to compact width' : 'Expand to wide view'}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              {task.archived ? (
-                <ArchiveRestore className="h-4 w-4" />
+              {isWide ? (
+                <Minimize2 className="h-3.5 w-3.5" />
               ) : (
-                <Archive className="h-4 w-4" />
+                <Maximize2 className="h-3.5 w-3.5" />
               )}
             </button>
+
+            {/* Overflow Menu (Archive, Copy ID, Delete) */}
+            <div ref={overflowMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="drawer-overflow-menu"
+                aria-haspopup="menu"
+                aria-expanded={overflowOpen}
+                aria-label="More task actions"
+                title="More actions"
+                onClick={() => setOverflowOpen((v) => !v)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+
+              {overflowOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-30 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="task-archive-button"
+                    onClick={() => {
+                      setOverflowOpen(false);
+                      void updateTask(task.id, { archived: !task.archived });
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {task.archived ? (
+                      <ArchiveRestore className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    ) : (
+                      <Archive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    )}
+                    <span>{task.archived ? 'Unarchive task' : 'Archive task'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void copyTaskId(task.id);
+                      setOverflowOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {copiedTaskId ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    )}
+                    <span>{copiedTaskId ? 'Copied ID' : 'Copy task ID'}</span>
+                  </button>
+
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="task-delete-button"
+                    onClick={() => {
+                      setOverflowOpen(false);
+                      setConfirmDeleteOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-500/[0.08] dark:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete task</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               data-testid="close-task-drawer"
               onClick={onClose}
               aria-label="Close task drawer"
-              className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Scrollable Content */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-          {/* Prominent Editable One-Line Conclusion Card */}
-          <section
-            data-testid="task-conclusion-card"
-            className="space-y-2 rounded-lg border border-cyan-500/35 bg-cyan-500/[0.06] p-3"
+        {/* Segmented Tab Bar */}
+        <nav
+          role="tablist"
+          aria-label="Task detail sections"
+          className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
+            data-testid="drawer-tab-overview"
+            onClick={() => setActiveTab('overview')}
+            className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+              activeTab === 'overview'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+            }`}
           >
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="task-conclusion-field"
-                className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-700 dark:text-cyan-300"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>One-Line Conclusion</span>
-              </label>
-              <div className="flex items-center gap-1.5">
-                {savedConclusion && (
+            <span>Overview</span>
+            {activeTab === 'overview' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-t-full bg-[var(--accent)]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'changes'}
+            data-testid="drawer-tab-changes"
+            onClick={() => setActiveTab('changes')}
+            className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+              activeTab === 'changes'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+            }`}
+          >
+            <span>Changes &amp; Merge</span>
+            {mergeSummary && mergeSummary.filesCount > 0 && (
+              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                {mergeSummary.filesCount}
+              </span>
+            )}
+            {(task.mergedSha || mergeSummary?.canMerge) && (
+              <CheckCircle2
+                aria-label={task.mergedSha ? 'Merged' : 'Mergeable'}
+                className="h-3 w-3 text-emerald-500"
+              />
+            )}
+            {activeTab === 'changes' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-t-full bg-[var(--accent)]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'activity'}
+            data-testid="drawer-tab-activity"
+            onClick={() => setActiveTab('activity')}
+            className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+              activeTab === 'activity'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+            }`}
+          >
+            <span>Activity</span>
+            <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+              {timeline.length}
+            </span>
+            {activeTab === 'activity' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-t-full bg-[var(--accent)]" />
+            )}
+          </button>
+        </nav>
+
+        {/* Tab 1: Overview */}
+        {activeTab === 'overview' && (
+          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+            {/* Inline-Editable Borderless Hero Title + Description */}
+            <div className="space-y-2">
+              <input
+                type="text"
+                data-testid="drawer-title-input"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && isDirty) {
+                    e.preventDefault();
+                    void handleSave();
+                  }
+                }}
+                aria-label="Task title"
+                className="-mx-1.5 w-[calc(100%+12px)] rounded-md bg-transparent px-1.5 py-1 text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
+              />
+              <textarea
+                rows={3}
+                data-testid="drawer-desc-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && isDirty) {
+                    e.preventDefault();
+                    void handleSave();
+                  }
+                }}
+                placeholder="Add task details, reproduction notes, or acceptance criteria..."
+                aria-label="Task description"
+                className="-mx-1.5 w-[calc(100%+12px)] resize-y rounded-md bg-transparent px-1.5 py-1 text-[13px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
+              />
+
+              {isDirty && (
+                <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    data-testid="task-conclusion-clear"
-                    disabled={savingConclusion}
-                    onClick={() => void handleSaveConclusion(null)}
-                    className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
+                    disabled={saving}
+                    onClick={() => {
+                      setTitle(task.title);
+                      setDescription(task.description);
+                    }}
+                    className="h-7 rounded-md px-2.5 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    Clear
+                    Discard
                   </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="task-conclusion-save"
-                  disabled={savingConclusion || !conclusionDirty}
-                  onClick={() => void handleSaveConclusion()}
-                  className="inline-flex items-center gap-1 rounded bg-cyan-600 px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-45"
-                >
-                  <Save className="h-2.5 w-2.5" />
-                  <span>{savingConclusion ? 'Saving...' : 'Save'}</span>
-                </button>
-              </div>
-            </div>
-            <input
-              id="task-conclusion-field"
-              type="text"
-              data-testid="task-conclusion-input"
-              maxLength={500}
-              value={conclusionInput}
-              onChange={(e) => setConclusionInput(e.target.value)}
-              onBlur={() => {
-                if (conclusionDirty) {
-                  void handleSaveConclusion();
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleSaveConclusion();
-                }
-              }}
-              placeholder="Concise 1-line Advisor headline or merge readiness conclusion..."
-              className="w-full rounded-md border border-cyan-500/30 bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-cyan-500 focus:outline-none"
-            />
-          </section>
-
-          {/* Quick jump to live panes */}
-          {panes.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                Jump to pane:
-              </span>
-              {panes.map((p) => {
-                const roleMeta = ROLE_META[p.role] ?? ROLE_META.custom;
-                return (
                   <button
-                    key={p.id}
+                    type="button"
+                    data-testid="drawer-save-button"
+                    disabled={saving || !title.trim()}
+                    onClick={() => void handleSave()}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    <Save className="h-3 w-3" />
+                    <span>{saving ? 'Saving...' : 'Save'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Wrapping Editable Conclusion Callout */}
+            <section
+              data-testid="task-conclusion-card"
+              className={`rounded-r-md border-l-2 px-3.5 py-2.5 transition-colors ${conclusionBarClass}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="task-conclusion-field"
+                  className="text-[11px] font-medium text-[var(--text-muted)]"
+                >
+                  Conclusion
+                </label>
+                {(conclusionDirty || conclusionFocused) && (
+                  <div className="flex items-center gap-1.5">
+                    {savedConclusion && (
+                      <button
+                        type="button"
+                        data-testid="task-conclusion-clear"
+                        disabled={savingConclusion}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => void handleSaveConclusion(null)}
+                        className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="task-conclusion-save"
+                      disabled={savingConclusion || !conclusionDirty}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleSaveConclusion()}
+                      className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-45"
+                    >
+                      <Save className="h-2.5 w-2.5" />
+                      <span>{savingConclusion ? 'Saving...' : 'Save'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="mt-1 grid">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none invisible col-start-1 row-start-1 min-h-[26px] whitespace-pre-wrap break-words py-0.5 text-[13px] font-medium leading-relaxed"
+                >
+                  {(conclusionInput ||
+                    'Add concise Advisor headline or merge readiness conclusion...') + '\u200b'}
+                </div>
+                <textarea
+                  id="task-conclusion-field"
+                  data-testid="task-conclusion-input"
+                  rows={1}
+                  maxLength={500}
+                  value={conclusionInput}
+                  onFocus={() => setConclusionFocused(true)}
+                  onChange={(e) => setConclusionInput(e.target.value)}
+                  onBlur={() => {
+                    setConclusionFocused(false);
+                    if (conclusionDirty) {
+                      void handleSaveConclusion();
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSaveConclusion();
+                    }
+                  }}
+                  placeholder="Add concise Advisor headline or merge readiness conclusion..."
+                  className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words bg-transparent py-0.5 text-[13px] font-medium leading-relaxed text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus:outline-none"
+                />
+              </div>
+            </section>
+
+            {/* Compact 2-Column Hairline Property Grid */}
+            <dl className="grid grid-cols-[116px_1fr] items-center gap-x-4 gap-y-2.5 border-y border-[var(--border-subtle)] py-3.5 text-xs">
+              <dt className="text-[var(--text-muted)]">Status</dt>
+              <dd className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
+                <span className={`h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`} />
+                <span>{TASK_STATUS_LABELS[status]}</span>
+                {task.mergedSha && (
+                  <code className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--text-muted)]">
+                    Merged {shortSha(task.mergedSha)}
+                  </code>
+                )}
+              </dd>
+
+              <dt className="text-[var(--text-muted)]">Priority</dt>
+              <dd className="capitalize text-[var(--text-primary)]">{priority}</dd>
+
+              <dt className="text-[var(--text-muted)]">Assigned pane</dt>
+              <dd className="flex min-w-0 items-center gap-1.5">
+                {assignedPane ? (
+                  <button
                     type="button"
                     onClick={() => {
-                      jumpToPane(p.id);
+                      jumpToPane(assignedPane.id);
                       onClose();
                     }}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-85 ${roleMeta.badgeClass}`}
+                    title={`Jump to ${assignedPane.name} pane`}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 -ml-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"
                   >
-                    <span>{p.name}</span>
-                    <ExternalLink className="h-2.5 w-2.5" />
+                    <span>{assignedPane.name}</span>
+                    <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                      ({assignedPane.role})
+                    </span>
+                    <ArrowUpRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   </button>
-                );
-              })}
-            </div>
-          )}
+                ) : (
+                  <span className="text-[var(--text-faint)]">Unassigned</span>
+                )}
+              </dd>
 
-          {/* Branch & Worktree Path Strip */}
-          {(task.branchName || task.worktreePath) && (
-            <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2 text-[11px]">
               {task.branchName && (
-                <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <GitBranch className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                  <span className="text-[var(--text-muted)]">Branch:</span>
-                  <code className="font-mono-code truncate font-medium text-[var(--text-primary)]">
-                    {task.branchName}
-                  </code>
-                </div>
+                <>
+                  <dt className="text-[var(--text-muted)]">Branch</dt>
+                  <dd className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
+                      <code
+                        className="font-mono-code truncate text-[12px] text-[var(--text-primary)]"
+                        title={task.branchName}
+                      >
+                        {task.branchName}
+                      </code>
+                    </div>
+                    <CopyButton
+                      text={task.branchName}
+                      iconOnly
+                      variant="ghost"
+                      size="xs"
+                      title="Copy branch name"
+                      aria-label="Copy branch name"
+                    />
+                  </dd>
+                </>
               )}
+
               {task.worktreePath && (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
-                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                    <span className="shrink-0 text-[var(--text-muted)]">Worktree:</span>
-                    <code
-                      className="font-mono-code truncate text-[var(--text-primary)]"
-                      title={task.worktreePath}
-                    >
-                      {task.worktreePath}
-                    </code>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="copy-worktree-path"
-                    onClick={() => void handleCopyWorktree()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                    title="Copy worktree path"
-                  >
-                    {copiedWorktree ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-500" />
-                        <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        <span>Copy</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+                <>
+                  <dt className="text-[var(--text-muted)]">Worktree</dt>
+                  <dd className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
+                      <code
+                        className="font-mono-code truncate text-[12px] text-[var(--text-secondary)]"
+                        title={task.worktreePath}
+                      >
+                        {task.worktreePath}
+                      </code>
+                    </div>
+                    <CopyButton
+                      text={task.worktreePath}
+                      data-testid="copy-worktree-path"
+                      variant="ghost"
+                      size="xs"
+                      label="Copy"
+                      copiedLabel="Copied"
+                      title="Copy worktree path"
+                    />
+                  </dd>
+                </>
               )}
-            </div>
-          )}
 
-          {/* Editable metadata */}
-          <div className="space-y-3">
-            <input
-              type="text"
-              data-testid="drawer-title-input"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm font-semibold text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
-            />
-            <textarea
-              rows={3}
-              data-testid="drawer-desc-input"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Add task details, reproduction notes, or acceptance criteria..."
-              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs leading-relaxed text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
-            />
-
-            {isDirty && (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  data-testid="drawer-save-button"
-                  disabled={saving}
-                  onClick={() => void handleSave()}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>{saving ? 'Saving...' : 'Save Changes'}</span>
-                </button>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
-                  Column Status
-                </label>
-                <select
-                  data-testid="drawer-status-select"
-                  value={status}
-                  onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
-                  className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                >
-                  {KANBAN_COLUMNS.map((col) => (
-                    <option key={col} value={col}>
-                      {TASK_STATUS_LABELS[col]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
-                  Priority
-                </label>
-                <select
-                  data-testid="drawer-priority-select"
-                  value={priority}
-                  onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
-                  className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                >
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Labels Editor (saves immediately) */}
-            <div className="space-y-1.5">
-              <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-                <Tag className="h-3 w-3" />
-                <span>Labels</span>
-              </label>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <dt className="self-start pt-1 text-[var(--text-muted)]">Labels</dt>
+              <dd className="flex flex-wrap items-center gap-1.5">
                 {task.labels.map((label) => (
                   <span
                     key={label}
                     data-testid={`drawer-label-chip-${label}`}
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
                   >
                     <span>#{label}</span>
                     <button
@@ -680,7 +978,7 @@ export function TaskDetailDrawer({
                       data-testid={`remove-label-${label}`}
                       onClick={() => void handleRemoveLabel(label)}
                       aria-label={`Remove label ${label}`}
-                      className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-500"
+                      className="rounded p-0.5 text-[var(--text-faint)] transition hover:text-rose-500"
                     >
                       <X className="h-2.5 w-2.5" />
                     </button>
@@ -699,204 +997,231 @@ export function TaskDetailDrawer({
                       }
                     }}
                     placeholder="Add label..."
-                    className="w-28 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500 focus:outline-none"
+                    className="h-6 w-24 rounded-md border border-[var(--border-subtle)] bg-transparent px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
                   <button
                     type="button"
                     data-testid="drawer-label-add"
                     disabled={!newLabelInput.trim()}
                     onClick={() => void handleAddLabel()}
-                    className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                    className="inline-flex h-6 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Plus className="h-3 w-3" />
                     <span>Add</span>
                   </button>
                 </div>
-              </div>
-            </div>
-          </div>
+              </dd>
+            </dl>
 
-          {/* 1-Click Workflow Actions */}
-          <section className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Pane-Native Actions
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                data-testid="task-dispatch-dev"
-                disabled={dispatching || !devPane}
-                title={devPane ? `Dispatch task to ${devPane.name}` : 'No Dev pane in this squad'}
-                onClick={() => void handleDispatchDev()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>Dispatch to Dev</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="task-handoff-review"
-                disabled={dispatching || !reviewPane}
-                title={
-                  reviewPane
-                    ? `Handoff task to ${reviewPane.name}`
-                    : 'No Review pane in this squad'
-                }
-                onClick={() => void handleHandoffReview()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-amber-300"
-              >
-                <ArrowRight className="h-3.5 w-3.5" />
-                <span>
-                  Handoff to Review (R{task.reviewRound}/{task.maxReviewRounds})
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="task-ask-advisor"
-                disabled={dispatching || !advisorPane}
-                title={
-                  advisorPane
-                    ? `Ask ${advisorPane.name} for guidance`
-                    : 'No Advisor pane in this squad'
-                }
-                onClick={() => {
-                  if (advisorPane) setAdvisorPromptOpen((v) => !v);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-cyan-300"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Ask Advisor</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="task-run-verify"
-                disabled={verifying}
-                onClick={() => void handleRunVerify()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-app)] disabled:opacity-50"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                <span>{verifying ? 'Verifying...' : 'Run Verify'}</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="task-record-review-toggle"
-                onClick={() => setReviewFormOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-app)]"
-              >
-                <ClipboardCheck className="h-3.5 w-3.5 text-amber-500" />
-                <span>Record Review Verdict</span>
-              </button>
-            </div>
-
-            {/* Inline Ask Advisor composer */}
-            {advisorPromptOpen && advisorPane && (
-              <div className="space-y-2 rounded-md border border-cyan-500/30 bg-[var(--bg-surface)] p-2.5">
-                <textarea
-                  rows={2}
-                  value={advisorPrompt}
-                  onChange={(e) => setAdvisorPrompt(e.target.value)}
-                  placeholder="Optional question for Advisor (leave blank for automatic check-in)..."
-                  className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs text-[var(--text-primary)]"
-                />
-                <div className="flex justify-end gap-2">
+            {/* Streamlined Context-Aware Action Bar */}
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {primaryActionKey === 'merge' && (
                   <button
                     type="button"
-                    onClick={() => setAdvisorPromptOpen(false)}
-                    className="rounded px-2 py-1 text-xs text-[var(--text-muted)]"
+                    onClick={() => setActiveTab('changes')}
+                    className={primaryBtnClass}
                   >
-                    Cancel
+                    <GitMerge className="h-3.5 w-3.5" />
+                    <span>Review &amp; Merge</span>
                   </button>
-                  <button
-                    type="button"
-                    data-testid="confirm-ask-advisor"
-                    onClick={() => void handleAskAdvisor()}
-                    className="rounded bg-cyan-600 px-3 py-1 text-xs font-medium text-white hover:bg-cyan-500"
-                  >
-                    Send to Advisor
-                  </button>
-                </div>
-              </div>
-            )}
+                )}
 
-            {/* Inline Record Review Verdict form */}
-            {reviewFormOpen && (
-              <div
-                data-testid="record-review-form"
-                className="space-y-2.5 rounded-md border border-amber-500/30 bg-[var(--bg-surface)] p-3"
-              >
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={reviewerPaneId}
-                    onChange={(e) => setReviewerPaneId(e.target.value)}
-                    className="rounded border border-[var(--border-strong)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    {panes.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.role})
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    data-testid="review-decision-select"
-                    value={reviewDecision}
-                    onChange={(e) =>
-                      setReviewDecision(
-                        e.target.value as 'approved' | 'changes_requested' | 'escalated',
-                      )
+                <button
+                  type="button"
+                  data-testid="task-dispatch-dev"
+                  disabled={dispatching || !devPane}
+                  title={
+                    devPane ? `Dispatch task to ${devPane.name}` : 'No Dev pane in this squad'
+                  }
+                  onClick={() => void handleDispatchDev()}
+                  className={
+                    primaryActionKey === 'dispatch' ? primaryBtnClass : secondaryBtnClass
+                  }
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Dispatch to Dev</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="task-handoff-review"
+                  disabled={dispatching || !reviewPane}
+                  title={
+                    reviewPane
+                      ? `Handoff task to ${reviewPane.name}`
+                      : 'No Review pane in this squad'
+                  }
+                  onClick={() => void handleHandoffReview()}
+                  className={
+                    primaryActionKey === 'review' ? primaryBtnClass : secondaryBtnClass
+                  }
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                  <span className="tabular-nums">
+                    Handoff to Review (R{task.reviewRound}/{task.maxReviewRounds})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="task-record-review-toggle"
+                  onClick={() => {
+                    setAdvisorPromptOpen(false);
+                    setReviewFormOpen((v) => !v);
+                  }}
+                  className={
+                    primaryActionKey === 'verdict' ? primaryBtnClass : secondaryBtnClass
+                  }
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5" />
+                  <span>Record Verdict</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="task-ask-advisor"
+                  disabled={dispatching || !advisorPane}
+                  title={
+                    advisorPane
+                      ? `Ask ${advisorPane.name} for guidance`
+                      : 'No Advisor pane in this squad'
+                  }
+                  onClick={() => {
+                    if (advisorPane) {
+                      setReviewFormOpen(false);
+                      setAdvisorPromptOpen((v) => !v);
                     }
-                    className="rounded border border-[var(--border-strong)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="approved">Approved</option>
-                    <option value="changes_requested">Changes Requested</option>
-                    <option value="escalated">Escalate to Advisor</option>
-                  </select>
-                </div>
-                <textarea
-                  rows={2}
-                  data-testid="review-summary-input"
-                  value={reviewSummary}
-                  onChange={(e) => setReviewSummary(e.target.value)}
-                  placeholder="Concise review verdict summary..."
-                  className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs text-[var(--text-primary)]"
-                />
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setReviewFormOpen(false)}
-                    className="rounded px-2 py-1 text-xs text-[var(--text-muted)]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="submit-review-verdict"
-                    disabled={!reviewSummary.trim() || dispatching}
-                    onClick={() => void handleSubmitReview()}
-                    className="rounded bg-amber-600 px-3 py-1 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-                  >
-                    Record Verdict
-                  </button>
-                </div>
-              </div>
-            )}
+                  }}
+                  className={
+                    primaryActionKey === 'advisor' ? primaryBtnClass : secondaryBtnClass
+                  }
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Ask Advisor</span>
+                </button>
 
-            {/* Multi-Reviewer Verdicts */}
+                <button
+                  type="button"
+                  data-testid="task-run-verify"
+                  disabled={verifying}
+                  onClick={() => void handleRunVerify()}
+                  className={secondaryBtnClass}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                  <span>{verifying ? 'Verifying...' : 'Run Verify'}</span>
+                </button>
+              </div>
+
+              {/* Inline Ask Advisor Composer */}
+              {advisorPromptOpen && advisorPane && (
+                <div className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3">
+                  <textarea
+                    rows={2}
+                    value={advisorPrompt}
+                    onChange={(e) => setAdvisorPrompt(e.target.value)}
+                    placeholder={`Question for ${advisorPane.name} (leave blank for automatic check-in)...`}
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAdvisorPromptOpen(false)}
+                      className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="confirm-ask-advisor"
+                      disabled={dispatching}
+                      onClick={() => void handleAskAdvisor()}
+                      className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
+                    >
+                      Send to Advisor
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Record Review Verdict Form */}
+              {reviewFormOpen && (
+                <div
+                  data-testid="record-review-form"
+                  className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={reviewerPaneId}
+                      onChange={(e) => setReviewerPaneId(e.target.value)}
+                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    >
+                      {panes.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.role})
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      data-testid="review-decision-select"
+                      value={reviewDecision}
+                      onChange={(e) =>
+                        setReviewDecision(
+                          e.target.value as 'approved' | 'changes_requested' | 'escalated',
+                        )
+                      }
+                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    >
+                      <option value="approved">Approved</option>
+                      <option value="changes_requested">Changes Requested</option>
+                      <option value="escalated">Escalate to Advisor</option>
+                    </select>
+                  </div>
+                  <textarea
+                    rows={2}
+                    data-testid="review-summary-input"
+                    value={reviewSummary}
+                    onChange={(e) => setReviewSummary(e.target.value)}
+                    placeholder="Concise review verdict summary..."
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReviewFormOpen(false)}
+                      className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="submit-review-verdict"
+                      disabled={!reviewSummary.trim() || dispatching}
+                      onClick={() => void handleSubmitReview()}
+                      className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
+                    >
+                      Record Verdict
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Reviewer Verdicts — Flat Hairline Section */}
             {task.reviewVerdicts && task.reviewVerdicts.length > 0 && (
-              <div
+              <section
                 data-testid="drawer-review-verdicts"
-                className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs"
+                className="space-y-2 border-t border-[var(--border-subtle)] pt-4"
               >
                 <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                    <ClipboardCheck className="h-3.5 w-3.5 text-amber-500" />
-                    <span>Reviewer Verdicts ({task.reviewVerdicts.length})</span>
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Reviewer Verdicts
+                  </h4>
+                  <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+                    {task.reviewVerdicts.length}
                   </span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="divide-y divide-[var(--border-subtle)]">
                   {task.reviewVerdicts
                     .slice()
                     .reverse()
@@ -904,40 +1229,40 @@ export function TaskDetailDrawer({
                       const reviewerPane = panes.find((p) => p.id === verdict.reviewerPaneId);
                       const decisionTone =
                         verdict.decision === 'approved'
-                          ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          ? 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400'
                           : verdict.decision === 'escalated'
-                            ? 'border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300'
-                            : 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300';
+                            ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
+                            : 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
                       return (
                         <div
                           key={`${verdict.round}-${verdict.reviewerPaneId}-${verdict.createdAt}-${idx}`}
-                          className="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+                          className="py-2.5 first:pt-1 last:pb-0"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+                              <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
                                 R{verdict.round}
                               </span>
                               <span className="font-medium text-[var(--text-primary)]">
                                 {reviewerPane ? reviewerPane.name : verdict.reviewerPaneId}
                               </span>
                               <span
-                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium capitalize ${decisionTone}`}
+                                className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${decisionTone}`}
                               >
                                 {verdict.decision.replace(/_/g, ' ')}
                               </span>
                               {verdict.headSha && (
-                                <code className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                                <code className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
                                   @{shortSha(verdict.headSha)}
                                 </code>
                               )}
                             </div>
-                            <span className="text-[10px] text-[var(--text-muted)]">
+                            <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
                               {formatRelativeTime(verdict.createdAt)}
                             </span>
                           </div>
                           {verdict.summary && (
-                            <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                            <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-secondary)]">
                               {verdict.summary}
                             </p>
                           )}
@@ -945,63 +1270,104 @@ export function TaskDetailDrawer({
                       );
                     })}
                 </div>
-              </div>
+              </section>
             )}
 
-            {/* Latest Verification Results */}
+            {/* Latest Verification Results — Flat Hairline Section with Collapsible Steps */}
             {task.lastVerifyResult && (
-              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
                     {task.lastVerifyResult.passed ? (
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                     ) : (
                       <XCircle className="h-3.5 w-3.5 text-rose-500" />
                     )}
                     <span>
-                      Last Verify {task.lastVerifyResult.passed ? 'Passed' : 'Failed'} @{' '}
-                      <code className="font-mono-code">
-                        {shortSha(task.lastVerifyResult.headSha)}
-                      </code>
+                      Verification {task.lastVerifyResult.passed ? 'Passed' : 'Failed'}
                     </span>
-                  </span>
-                  <span className="text-[10px] text-[var(--text-muted)]">
+                    <code className="font-mono-code text-[11px] font-normal text-[var(--text-muted)]">
+                      @{shortSha(task.lastVerifyResult.headSha)}
+                    </code>
+                  </div>
+                  <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
                     {formatRelativeTime(task.lastVerifyResult.finishedAt)}
                   </span>
                 </div>
+
                 {task.lastVerifyResult.steps.length > 0 && (
-                  <div className="mt-2 space-y-1">
-                    {task.lastVerifyResult.steps.map((step) => (
-                      <div
-                        key={step.commandId}
-                        className="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5"
-                      >
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-medium text-[var(--text-primary)]">
-                            {step.passed ? '✓' : '✗'} {step.name}
-                          </span>
-                          <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                            {formatDurationMs(step.durationMs)}
-                          </span>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {task.lastVerifyResult.steps.map((step) => {
+                      const hasOutput = Boolean(step.outputTail?.trim());
+                      const isOpen = Boolean(expandedVerifySteps[step.commandId]);
+                      return (
+                        <div key={step.commandId} className="py-1.5">
+                          <button
+                            type="button"
+                            disabled={!hasOutput}
+                            onClick={() => {
+                              if (!hasOutput) return;
+                              setExpandedVerifySteps((prev) => ({
+                                ...prev,
+                                [step.commandId]: !prev[step.commandId],
+                              }));
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded py-0.5 text-left text-xs ${
+                              hasOutput
+                                ? 'cursor-pointer hover:text-[var(--text-primary)]'
+                                : 'cursor-default'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {hasOutput ? (
+                                isOpen ? (
+                                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                                ) : (
+                                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                                )
+                              ) : (
+                                <span className="w-3 shrink-0" />
+                              )}
+                              <span
+                                className={
+                                  step.passed
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }
+                              >
+                                {step.passed ? '✓' : '✗'}
+                              </span>
+                              <span className="truncate font-medium text-[var(--text-primary)]">
+                                {step.name}
+                              </span>
+                            </span>
+                            <span className="font-mono-code tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]">
+                              {formatDurationMs(step.durationMs)}
+                            </span>
+                          </button>
+
+                          {hasOutput && isOpen && (
+                            <pre className="font-mono-code mt-1.5 max-h-48 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                              {step.outputTail}
+                            </pre>
+                          )}
                         </div>
-                        {step.outputTail && (
-                          <pre className="font-mono-code mt-1 max-h-20 overflow-auto text-[10px] text-[var(--text-secondary)]">
-                            {step.outputTail}
-                          </pre>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
-              </div>
+              </section>
             )}
-          </section>
+          </div>
+        )}
 
-          {/* SHA-Bound Human Merge Gate */}
-          <div ref={mergeGateSectionRef}>
+        {/* Tab 2: Changes & Merge (Full-Bleed inside Wide Drawer) */}
+        {activeTab === 'changes' && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <MergeGateCard
               workspaceId={activeWorkspace.id}
               task={task}
+              onPreviewSummary={setMergeSummary}
               onMerged={(mergedTask) => {
                 useAppStore.setState((s) => ({
                   tasks: s.tasks.map((t) => (t.id === mergedTask.id ? mergedTask : t)),
@@ -1010,85 +1376,74 @@ export function TaskDetailDrawer({
               }}
             />
           </div>
+        )}
 
-          {/* Chronological Timeline */}
-          <section className="space-y-2">
-            <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Task Events & Handoffs ({timeline.length})
-            </h4>
+        {/* Tab 3: Activity — Vertical Timeline Rail */}
+        {activeTab === 'activity' && (
+          <div className="flex-1 overflow-y-auto px-6 py-5">
             {timeline.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-5 text-center text-xs text-[var(--text-muted)]">
-                No events recorded yet.
+              <div className="py-12 text-center text-xs text-[var(--text-muted)]">
+                No activity recorded yet.
               </div>
             ) : (
-              <div className="space-y-2">
-                {timeline.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium capitalize ${
-                            item.escalated
-                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                              : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                        <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                          {item.actor}
-                        </span>
-                        {item.deliveryStatus && (
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
-                          >
-                            {HANDOFF_DELIVERY_META[item.deliveryStatus].label}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-[var(--text-muted)]">
-                        {formatRelativeTime(item.createdAt)}
-                      </span>
-                    </div>
-                    <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                      {item.text}
-                    </p>
-                    {item.deliveryError && (
-                      <p className="mt-1 text-[10px] text-rose-500">{item.deliveryError}</p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+              <ol className="relative ml-2 border-l border-[var(--border-subtle)] pl-5 space-y-5">
+                {timeline.map((item) => {
+                  const nodeClass = item.escalated
+                    ? 'bg-rose-500 ring-rose-500/20'
+                    : item.positive
+                      ? 'bg-emerald-500 ring-emerald-500/20'
+                      : 'bg-[var(--text-faint)] ring-[var(--border-subtle)]';
 
-          {/* Danger Zone (clearly separated from top-right close button) */}
-          <section
-            data-testid="task-danger-zone"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/30 bg-rose-500/[0.04] p-3.5"
-          >
-            <div>
-              <h4 className="text-xs font-semibold text-rose-600 dark:text-rose-400">
-                Danger Zone
-              </h4>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                Permanently remove this task and its event history from the board.
-              </p>
-            </div>
-            <button
-              type="button"
-              data-testid="task-delete-button"
-              onClick={() => setConfirmDeleteOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-600 hover:text-white dark:text-rose-300 dark:hover:text-white"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Delete Task</span>
-            </button>
-          </section>
-        </div>
+                  return (
+                    <li key={item.id} className="relative">
+                      <span
+                        aria-hidden="true"
+                        className={`absolute -left-[24.5px] top-1.5 h-2 w-2 rounded-full ring-4 ring-[var(--bg-surface)] ${nodeClass}`}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
+                              item.escalated
+                                ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
+                                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                          <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                            {item.actor}
+                          </span>
+                          {item.deliveryStatus && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
+                            >
+                              {HANDOFF_DELIVERY_META[item.deliveryStatus].label}
+                            </span>
+                          )}
+                        </div>
+                        <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                          {formatRelativeTime(item.createdAt)}
+                        </span>
+                      </div>
+
+                      {item.text && (
+                        <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-secondary)]">
+                          {item.text}
+                        </p>
+                      )}
+                      {item.deliveryError && (
+                        <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                          {item.deliveryError}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
+        )}
       </aside>
 
       <ConfirmDialog

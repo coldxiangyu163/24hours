@@ -1,20 +1,18 @@
 import type { DragEvent } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   Archive,
   ArrowRight,
   CheckCircle2,
-  ClipboardCheck,
-  GitBranch,
   GitMerge,
   Send,
   ShieldCheck,
-  Sparkles,
   XCircle,
 } from 'lucide-react';
-import type { PaneConfig, ReviewVerdict, Task } from '@24hours/shared';
+import type { PaneConfig, PaneRole, ReviewVerdict, Task, TaskPriority } from '@24hours/shared';
 import { isTaskEscalated } from '../../utils/briefing';
-import { formatRelativeTime, PRIORITY_META, ROLE_META, shortSha } from '../../utils/format';
+import { formatRelativeTime, shortSha } from '../../utils/format';
 
 interface TaskCardProps {
   task: Task;
@@ -31,6 +29,55 @@ interface TaskCardProps {
   onOpenMergeGate?: (task: Task) => void;
 }
 
+const ROLE_SHORT_LABEL: Record<PaneRole, string> = {
+  dev: 'Dev',
+  review: 'Rev',
+  advisor: 'Adv',
+  custom: 'Aux',
+};
+
+function PriorityIndicator({ priority }: { priority: TaskPriority }) {
+  if (priority === 'urgent') {
+    return (
+      <span
+        title="Urgent priority"
+        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-rose-500/[0.09] px-1 py-0.5 text-[10px] font-semibold leading-none text-rose-600 dark:text-rose-400"
+      >
+        <AlertCircle className="h-2.5 w-2.5 shrink-0" />
+        <span>Urgent</span>
+      </span>
+    );
+  }
+
+  if (priority === 'high') {
+    return (
+      <span
+        title="High priority"
+        className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium leading-none text-amber-600 dark:text-amber-400"
+      >
+        <span className="h-2.5 w-[2.5px] rounded-full bg-amber-500" aria-hidden="true" />
+        <span>High</span>
+      </span>
+    );
+  }
+
+  // Medium & Low: subtle icon only — omit text pill
+  const bars = priority === 'medium' ? 2 : 1;
+  return (
+    <span
+      title={priority === 'medium' ? 'Medium priority' : 'Low priority'}
+      aria-label={priority === 'medium' ? 'Medium priority' : 'Low priority'}
+      className="inline-flex shrink-0 items-end gap-[1.5px] py-0.5 text-[var(--text-faint)]"
+    >
+      <span className="h-1.5 w-[2px] rounded-[0.5px] bg-current opacity-85" />
+      <span
+        className={`h-2 w-[2px] rounded-[0.5px] bg-current ${bars >= 2 ? 'opacity-85' : 'opacity-25'}`}
+      />
+      <span className="h-2.5 w-[2px] rounded-[0.5px] bg-current opacity-25" />
+    </span>
+  );
+}
+
 function summarizeLatestRoundVerdicts(
   verdicts: readonly ReviewVerdict[],
   panes: readonly PaneConfig[],
@@ -45,10 +92,18 @@ function summarizeLatestRoundVerdicts(
   const changesCount = roundVerdicts.filter((v) => v.decision === 'changes_requested').length;
   const escalatedCount = roundVerdicts.filter((v) => v.decision === 'escalated').length;
 
-  const parts: string[] = [];
-  if (approvedCount > 0) parts.push(`${approvedCount} ✓`);
-  if (changesCount > 0) parts.push(`${changesCount} ✗`);
-  if (escalatedCount > 0) parts.push(`${escalatedCount} !`);
+  let label: string;
+  if (escalatedCount > 0) {
+    const parts: string[] = [];
+    if (approvedCount > 0) parts.push(`${approvedCount}✓`);
+    if (changesCount > 0) parts.push(`${changesCount}✗`);
+    parts.push(`${escalatedCount}!`);
+    label = parts.join(' ');
+  } else if (changesCount > 0) {
+    label = approvedCount > 0 ? `${approvedCount}✓ ${changesCount}✗` : `${changesCount}✗`;
+  } else {
+    label = `✓ ${approvedCount}/${roundVerdicts.length}`;
+  }
 
   const paneName = (id: string) => panes.find((p) => p.id === id)?.name ?? id;
   const tooltip = roundVerdicts
@@ -57,16 +112,12 @@ function summarizeLatestRoundVerdicts(
 
   const toneClass =
     escalatedCount > 0
-      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+      ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
       : changesCount > 0
-        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+        ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
+        : 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
 
-  return {
-    label: `${roundVerdicts.length}v (${parts.join(' · ')})`,
-    tooltip,
-    toneClass,
-  };
+  return { label, tooltip, toneClass };
 }
 
 export function TaskCard({
@@ -83,13 +134,13 @@ export function TaskCard({
   onQuickReview,
   onOpenMergeGate,
 }: TaskCardProps) {
-  const priority = PRIORITY_META[task.priority] ?? PRIORITY_META.medium;
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId);
   const escalated = isTaskEscalated(task);
   const isReady = task.status === 'ready';
   const isReview = task.status === 'review';
   const isDone = task.status === 'done';
   const trimmedConclusion = task.conclusion?.trim() || '';
+  const trimmedDescription = task.description?.trim() || '';
   const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
   const verdictSummary = hasVerdicts
     ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes)
@@ -101,10 +152,94 @@ export function TaskCard({
     onDragStart?.(task.id);
   };
 
+  // Compact 2-row resolved variant for Done column
+  if (isDone) {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        draggable
+        data-testid={`task-card-${task.id}`}
+        data-task-status={task.status}
+        onClick={onClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onClick();
+          }
+        }}
+        onDragStart={handleDragStart}
+        onDragEnd={() => onDragEnd?.()}
+        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-md border px-2.5 py-2 text-left transition select-none active:cursor-grabbing ${
+          isSelected
+            ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/35'
+            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
+        } ${task.archived ? 'opacity-60' : ''} ${
+          isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''
+        }`}
+      >
+        <div className="flex flex-nowrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+            {typeof task.seq === 'number' && (
+              <span
+                data-testid={`task-seq-${task.id}`}
+                className="font-mono-code tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]"
+              >
+                #{task.seq}
+              </span>
+            )}
+            {task.mergedSha && (
+              <span
+                title={`Merged @ ${shortSha(task.mergedSha)}`}
+                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[10.5px] text-[var(--text-muted)]"
+              >
+                <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-500/80" />
+                <span>{shortSha(task.mergedSha)}</span>
+              </span>
+            )}
+            {task.archived && (
+              <Archive
+                aria-label="Archived"
+                className="h-3 w-3 shrink-0 text-[var(--text-faint)]"
+              />
+            )}
+          </div>
+          <span className="tabular-nums shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
+            {formatRelativeTime(task.updatedAt)}
+          </span>
+        </div>
+
+        <h4 className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[12.5px] font-medium leading-[1.35] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+          {task.title}
+        </h4>
+      </div>
+    );
+  }
+
   const showQuickDispatch = task.status === 'inbox' && Boolean(onQuickDispatch);
   const showQuickReview = task.status === 'active' && Boolean(onQuickReview);
-  const showOpenMergeGate = task.status === 'ready' && Boolean(onOpenMergeGate);
-  const hasQuickAction = showQuickDispatch || showQuickReview || showOpenMergeGate;
+  const showOpenMergeGate = isReady && Boolean(onOpenMergeGate);
+
+  const showVerdictChip = !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
+  const showReviewRoundFallback = !escalated && !showVerdictChip && task.reviewRound > 0;
+  const verifyFailed = Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed);
+  const showVerifiedIcon = !verifyFailed && Boolean(task.verifiedSha);
+
+  const hasReviewOrVerdictChips =
+    escalated || showVerdictChip || showReviewRoundFallback;
+  const hasStatusSignals = hasReviewOrVerdictChips || verifyFailed || showVerifiedIcon;
+  const visibleLabels = hasReviewOrVerdictChips ? [] : task.labels.slice(0, 2);
+  const showFooter = hasStatusSignals || visibleLabels.length > 0 || Boolean(assignedPane);
+
+  const roleInitials = assignedPane
+    ? ROLE_SHORT_LABEL[assignedPane.role] ?? assignedPane.name.slice(0, 3)
+    : null;
+
+  const conclusionAccentClass = escalated
+    ? 'border-l-rose-500 text-rose-700 dark:text-rose-300'
+    : isReady
+      ? 'border-l-emerald-500 text-[var(--text-secondary)]'
+      : 'border-l-[var(--border-strong)] text-[var(--text-secondary)]';
 
   return (
     <div
@@ -122,232 +257,180 @@ export function TaskCard({
       }}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
-      className={`group flex w-full min-w-0 cursor-pointer flex-col gap-2 overflow-hidden rounded-lg border p-3 text-left transition select-none ${
+      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-1.5 overflow-hidden rounded-lg border p-2.5 text-left transition select-none active:cursor-grabbing ${
         isSelected
-          ? 'border-emerald-500/60 bg-[var(--bg-surface)] ring-1 ring-emerald-500/35'
+          ? `border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 ${
+              isReady ? 'border-l-2 border-l-emerald-500' : ''
+            }`
           : isReady
-            ? 'border-emerald-500/40 bg-emerald-500/[0.04] hover:border-emerald-500/65 dark:bg-emerald-500/[0.06]'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
-      } ${task.archived ? 'opacity-65' : ''} ${isDragging ? 'opacity-45 ring-2 ring-emerald-500/50' : ''}`}
+            ? 'border-[var(--border-subtle)] border-l-2 border-l-emerald-500 bg-[var(--bg-surface)] hover:border-[var(--border-default)] hover:border-l-emerald-500'
+            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]'
+      } ${task.archived ? 'opacity-65' : ''} ${
+        isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''
+      }`}
     >
-      {/* Top badges row */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Row 1: Header (flex-nowrap — eliminates timestamp orphan wrapping) */}
+      <div className="flex flex-nowrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           {typeof task.seq === 'number' && (
             <span
               data-testid={`task-seq-${task.id}`}
-              className="font-mono-code inline-flex items-center rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]"
+              className="font-mono-code tabular-nums shrink-0 text-[11px] font-medium text-[var(--text-muted)]"
             >
               #{task.seq}
             </span>
           )}
-
-          <span
-            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${priority.badgeClass}`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${priority.dotClass}`} />
-            {priority.label}
-          </span>
-
-          {isReady && (
-            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-              <GitMerge className="h-2.5 w-2.5" />
-              Ready to Merge
-            </span>
-          )}
-
-          {isDone && (
-            <span className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
-              <CheckCircle2 className="h-2.5 w-2.5" />
-              {task.mergedSha ? `Merged ${shortSha(task.mergedSha)}` : 'Done'}
-            </span>
-          )}
-
+          <PriorityIndicator priority={task.priority} />
           {task.archived && (
-            <span className="inline-flex items-center gap-1 rounded bg-zinc-500/15 px-1.5 py-0.5 text-[10px] text-zinc-500">
-              <Archive className="h-2.5 w-2.5" />
-              Archived
-            </span>
+            <Archive
+              aria-label="Archived"
+              className="h-3 w-3 shrink-0 text-[var(--text-faint)]"
+            />
           )}
         </div>
 
-        <span className="text-[10px] text-[var(--text-muted)]">
+        <span className="tabular-nums shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
           {formatRelativeTime(task.updatedAt)}
         </span>
       </div>
 
-      {/* Prominent Advisor 1-line Conclusion Highlight on Ready & Review cards */}
-      {trimmedConclusion && (isReady || isReview) && (
-        <div
+      {/* Row 2: Title (Hero element — always above conclusion) */}
+      <h4 className="break-words [overflow-wrap:anywhere] text-[13px] font-medium leading-[1.35] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
+        {task.title}
+      </h4>
+
+      {/* Row 3: Smart Summary — ONE slot only (Conclusion OR 1-line description, never both) */}
+      {trimmedConclusion ? (
+        <p
           data-testid="task-card-conclusion"
-          className={`flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium leading-snug ${
-            isReady
-              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
-              : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-800 dark:text-cyan-200'
-          }`}
+          className={`line-clamp-2 break-words [overflow-wrap:anywhere] border-l-2 pl-2 text-[11.5px] leading-[1.4] ${conclusionAccentClass}`}
         >
-          <Sparkles className="mt-0.5 h-3 w-3 shrink-0" />
-          <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">
-            {trimmedConclusion}
-          </span>
-        </div>
+          {trimmedConclusion}
+        </p>
+      ) : (
+        trimmedDescription && (
+          <p className="line-clamp-1 break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] text-[var(--text-muted)]">
+            {trimmedDescription}
+          </p>
+        )
       )}
 
-      {/* Title & description */}
-      <div className="min-w-0">
-        <h4 className="break-words [overflow-wrap:anywhere] text-xs font-semibold leading-snug text-[var(--text-primary)] group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
-          {task.title}
-        </h4>
-        {trimmedConclusion && !isReady && !isReview && (
-          <p
-            data-testid="task-card-conclusion"
-            className="mt-1 flex items-start gap-1 text-[11px] font-medium leading-snug text-cyan-700 dark:text-cyan-300"
-          >
-            <Sparkles className="mt-0.5 h-3 w-3 shrink-0" />
-            <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">
-              {trimmedConclusion}
-            </span>
-          </p>
-        )}
-        {task.description && (
-          <p className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere] text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            {task.description}
-          </p>
-        )}
-      </div>
+      {/* Row 4: Quiet Metadata Footer (max 2 compact status signals + assigned initials) */}
+      {showFooter && (
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+            {escalated ? (
+              <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                <span>
+                  Escalated · R{task.reviewRound}/{task.maxReviewRounds}
+                </span>
+              </span>
+            ) : showVerdictChip && verdictSummary ? (
+              <span
+                data-testid="task-card-verdicts"
+                title={verdictSummary.tooltip}
+                className={`font-mono-code tabular-nums inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium ${verdictSummary.toneClass}`}
+              >
+                {verdictSummary.label}
+              </span>
+            ) : (
+              showReviewRoundFallback && (
+                <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-amber-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                  R{task.reviewRound}/{task.maxReviewRounds}
+                </span>
+              )
+            )}
 
-      {/* Review / Verdicts / Verify / Branch status chips */}
-      {(task.reviewRound > 0 ||
-        Boolean(verdictSummary) ||
-        Boolean(task.verifiedSha) ||
-        Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed) ||
-        Boolean(task.branchName)) && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {task.reviewRound > 0 && (
-            <span
-              className={`font-mono-code inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                escalated
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-              }`}
-            >
-              {escalated && <AlertTriangle className="h-2.5 w-2.5" />}
-              R{task.reviewRound}/{task.maxReviewRounds}
-              {escalated ? ' · Escalated' : ''}
-            </span>
-          )}
+            {verifyFailed && (
+              <span
+                title="Latest verification failed"
+                aria-label="Verification failed"
+                className="inline-flex shrink-0 items-center text-rose-500"
+              >
+                <XCircle className="h-3.5 w-3.5" />
+              </span>
+            )}
 
-          {verdictSummary && (
-            <span
-              data-testid="task-card-verdicts"
-              title={verdictSummary.tooltip}
-              className={`font-mono-code inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${verdictSummary.toneClass}`}
-            >
-              <ClipboardCheck className="h-2.5 w-2.5" />
-              {verdictSummary.label}
-            </span>
-          )}
+            {showVerifiedIcon && (
+              <span
+                title={`Verified @ ${shortSha(task.verifiedSha)}`}
+                aria-label="Verified"
+                className="inline-flex shrink-0 items-center text-emerald-500"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+              </span>
+            )}
 
-          {task.verifiedSha && (
-            <span className="font-mono-code inline-flex items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
-              <ShieldCheck className="h-2.5 w-2.5" />
-              {shortSha(task.verifiedSha)}
-            </span>
-          )}
-
-          {task.lastVerifyResult && !task.lastVerifyResult.passed && (
-            <span className="inline-flex items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-300">
-              <XCircle className="h-2.5 w-2.5" />
-              Verify failed
-            </span>
-          )}
-
-          {task.branchName && (
-            <span className="font-mono-code inline-flex max-w-full items-center gap-1 truncate rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-              <GitBranch className="h-2.5 w-2.5 shrink-0" />
-              <span className="truncate">{task.branchName}</span>
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Footer: labels + assigned pane */}
-      {(task.labels.length > 0 || assignedPane) && (
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 pt-1.5">
-          <div className="flex flex-wrap gap-1">
-            {task.labels.slice(0, 3).map((label) => (
+            {visibleLabels.map((label) => (
               <span
                 key={label}
-                className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                className="truncate text-[10.5px] text-[var(--text-muted)]"
               >
                 #{label}
               </span>
             ))}
           </div>
-          {assignedPane && (
+
+          {assignedPane && roleInitials && (
             <span
-              className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                (ROLE_META[assignedPane.role] ?? ROLE_META.custom).badgeClass
-              }`}
+              title={`Assigned to ${assignedPane.name}`}
+              className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
             >
-              {assignedPane.name}
+              {roleInitials}
             </span>
           )}
         </div>
       )}
 
-      {/* Hover Quick Actions */}
-      {hasQuickAction && (
-        <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border-subtle)]/60 pt-1.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-          {showQuickDispatch && (
-            <button
-              type="button"
-              data-testid={`task-quick-dispatch-${task.id}`}
-              disabled={!hasDevPane}
-              title={hasDevPane ? 'Dispatch task to Dev pane' : 'No Dev pane configured'}
-              onClick={(e) => {
-                e.stopPropagation();
-                onQuickDispatch?.(task);
-              }}
-              className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
-            >
-              <Send className="h-2.5 w-2.5" />
-              <span>Dispatch to Dev</span>
-            </button>
-          )}
+      {/* Floating Bottom-Right Quick Action Chip (Zero layout shift / zero hover void) */}
+      {showQuickDispatch && (
+        <button
+          type="button"
+          data-testid={`task-quick-dispatch-${task.id}`}
+          disabled={!hasDevPane}
+          title={hasDevPane ? 'Dispatch task to Dev pane' : 'No Dev pane configured'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickDispatch?.(task);
+          }}
+          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <Send className="h-2.5 w-2.5 text-emerald-500" />
+          <span>Dispatch</span>
+        </button>
+      )}
 
-          {showQuickReview && (
-            <button
-              type="button"
-              data-testid={`task-quick-review-${task.id}`}
-              disabled={!hasReviewPane}
-              title={hasReviewPane ? 'Send task to Review pane' : 'No Review pane configured'}
-              onClick={(e) => {
-                e.stopPropagation();
-                onQuickReview?.(task);
-              }}
-              className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-700 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-amber-300"
-            >
-              <ArrowRight className="h-2.5 w-2.5" />
-              <span>Send to Review</span>
-            </button>
-          )}
+      {showQuickReview && (
+        <button
+          type="button"
+          data-testid={`task-quick-review-${task.id}`}
+          disabled={!hasReviewPane}
+          title={hasReviewPane ? 'Send task to Review pane' : 'No Review pane configured'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickReview?.(task);
+          }}
+          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <ArrowRight className="h-2.5 w-2.5 text-amber-500" />
+          <span>Send to Review</span>
+        </button>
+      )}
 
-          {showOpenMergeGate && (
-            <button
-              type="button"
-              data-testid={`task-quick-merge-${task.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenMergeGate?.(task);
-              }}
-              className="inline-flex items-center gap-1 rounded border border-cyan-500/35 bg-cyan-500/12 px-2 py-0.5 text-[10px] font-semibold text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
-            >
-              <GitMerge className="h-2.5 w-2.5" />
-              <span>Open Merge Gate</span>
-            </button>
-          )}
-        </div>
+      {showOpenMergeGate && (
+        <button
+          type="button"
+          data-testid={`task-quick-merge-${task.id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenMergeGate?.(task);
+          }}
+          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
+        >
+          <GitMerge className="h-2.5 w-2.5 text-emerald-500" />
+          <span>Merge Gate</span>
+        </button>
       )}
     </div>
   );
