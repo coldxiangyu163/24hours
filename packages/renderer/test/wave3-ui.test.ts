@@ -12,6 +12,7 @@ import {
   type TaskWithOptionalEscalation,
 } from '../src/utils/briefing';
 import { extractAndStripUrlToken } from '../src/utils/urlToken';
+import { getMergeGateDisplayState } from '../src/components/board/MergeGateCard';
 import { useAppStore } from '../src/store/appStore';
 
 function makeTask(
@@ -447,5 +448,61 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(useAppStore.getState().focusedPaneId).toBe('p-rev');
     expect(createdInstances[0].close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('getMergeGateDisplayState (skip merge-preview once merged)', () => {
+  it('skips merge-preview for unbranched inbox tasks', () => {
+    expect(
+      getMergeGateDisplayState({
+        status: 'inbox',
+        branchName: undefined,
+        mergedSha: undefined,
+      }),
+    ).toEqual({
+      isUnbranchedInbox: true,
+      isAlreadyMerged: false,
+      shouldLoadPreview: false,
+    });
+  });
+
+  it('skips merge-preview once mergedSha is set (preventing 409 on cleaned-up branches)', () => {
+    expect(
+      getMergeGateDisplayState({
+        status: 'done',
+        branchName: '24h/cleaned-branch-123',
+        mergedSha: 'a1b2c3d4e5f6',
+      }),
+    ).toEqual({
+      isUnbranchedInbox: false,
+      isAlreadyMerged: true,
+      shouldLoadPreview: false,
+    });
+
+    expect(
+      getMergeGateDisplayState({
+        status: 'done',
+        branchName: undefined,
+        mergedSha: 'a1b2c3d4e5f6',
+      }),
+    ).toEqual({
+      isUnbranchedInbox: false,
+      isAlreadyMerged: true,
+      shouldLoadPreview: false,
+    });
+  });
+
+  it('loads merge-preview for active, review, and ready branched unmerged tasks', () => {
+    expect(
+      getMergeGateDisplayState({
+        status: 'ready',
+        branchName: '24h/feature-123',
+        mergedSha: undefined,
+      }),
+    ).toEqual({
+      isUnbranchedInbox: false,
+      isAlreadyMerged: false,
+      shouldLoadPreview: true,
+    });
   });
 });

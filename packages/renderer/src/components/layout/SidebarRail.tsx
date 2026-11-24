@@ -98,7 +98,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
       {mobileOpen && (
         <div
           data-testid="mobile-nav-backdrop"
-          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] md:hidden"
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] md:hidden"
           onClick={closeDrawer}
         />
       )}
@@ -107,7 +107,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         data-testid="sidebar-rail"
         className={`${
           mobileOpen
-            ? 'fixed inset-y-0 left-0 z-50 flex w-64 max-w-[85vw] shadow-2xl'
+            ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
             : 'hidden'
         } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] transition-all duration-150 md:static md:z-auto md:flex md:shadow-none ${
           railCollapsed ? 'md:w-14' : 'md:w-56'

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1054,5 +1054,140 @@ describe('Wave 3: Static /favicon.ico 404 elimination', () => {
     const defaultRes = await fetch(`${daemonDefault.url}/favicon.ico`);
     expect([200, 204]).toContain(defaultRes.status);
     expect(defaultRes.status).not.toBe(404);
+  });
+});
+
+describe('Wave 3 fix: Git-tracked .24hours/workspace.json sync guard & patrols preservation', () => {
+  it('never dirties a Git-tracked .24hours/workspace.json on workspace/pane updates, keeps Merge Gate unlocked, and preserves patrols on explicit force export', async () => {
+    const repoDir = initTempGitRepo('main');
+    const configDir = join(repoDir, '.24hours');
+    const configPath = join(configDir, 'workspace.json');
+    mkdirSync(configDir, { recursive: true });
+    const committedConfig = {
+      name: 'Tracked Config Repo',
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      maxReviewRounds: 2,
+      verifyCommands: [],
+      patrols: [
+        {
+          name: 'Team Health Patrol',
+          enabled: true,
+          kind: 'command',
+          intervalSeconds: 120,
+          command: 'node -e "console.log(\'ok\')"',
+          createTaskOnTrigger: true,
+          wakePaneOnTrigger: true,
+          dedupWindowSeconds: 600,
+        },
+      ],
+    };
+    writeFileSync(configPath, `${JSON.stringify(committedConfig, null, 2)}\n`, 'utf8');
+    git(repoDir, ['add', '.24hours/workspace.json']);
+    git(repoDir, ['commit', '-m', 'Add tracked workspace config with patrols']);
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-tracked-cfg-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    // 1. Create workspace (untrusted initially) -> trust via REST
+    const createRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Tracked Config Repo',
+        repoPath: repoDir,
+        autoStartPanes: false,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { workspace: createdWs } = (await createRes.json()) as { workspace: WorkspaceConfig };
+    expect(createdWs.repoConfigTrusted).toBe(false);
+
+    const trustRes = await fetch(`${daemon.url}${API_ROUTES.workspaceTrustConfig(createdWs.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trust: true }),
+    });
+    expect(trustRes.status).toBe(200);
+    const trustedWs = daemon.store.getWorkspace(createdWs.id)!;
+    expect(trustedWs.repoConfigTrusted).toBe(true);
+    expect(trustedWs.patrols).toHaveLength(1);
+    expect(trustedWs.patrols[0].name).toBe('Team Health Patrol');
+
+    // 2. Mutate workspace guardrails & pane settings (triggers syncRepoWorkspaceConfig(..., false))
+    const patchWsRes = await fetch(`${daemon.url}${API_ROUTES.workspace(createdWs.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mergeAuthority: 'either',
+        maxReviewRounds: 3,
+      }),
+    });
+    expect(patchWsRes.status).toBe(200);
+
+    const devPane = trustedWs.panes.find((p) => p.role === 'dev')!;
+    const patchPaneRes = await fetch(
+      `${daemon.url}${API_ROUTES.pane(createdWs.id, devPane.id)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'claude-sonnet-4' }),
+      },
+    );
+    expect(patchPaneRes.status).toBe(200);
+
+    // Main repo MUST stay clean, committed patrols MUST stay intact on disk
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('');
+    const diskAfterPatch = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      patrols?: Array<{ name: string }>;
+      maxReviewRounds?: number;
+    };
+    expect(diskAfterPatch.patrols).toHaveLength(1);
+    expect(diskAfterPatch.patrols?.[0].name).toBe('Team Health Patrol');
+    expect(diskAfterPatch.maxReviewRounds).toBe(2);
+
+    // 3. Create a branched task & verify Merge Gate is NOT self-locked by hasMainRepoChanges
+    const task = daemon.store.createTask(createdWs.id, { title: 'Feature on clean main' });
+    const latestWs = daemon.store.getWorkspace(createdWs.id)!;
+    const wt = await daemon.gitManager.ensureTaskWorktree(latestWs, task);
+    writeFileSync(join(wt.worktreePath, 'feature.txt'), 'clean change\n', 'utf8');
+    git(wt.worktreePath, ['add', 'feature.txt']);
+    git(wt.worktreePath, ['commit', '-m', 'Add feature']);
+    const taskWithBranch = daemon.store.getTask(task.id)!;
+
+    const preview = await daemon.gitManager.getMergePreview(latestWs, taskWithBranch);
+    expect(preview.hasMainRepoChanges).toBe(false);
+    expect(preview.canMerge).toBe(true);
+
+    // 4. Explicit force=true export writes updated settings AND preserves patrols as CreatePatrolRequest
+    const exported = daemon.store.syncRepoWorkspaceConfig(latestWs, true);
+    expect(exported).toBe(true);
+    const forcedDisk = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      mergeAuthority?: string;
+      maxReviewRounds?: number;
+      patrols?: Array<Record<string, unknown>>;
+    };
+    expect(forcedDisk.mergeAuthority).toBe('either');
+    expect(forcedDisk.maxReviewRounds).toBe(3);
+    expect(forcedDisk.patrols).toHaveLength(1);
+    expect(forcedDisk.patrols?.[0]).toMatchObject({
+      name: 'Team Health Patrol',
+      enabled: true,
+      kind: 'command',
+      intervalSeconds: 120,
+      command: 'node -e "console.log(\'ok\')"',
+    });
+    expect(forcedDisk.patrols?.[0]).not.toHaveProperty('id');
+    expect(forcedDisk.patrols?.[0]).not.toHaveProperty('workspaceId');
+    expect(forcedDisk.patrols?.[0]).not.toHaveProperty('lastRunAt');
+    expect(forcedDisk.patrols?.[0]).not.toHaveProperty('lastOutputHash');
+    expect(forcedDisk.patrols?.[0]).not.toHaveProperty('lastOutcome');
   });
 });

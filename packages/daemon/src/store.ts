@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -395,19 +396,43 @@ export class DaemonStore {
 
   /**
    * Syncs workspace settings to `<repoPath>/.24hours/workspace.json`.
-   * Only writes if the file already exists (opt-in) or `force` is true, AND never
-   * overwrites an untrusted `.24hours/workspace.json` awaiting user trust confirmation.
+   * Only writes if the file already exists (opt-in) or `force` is true, never
+   * overwrites an untrusted `.24hours/workspace.json`, and when `force` is false
+   * refuses to silently dirty a Git-tracked `.24hours/workspace.json` (which
+   * would self-lock the Merge Gate on main repo modifications).
    */
   syncRepoWorkspaceConfig(workspace: WorkspaceConfig, force = false): boolean {
     if (!force && workspace.repoConfigTrusted === false) {
       return false;
     }
-    const dirPath = join(resolve(workspace.repoPath), '.24hours');
+    const repoRoot = resolve(workspace.repoPath);
+    const dirPath = join(repoRoot, '.24hours');
     const filePath = join(dirPath, 'workspace.json');
     if (!force && !existsSync(filePath)) return false;
 
+    if (!force && this.isRepoWorkspaceConfigGitTracked(repoRoot)) {
+      return false;
+    }
+
     try {
       mkdirSync(dirPath, { recursive: true });
+      const serializedPatrols: CreatePatrolRequest[] = workspace.patrols.map((p) => {
+        const entry: CreatePatrolRequest = {
+          name: p.name,
+          enabled: p.enabled,
+          kind: p.kind,
+          intervalSeconds: p.intervalSeconds,
+          createTaskOnTrigger: p.createTaskOnTrigger,
+          wakePaneOnTrigger: p.wakePaneOnTrigger,
+          dedupWindowSeconds: p.dedupWindowSeconds,
+        };
+        if (p.command !== undefined) entry.command = p.command;
+        if (p.url !== undefined) entry.url = p.url;
+        if (p.targetPaneId !== undefined) entry.targetPaneId = p.targetPaneId;
+        if (p.promptTemplate !== undefined) entry.promptTemplate = p.promptTemplate;
+        if (p.timeoutMs !== undefined) entry.timeoutMs = p.timeoutMs;
+        return entry;
+      });
       const payload: RepoWorkspaceFile = {
         name: workspace.name,
         defaultBranch: workspace.defaultBranch,
@@ -424,8 +449,21 @@ export class DaemonStore {
           const normalizedTab = asTrimmedOptionalString(tab);
           return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
         }),
+        ...(serializedPatrols.length > 0 ? { patrols: serializedPatrols } : {}),
       };
       writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isRepoWorkspaceConfigGitTracked(repoRoot: string): boolean {
+    try {
+      execFileSync('git', ['ls-files', '--error-unmatch', '.24hours/workspace.json'], {
+        cwd: repoRoot,
+        stdio: 'ignore',
+      });
       return true;
     } catch {
       return false;

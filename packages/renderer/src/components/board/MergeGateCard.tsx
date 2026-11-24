@@ -221,6 +221,22 @@ function DiffHunkRows({
   );
 }
 
+export function getMergeGateDisplayState(
+  task: Pick<Task, 'status' | 'branchName' | 'mergedSha'>,
+): {
+  isUnbranchedInbox: boolean;
+  isAlreadyMerged: boolean;
+  shouldLoadPreview: boolean;
+} {
+  const isAlreadyMerged = Boolean(task.mergedSha);
+  const isUnbranchedInbox = task.status === 'inbox' && !task.branchName && !isAlreadyMerged;
+  return {
+    isUnbranchedInbox,
+    isAlreadyMerged,
+    shouldLoadPreview: !isUnbranchedInbox && !isAlreadyMerged,
+  };
+}
+
 export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProps) {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -252,8 +268,8 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
     >
   >({});
 
-  const isUnbranchedInbox =
-    task.status === 'inbox' && !task.branchName && !task.mergedSha;
+  const { isUnbranchedInbox, isAlreadyMerged, shouldLoadPreview } =
+    getMergeGateDisplayState(task);
 
   const resetDiffState = useCallback(() => {
     setExpandedFiles({});
@@ -270,7 +286,7 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
   }, [task.id, resetDiffState]);
 
   const loadPreview = useCallback(async () => {
-    if (isUnbranchedInbox) {
+    if (!shouldLoadPreview) {
       setPreview(null);
       setPreviewError(null);
       setConfirmOpen(false);
@@ -297,7 +313,7 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
     } finally {
       setLoading(false);
     }
-  }, [workspaceId, task.id, isUnbranchedInbox, resetDiffState]);
+  }, [workspaceId, task.id, shouldLoadPreview, resetDiffState]);
 
   useEffect(() => {
     void loadPreview();
@@ -470,7 +486,7 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
             <span>{authorityMeta.label}</span>
           </span>
         </div>
-        {!isUnbranchedInbox && (
+        {shouldLoadPreview && (
           <button
             type="button"
             data-testid="refresh-merge-preview"
@@ -502,8 +518,11 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
         </div>
       )}
 
-      {task.mergedSha && (
-        <div className="mt-2.5 flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+      {isAlreadyMerged && task.mergedSha && (
+        <div
+          data-testid="merge-gate-merged-banner"
+          className="mt-2.5 flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+        >
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>
             Merged locally into target branch at{' '}
@@ -512,13 +531,13 @@ export function MergeGateCard({ workspaceId, task, onMerged }: MergeGateCardProp
         </div>
       )}
 
-      {!isUnbranchedInbox && previewError && (
+      {shouldLoadPreview && previewError && (
         <div className="mt-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-muted)]">
           {previewError}
         </div>
       )}
 
-      {!isUnbranchedInbox && preview && (() => {
+      {shouldLoadPreview && preview && (() => {
         const advisorOnlyAuthority = effectiveMergeAuthority === 'advisor';
         const hasHardMergeBlocker =
           preview.sourceBranch === preview.targetBranch ||

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, useId, useRef, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -36,6 +36,7 @@ export function WorkspaceCreatorForm({
   onCancel,
   compact = false,
 }: WorkspaceCreatorFormProps) {
+  const formId = useId();
   const adapters = useAppStore((s) => s.adapters);
   const templates = useAppStore((s) => s.templates);
   const createWorkspace = useAppStore((s) => s.createWorkspace);
@@ -255,10 +256,15 @@ export function WorkspaceCreatorForm({
       {/* Workspace Name + Branch */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="sm:col-span-2">
-          <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+          <label
+            htmlFor={`${formId}-name`}
+            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+          >
             Workspace Name
           </label>
           <input
+            id={`${formId}-name`}
+            name="workspaceName"
             type="text"
             data-testid="workspace-name-input"
             value={name}
@@ -268,7 +274,10 @@ export function WorkspaceCreatorForm({
           />
         </div>
         <div>
-          <label className="mb-1 flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
+          <label
+            htmlFor={`${formId}-branch`}
+            className="mb-1 flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]"
+          >
             <span>Default Branch</span>
             {currentInspection?.valid &&
               currentInspection.defaultBranch &&
@@ -279,6 +288,8 @@ export function WorkspaceCreatorForm({
               )}
           </label>
           <input
+            id={`${formId}-branch`}
+            name="defaultBranch"
             type="text"
             data-testid="workspace-branch-input"
             value={defaultBranch}
@@ -295,11 +306,16 @@ export function WorkspaceCreatorForm({
 
       {/* Repo Path */}
       <div className="space-y-2">
-        <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+        <label
+          htmlFor={`${formId}-repo-path`}
+          className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+        >
           Git Repository Path
         </label>
         <div className="flex gap-2">
           <input
+            id={`${formId}-repo-path`}
+            name="repoPath"
             type="text"
             data-testid="workspace-repo-input"
             value={repoPath}
@@ -396,8 +412,13 @@ export function WorkspaceCreatorForm({
                 </p>
               </div>
             </div>
-            <label className="flex cursor-pointer items-start gap-2 pl-6 text-[11px] font-medium">
+            <label
+              htmlFor={`${formId}-trust-repo-config`}
+              className="flex cursor-pointer items-start gap-2 pl-6 text-[11px] font-medium"
+            >
               <input
+                id={`${formId}-trust-repo-config`}
+                name="trustRepoConfig"
                 type="checkbox"
                 data-testid="trust-repo-config-checkbox"
                 checked={trustRepoConfig}
@@ -439,9 +460,9 @@ export function WorkspaceCreatorForm({
 
       {/* Squad Template cards */}
       <div>
-        <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+        <div className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
           Squad Template
-        </label>
+        </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {availableTemplates.map((tmpl) => {
             const selected = tmpl.id === templateId;
@@ -488,9 +509,9 @@ export function WorkspaceCreatorForm({
       {/* Per-role CLI Adapter mapping */}
       <div>
         <div className="mb-1.5 flex items-center justify-between">
-          <label className="text-xs font-medium text-[var(--text-secondary)]">
+          <div className="text-xs font-medium text-[var(--text-secondary)]">
             Role → Local CLI Runtime
-          </label>
+          </div>
           <span className="text-[11px] text-[var(--text-muted)]">
             {adapters.filter((a) => a.detected).length} detected locally
           </span>
@@ -503,6 +524,8 @@ export function WorkspaceCreatorForm({
               idx === firstIdxForRole
                 ? `role-adapter-${pane.role}`
                 : `role-adapter-${pane.role}-${idx}`;
+            const adapterFieldId = `${formId}-role-adapter-${idx}`;
+            const modelFieldId = `${formId}-role-model-${idx}`;
             return (
               <div
                 key={`${pane.role}-${pane.name}-${idx}`}
@@ -525,7 +548,12 @@ export function WorkspaceCreatorForm({
                 </div>
 
                 <div className="sm:col-span-5">
+                  <label htmlFor={adapterFieldId} className="sr-only">
+                    {pane.name} CLI runtime
+                  </label>
                   <select
+                    id={adapterFieldId}
+                    name={`paneAdapter-${idx}`}
                     data-testid={adapterTestId}
                     value={pane.adapterId}
                     onChange={(e) => handlePaneField(idx, { adapterId: e.target.value })}
@@ -555,7 +583,12 @@ export function WorkspaceCreatorForm({
                 </div>
 
                 <div className="sm:col-span-4">
+                  <label htmlFor={modelFieldId} className="sr-only">
+                    {pane.name} model override
+                  </label>
                   <input
+                    id={modelFieldId}
+                    name={`paneModel-${idx}`}
                     type="text"
                     value={pane.model ?? ''}
                     onChange={(e) =>
@@ -573,8 +606,13 @@ export function WorkspaceCreatorForm({
 
       {/* Guardrails row */}
       <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 sm:grid-cols-3">
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]">
+        <label
+          htmlFor={`${formId}-worktree-enabled`}
+          className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
+        >
           <input
+            id={`${formId}-worktree-enabled`}
+            name="worktreeEnabled"
             type="checkbox"
             data-testid="workspace-worktree-toggle"
             checked={worktreeEnabled}
@@ -587,8 +625,13 @@ export function WorkspaceCreatorForm({
           </span>
         </label>
 
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]">
+        <label
+          htmlFor={`${formId}-auto-start`}
+          className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
+        >
           <input
+            id={`${formId}-auto-start`}
+            name="autoStartPanes"
             type="checkbox"
             checked={autoStartPanes}
             onChange={(e) => setAutoStartPanes(e.target.checked)}
@@ -601,8 +644,12 @@ export function WorkspaceCreatorForm({
         </label>
 
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="text-[var(--text-secondary)]">Max Review Rounds</span>
+          <label htmlFor={`${formId}-max-rounds`} className="text-[var(--text-secondary)]">
+            Max Review Rounds
+          </label>
           <input
+            id={`${formId}-max-rounds`}
+            name="maxReviewRounds"
             type="number"
             min={1}
             max={10}
