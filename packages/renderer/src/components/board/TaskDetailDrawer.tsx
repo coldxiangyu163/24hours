@@ -22,17 +22,20 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
 import {
   KANBAN_COLUMNS,
+  shouldEscalateReview,
   type HandoffEvent,
   type Task,
   type TaskEvent,
   type TaskPriority,
   type TaskStatus,
+  type WorkspaceConfig,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
@@ -65,6 +68,121 @@ const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
   ready: 'bg-cyan-500',
   done: 'bg-sky-500',
 };
+
+export interface ReviewSubmitRouting {
+  routesToAdvisorSynthesis: boolean;
+  notifyPaneId?: string;
+  willHitReviewCap: boolean;
+  hintText?: string;
+}
+
+export function resolveReviewSubmitRouting(params: {
+  workspace: Pick<WorkspaceConfig, 'reviewMode' | 'maxReviewRounds' | 'panes'>;
+  task: Pick<Task, 'reviewRound' | 'maxReviewRounds' | 'assignedPaneId'>;
+  reviewerPaneId: string;
+  decision: 'approved' | 'changes_requested' | 'escalated';
+}): ReviewSubmitRouting {
+  const { workspace, task, reviewerPaneId, decision } = params;
+  const reviewMode = workspace.reviewMode ?? 'single';
+  const reviewPanes = workspace.panes.filter((p) => p.role === 'review');
+  const selectedReviewer = workspace.panes.find((p) => p.id === reviewerPaneId);
+  const advisorPane = workspace.panes.find((p) => p.role === 'advisor');
+  const assignedPane = workspace.panes.find((p) => p.id === task.assignedPaneId);
+  const devPane =
+    assignedPane?.role === 'dev'
+      ? assignedPane
+      : workspace.panes.find((p) => p.role === 'dev');
+
+  const routesToAdvisorSynthesis =
+    reviewMode === 'advisor_synthesizes' &&
+    reviewPanes.length >= 2 &&
+    selectedReviewer?.role !== 'advisor' &&
+    Boolean(advisorPane);
+
+  const maxRounds = task.maxReviewRounds || workspace.maxReviewRounds || 2;
+  const nextRound = task.reviewRound + 1;
+  const willHitReviewCap =
+    decision === 'changes_requested' && shouldEscalateReview(nextRound, maxRounds);
+
+  const notifyPaneId =
+    decision === 'changes_requested' && !routesToAdvisorSynthesis && devPane
+      ? devPane.id
+      : undefined;
+
+  let hintText: string | undefined;
+  if (decision === 'changes_requested') {
+    if (willHitReviewCap) {
+      hintText = advisorPane
+        ? `Review cap (R${nextRound}/${maxRounds}) reached — will escalate to ${advisorPane.name}.`
+        : `Review cap (R${nextRound}/${maxRounds}) reached — will escalate for human review.`;
+    } else if (routesToAdvisorSynthesis && advisorPane) {
+      hintText = `Will route findings to ${advisorPane.name} for synthesis.`;
+    } else if (devPane) {
+      hintText = `Will deliver feedback to ${devPane.name} pane.`;
+    } else {
+      hintText = 'Will return task to In Progress (no Dev pane configured to notify).';
+    }
+  }
+
+  return {
+    routesToAdvisorSynthesis,
+    notifyPaneId,
+    willHitReviewCap,
+    hintText,
+  };
+}
+
+export interface PulledReviewVerdict {
+  summary: string;
+  detectedDecision?: 'approved' | 'changes_requested' | 'escalated';
+}
+
+const TUI_CHROME_LINE_RE = /^[\s─━═│┃┌┐└┘├┤┬┴┼╭╮╰╯•·\-*=_~`❯›>$%#]+$/;
+const CHANGES_REQUESTED_RE =
+  /(?:^|[\s*`#:\[(])(CHANGES[_\s-]+REQUESTED)(?:[\s*`#:\]).!—-]|$)/i;
+const ESCALATED_RE = /(?:^|[\s*`#:\[(])(ESCALATED?)(?:[\s*`#:\]).!—-]|$)/i;
+const APPROVED_RE = /(?:^|[\s*`#:\[(])(APPROVED?)(?:[\s*`#:\]).!—-]|$)/i;
+const NEGATED_APPROVE_RE = /\b(?:not|cannot|can't|do not|don't)\s+approv(?:e|ed)\b/i;
+
+function detectDecisionFromLine(
+  line: string,
+): 'approved' | 'changes_requested' | 'escalated' | undefined {
+  if (CHANGES_REQUESTED_RE.test(line)) return 'changes_requested';
+  if (ESCALATED_RE.test(line)) return 'escalated';
+  if (APPROVED_RE.test(line) && !NEGATED_APPROVE_RE.test(line)) return 'approved';
+  return undefined;
+}
+
+export function extractReviewVerdictFromLines(lines: readonly string[]): PulledReviewVerdict {
+  const cleaned = lines
+    .map((line) => line.replace(/\r/g, '').trim())
+    .filter((line) => line.length > 0 && !TUI_CHROME_LINE_RE.test(line));
+
+  if (cleaned.length === 0) {
+    return { summary: '' };
+  }
+
+  let matchIndex = -1;
+  let detectedDecision: 'approved' | 'changes_requested' | 'escalated' | undefined;
+  for (let i = cleaned.length - 1; i >= 0; i -= 1) {
+    const decision = detectDecisionFromLine(cleaned[i]);
+    if (decision) {
+      matchIndex = i;
+      detectedDecision = decision;
+      break;
+    }
+  }
+
+  const slice =
+    matchIndex !== -1 ? cleaned.slice(matchIndex, matchIndex + 6) : cleaned.slice(-6);
+  const joined = slice.join('\n').trim();
+  const summary = joined.length > 500 ? `${joined.slice(0, 497).trimEnd()}...` : joined;
+
+  return {
+    summary,
+    ...(detectedDecision ? { detectedDecision } : {}),
+  };
+}
 
 export function TaskDetailDrawer({
   task,
@@ -115,6 +233,7 @@ export function TaskDetailDrawer({
   >('approved');
   const [reviewSummary, setReviewSummary] = useState('');
   const [reviewerPaneId, setReviewerPaneId] = useState('');
+  const [pullingFromPane, setPullingFromPane] = useState(false);
 
   // Ask advisor prompt
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
@@ -399,15 +518,61 @@ export function TaskDetailDrawer({
     }
   };
 
+  const reviewRouting = activeWorkspace
+    ? resolveReviewSubmitRouting({
+        workspace: activeWorkspace,
+        task,
+        reviewerPaneId,
+        decision: reviewDecision,
+      })
+    : null;
+
+  const handlePullReviewFromPane = async () => {
+    if (!activeWorkspace || !reviewerPaneId) return;
+    setPullingFromPane(true);
+    try {
+      const buf = await apiClient.getPaneBuffer(activeWorkspace.id, reviewerPaneId, 40);
+      const sourceLines = buf.cleanLines?.length ? buf.cleanLines : buf.lines ?? [];
+      const pulled = extractReviewVerdictFromLines(sourceLines);
+      if (!pulled.summary) {
+        pushToast({
+          title: 'No output found in reviewer pane',
+          description: 'Run the reviewer first or type the review verdict summary manually.',
+          tone: 'info',
+        });
+        return;
+      }
+      setReviewSummary(pulled.summary);
+      if (pulled.detectedDecision) {
+        setReviewDecision(pulled.detectedDecision);
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Failed to read reviewer pane',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error',
+      });
+    } finally {
+      setPullingFromPane(false);
+    }
+  };
+
   const handleSubmitReview = async () => {
-    if (!reviewerPaneId || !reviewSummary.trim()) return;
+    if (!activeWorkspace || !reviewerPaneId || !reviewSummary.trim()) return;
     setDispatching(true);
     try {
+      const routing = resolveReviewSubmitRouting({
+        workspace: activeWorkspace,
+        task,
+        reviewerPaneId,
+        decision: reviewDecision,
+      });
       // Omit headSha so the daemon resolves the live HEAD of the task worktree.
       const ok = await recordReview(task.id, {
         reviewerPaneId,
         decision: reviewDecision,
         summary: reviewSummary.trim(),
+        ...(routing.notifyPaneId ? { notifyPaneId: routing.notifyPaneId } : {}),
       });
       if (ok) {
         setReviewSummary('');
@@ -1178,30 +1343,55 @@ export function TaskDetailDrawer({
                     </select>
                   </div>
                   <textarea
-                    rows={2}
+                    rows={3}
                     data-testid="review-summary-input"
                     value={reviewSummary}
                     onChange={(e) => setReviewSummary(e.target.value)}
                     placeholder="Concise review verdict summary..."
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
-                  <div className="flex justify-end gap-2">
+                  {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
+                    <p
+                      data-testid="review-routing-hint"
+                      className={`text-[11px] leading-snug ${
+                        reviewRouting.willHitReviewCap
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {reviewRouting.hintText}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => setReviewFormOpen(false)}
-                      className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      data-testid="pull-review-from-pane"
+                      disabled={!reviewerPaneId || pullingFromPane}
+                      onClick={() => void handlePullReviewFromPane()}
+                      title="Pull the latest review verdict summary from the selected reviewer pane buffer"
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      Cancel
+                      <Terminal className="h-3 w-3 text-[var(--text-muted)]" />
+                      <span>{pullingFromPane ? 'Pulling...' : 'Pull from pane'}</span>
                     </button>
-                    <button
-                      type="button"
-                      data-testid="submit-review-verdict"
-                      disabled={!reviewSummary.trim() || dispatching}
-                      onClick={() => void handleSubmitReview()}
-                      className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
-                    >
-                      Record Verdict
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReviewFormOpen(false)}
+                        className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="submit-review-verdict"
+                        disabled={!reviewSummary.trim() || dispatching}
+                        onClick={() => void handleSubmitReview()}
+                        className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
+                      >
+                        Record Verdict
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

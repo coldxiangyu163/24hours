@@ -40,6 +40,8 @@ const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
 const EXPLICIT_STATUS_GRACE_MS = 400;
 const DRAFT_STATUS_THROTTLE_MS = 1_000;
+export const RESIZE_REDRAW_GRACE_MS = 600;
+const RECENT_PROMPT_TEXT_LIMIT = 300;
 
 export interface OscStatusSignal {
   status: PaneStatus;
@@ -50,6 +52,84 @@ const OSC_PATTERN = /\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const DEC_PRIVATE_MODE_PATTERN = /\x1b\[\?([0-9;]+)([hl])/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
+// eslint-disable-next-line no-control-regex
+const CSI_ERASE_LINE_RE = /\x1b\[(?:0?K|2K)/;
+
+// Matches one or more concatenated terminal protocol auto-responses emitted by xterm.js
+// (focus reports, DA1/DA2/DA3, CPR/DSR, OSC 4/10/11/12 palette/color replies, DECRPM,
+// Kitty keyboard query replies, XTVERSION, and window-size reports).
+// eslint-disable-next-line no-control-regex
+const TERMINAL_PROTOCOL_RESPONSE_RE = new RegExp(
+  '^(?:' +
+    [
+      '\\x1b\\[[IO]', // Focus In / Focus Out
+      '\\x1b\\[\\?[0-9;]*c', // DA1
+      '\\x1b\\[>[0-9;]*c', // DA2
+      '\\x1bP!\\|[0-9a-fA-F]*\\x1b\\\\', // DA3
+      '\\x1b\\[\\??[0-9;]+R', // CPR / DECXCPR
+      '\\x1b\\[[0-9;]+n', // DSR
+      '\\x1b\\](?:4|10|11|12);[^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)', // OSC palette/color replies
+      '\\x1b\\[\\??[0-9;]+\\$y', // DECRPM mode replies
+      '\\x1b\\[\\?[0-9]+u', // Kitty keyboard protocol query reply
+      '\\x1bP>\\|[^\\x1b]*\\x1b\\\\', // XTVERSION reply
+      '\\x1b\\[[48];[0-9;]+t', // Window-size / text-area reports
+    ].join('|') +
+    ')+$',
+);
+
+const INTERACTIVE_TRUST_PROMPT_PATTERNS: readonly RegExp[] = [
+  /do you trust the contents of this project\?/i,
+  /do you trust the files in this folder\?/i,
+];
+
+/**
+ * Returns `true` ONLY when `data` is non-empty and consists entirely of one or more
+ * concatenated terminal emulator protocol auto-replies (never real human keystrokes).
+ */
+export function isTerminalProtocolResponse(data: string): boolean {
+  if (!data) return false;
+  return TERMINAL_PROTOCOL_RESPONSE_RE.test(data);
+}
+
+/**
+ * High-precision detector for interactive CLI trust-folder prompts that block on Enter
+ * before an agent session emits hooks or starts work.
+ */
+export function detectInteractivePromptWaiting(cleanText: string): string | undefined {
+  if (!cleanText) return undefined;
+  const normalized = cleanText.replace(/\s+/g, ' ').trim();
+  if (!normalized) return undefined;
+  for (const pattern of INTERACTIVE_TRUST_PROMPT_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return 'Trust folder prompt awaiting confirmation';
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Normalizes terminal carriage-return (`\r`) spinner/progress overwrites and clear-line
+ * sequences (`\x1b[2K`, `\x1b[K`) into the final visible line while keeping raw scrollback
+ * lossless for xterm.js replay.
+ */
+export function collapseCarriageReturns(rawLine: string): string {
+  if (!rawLine) return '';
+  if (!rawLine.includes('\r')) {
+    return stripAnsi(rawLine);
+  }
+  const segments = rawLine.split('\r');
+  let result = '';
+  for (const seg of segments) {
+    const hasEraseLine = CSI_ERASE_LINE_RE.test(seg);
+    const cleaned = stripAnsi(seg);
+    if (cleaned.length > 0) {
+      result = cleaned;
+    } else if (hasEraseLine) {
+      result = '';
+    }
+  }
+  return result;
+}
 
 function normalizeStatusWord(word: string): PaneStatus | undefined {
   const lower = word.trim().toLowerCase();
@@ -415,7 +495,7 @@ export class ScrollbackBuffer {
       rawLines.push(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine);
     }
 
-    const cleanLines = rawLines.map((line) => stripAnsi(line).replace(/\r/g, ''));
+    const cleanLines = rawLines.map((line) => collapseCarriageReturns(line));
     return {
       lines: rawLines,
       cleanLines,
@@ -469,7 +549,10 @@ interface PaneSession {
   activeBranchName?: string;
   lastExplicitStatusAtMs: number;
   lastPromptSubmitAtMs: number;
+  lastResizeAtMs: number;
   lastDraftStatusBroadcastAt: number;
+  recentCleanText: string;
+  trustPromptAlerted: boolean;
   silenceTimer?: NodeJS.Timeout;
   draftShieldTimer?: NodeJS.Timeout;
   restartTimer?: NodeJS.Timeout;
@@ -527,6 +610,7 @@ export interface PtyManagerOptions {
   authToken?: string;
   cliEntryPath?: string;
   silenceIdleMs?: number;
+  resizeRedrawGraceMs?: number;
   stallCheckIntervalMs?: number;
   restartBackoffBaseMs?: number;
   callbacks?: PtyManagerCallbacks;
@@ -841,6 +925,7 @@ export class PtyManager {
   private readonly cliBinDir: string;
   private readonly gitHooksDir: string;
   private readonly silenceIdleMs: number;
+  private readonly resizeRedrawGraceMs: number;
   private readonly restartBackoffBaseMs: number;
   private readonly callbacks: PtyManagerCallbacks;
   private readonly sessions = new Map<string, PaneSession>();
@@ -854,6 +939,7 @@ export class PtyManager {
     this.daemonUrl = options.daemonUrl;
     this.authToken = options.authToken;
     this.silenceIdleMs = options.silenceIdleMs ?? DEFAULT_SILENCE_IDLE_MS;
+    this.resizeRedrawGraceMs = options.resizeRedrawGraceMs ?? RESIZE_REDRAW_GRACE_MS;
     this.restartBackoffBaseMs = options.restartBackoffBaseMs ?? DEFAULT_RESTART_BACKOFF_BASE_MS;
     this.callbacks = options.callbacks ?? {};
 
@@ -971,7 +1057,10 @@ export class PtyManager {
         worktreePath: null,
         lastExplicitStatusAtMs: 0,
         lastPromptSubmitAtMs: 0,
+        lastResizeAtMs: 0,
         lastDraftStatusBroadcastAt: 0,
+        recentCleanText: '',
+        trustPromptAlerted: false,
         pendingDeliveries: new Set(),
         stoppedQueue: [],
       };
@@ -1287,6 +1376,10 @@ export class PtyManager {
     }
     if (source === 'hook' || source === 'osc' || source === 'manual') {
       session.lastExplicitStatusAtMs = Date.now();
+      if (status !== 'waiting_input') {
+        session.trustPromptAlerted = false;
+        session.recentCleanText = '';
+      }
     }
 
     if (changed) {
@@ -1523,6 +1616,9 @@ export class PtyManager {
     session.manualStop = false;
     session.oscParser.reset();
     session.bracketedPaste.reset();
+    session.recentCleanText = '';
+    session.trustPromptAlerted = false;
+    session.lastResizeAtMs = 0;
 
     const proc = pty.spawn(spawnTarget.file, spawnTarget.args, {
       name: 'xterm-256color',
@@ -1637,6 +1733,40 @@ export class PtyManager {
     const isExplicitSignal =
       session.state.statusSource === 'hook' || session.state.statusSource === 'osc';
 
+    // Maintain bounded rolling clean text for cross-chunk interactive trust prompt detection
+    const combinedRecent = session.recentCleanText
+      ? `${session.recentCleanText} ${visible}`
+      : visible;
+    session.recentCleanText =
+      combinedRecent.length > RECENT_PROMPT_TEXT_LIMIT
+        ? combinedRecent.slice(-RECENT_PROMPT_TEXT_LIMIT)
+        : combinedRecent;
+
+    if (!isExplicitSignal) {
+      const trustPromptDetail = detectInteractivePromptWaiting(session.recentCleanText);
+      if (trustPromptDetail) {
+        if (session.state.status === 'idle' || session.state.status === 'working') {
+          this.updateStatus(session, 'waiting_input', 'pty_activity', trustPromptDetail);
+          if (!session.trustPromptAlerted) {
+            session.trustPromptAlerted = true;
+            const pane = this.store.getPane(session.paneId);
+            this.callbacks.onPermissionRequest?.({
+              workspaceId: session.workspaceId,
+              paneId: session.paneId,
+              paneName: pane?.name ?? session.state.name,
+              detail: trustPromptDetail,
+            });
+          }
+        }
+        return;
+      }
+
+      // Hold pty_activity waiting_input steady across TUI redraws until human presses Enter
+      if (session.state.status === 'waiting_input') {
+        return;
+      }
+    }
+
     if (isExplicitSignal) {
       // Never let PTY activity clobber precise waiting_input / blocked / working hook/osc states
       if (
@@ -1659,6 +1789,14 @@ export class PtyManager {
     }
 
     if (session.state.status === 'idle' || session.state.status === 'done') {
+      // Suppress transient SIGWINCH layout/font-zoom redraw flicker when no prompt was submitted after resize
+      const withinResizeGrace =
+        session.lastResizeAtMs > 0 &&
+        nowMs - session.lastResizeAtMs < this.resizeRedrawGraceMs &&
+        session.lastPromptSubmitAtMs < session.lastResizeAtMs;
+      if (withinResizeGrace) {
+        return;
+      }
       this.updateStatus(session, 'working', 'pty_activity');
     }
     if (session.state.status === 'working' && session.state.statusSource === 'pty_activity') {
@@ -1700,6 +1838,8 @@ export class PtyManager {
     session.ptyProcess = undefined;
     session.bracketedPaste.reset();
     session.lastDraftStatusBroadcastAt = 0;
+    session.recentCleanText = '';
+    session.trustPromptAlerted = false;
     session.state.pid = undefined;
     session.state.draftProtectedUntil = undefined;
     session.state.exitedAt = new Date().toISOString();
@@ -1781,6 +1921,8 @@ export class PtyManager {
     const proc = session.ptyProcess;
     session.ptyProcess = undefined;
     session.bracketedPaste.reset();
+    session.recentCleanText = '';
+    session.trustPromptAlerted = false;
     if (proc) {
       try {
         proc.kill();
@@ -1867,8 +2009,13 @@ export class PtyManager {
     if (!session) return;
     const safeCols = Math.max(10, Math.min(500, Math.floor(cols)));
     const safeRows = Math.max(4, Math.min(200, Math.floor(rows)));
+    const dimensionsChanged =
+      session.state.cols !== safeCols || session.state.rows !== safeRows;
     session.state.cols = safeCols;
     session.state.rows = safeRows;
+    if (dimensionsChanged) {
+      session.lastResizeAtMs = Date.now();
+    }
     if (session.ptyProcess) {
       try {
         session.ptyProcess.resize(safeCols, safeRows);
@@ -1882,71 +2029,84 @@ export class PtyManager {
     const session = this.sessions.get(paneId);
     if (!session || !session.ptyProcess) return false;
 
-    if (data.includes('\r') || data.includes('\n')) {
-      session.lastPromptSubmitAtMs = Date.now();
-    }
+    const isProtocolReply = isTerminalProtocolResponse(data);
+    if (!isProtocolReply) {
+      if (data.includes('\r') || data.includes('\n')) {
+        session.lastPromptSubmitAtMs = Date.now();
+        session.recentCleanText = '';
+        if (
+          session.state.status === 'waiting_input' &&
+          session.state.statusSource === 'pty_activity'
+        ) {
+          session.trustPromptAlerted = false;
+          session.state.statusDetail = undefined;
+          this.updateStatus(session, 'working', 'pty_activity');
+          this.scheduleSilenceIdle(session);
+        }
+      }
 
-    if (fromHuman) {
-      const ws = this.store.getWorkspace(session.workspaceId);
-      const draftWaitMs = ws?.draftWaitMs ?? 15_000;
-      const nowMs = Date.now();
-      const wasDraftActive =
-        draftWaitMs > 0 &&
-        (isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs, nowMs) ||
-          (typeof session.state.draftProtectedUntil === 'string' &&
-            Date.parse(session.state.draftProtectedUntil) > nowMs));
+      if (fromHuman) {
+        const ws = this.store.getWorkspace(session.workspaceId);
+        const draftWaitMs = ws?.draftWaitMs ?? 15_000;
+        const nowMs = Date.now();
+        const wasDraftActive =
+          draftWaitMs > 0 &&
+          (isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs, nowMs) ||
+            (typeof session.state.draftProtectedUntil === 'string' &&
+              Date.parse(session.state.draftProtectedUntil) > nowMs));
 
-      session.state.lastHumanInputAt = new Date(nowMs).toISOString();
+        session.state.lastHumanInputAt = new Date(nowMs).toISOString();
 
-      if (draftWaitMs > 0) {
-        session.state.draftProtectedUntil = new Date(nowMs + draftWaitMs).toISOString();
+        if (draftWaitMs > 0) {
+          session.state.draftProtectedUntil = new Date(nowMs + draftWaitMs).toISOString();
 
-        const scheduleExpiry = (delayMs: number) => {
+          const scheduleExpiry = (delayMs: number) => {
+            if (session.draftShieldTimer) {
+              clearTimeout(session.draftShieldTimer);
+            }
+            session.draftShieldTimer = setTimeout(() => {
+              session.draftShieldTimer = undefined;
+              if (this.stopped || !session.ptyProcess || session.state.status === 'exited') {
+                return;
+              }
+              const currentWs = this.store.getWorkspace(session.workspaceId);
+              const currentDraftWaitMs = currentWs?.draftWaitMs ?? draftWaitMs;
+              const remainingMs = getDraftShieldRemainingMs(
+                session.state.lastHumanInputAt,
+                currentDraftWaitMs,
+              );
+              if (remainingMs > 0) {
+                scheduleExpiry(remainingMs);
+                return;
+              }
+              if (session.state.draftProtectedUntil !== undefined) {
+                session.state.draftProtectedUntil = undefined;
+                session.lastDraftStatusBroadcastAt = 0;
+                this.emitStatus(session);
+              }
+            }, Math.max(1, delayMs));
+            session.draftShieldTimer.unref();
+          };
+
+          scheduleExpiry(draftWaitMs);
+
+          if (
+            !wasDraftActive ||
+            nowMs - session.lastDraftStatusBroadcastAt >= DRAFT_STATUS_THROTTLE_MS
+          ) {
+            session.lastDraftStatusBroadcastAt = nowMs;
+            this.emitStatus(session);
+          }
+        } else {
           if (session.draftShieldTimer) {
             clearTimeout(session.draftShieldTimer);
-          }
-          session.draftShieldTimer = setTimeout(() => {
             session.draftShieldTimer = undefined;
-            if (this.stopped || !session.ptyProcess || session.state.status === 'exited') {
-              return;
-            }
-            const currentWs = this.store.getWorkspace(session.workspaceId);
-            const currentDraftWaitMs = currentWs?.draftWaitMs ?? draftWaitMs;
-            const remainingMs = getDraftShieldRemainingMs(
-              session.state.lastHumanInputAt,
-              currentDraftWaitMs,
-            );
-            if (remainingMs > 0) {
-              scheduleExpiry(remainingMs);
-              return;
-            }
-            if (session.state.draftProtectedUntil !== undefined) {
-              session.state.draftProtectedUntil = undefined;
-              session.lastDraftStatusBroadcastAt = 0;
-              this.emitStatus(session);
-            }
-          }, Math.max(1, delayMs));
-          session.draftShieldTimer.unref();
-        };
-
-        scheduleExpiry(draftWaitMs);
-
-        if (
-          !wasDraftActive ||
-          nowMs - session.lastDraftStatusBroadcastAt >= DRAFT_STATUS_THROTTLE_MS
-        ) {
-          session.lastDraftStatusBroadcastAt = nowMs;
-          this.emitStatus(session);
-        }
-      } else {
-        if (session.draftShieldTimer) {
-          clearTimeout(session.draftShieldTimer);
-          session.draftShieldTimer = undefined;
-        }
-        if (session.state.draftProtectedUntil !== undefined) {
-          session.state.draftProtectedUntil = undefined;
-          session.lastDraftStatusBroadcastAt = 0;
-          this.emitStatus(session);
+          }
+          if (session.state.draftProtectedUntil !== undefined) {
+            session.state.draftProtectedUntil = undefined;
+            session.lastDraftStatusBroadcastAt = 0;
+            this.emitStatus(session);
+          }
         }
       }
     }

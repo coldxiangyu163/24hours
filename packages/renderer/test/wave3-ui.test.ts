@@ -9,10 +9,15 @@ import type {
 } from '@24hours/shared';
 import {
   computeMorningBriefingStats,
+  isTaskEscalated,
   type TaskWithOptionalEscalation,
 } from '../src/utils/briefing';
 import { extractAndStripUrlToken } from '../src/utils/urlToken';
 import { getMergeGateDisplayState } from '../src/components/board/MergeGateCard';
+import {
+  extractReviewVerdictFromLines,
+  resolveReviewSubmitRouting,
+} from '../src/components/board/TaskDetailDrawer';
 import { useAppStore } from '../src/store/appStore';
 
 function makeTask(
@@ -182,6 +187,201 @@ describe('computeMorningBriefingStats', () => {
     expect(stats.patrolQuietRuns).toBe(2);
     expect(stats.patrolQuietRatePct).toBe(100);
     expect(stats.hasHighlights).toBe(true);
+  });
+
+  it('never flags approved R2/2 ready or done tasks as escalated while preserving true review escalations', () => {
+    const approvedReadyR2 = makeTask({
+      id: 't-r2-approved-ready',
+      status: 'ready',
+      reviewRound: 2,
+      maxReviewRounds: 2,
+      lastReviewVerdict: {
+        round: 2,
+        decision: 'approved',
+        reviewerPaneId: 'p-rev',
+        summary: 'R2 looks good',
+        createdAt: '2026-01-01T02:00:00.000Z',
+      },
+    });
+    const doneAtCap = makeTask({
+      id: 't-r2-done',
+      status: 'done',
+      reviewRound: 2,
+      maxReviewRounds: 2,
+      metadata: { escalatedToAdvisor: true },
+    });
+    const reviewCapChangesRequested = makeTask({
+      id: 't-r2-changes',
+      status: 'review',
+      reviewRound: 2,
+      maxReviewRounds: 2,
+      lastReviewVerdict: {
+        round: 2,
+        decision: 'changes_requested',
+        reviewerPaneId: 'p-rev',
+        summary: 'Still missing guard',
+        createdAt: '2026-01-01T02:00:00.000Z',
+      },
+    });
+    const reviewExplicitEscalated = makeTask({
+      id: 't-rev-esc',
+      status: 'review',
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      lastReviewVerdict: {
+        round: 1,
+        decision: 'escalated',
+        reviewerPaneId: 'p-rev',
+        summary: 'Need advisor',
+        createdAt: '2026-01-01T02:00:00.000Z',
+      },
+    });
+    const reviewMetadataEscalated = makeTask({
+      id: 't-meta-esc',
+      status: 'review',
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      metadata: { escalatedToAdvisor: true },
+    });
+
+    expect(isTaskEscalated(approvedReadyR2)).toBe(false);
+    expect(isTaskEscalated(doneAtCap)).toBe(false);
+    expect(isTaskEscalated(reviewCapChangesRequested)).toBe(true);
+    expect(isTaskEscalated(reviewExplicitEscalated)).toBe(true);
+    expect(isTaskEscalated(reviewMetadataEscalated)).toBe(true);
+
+    const readyStats = computeMorningBriefingStats([approvedReadyR2, doneAtCap], [], []);
+    expect(readyStats.readyTasks.map((t) => t.id)).toEqual(['t-r2-approved-ready']);
+    expect(readyStats.escalatedTasks).toEqual([]);
+  });
+});
+
+describe('Record Verdict routing & Pull-from-pane extraction', () => {
+  const basePanes: PaneConfig[] = [
+    {
+      id: 'p-dev',
+      workspaceId: 'ws-1',
+      name: 'Dev',
+      role: 'dev',
+      adapterId: 'claude',
+      permissionScope: 'workspace-write',
+      autoRestart: true,
+      persistent: true,
+      order: 0,
+    },
+    {
+      id: 'p-rev-1',
+      workspaceId: 'ws-1',
+      name: 'Review A',
+      role: 'review',
+      adapterId: 'omp',
+      permissionScope: 'read-only',
+      autoRestart: true,
+      persistent: true,
+      order: 1,
+    },
+    {
+      id: 'p-rev-2',
+      workspaceId: 'ws-1',
+      name: 'Review B',
+      role: 'review',
+      adapterId: 'codex',
+      permissionScope: 'read-only',
+      autoRestart: true,
+      persistent: true,
+      order: 2,
+    },
+    {
+      id: 'p-adv',
+      workspaceId: 'ws-1',
+      name: 'Advisor',
+      role: 'advisor',
+      adapterId: 'codex',
+      permissionScope: 'read-only',
+      autoRestart: true,
+      persistent: true,
+      order: 3,
+    },
+  ];
+
+  it('auto-notifies Dev on changes_requested in single/dual_consensus modes and respects advisor_synthesizes', () => {
+    // Single mode R0 -> notifies Dev
+    const singleR1 = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'single', maxReviewRounds: 2, panes: basePanes.slice(0, 2) },
+      task: { reviewRound: 0, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'changes_requested',
+    });
+    expect(singleR1.routesToAdvisorSynthesis).toBe(false);
+    expect(singleR1.notifyPaneId).toBe('p-dev');
+    expect(singleR1.willHitReviewCap).toBe(false);
+    expect(singleR1.hintText).toContain('Will deliver feedback to Dev pane');
+
+    // advisor_synthesizes with >=2 review panes and non-advisor reviewer -> omits notifyPaneId so daemon routes to Advisor
+    const synthR1 = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'advisor_synthesizes', maxReviewRounds: 2, panes: basePanes },
+      task: { reviewRound: 0, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'changes_requested',
+    });
+    expect(synthR1.routesToAdvisorSynthesis).toBe(true);
+    expect(synthR1.notifyPaneId).toBeUndefined();
+    expect(synthR1.hintText).toContain('Advisor for synthesis');
+
+    // advisor_synthesizes when Advisor itself submits changes_requested -> delivers directly to Dev
+    const advisorDirect = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'advisor_synthesizes', maxReviewRounds: 2, panes: basePanes },
+      task: { reviewRound: 0, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-adv',
+      decision: 'changes_requested',
+    });
+    expect(advisorDirect.routesToAdvisorSynthesis).toBe(false);
+    expect(advisorDirect.notifyPaneId).toBe('p-dev');
+
+    // Review cap reached -> warns about escalation to Advisor while keeping notifyPaneId safe
+    const capHit = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'single', maxReviewRounds: 2, panes: basePanes },
+      task: { reviewRound: 1, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'changes_requested',
+    });
+    expect(capHit.willHitReviewCap).toBe(true);
+    expect(capHit.hintText).toContain('escalate to Advisor');
+
+    // Approved decision does not auto-notify Dev
+    const approved = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'single', maxReviewRounds: 2, panes: basePanes },
+      task: { reviewRound: 0, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'approved',
+    });
+    expect(approved.notifyPaneId).toBeUndefined();
+    expect(approved.hintText).toBeUndefined();
+  });
+
+  it('extracts concise verdict summary and auto-detects APPROVE / CHANGES_REQUESTED from reviewer pane buffer', () => {
+    const approved = extractReviewVerdictFromLines([
+      'Inspecting src/server.ts...',
+      '───────────────────────────',
+      '**APPROVE**',
+      'All edge cases covered and tests pass.',
+      '❯',
+    ]);
+    expect(approved.detectedDecision).toBe('approved');
+    expect(approved.summary).toBe('**APPROVE**\nAll edge cases covered and tests pass.');
+
+    const changes = extractReviewVerdictFromLines([
+      'Review complete:',
+      '**CHANGES_REQUESTED** Missing null guard in parseConfig (src/config.ts:42).',
+      'Please add a regression unit test.',
+      '──────────',
+    ]);
+    expect(changes.detectedDecision).toBe('changes_requested');
+    expect(changes.summary).toContain('Missing null guard');
+
+    const empty = extractReviewVerdictFromLines(['', '   ', '───────', '❯']);
+    expect(empty.summary).toBe('');
+    expect(empty.detectedDecision).toBeUndefined();
   });
 });
 

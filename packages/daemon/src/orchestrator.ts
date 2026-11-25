@@ -772,6 +772,12 @@ export class Orchestrator {
         .filter((id) => !approvedIds.has(id));
     }
 
+    const shouldClearStaleEscalation =
+      !escalated &&
+      req.decision === 'approved' &&
+      consensusReached &&
+      Boolean(task.metadata?.escalatedToAdvisor || task.metadata?.needsHumanReview);
+
     task =
       this.store.updateTask(
         workspaceId,
@@ -790,7 +796,15 @@ export class Orchestrator {
                   ...(advisorPane ? {} : { needsHumanReview: true }),
                 },
               }
-            : {}),
+            : shouldClearStaleEscalation
+              ? {
+                  metadata: {
+                    ...(task.metadata ?? {}),
+                    escalatedToAdvisor: false,
+                    needsHumanReview: false,
+                  },
+                }
+              : {}),
         },
         reviewerPane.name,
       ) ?? task;

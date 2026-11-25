@@ -736,6 +736,110 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(r3.consensusReached).toBe(true);
     expect(r3.task.reviewedSha).toBe(sha);
   });
+
+  it('clears stale metadata.escalatedToAdvisor and needsHumanReview when consensus approval moves an escalated task to ready', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-w3-esc-clear-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Escalation Clear WS',
+      repoPath: repoDir,
+      reviewMode: 'single',
+      maxReviewRounds: 2,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'Review',
+          role: 'review',
+          adapterId: 'shell',
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Escalated then resolved task',
+      status: 'review',
+      metadata: { sourceNote: 'keep-me' },
+    })!;
+
+    // R1 changes_requested with notifyPaneId -> delivers feedback to Dev (even if stopped, handoff targets Dev)
+    const r1Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewPane.id,
+        decision: 'changes_requested',
+        summary: 'Please add error boundary',
+        headSha: '1111111111111111111111111111111111111111',
+        notifyPaneId: devPane.id,
+      }),
+    });
+    const r1 = (await r1Res.json()) as RecordReviewResponse;
+    expect(r1.escalated).toBe(false);
+    expect(r1.task.status).toBe('active');
+    expect(r1.handoff?.toPaneId).toBe(devPane.id);
+    expect(r1.handoff?.message).toContain('Changes Requested');
+
+    // R2 changes_requested -> hits maxReviewRounds (2), sets escalatedToAdvisor & needsHumanReview (no Advisor pane)
+    const r2Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewPane.id,
+        decision: 'changes_requested',
+        summary: 'Still broken on R2',
+        headSha: '2222222222222222222222222222222222222222',
+        notifyPaneId: devPane.id,
+      }),
+    });
+    const r2 = (await r2Res.json()) as RecordReviewResponse;
+    expect(r2.escalated).toBe(true);
+    expect(r2.task.status).toBe('review');
+    expect(r2.task.metadata?.escalatedToAdvisor).toBe(true);
+    expect(r2.task.metadata?.needsHumanReview).toBe(true);
+    // Escalation branch runs before notifyPaneId -> no feedback sent to Dev at cap
+    expect(r2.handoff).toBeUndefined();
+
+    // Resolution approval on new SHA -> flips to ready and clears stale escalation metadata while keeping custom keys
+    const r3Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewerPaneId: reviewPane.id,
+        decision: 'approved',
+        summary: 'Resolved cleanly after R2 escalation',
+        headSha: '3333333333333333333333333333333333333333',
+      }),
+    });
+    const r3 = (await r3Res.json()) as RecordReviewResponse;
+    expect(r3.task.status).toBe('ready');
+    expect(r3.consensusReached).toBe(true);
+    expect(r3.task.metadata?.escalatedToAdvisor).toBe(false);
+    expect(r3.task.metadata?.needsHumanReview).toBe(false);
+    expect(r3.task.metadata?.sourceNote).toBe('keep-me');
+  });
 });
 
 describe('Wave 3: mergeAuthority & Per-Pane Hook Token Authorization Matrix', () => {

@@ -15,6 +15,10 @@ import {
 } from '@24hours/shared';
 import {
   OscStreamParser,
+  ScrollbackBuffer,
+  collapseCarriageReturns,
+  detectInteractivePromptWaiting,
+  isTerminalProtocolResponse,
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
@@ -412,5 +416,203 @@ describe('Real node-pty manager, scrollback, OSC/hooks, draft shield, auto-resta
     );
     expect(stallAlerts.some((a) => a.kind === 'pane_stalled')).toBe(true);
     expect(daemon.ptyManager.getPaneState(ws.panes[1]).stalled).toBe(true);
+  });
+});
+
+describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, trust-folder prompt, and CR spinner normalization', () => {
+  it('identifies pure terminal protocol auto-responses without misclassifying real keystrokes', () => {
+    // True positives: Focus In/Out, DA1/DA2/DA3, CPR/DSR, OSC 4/10/11/12, DECRPM, Kitty query, XTVERSION, window-size
+    expect(isTerminalProtocolResponse('\x1b[I')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[O')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[?62;22c')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[>0;276;0c')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1bP!|00000000\x1b\\')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[12;34R')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[?12;34R')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[0n')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b]11;rgb:0909/0909/0b0b\x07')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b]10;rgb:f4f4/f4f4/f6f6\x1b\\')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b]4;1;rgb:ef/44/44\x07')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[?2004;1$y')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[?1u')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1bP>|xterm.js(6.0.0)\x1b\\')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1b[8;36;120t')).toBe(true);
+    // Concatenated replies in a single chunk
+    expect(
+      isTerminalProtocolResponse('\x1b[I\x1b]11;rgb:0909/0909/0b0b\x1b\\\x1b[?62;22c'),
+    ).toBe(true);
+
+    // True negatives: empty, normal chars, Enter, Ctrl+C, arrow keys, Escape, mixed protocol + keystroke
+    expect(isTerminalProtocolResponse('')).toBe(false);
+    expect(isTerminalProtocolResponse('a')).toBe(false);
+    expect(isTerminalProtocolResponse('\r')).toBe(false);
+    expect(isTerminalProtocolResponse('\n')).toBe(false);
+    expect(isTerminalProtocolResponse('\x03')).toBe(false);
+    expect(isTerminalProtocolResponse('\x1b')).toBe(false);
+    expect(isTerminalProtocolResponse('\x1b[A')).toBe(false);
+    expect(isTerminalProtocolResponse('\x1b[B')).toBe(false);
+    expect(isTerminalProtocolResponse('\x1b[13;2u')).toBe(false); // Kitty real key press (no `?`)
+    expect(isTerminalProtocolResponse('\x1b[Ia')).toBe(false);
+    expect(isTerminalProtocolResponse('\x1b[O\r')).toBe(false);
+  });
+
+  it('normalizes CR spinner overwrites & clear-line sequences cleanly while keeping raw scrollback lossless', () => {
+    expect(
+      collapseCarriageReturns('⠋ 38s... Working…\r⠙ 38s... Working…\r⠹ 39s... Working…'),
+    ).toBe('⠹ 39s... Working…');
+    expect(collapseCarriageReturns('\x1b[2K\rDone')).toBe('Done');
+    expect(collapseCarriageReturns('Old long line\r\x1b[2KShort')).toBe('Short');
+    expect(collapseCarriageReturns('Old text\r\x1b[2K')).toBe('');
+    expect(collapseCarriageReturns('hello\r')).toBe('hello');
+    expect(collapseCarriageReturns('\x1b[32m⠋\x1b[0m Working\r\x1b[32m⠙\x1b[0m Done\r')).toBe(
+      '⠙ Done',
+    );
+
+    const buf = new ScrollbackBuffer(50, 64 * 1024);
+    buf.append('⠋ 1s Working…\r⠙ 2s Working…\r⠹ 3s Done\r\n');
+    buf.append('\x1b[2K\rFinal summary line\r\n');
+    buf.append('trailing-cr-line\r');
+
+    const tail = buf.getTail(10);
+    expect(tail.cleanLines).toEqual(['⠹ 3s Done', 'Final summary line', 'trailing-cr-line']);
+    // Raw lines and getRaw() remain lossless for xterm.js replay
+    expect(tail.lines[0]).toContain('⠋ 1s Working…\r⠙ 2s Working…\r⠹ 3s Done');
+    expect(tail.raw).toContain('\x1b[2K\rFinal summary line');
+    expect(buf.getRaw()).toContain('⠋ 1s Working…\r⠙ 2s Working…\r⠹ 3s Done\r\n');
+  });
+
+  it('detects interactive trust-folder prompts with high precision', () => {
+    expect(detectInteractivePromptWaiting('Do you trust the contents of this project?')).toBe(
+      'Trust folder prompt awaiting confirmation',
+    );
+    expect(
+      detectInteractivePromptWaiting('  Do you trust the files in this folder?  [Enter]'),
+    ).toBe('Trust folder prompt awaiting confirmation');
+    expect(detectInteractivePromptWaiting('Working on src/app.ts...')).toBeUndefined();
+    expect(detectInteractivePromptWaiting('')).toBeUndefined();
+  });
+
+  it('filters terminal protocol replies from Draft Shield, suppresses SIGWINCH resize flicker, and detects + clears trust prompt waiting_input on real PTY', async () => {
+    const dataDir = makeTempDir('24h-hygiene-');
+    const repoDir = initTempGitRepo('24h-hygiene-repo-');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      silenceIdleMs: 350,
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Signal Hygiene WS',
+      repoPath: repoDir,
+      draftWaitMs: 5_000,
+      panes: [
+        {
+          name: 'Hygiene Shell',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: [
+            '-e',
+            'process.stdin.resume(); process.on("SIGWINCH", () => console.log("SIGWINCH_REDRAW_FRAME")); process.stdin.on("data", (d) => { if (d.toString().includes("PING")) console.log("PONG_OK"); }); console.log("READY_BOOT"); setInterval(() => {}, 1000);',
+          ],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'Trust Prompt Pane',
+          role: 'advisor',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: [
+            '-e',
+            'process.stdin.setRawMode?.(true); process.stdin.resume(); process.stdout.write("Do you trust the contents of this project?\\r\\n"); process.stdin.on("data", (d) => { if (d.toString().includes("\\r") || d.toString().includes("\\n")) { console.log("TRUST_ACCEPTED"); } }); setInterval(() => {}, 1000);',
+          ],
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    });
+
+    const hygienePane = ws.panes[0];
+    const trustPane = ws.panes[1];
+
+    // 1. Start hygiene pane and wait for it to settle to idle after boot output
+    daemon.ptyManager.startPane(ws.id, hygienePane.id);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(hygienePane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('READY_BOOT'),
+    );
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(hygienePane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+
+    // 2. Protocol auto-replies MUST NOT activate Draft Shield or set lastHumanInputAt
+    daemon.ptyManager.writeInput(hygienePane.id, '\x1b[I', true);
+    daemon.ptyManager.writeInput(hygienePane.id, '\x1b]11;rgb:0909/0909/0b0b\x1b\\', true);
+    daemon.ptyManager.writeInput(hygienePane.id, '\x1b[?62;22c', true);
+    const afterProto = daemon.ptyManager.getPaneState(hygienePane);
+    expect(afterProto.lastHumanInputAt).toBeUndefined();
+    expect(afterProto.draftProtectedUntil).toBeUndefined();
+
+    // 3. Resize triggers SIGWINCH -> prints SIGWINCH_REDRAW_FRAME -> status stays idle (no flicker!)
+    daemon.ptyManager.resize(hygienePane.id, 95, 30);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(hygienePane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('SIGWINCH_REDRAW_FRAME'),
+    );
+    expect(daemon.ptyManager.getPaneState(hygienePane).status).toBe('idle');
+
+    // Submitting a real prompt after resize still transitions to working immediately
+    daemon.ptyManager.writeInput(hygienePane.id, 'PING\r', true);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(hygienePane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('PONG_OK'),
+    );
+    expect(daemon.ptyManager.getPaneState(hygienePane).status).toBe('working');
+    expect(daemon.ptyManager.getPaneState(hygienePane).draftProtectedUntil).toBeTruthy();
+
+    // 4. Trust-folder prompt transitions pane to waiting_input + creates permission alert; Enter clears it
+    daemon.ptyManager.startPane(ws.id, trustPane.id);
+    const waitingState = await waitFor(
+      () => daemon.ptyManager.getPaneState(trustPane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    expect(waitingState.status).toBe('waiting_input');
+    expect(waitingState.statusDetail).toBe('Trust folder prompt awaiting confirmation');
+
+    const permAlerts = await waitFor(
+      () => daemon.store.listAlerts(ws.id),
+      (alerts) => alerts.some((a) => a.kind === 'human_input_needed' && a.paneId === trustPane.id),
+      2_000,
+    );
+    expect(
+      permAlerts.filter((a) => a.kind === 'human_input_needed' && a.paneId === trustPane.id),
+    ).toHaveLength(1);
+
+    // Pressing Enter clears waiting_input and lets the pane confirm trust and settle to idle
+    daemon.ptyManager.writeInput(trustPane.id, '\r', true);
+    expect(daemon.ptyManager.getPaneState(trustPane).status).toBe('working');
+
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(trustPane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('TRUST_ACCEPTED'),
+    );
+    const settledState = await waitFor(
+      () => daemon.ptyManager.getPaneState(trustPane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(settledState.status).toBe('idle');
   });
 });

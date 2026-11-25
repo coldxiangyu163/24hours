@@ -22,12 +22,18 @@ export interface MorningBriefingStats {
 /**
  * Determines whether a task has been escalated to the Advisor via explicit flag,
  * persisted metadata, latest review verdict, or hitting the review round cap.
+ * Approved Ready-to-Merge or Done tasks are never flagged as escalated.
  */
 export function isTaskEscalated(task: TaskWithOptionalEscalation): boolean {
+  if (task.status === 'ready' || task.status === 'done') return false;
   if (task.escalatedToAdvisor === true) return true;
   if (task.metadata?.escalatedToAdvisor === true) return true;
   if (task.lastReviewVerdict?.decision === 'escalated') return true;
-  if (task.reviewRound > 0 && shouldEscalateReview(task.reviewRound, task.maxReviewRounds)) {
+  if (
+    task.lastReviewVerdict?.decision !== 'approved' &&
+    task.reviewRound > 0 &&
+    shouldEscalateReview(task.reviewRound, task.maxReviewRounds)
+  ) {
     return true;
   }
   return false;
