@@ -1,0 +1,45 @@
+# 24hours Engineering Handbook (`AGENTS.md`)
+
+Guide for human contributors and autonomous agents (including `24hours` self-hosting on this repository).
+
+## Monorepo Architecture
+
+- `packages/shared` — Shared domain types, API route/schema contracts, validation helpers, constants, and CLI presets (`@24hours/shared`). Must build before downstream typechecks/tests (`pnpm typecheck` and `pnpm test` handle this automatically).
+- `packages/daemon` — Local-first HTTP + WebSocket daemon, SQLite store (`node:sqlite`), `node-pty` pane manager, Git worktree/diff/merge-gate manager, orchestrator, and 0-token patrol engine.
+- `packages/cli` — `24h` pane-native & external automation CLI (`packages/cli/dist/index.js`).
+- `packages/renderer` — React + Tailwind CSS v4 + Zustand + xterm.js desktop/web UI with zero-dependency strongly-typed `zh-CN` / `en` i18n.
+- `packages/electron` — Electron desktop shell wrapping the local daemon, tray behavior, and conflict-free desktop shortcuts.
+- `skills/24hours/SKILL.md` — Canonical single-source-of-truth Agent Skill bundled and installed by `24h skill install`.
+
+## Standard Verification Gate
+
+Always run the full 5-package verification gate before committing or handing off for review:
+
+```bash
+pnpm typecheck && pnpm test && pnpm build
+```
+
+- `pnpm typecheck` builds `@24hours/shared` and runs `tsc --noEmit` across all 5 packages.
+- `pnpm test` builds `@24hours/shared` and runs the full Vitest suite across `shared`, `daemon`, `cli`, `renderer`, and `electron`.
+- `pnpm build` compiles all 5 packages (`shared`, `daemon`, `cli`, `renderer`, `electron`).
+
+## Self-Hosting & Safety Guardrails
+
+1. **NEVER touch the host `24hours` process**:
+   - Do **not** kill, stop, restart, or send destructive API requests to the host daemon running on `127.0.0.1:24042` or the host Electron window.
+   - All tests and browser QA scripts MUST spawn an isolated ephemeral daemon (`port: 0`, `dbPath: ':memory:'`, temp `dataDir`) and clean it up on exit.
+2. **NEVER run `git push`**:
+   - Commits and merges stay strictly local (`24hours` Merge Gate is local-only). Pushing to remote repositories is exclusively a human action.
+3. **Fresh Git worktree bootstrap**:
+   - Inside a new Git worktree that lacks `node_modules`, run:
+     ```bash
+     pnpm install --offline --frozen-lockfile
+     ```
+     (falling back to `pnpm install --frozen-lockfile` if needed) before running `pnpm typecheck && pnpm test && pnpm build`.
+4. **Symmetric bilingual i18n (`en` + `zh-CN`)**:
+   - Whenever adding or modifying user-facing UI text in `packages/renderer`, update **both** `en` and `zh-CN` dictionaries in `packages/renderer/src/i18n/` symmetrically. TypeScript enforces 100% key parity.
+5. **CLI & Skill single source of truth**:
+   - Whenever adding or changing `24h` CLI commands, flags, or behaviors in `packages/cli`, update `skills/24hours/SKILL.md` and `packages/cli/test/cli.test.ts` in the same commit.
+6. **Keep `24h` & Skill synced locally (when requested)**:
+   - `pnpm install:cli` links `~/.local/bin/24h` → `packages/cli/dist/index.js`.
+   - `pnpm install:skill` symlinks `skills/24hours` into detected local agent skill directories.

@@ -1,17 +1,23 @@
 import type {
+  Alert,
   CliAdapterPreset,
   DaemonHealth,
   HandoffEvent,
   MergePreview,
   MergeResult,
   PaneRuntimeState,
+  PatrolConfig,
+  PatrolRun,
   ReviewVerdict,
   SquadTemplate,
   Task,
+  TaskDiffResponse,
   TaskEvent,
   VerifyRunResult,
   WorkspaceConfig,
+  WorkspaceRuntimeSummary,
 } from '@24hours/shared';
+import type { InstallCliBinResult, InstallSkillResult } from './install.js';
 
 export type EnrichedAdapter = CliAdapterPreset & {
   available?: boolean;
@@ -101,19 +107,42 @@ export function formatAdapters(
   ].join('\n');
 }
 
-export function formatWorkspaces(workspaces: readonly WorkspaceConfig[]): string {
+export function formatWorkspaces(
+  workspaces: readonly WorkspaceConfig[],
+  summaries?: Readonly<Record<string, WorkspaceRuntimeSummary>>,
+): string {
   if (workspaces.length === 0) {
     return 'No workspaces configured. Create one with: 24h workspaces create <name> <repoPath>';
   }
-  const rows = workspaces.map((w) => [
-    w.id,
-    w.name,
-    w.defaultBranch,
-    String(w.panes?.length ?? 0),
-    w.worktreeEnabled ? 'on' : 'off',
-    w.repoPath,
-  ]);
-  return renderTable(['ID', 'NAME', 'BRANCH', 'PANES', 'WORKTREE', 'REPO'], rows);
+  const hasSummaries = Boolean(summaries && Object.keys(summaries).length > 0);
+  const headers = [
+    'ID',
+    'NAME',
+    'BRANCH',
+    'PANES',
+    ...(hasSummaries ? ['RUNNING', 'OPEN TASKS'] : []),
+    'WORKTREE',
+    'REPO',
+  ];
+  const rows = workspaces.map((w) => {
+    const totalPanes = w.panes?.length ?? 0;
+    const summary = summaries?.[w.id];
+    return [
+      w.id,
+      w.name,
+      w.defaultBranch,
+      String(totalPanes),
+      ...(hasSummaries
+        ? [
+            summary ? `${summary.runningPaneCount}/${totalPanes}` : `0/${totalPanes}`,
+            summary ? String(summary.openTaskCount) : '0',
+          ]
+        : []),
+      w.worktreeEnabled ? 'on' : 'off',
+      w.repoPath,
+    ];
+  });
+  return renderTable(headers, rows);
 }
 
 export function formatPaneStatus(panes: readonly PaneRuntimeState[]): string {
@@ -379,5 +408,121 @@ export function formatReviewResult(
   if (handoff) {
     lines.push(`  Handoff:     ${formatHandoffSummary(handoff, { escalated })}`);
   }
+  return lines.join('\n');
+}
+
+export function formatTaskDiff(diff: TaskDiffResponse): string {
+  const shortSha = diff.headSha ? diff.headSha.slice(0, 7) : 'HEAD';
+  const branchLabel = diff.headBranch ? `${diff.headBranch} (${shortSha})` : shortSha;
+  const header = [
+    `Diff for ${diff.taskId}: ${branchLabel} vs ${diff.baseBranch}`,
+    `${diff.totalFiles} file(s), +${diff.totalAdditions} -${diff.totalDeletions}`,
+    ...(diff.truncated
+      ? [`TRUNCATED${diff.truncatedReason ? ` (${diff.truncatedReason})` : ''}`]
+      : []),
+  ].join(' | ');
+
+  if (diff.files.length === 0) {
+    return `${header}\n(No diff changes.)`;
+  }
+
+  const lines: string[] = [header];
+  for (const file of diff.files) {
+    lines.push('');
+    lines.push(
+      `--- ${file.status.toUpperCase()} ${file.oldPath ? `${file.oldPath} -> ` : ''}${file.path} (+${file.additions} -${file.deletions}) ---`,
+    );
+    if (file.isBinary) {
+      lines.push('  (binary file)');
+      continue;
+    }
+    for (const hunk of file.hunks) {
+      lines.push(hunk.header);
+      for (const line of hunk.lines) {
+        const prefix =
+          line.kind === 'add'
+            ? '+'
+            : line.kind === 'del'
+              ? '-'
+              : line.kind === 'context'
+                ? ' '
+                : '';
+        lines.push(`${prefix}${line.content}`);
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+export function formatPatrolsList(patrols: readonly PatrolConfig[]): string {
+  if (patrols.length === 0) {
+    return 'No patrols configured in this workspace.';
+  }
+  const rows = patrols.map((p) => [
+    p.id,
+    p.name,
+    p.kind,
+    p.enabled ? 'enabled' : 'disabled',
+    `${p.intervalSeconds}s`,
+    p.lastOutcome ?? 'never',
+    p.targetPaneId ?? '-',
+    p.command ?? p.url ?? (p.kind === 'git_status' ? 'git status' : '-'),
+  ]);
+  return renderTable(
+    ['ID', 'NAME', 'KIND', 'STATE', 'INTERVAL', 'LAST OUTCOME', 'TARGET', 'PROBE'],
+    rows,
+  );
+}
+
+export function formatPatrolRun(run: PatrolRun, patrolName?: string): string {
+  const header = `Patrol run ${run.id}${patrolName ? ` (${patrolName})` : ''}: ${run.outcome.toUpperCase()} (${run.durationMs}ms)`;
+  const lines = [header];
+  if (run.exitCode !== undefined && run.exitCode !== null) {
+    lines.push(`  Exit Code: ${run.exitCode}`);
+  }
+  if (run.triggeredTaskId) {
+    lines.push(`  Task:      ${run.triggeredTaskId}`);
+  }
+  if (run.triggeredHandoffId) {
+    lines.push(`  Handoff:   ${run.triggeredHandoffId}`);
+  }
+  if (run.error) {
+    lines.push(`  Error:     ${run.error}`);
+  }
+  if (run.outputSnippet && run.outputSnippet.trim().length > 0) {
+    lines.push('  Output:', `    ${run.outputSnippet.trim().replace(/\n/g, '\n    ')}`);
+  }
+  return lines.join('\n');
+}
+
+export function formatAlertsList(alerts: readonly Alert[], includeAll: boolean): string {
+  if (alerts.length === 0) {
+    return includeAll
+      ? 'No alerts found in this workspace.'
+      : 'No unacknowledged alerts in this workspace.';
+  }
+  const rows = alerts.map((a) => [
+    a.id,
+    a.severity.toUpperCase(),
+    a.kind,
+    a.acknowledged ? 'ack' : 'open',
+    formatRelativeTime(a.createdAt),
+    a.title,
+  ]);
+  return renderTable(['ID', 'SEVERITY', 'KIND', 'STATE', 'CREATED', 'TITLE'], rows);
+}
+
+export function formatSkillInstallResult(result: InstallSkillResult): string {
+  const rows = result.entries.map((e) => [e.status, e.mode, e.target]);
+  return [`Skill source: ${result.source}`, renderTable(['STATUS', 'MODE', 'TARGET'], rows)].join(
+    '\n',
+  );
+}
+
+export function formatCliBinInstallResult(result: InstallCliBinResult): string {
+  const lines = [
+    `24h CLI binary (${result.status}): ${result.target} -> ${result.source}`,
+    `  PATH check: ${result.onPath ? `${result.dir} is on PATH` : `${result.dir} is NOT on PATH — add: export PATH="${result.dir}:$PATH"`}`,
+  ];
   return lines.join('\n');
 }

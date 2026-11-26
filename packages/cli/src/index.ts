@@ -9,6 +9,7 @@ import {
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
   MERGE_STRATEGIES,
+  PATROL_KINDS,
   TASK_PRIORITIES,
   isGitSha,
   isHandoffKind,
@@ -16,28 +17,41 @@ import {
   isTaskPriority,
   isTaskStatus,
   stripAnsi,
+  type AlertResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
+  type CreatePatrolRequest,
   type CreateTaskRequest,
   type CreateWorkspaceRequest,
   type DaemonHealth,
+  type DeleteResponse,
   type GetAdaptersResponse,
   type HandoffEvent,
   type HandoffKind,
   type HookEventPayload,
   type HookEventResponse,
+  type ListAlertsResponse,
+  type ListPatrolsResponse,
   type ListTasksResponse,
   type ListWorkspacesResponse,
   type MergeTaskRequest,
   type PaneBufferResponse,
+  type PaneRuntimeResponse,
   type PaneRuntimeState,
+  type PatrolConfig,
+  type PatrolKind,
+  type PatrolResponse,
+  type PatrolRunResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
   type SendPaneMessageRequest,
   type SendPaneMessageResponse,
   type TaskDetailResponse,
+  type TaskDiffResponse,
   type TaskResponse,
+  type UpdatePatrolRequest,
   type UpdateTaskRequest,
+  type UpdateWorkspaceRequest,
   type VerifyTaskResponse,
   type WorkspaceResponse,
 } from '@24hours/shared';
@@ -53,23 +67,31 @@ import {
 import {
   DaemonApiError,
   DaemonClient,
+  matchWorkspaceByCwd,
   resolveAuthToken,
   resolveDaemonUrl,
   resolveHookToken,
   resolvePaneId,
   resolvePaneTarget,
+  resolveWorkspaceRef,
   type FetchLike,
 } from './client.js';
 import {
   formatAdapters,
+  formatAlertsList,
+  formatCliBinInstallResult,
   formatHandoffSummary,
   formatHealth,
   formatHumanReviewEscalation,
   formatMergePreview,
   formatMergeResult,
   formatPaneStatus,
+  formatPatrolRun,
+  formatPatrolsList,
   formatReviewResult,
+  formatSkillInstallResult,
   formatTaskDetail,
+  formatTaskDiff,
   formatTaskRef,
   formatTasksList,
   formatVerifyResult,
@@ -77,20 +99,39 @@ import {
   getHandoffDeliveryError,
   type EnrichedAdapter,
 } from './format.js';
+import {
+  DEFAULT_AGENT_SKILL_ROOTS,
+  installCliBin,
+  installSkill,
+  readSkillMarkdown,
+  resolveSkillDir,
+  resolveSkillFilePath,
+} from './install.js';
 
 export { parseCliArgs, CliUsageError } from './args.js';
 export {
   DaemonApiError,
   DaemonClient,
+  matchWorkspaceByCwd,
   resolveAuthToken,
   resolveDaemonUrl,
   resolveHookToken,
   resolvePaneId,
   resolvePaneTarget,
+  resolveWorkspaceRef,
 } from './client.js';
+export {
+  DEFAULT_AGENT_SKILL_ROOTS,
+  installCliBin,
+  installSkill,
+  readSkillMarkdown,
+  resolveSkillDir,
+  resolveSkillFilePath,
+} from './install.js';
 
 export interface CliRuntimeOptions {
   env?: NodeJS.ProcessEnv;
+  cwd?: string;
   stdout?: (chunk: string) => void;
   stderr?: (chunk: string) => void;
   fetchImpl?: FetchLike;
@@ -105,22 +146,25 @@ export function buildHelpText(baseUrl: string): string {
     `24h CLI v${APP_VERSION} — Pane-native multi-agent control CLI (daemon: ${baseUrl})`,
     '',
     'Global Options:',
-    '  --url <url>             Override daemon URL (env: TWENTYFOUR_API_URL / TWENTYFOUR_DAEMON_URL)',
-    '  --workspace, -w <id>    Target workspace ID (env: TWENTYFOUR_WORKSPACE_ID)',
-    '  --token <token>         Bearer auth token for remote daemon (env: TWENTYFOUR_AUTH_TOKEN)',
-    '  --json                  Output raw JSON',
-    '  -h, --help              Show this help',
-    '  -v, --version           Print version',
+    '  --url <url>                Override daemon URL (env: TWENTYFOUR_API_URL / TWENTYFOUR_DAEMON_URL)',
+    '  --workspace, -w <id|name>  Target workspace ID or name (env: TWENTYFOUR_WORKSPACE_ID; auto-detected from cwd)',
+    '  --token <token>            Bearer auth token for remote daemon (env: TWENTYFOUR_AUTH_TOKEN)',
+    '  --json                     Output raw JSON',
+    '  --skill                    Print the canonical 24hours SKILL.md and exit 0 (offline)',
+    '  -h, --help                 Show this help',
+    '  -v, --version              Print version',
     '',
     'Commands:',
     '  24h health',
     '      Check daemon health, uptime, SQLite/PTY status.',
     '  24h adapters',
     '      List detected local Agent CLIs and squad templates.',
-    '  24h workspaces [list | create <name> <repoPath>]',
-    '      List workspaces or create a new workspace (--branch, --template, --no-worktree, --auto-start).',
+    '  24h workspaces [list | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]',
+    '      List workspaces with live activity, create (--branch, --template, --no-worktree, --auto-start), rename, or delete.',
     '  24h status',
     '      Show live status of all panes in the workspace.',
+    '  24h panes [list | start <pane|all> | stop <pane|all> | restart <pane|all> | interrupt <pane>]',
+    '      Inspect or control interactive PTY panes in the workspace.',
     '  24h read <role-or-pane-id> [--lines 80] [--ansi]',
     '      Read ANSI-stripped scrollback lines from another pane (use --ansi / --raw for raw ANSI stream).',
     '  24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue]',
@@ -129,20 +173,59 @@ export function buildHelpText(baseUrl: string): string {
     '      Send a tracked handoff (auto-resolves active task from calling pane; enforces review-round cap).',
     '  24h escalate <reason...> [--task <id|#N>] [--if-idle] [--force] [--queue]',
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
-    '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha>]',
+    '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha>]',
     '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
     '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l>',
     '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l>',
     '      archive:       [--unarchive] archive or restore a task',
     '      conclude:      set a concise 1-line conclusion surfaced on Kanban cards & handoffs',
+    '      diff:          [--file <path>] [--max-lines <n>] inspect bounded unified diff',
     '      review:        <decision> is approved | changes_requested | escalated (--reviewer <id> --sha <sha>)',
     '      merge-preview: inspect branch, HEAD SHA, ahead/behind, conflicts, and mergeAuthority',
     '      merge:         --sha <sha> [--strategy merge|squash|ff-only] [--cleanup] [--message <msg>]',
+    '  24h patrols [list | create <name> --kind <k> [--pane <p>] [--cmd <c>] [--endpoint <url>] [--interval <s>] [--prompt <t>] | run <id|name> | enable <id|name> | disable <id|name> | delete <id|name> --yes]',
+    '      Manage quiet-by-default 0-token background patrols (use --endpoint for HTTP probes; --url is global daemon URL).',
+    '  24h alerts [list [--all] | ack <alertId|all>]',
+    '      Inspect and acknowledge workspace alerts.',
+    '  24h skill [show | path | install [--target <dir>] [--copy] [--force] [--dry-run]]',
+    '      Print, locate, or install the canonical 24hours Agent Skill.',
+    '  24h install-bin [--dir <dir>] [--force] [--dry-run]',
+    '      Symlink the built 24h CLI binary into ~/.local/bin/24h (or --dir).',
     '  24h hook <event> [--detail <text>]',
     '      Scoped lifecycle hook reporter (silent no-op outside 24hours-managed panes).',
     '  24h help',
     '      Display this usage guide.',
   ].join('\n');
+}
+
+function isPatrolKind(value: string): value is PatrolKind {
+  return (PATROL_KINDS as readonly string[]).includes(value);
+}
+
+function resolvePatrolTarget(patrols: readonly PatrolConfig[], selector: string): PatrolConfig {
+  const trimmed = selector.trim();
+  if (!trimmed) {
+    throw new CliUsageError('Patrol ID or name cannot be empty.');
+  }
+  const byId = patrols.find((p) => p.id === trimmed);
+  if (byId) return byId;
+
+  const lower = trimmed.toLowerCase();
+  const byIdCi = patrols.find((p) => p.id.toLowerCase() === lower);
+  if (byIdCi) return byIdCi;
+
+  const byName = patrols.filter((p) => p.name.toLowerCase() === lower);
+  if (byName.length === 1) return byName[0]!;
+  if (byName.length > 1) {
+    const matches = byName.map((p) => `  - ${p.id} (${p.name})`).join('\n');
+    throw new CliUsageError(
+      `Multiple patrols match name "${selector}"; specify an explicit patrol ID:\n${matches}`,
+    );
+  }
+
+  const available =
+    patrols.length > 0 ? patrols.map((p) => `${p.id} (${p.name})`).join(', ') : '(none)';
+  throw new CliUsageError(`Patrol "${selector}" not found. Available patrols: ${available}`);
 }
 
 function inferHandoffKind(
@@ -225,6 +308,7 @@ export async function runCli(
   runtime: CliRuntimeOptions = {},
 ): Promise<number> {
   const env = runtime.env ?? process.env;
+  const cwd = runtime.cwd ?? process.cwd();
   const writeOut = runtime.stdout ?? ((s: string) => process.stdout.write(`${s}\n`));
   const writeErr = runtime.stderr ?? ((s: string) => process.stderr.write(`${s}\n`));
 
@@ -248,8 +332,60 @@ export async function runCli(
       return 0;
     }
 
+    if (globals.skill) {
+      const content = readSkillMarkdown();
+      if (globals.json) {
+        writeOut(JSON.stringify({ path: resolveSkillFilePath(), content }, null, 2));
+      } else {
+        writeOut(content.trimEnd());
+      }
+      return 0;
+    }
+
     if (!command || command === 'help' || globals.help) {
       writeOut(buildHelpText(baseUrl));
+      return 0;
+    }
+
+    // --- Offline commands: skill & install-bin (no daemon required) ---
+    if (command === 'skill') {
+      const sub = rest[0] ?? 'show';
+      if (sub === 'show') {
+        const content = readSkillMarkdown();
+        printOutput(globals.json, { path: resolveSkillFilePath(), content }, content.trimEnd());
+        return 0;
+      }
+      if (sub === 'path') {
+        const skillPath = resolveSkillFilePath();
+        const skillDir = resolveSkillDir();
+        printOutput(globals.json, { path: skillPath, dir: skillDir }, skillPath);
+        return 0;
+      }
+      if (sub === 'install') {
+        const result = installSkill({
+          targets: getStringListOption(options, 'target'),
+          copy: getBoolOption(options, 'copy'),
+          force: getBoolOption(options, 'force'),
+          dryRun: getBoolOption(options, 'dry-run'),
+          homeDir: env.HOME,
+        });
+        printOutput(globals.json, result, formatSkillInstallResult(result));
+        return 0;
+      }
+      throw new CliUsageError(
+        `Unknown skill subcommand "${sub}". Use: 24h skill [show | path | install [--target <dir>] [--copy] [--force] [--dry-run]]`,
+      );
+    }
+
+    if (command === 'install-bin') {
+      const result = installCliBin({
+        dir: getStringOption(options, 'dir'),
+        force: getBoolOption(options, 'force'),
+        dryRun: getBoolOption(options, 'dry-run'),
+        homeDir: env.HOME,
+        pathEnv: env.PATH,
+      });
+      printOutput(globals.json, result, formatCliBinInstallResult(result));
       return 0;
     }
 
@@ -320,12 +456,12 @@ export async function runCli(
       return 0;
     }
 
-    // --- 24h workspaces [list|create <name> <repoPath>] ---
+    // --- 24h workspaces [list|create|rename|delete] ---
     if (command === 'workspaces') {
       const sub = rest[0] ?? 'list';
       if (sub === 'list') {
         const data = await client.request<ListWorkspacesResponse>('GET', API_ROUTES.WORKSPACES);
-        printOutput(globals.json, data, formatWorkspaces(data.workspaces));
+        printOutput(globals.json, data, formatWorkspaces(data.workspaces, data.summaries));
         return 0;
       }
 
@@ -337,7 +473,7 @@ export async function runCli(
         }
         const body: CreateWorkspaceRequest = {
           name,
-          repoPath: resolve(repoPathArg),
+          repoPath: resolve(cwd, repoPathArg),
           defaultBranch: getStringOption(options, 'branch'),
           squadTemplateId: getStringOption(options, 'template'),
           worktreeEnabled: getBoolOption(options, 'no-worktree') ? false : undefined,
@@ -353,17 +489,138 @@ export async function runCli(
         return 0;
       }
 
+      if (sub === 'rename') {
+        const targetRef = rest[1];
+        const newName = rest.slice(2).join(' ').trim();
+        if (!targetRef || !newName) {
+          throw new CliUsageError('Usage: 24h workspaces rename <id-or-name> <newName...>');
+        }
+        const wid = await client.resolveWorkspaceByRef(targetRef);
+        const body: UpdateWorkspaceRequest = { name: newName };
+        const data = await client.request<WorkspaceResponse>(
+          'PATCH',
+          API_ROUTES.workspace(wid),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Renamed workspace ${data.workspace.id} -> ${data.workspace.name}`,
+        );
+        return 0;
+      }
+
+      if (sub === 'delete') {
+        const targetRef = rest[1];
+        if (!targetRef) {
+          throw new CliUsageError('Usage: 24h workspaces delete <id-or-name> --yes');
+        }
+        const confirmed = getBoolOption(options, 'yes') || getBoolOption(options, 'force');
+        if (!confirmed) {
+          throw new CliUsageError(
+            'Refusing to delete workspace without --yes (or --force). Local Git files are never deleted.',
+          );
+        }
+        const wid = await client.resolveWorkspaceByRef(targetRef);
+        const data = await client.request<DeleteResponse>('DELETE', API_ROUTES.workspace(wid));
+        printOutput(
+          globals.json,
+          { workspaceId: wid, ...data },
+          data.deleted
+            ? `Deleted workspace ${wid} from daemon database (local Git files untouched).`
+            : `Workspace ${wid} was not deleted.`,
+        );
+        return data.deleted ? 0 : 1;
+      }
+
       throw new CliUsageError(
-        `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | create <name> <repoPath>]`,
+        `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]`,
       );
     }
 
     // --- 24h status ---
     if (command === 'status') {
-      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const panes = await client.listPanes(workspaceId);
       printOutput(globals.json, { workspaceId, panes }, formatPaneStatus(panes));
       return 0;
+    }
+
+    // --- 24h panes [list|start|stop|restart|interrupt] ---
+    if (command === 'panes') {
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+      const sub = rest[0] ?? 'list';
+
+      if (sub === 'list') {
+        const panes = await client.listPanes(workspaceId);
+        printOutput(globals.json, { workspaceId, panes }, formatPaneStatus(panes));
+        return 0;
+      }
+
+      if (sub === 'start' || sub === 'stop' || sub === 'restart') {
+        const selector = rest[1];
+        if (!selector) {
+          throw new CliUsageError(`Usage: 24h panes ${sub} <role-or-pane-id|all>`);
+        }
+        const panes = await client.listPanes(workspaceId);
+        const routeFor = (paneId: string) =>
+          sub === 'start'
+            ? API_ROUTES.paneStart(workspaceId, paneId)
+            : sub === 'stop'
+              ? API_ROUTES.paneStop(workspaceId, paneId)
+              : API_ROUTES.paneRestart(workspaceId, paneId);
+
+        if (selector.trim().toLowerCase() === 'all') {
+          const updated: PaneRuntimeState[] = [];
+          for (const pane of panes) {
+            const res = await client.request<PaneRuntimeResponse>('POST', routeFor(pane.paneId), {});
+            updated.push(res.runtime);
+          }
+          const pastTense = sub === 'start' ? 'Started' : sub === 'stop' ? 'Stopped' : 'Restarted';
+          printOutput(
+            globals.json,
+            { workspaceId, action: sub, panes: updated },
+            updated.length > 0
+              ? `${pastTense} ${updated.length} pane(s):\n${formatPaneStatus(updated)}`
+              : 'No panes configured in this workspace.',
+          );
+          return 0;
+        }
+
+        const target = resolvePaneTarget(panes, selector);
+        const data = await client.request<PaneRuntimeResponse>('POST', routeFor(target.paneId), {});
+        const pastTense = sub === 'start' ? 'Started' : sub === 'stop' ? 'Stopped' : 'Restarted';
+        printOutput(
+          globals.json,
+          data,
+          `${pastTense} pane ${data.runtime.paneId} (${data.runtime.name}, role=${data.runtime.role}) -> ${data.runtime.status}`,
+        );
+        return 0;
+      }
+
+      if (sub === 'interrupt') {
+        const selector = rest[1];
+        if (!selector) {
+          throw new CliUsageError('Usage: 24h panes interrupt <role-or-pane-id>');
+        }
+        const panes = await client.listPanes(workspaceId);
+        const target = resolvePaneTarget(panes, selector);
+        const data = await client.request<PaneRuntimeResponse>(
+          'POST',
+          API_ROUTES.paneInterrupt(workspaceId, target.paneId),
+          {},
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Sent SIGINT to pane ${data.runtime.paneId} (${data.runtime.name}) -> ${data.runtime.status}`,
+        );
+        return 0;
+      }
+
+      throw new CliUsageError(
+        `Unknown panes subcommand "${sub}". Use: 24h panes [list | start <pane|all> | stop <pane|all> | restart <pane|all> | interrupt <pane>]`,
+      );
     }
 
     // --- 24h read <role-or-pane-id> [--lines 80] [--ansi] ---
@@ -374,7 +631,7 @@ export async function runCli(
       }
       const linesCount = getPositiveIntOption(options, 'lines', 80)!;
       const includeAnsi = getBoolOption(options, 'ansi') || getBoolOption(options, 'raw');
-      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const panes = await client.listPanes(workspaceId);
       const target = resolvePaneTarget(panes, selector);
 
@@ -430,7 +687,7 @@ export async function runCli(
         );
       }
 
-      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const panes = await client.listPanes(workspaceId);
       const target = resolvePaneTarget(panes, selector);
       const queueIfStopped = getBoolOption(options, 'queue');
@@ -466,7 +723,7 @@ export async function runCli(
         );
       }
 
-      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const panes = await client.listPanes(workspaceId);
       const target = resolvePaneTarget(panes, selector);
 
@@ -535,7 +792,7 @@ export async function runCli(
         );
       }
 
-      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const panes = await client.listPanes(workspaceId);
       const advisorPanes = panes.filter((p) => p.role === 'advisor');
       const advisorPane = advisorPanes.find((p) => p.status !== 'exited') ?? advisorPanes[0];
@@ -640,7 +897,7 @@ export async function runCli(
 
     // --- 24h tasks [...] ---
     if (command === 'tasks') {
-      const workspaceId = await client.resolveWorkspaceId(globals, env);
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const sub = rest[0] ?? 'list';
 
       if (sub === 'list') {
@@ -852,6 +1109,27 @@ export async function runCli(
         return 0;
       }
 
+      if (sub === 'diff') {
+        const taskRef = rest[1];
+        if (!taskRef) {
+          throw new CliUsageError(
+            'Usage: 24h tasks diff <id|#N> [--file <path>] [--max-lines <n>]',
+          );
+        }
+        const fileFilter = getStringOption(options, 'file')?.trim();
+        const maxLines = getPositiveIntOption(options, 'max-lines');
+        const query = new URLSearchParams();
+        if (fileFilter) query.set('file', fileFilter);
+        if (maxLines !== undefined) query.set('maxLines', String(maxLines));
+        const qs = query.toString();
+        const data = await client.request<TaskDiffResponse>(
+          'GET',
+          `${API_ROUTES.taskDiff(workspaceId, taskRef)}${qs ? `?${qs}` : ''}`,
+        );
+        printOutput(globals.json, data, formatTaskDiff(data));
+        return 0;
+      }
+
       if (sub === 'verify') {
         const taskId = rest[1];
         if (!taskId) {
@@ -980,7 +1258,210 @@ export async function runCli(
       }
 
       throw new CliUsageError(
-        `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | conclude | verify | review | merge-preview | merge`,
+        `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | conclude | diff | verify | review | merge-preview | merge`,
+      );
+    }
+
+    // --- 24h patrols [...] ---
+    if (command === 'patrols') {
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+      const sub = rest[0] ?? 'list';
+
+      if (sub === 'list') {
+        const data = await client.request<ListPatrolsResponse>(
+          'GET',
+          API_ROUTES.patrols(workspaceId),
+        );
+        printOutput(globals.json, data, formatPatrolsList(data.patrols));
+        return 0;
+      }
+
+      if (sub === 'create') {
+        const name = rest.slice(1).join(' ').trim();
+        const kindRaw = getStringOption(options, 'kind')?.trim();
+        if (!name || !kindRaw) {
+          throw new CliUsageError(
+            'Usage: 24h patrols create <name> --kind <command|http_poll|git_status|issue_poll> [--pane <role-or-pane-id>] [--cmd <shellCmd>] [--endpoint <httpUrl>] [--interval <sec>] [--prompt <wakePrompt>]',
+          );
+        }
+        if (!isPatrolKind(kindRaw)) {
+          throw new CliUsageError(
+            `Invalid --kind "${kindRaw}". Valid patrol kinds: ${PATROL_KINDS.join(', ')}`,
+          );
+        }
+
+        const cmd = getStringOption(options, 'cmd')?.trim();
+        const endpoint = getStringOption(options, 'endpoint')?.trim();
+        if (kindRaw === 'command' && !cmd) {
+          throw new CliUsageError('Option --cmd <shellCmd> is required when --kind is "command".');
+        }
+        if (kindRaw === 'http_poll' && !endpoint) {
+          throw new CliUsageError(
+            'Option --endpoint <httpUrl> is required when --kind is "http_poll".',
+          );
+        }
+
+        const intervalSeconds = getPositiveIntOption(options, 'interval', 300)!;
+        const paneSelector = getStringOption(options, 'pane')?.trim();
+        let targetPaneId: string | undefined;
+        if (paneSelector) {
+          const panes = await client.listPanes(workspaceId);
+          targetPaneId = resolvePaneTarget(panes, paneSelector).paneId;
+        }
+        const promptTemplate = getStringOption(options, 'prompt')?.trim();
+
+        const body: CreatePatrolRequest = {
+          name,
+          kind: kindRaw,
+          intervalSeconds,
+          enabled: true,
+          ...(cmd ? { command: cmd } : {}),
+          ...(endpoint ? { url: endpoint } : {}),
+          ...(targetPaneId ? { targetPaneId } : {}),
+          ...(promptTemplate ? { promptTemplate } : {}),
+        };
+        const data = await client.request<PatrolResponse>(
+          'POST',
+          API_ROUTES.patrols(workspaceId),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Created patrol ${data.patrol.id} (${data.patrol.name}) [${data.patrol.kind}, every ${data.patrol.intervalSeconds}s]`,
+        );
+        return 0;
+      }
+
+      if (sub === 'run' || sub === 'enable' || sub === 'disable' || sub === 'delete') {
+        const selector = rest[1];
+        if (!selector) {
+          const extra = sub === 'delete' ? ' --yes' : '';
+          throw new CliUsageError(`Usage: 24h patrols ${sub} <id-or-name>${extra}`);
+        }
+        if (sub === 'delete' && !getBoolOption(options, 'yes') && !getBoolOption(options, 'force')) {
+          throw new CliUsageError('Refusing to delete patrol without --yes (or --force).');
+        }
+
+        const { patrols } = await client.request<ListPatrolsResponse>(
+          'GET',
+          API_ROUTES.patrols(workspaceId),
+        );
+        const patrol = resolvePatrolTarget(patrols, selector);
+
+        if (sub === 'run') {
+          const data = await client.request<PatrolRunResponse>(
+            'POST',
+            API_ROUTES.patrolRun(workspaceId, patrol.id),
+            {},
+          );
+          printOutput(globals.json, data, formatPatrolRun(data.run, patrol.name));
+          return data.run.outcome === 'error' ? 1 : 0;
+        }
+
+        if (sub === 'enable' || sub === 'disable') {
+          const enabled = sub === 'enable';
+          const body: UpdatePatrolRequest = { enabled };
+          const data = await client.request<PatrolResponse>(
+            'PATCH',
+            API_ROUTES.patrol(workspaceId, patrol.id),
+            body,
+          );
+          printOutput(
+            globals.json,
+            data,
+            `${enabled ? 'Enabled' : 'Disabled'} patrol ${data.patrol.id} (${data.patrol.name})`,
+          );
+          return 0;
+        }
+
+        const data = await client.request<DeleteResponse>(
+          'DELETE',
+          API_ROUTES.patrol(workspaceId, patrol.id),
+        );
+        printOutput(
+          globals.json,
+          { patrolId: patrol.id, name: patrol.name, ...data },
+          data.deleted
+            ? `Deleted patrol ${patrol.id} (${patrol.name}).`
+            : `Patrol ${patrol.id} was not deleted.`,
+        );
+        return data.deleted ? 0 : 1;
+      }
+
+      throw new CliUsageError(
+        `Unknown patrols subcommand "${sub}". Use: 24h patrols [list | create | run | enable | disable | delete]`,
+      );
+    }
+
+    // --- 24h alerts [list [--all] | ack <alertId|all>] ---
+    if (command === 'alerts') {
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+      const sub = rest[0] ?? 'list';
+
+      if (sub === 'list') {
+        const includeAll = getBoolOption(options, 'all');
+        const qs = includeAll ? '' : '?unacknowledged=true';
+        const data = await client.request<ListAlertsResponse>(
+          'GET',
+          `${API_ROUTES.alerts(workspaceId)}${qs}`,
+        );
+        const filtered = includeAll
+          ? data.alerts
+          : data.alerts.filter((a) => !a.acknowledged);
+        printOutput(
+          globals.json,
+          { alerts: filtered },
+          formatAlertsList(filtered, includeAll),
+        );
+        return 0;
+      }
+
+      if (sub === 'ack') {
+        const target = rest[1];
+        if (!target) {
+          throw new CliUsageError('Usage: 24h alerts ack <alertId|all>');
+        }
+        if (target.trim().toLowerCase() === 'all') {
+          const { alerts } = await client.request<ListAlertsResponse>(
+            'GET',
+            `${API_ROUTES.alerts(workspaceId)}?unacknowledged=true`,
+          );
+          const unacked = alerts.filter((a) => !a.acknowledged);
+          const acked = [];
+          for (const alert of unacked) {
+            const res = await client.request<AlertResponse>(
+              'POST',
+              API_ROUTES.alertAck(workspaceId, alert.id),
+              {},
+            );
+            acked.push(res.alert);
+          }
+          printOutput(
+            globals.json,
+            { acknowledgedCount: acked.length, alerts: acked },
+            acked.length > 0
+              ? `Acknowledged ${acked.length} alert(s).`
+              : 'No unacknowledged alerts to acknowledge.',
+          );
+          return 0;
+        }
+
+        const data = await client.request<AlertResponse>(
+          'POST',
+          API_ROUTES.alertAck(workspaceId, target),
+          {},
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Acknowledged alert ${data.alert.id} (${data.alert.title}).`,
+        );
+        return 0;
+      }
+
+      throw new CliUsageError(
+        `Unknown alerts subcommand "${sub}". Use: 24h alerts [list [--all] | ack <alertId|all>]`,
       );
     }
 

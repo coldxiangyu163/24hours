@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import { isAbsolute, resolve, sep } from 'node:path';
 import {
   API_ROUTES,
   DEFAULT_DAEMON_URL,
@@ -11,8 +13,93 @@ import {
   type MergeTaskRequest,
   type MergeTaskResponse,
   type PaneRuntimeState,
+  type WorkspaceConfig,
 } from '@24hours/shared';
 import { CliUsageError, type GlobalFlags } from './args.js';
+
+const EXPLICIT_WORKSPACE_ID_PATTERN = /^ws[_-][a-z0-9_-]+$/i;
+
+function safeRealPath(input: string): string {
+  try {
+    return realpathSync(input);
+  } catch {
+    return resolve(input);
+  }
+}
+
+function stripTrailingSep(p: string): string {
+  if (p.length <= 1) return p;
+  return p.endsWith(sep) ? p.slice(0, -1) : p;
+}
+
+function isPathInsideOrEqual(candidate: string, base: string): boolean {
+  const normCandidate = stripTrailingSep(candidate);
+  const normBase = stripTrailingSep(base);
+  if (process.platform === 'win32') {
+    const c = normCandidate.toLowerCase();
+    const b = normBase.toLowerCase();
+    return c === b || c.startsWith(`${b}${sep}`);
+  }
+  return normCandidate === normBase || normCandidate.startsWith(`${normBase}${sep}`);
+}
+
+export function resolveWorkspaceRef(
+  workspaces: readonly WorkspaceConfig[],
+  ref: string,
+): WorkspaceConfig {
+  const trimmed = ref.trim();
+  if (!trimmed) {
+    throw new CliUsageError('Workspace identifier or name cannot be empty.');
+  }
+
+  const exactId = workspaces.find((w) => w.id === trimmed);
+  if (exactId) return exactId;
+
+  const lower = trimmed.toLowerCase();
+  const idCi = workspaces.find((w) => w.id.toLowerCase() === lower);
+  if (idCi) return idCi;
+
+  const exactName = workspaces.filter((w) => w.name.toLowerCase() === lower);
+  if (exactName.length === 1) return exactName[0]!;
+  if (exactName.length > 1) {
+    const matches = exactName.map((w) => `  - ${w.id} (${w.name}) -> ${w.repoPath}`).join('\n');
+    throw new CliUsageError(
+      `Multiple workspaces match name "${ref}"; specify an explicit workspace ID:\n${matches}`,
+    );
+  }
+
+  const available =
+    workspaces.length > 0
+      ? workspaces.map((w) => `  - ${w.id} (${w.name}) -> ${w.repoPath}`).join('\n')
+      : '  (none)';
+  throw new CliUsageError(`Workspace "${ref}" not found. Available workspaces:\n${available}`);
+}
+
+export function matchWorkspaceByCwd(
+  workspaces: readonly WorkspaceConfig[],
+  cwd: string,
+): WorkspaceConfig | undefined {
+  if (!cwd || workspaces.length === 0) return undefined;
+  const cwdReal = stripTrailingSep(safeRealPath(cwd));
+
+  let bestMatch: { workspace: WorkspaceConfig; prefixLen: number } | undefined;
+  for (const ws of workspaces) {
+    const roots = [ws.repoPath];
+    if (ws.worktreeBaseDir && isAbsolute(ws.worktreeBaseDir)) {
+      roots.push(ws.worktreeBaseDir);
+    }
+    for (const root of roots) {
+      if (!root?.trim()) continue;
+      const rootReal = stripTrailingSep(safeRealPath(root));
+      if (isPathInsideOrEqual(cwdReal, rootReal)) {
+        if (!bestMatch || rootReal.length > bestMatch.prefixLen) {
+          bestMatch = { workspace: ws, prefixLen: rootReal.length };
+        }
+      }
+    }
+  }
+  return bestMatch?.workspace;
+}
 
 export type FetchLike = typeof fetch;
 
@@ -148,27 +235,63 @@ export class DaemonClient {
   async resolveWorkspaceId(
     globals: GlobalFlags,
     env: NodeJS.ProcessEnv = process.env,
+    cwd: string = process.cwd(),
   ): Promise<string> {
-    const explicit = globals.workspace?.trim() || env[HOOK_ENV_VARS.WORKSPACE_ID]?.trim();
-    if (explicit) return explicit;
+    const flagWorkspace = globals.workspace?.trim();
+    if (flagWorkspace) {
+      if (EXPLICIT_WORKSPACE_ID_PATTERN.test(flagWorkspace)) {
+        return flagWorkspace;
+      }
+      const { workspaces } = await this.request<ListWorkspacesResponse>(
+        'GET',
+        API_ROUTES.WORKSPACES,
+      );
+      return resolveWorkspaceRef(workspaces, flagWorkspace).id;
+    }
+
+    const envWorkspace = env[HOOK_ENV_VARS.WORKSPACE_ID]?.trim();
+    if (envWorkspace) return envWorkspace;
 
     const { workspaces } = await this.request<ListWorkspacesResponse>(
       'GET',
       API_ROUTES.WORKSPACES,
     );
-    if (workspaces.length === 1) {
-      return workspaces[0]!.id;
-    }
     if (workspaces.length === 0) {
       throw new CliUsageError(
         'No workspaces found. Create one first with: 24h workspaces create <name> <repoPath>',
       );
     }
 
-    const summary = workspaces.map((w) => `  - ${w.id} (${w.name})`).join('\n');
+    const cwdMatch = matchWorkspaceByCwd(workspaces, cwd);
+    if (cwdMatch) {
+      return cwdMatch.id;
+    }
+
+    if (workspaces.length === 1) {
+      return workspaces[0]!.id;
+    }
+
+    const summary = workspaces
+      .map((w) => `  - ${w.id} (${w.name}) -> ${w.repoPath}`)
+      .join('\n');
     throw new CliUsageError(
-      `Multiple workspaces exist; specify one with --workspace <id> or TWENTYFOUR_WORKSPACE_ID:\n${summary}`,
+      `Multiple workspaces exist; specify one with --workspace <id-or-name> or TWENTYFOUR_WORKSPACE_ID:\n${summary}`,
     );
+  }
+
+  async resolveWorkspaceByRef(ref: string): Promise<string> {
+    const trimmed = ref.trim();
+    if (!trimmed) {
+      throw new CliUsageError('Workspace ID or name is required.');
+    }
+    if (EXPLICIT_WORKSPACE_ID_PATTERN.test(trimmed)) {
+      return trimmed;
+    }
+    const { workspaces } = await this.request<ListWorkspacesResponse>(
+      'GET',
+      API_ROUTES.WORKSPACES,
+    );
+    return resolveWorkspaceRef(workspaces, trimmed).id;
   }
 
   async listPanes(workspaceId: string): Promise<PaneRuntimeState[]> {

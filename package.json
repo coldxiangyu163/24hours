@@ -18,6 +18,8 @@
     "typecheck": "pnpm --filter @24hours/shared build && pnpm -r --if-present typecheck",
     "test": "pnpm --filter @24hours/shared build && vitest run",
     "smoke:toolchain": "node scripts/verify-toolchain.mjs",
+    "install:cli": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && node packages/cli/dist/index.js install-bin",
+    "install:skill": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && node packages/cli/dist/index.js skill install",
     "rebuild:electron": "electron-rebuild -m packages/daemon -w node-pty",
     "package:linux": "pnpm build && electron-builder --config electron-builder.yml --linux",
     "package:win": "pnpm build && electron-builder --config electron-builder.yml --win",

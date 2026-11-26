@@ -1,0 +1,117 @@
+---
+name: 24hours
+description: Control and orchestrate the 24hours multi-agent persistent pane workbench via the `24h` CLI — manage Git workspaces, start/stop/read/send interactive CLI panes (Dev/Review/Advisor), drive 5-state Kanban tasks, inspect diffs, record SHA-bound reviews, run local Merge Gate merges, trigger 0-token patrols, and triage alerts. Use inside 24hours-managed panes or from any external terminal/agent automating 24hours.
+---
+
+# 24hours (`24h` CLI) Operating Skill
+
+Use the `24h` CLI to inspect and control a running `24hours` daemon (default `http://127.0.0.1:24042`). It works identically inside `24hours`-managed PTY panes and from any external terminal or agent.
+
+## Core Rules
+
+1. **Never run `git push`**: `24hours` merges locally via the SHA-bound Merge Gate (`24h tasks merge --sha <sha>`). Pushing to remotes is strictly a human action.
+2. **Always pass `--json` when scripting or chaining outputs** so fields (`id`, `headSha`, `paneId`, `deliveryStatus`) can be parsed deterministically.
+3. **Workspace auto-resolution order**:
+   1. Explicit `-w <id-or-name>` / `--workspace <id-or-name>`
+   2. `TWENTYFOUR_WORKSPACE_ID` env var (auto-injected inside managed panes)
+   3. Current `cwd` matched against registered workspace `repoPath` (works in repo root, subdirectories, and `.24hours/worktrees/...`)
+   4. Single-workspace fallback when only one workspace is configured
+4. **Respect the Human-Typing Draft Shield**: Do not pass `--force` to `send` / `handoff` / `escalate` unless a human explicitly asks to interrupt typing. Use `--if-idle` when waiting for a pane to finish, and `--queue` when a target pane may be stopped.
+5. **Bind reviews & merges to exact Git HEAD SHA**: Always read `headSha` from `24h tasks merge-preview #N --json` (or `git rev-parse HEAD`) and pass `--sha <headSha>` to `24h tasks review` and `24h tasks merge`.
+6. **Guard destructive commands**: `workspaces delete` and `patrols delete` require `--yes` (local Git files are never deleted).
+
+## Role Playbooks
+
+### Dev Pane
+1. Inspect assignment and branch/worktree: `24h tasks show #N`
+2. Implement cleanly in the isolated task worktree, run workspace checks/tests, and commit all changes locally (never `git push`).
+3. Set a concise 1-line conclusion: `24h tasks conclude #N "Summary of fix & test results"`
+4. Hand off to Reviewer:
+   ```bash
+   24h handoff review "Ready for review: <what changed & tests run>" --task #N
+   ```
+
+### Review Pane
+1. Inspect bounded unified diff and merge readiness:
+   ```bash
+   24h tasks diff #N
+   24h tasks merge-preview #N --json
+   ```
+2. Record a SHA-bound verdict (daemon enforces the bounded review-round cap and auto-escalates to Advisor when exceeded):
+   ```bash
+   24h tasks review #N approved "Verified diff and tests; no regressions." --sha <headSha>
+   # or
+   24h tasks review #N changes_requested "Fix edge case in src/foo.ts:42" --sha <headSha>
+   ```
+
+### Advisor Pane
+1. Survey squad & board state:
+   ```bash
+   24h status
+   24h tasks list
+   24h read dev --lines 80
+   ```
+2. Resolve review deadlocks or provide concise architectural guidance via `24h handoff dev "..." --task #N`.
+3. Run deterministic verification and execute local SHA-bound merge (when `mergeAuthority` permits `advisor` or `either`):
+   ```bash
+   24h tasks verify #N
+   24h tasks merge-preview #N --json
+   24h tasks merge #N --sha <headSha> --cleanup
+   ```
+
+### External Orchestrator / Automation
+```bash
+24h health
+24h workspaces list --json
+24h panes start all -w my-repo
+24h tasks create "Fix OAuth callback" --priority high -w my-repo
+24h handoff dev "Pick up #1 and add regression tests" --task #1 --queue -w my-repo
+24h patrols run "Git Watchdog" -w my-repo
+24h alerts list -w my-repo
+```
+
+## Command Reference
+
+| Command | Purpose & Key Flags |
+| --- | --- |
+| `24h health` | Daemon status, PID, uptime, SQLite/PTY health |
+| `24h adapters` | Detected local Agent CLIs & squad templates |
+| `24h workspaces [list]` | List workspaces with live running panes / open tasks |
+| `24h workspaces create <name> <repoPath>` | Register repo (`--branch`, `--template`, `--no-worktree`, `--auto-start`) |
+| `24h workspaces rename <id-or-name> <newName...>` | Rename any workspace without switching |
+| `24h workspaces delete <id-or-name> --yes` | Remove workspace from daemon DB (keeps Git files) |
+| `24h status` / `24h panes [list]` | Live status table for all panes in workspace |
+| `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
+| `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
+| `24h read <pane> [--lines 80] [--ansi]` | Read clean ANSI-stripped (or `--ansi` raw) scrollback |
+| `24h send <pane> <msg...> [--if-idle] [--force] [--no-submit] [--queue]` | Send text to a pane (respects Draft Shield) |
+| `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--if-idle] [--queue]` | Tracked task/pane handoff with review-round enforcement |
+| `24h escalate <reason...> [--task #N] [--queue]` | Escalate to Advisor (or human review if no Advisor pane) |
+| `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`) |
+| `24h tasks show <id\|#N>` | Full task detail, verdicts, handoffs & events |
+| `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label]` | Create a task |
+| `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label]` | Update task fields |
+| `24h tasks move <id\|#N> <status>` | Move task to Kanban column |
+| `24h tasks archive <id\|#N> [--unarchive]` | Archive or restore a task |
+| `24h tasks conclude <id\|#N> <summary...>` | Set 1-line conclusion surfaced on cards & handoffs |
+| `24h tasks diff <id\|#N> [--file <path>] [--max-lines <n>]` | Inspect bounded unified diff for task branch/worktree |
+| `24h tasks verify <id\|#N>` | Run workspace verification commands in task worktree |
+| `24h tasks review <id\|#N> <approved\|changes_requested\|escalated> <summary...> [--sha <sha>]` | Record SHA-bound review verdict |
+| `24h tasks merge-preview <id\|#N>` | Inspect branch, HEAD SHA, conflicts & `mergeAuthority` |
+| `24h tasks merge <id\|#N> --sha <sha> [--strategy merge\|squash\|ff-only] [--cleanup] [--message]` | Execute local-only SHA-bound merge |
+| `24h patrols [list]` | List configured 0-token background patrols & last outcomes |
+| `24h patrols create <name> --kind <command\|http_poll\|git_status\|issue_poll> [--pane <p>] [--cmd <c>] [--endpoint <url>] [--interval <s>] [--prompt <t>]` | Create a patrol (`--endpoint` avoids global `--url` conflict) |
+| `24h patrols run\|enable\|disable <id-or-name>` | Trigger immediately or toggle patrol schedule |
+| `24h patrols delete <id-or-name> --yes` | Delete a patrol |
+| `24h alerts [list [--all]]` | List unacknowledged alerts (or all with `--all`) |
+| `24h alerts ack <alertId\|all>` | Acknowledge one alert or `all` |
+| `24h --skill` / `24h skill [show\|path\|install]` | Print, locate, or install this Agent Skill (`--target`, `--copy`, `--force`, `--dry-run`) |
+| `24h install-bin [--dir <dir>] [--force] [--dry-run]` | Symlink `24h` CLI into `~/.local/bin/24h` |
+
+## Global Options
+
+- `--url <url>`: Override daemon URL (env: `TWENTYFOUR_API_URL` / `TWENTYFOUR_DAEMON_URL`)
+- `-w, --workspace <id-or-name>`: Target workspace ID or name (env: `TWENTYFOUR_WORKSPACE_ID`)
+- `--token <token>`: Bearer auth token (env: `TWENTYFOUR_AUTH_TOKEN`)
+- `--json`: Raw JSON output for machine consumption
+- `--skill`: Print this SKILL.md and exit 0 (offline, no daemon required)

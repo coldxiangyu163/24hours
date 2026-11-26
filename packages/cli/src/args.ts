@@ -5,6 +5,7 @@ export interface GlobalFlags {
   json: boolean;
   help: boolean;
   version: boolean;
+  skill?: boolean;
 }
 
 export interface ParsedArgs {
@@ -44,9 +45,18 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--notify',
   '--detail',
   '--adapter',
+  '--target',
+  '--dir',
+  '--file',
+  '--max-lines',
+  '--pane',
+  '--cmd',
+  '--endpoint',
+  '--interval',
+  '--prompt',
 ]);
 
-const COMMAND_MULTI_VALUE_FLAGS = new Set(['--label']);
+const COMMAND_MULTI_VALUE_FLAGS = new Set(['--label', '--target']);
 
 const COMMAND_BOOLEAN_FLAGS = new Set([
   '--if-idle',
@@ -62,6 +72,9 @@ const COMMAND_BOOLEAN_FLAGS = new Set([
   '--allow-unverified',
   '--no-worktree',
   '--auto-start',
+  '--copy',
+  '--dry-run',
+  '--yes',
 ]);
 
 const SHORT_FLAG_ALIASES: Readonly<Record<string, string>> = {
@@ -72,6 +85,7 @@ const SHORT_FLAG_ALIASES: Readonly<Record<string, string>> = {
   '-t': '--task',
   '-k': '--kind',
   '-m': '--message',
+  '-y': '--yes',
 };
 
 export class CliUsageError extends Error {
@@ -149,6 +163,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
     }
     if (raw === '--version' || raw === '-v') {
       globals.version = true;
+      continue;
+    }
+    if (raw === '--skill') {
+      globals.skill = true;
       continue;
     }
 

@@ -1,4 +1,17 @@
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   APP_VERSION,
@@ -6,19 +19,31 @@ import {
   HOOK_ENV_VARS,
   SQUAD_TEMPLATES,
   validateCreateHandoffRequest,
+  validateCreatePatrolRequest,
   validateMergeRequest,
   validateSendPaneMessageRequest,
   validateUpdateTaskRequest,
+  type Alert,
   type DaemonHealth,
   type HandoffDeliveryStatus,
   type MergePreview,
   type MergeTaskRequest,
   type PaneRuntimeState,
+  type PatrolConfig,
+  type PatrolRun,
   type Task,
+  type TaskDiffResponse,
   type UpdateTaskRequest,
   type WorkspaceConfig,
+  type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
-import { parseCliArgs, resolvePaneTarget, runCli } from '../src/index.js';
+import {
+  installCliBin,
+  installSkill,
+  parseCliArgs,
+  resolvePaneTarget,
+  runCli,
+} from '../src/index.js';
 
 interface RecordedRequest {
   method: string;
@@ -165,7 +190,11 @@ describe('24h CLI end-to-end against local mock daemon', () => {
   let requests: RecordedRequest[] = [];
   let mockPanes: PaneRuntimeState[] = [];
   let mockWorkspaces: WorkspaceConfig[] = [];
+  let mockSummaries: Record<string, WorkspaceRuntimeSummary> | undefined = undefined;
   let mockTasks: Task[] = [];
+  let mockPatrols: PatrolConfig[] = [];
+  let mockAlerts: Alert[] = [];
+  let mockDiffResponse: TaskDiffResponse | null = null;
   let mockBufferResponse: {
     lines: string[];
     cleanLines?: string[];
@@ -195,11 +224,13 @@ describe('24h CLI end-to-end against local mock daemon', () => {
   async function execCli(
     argv: string[],
     env: NodeJS.ProcessEnv = {},
+    cwd?: string,
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     const out: string[] = [];
     const err: string[] = [];
     const code = await runCli(argv, {
       env,
+      cwd,
       stdout: (line) => out.push(line),
       stderr: (line) => err.push(line),
     });
@@ -277,8 +308,35 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       }
 
       if (method === 'GET' && pathname === '/api/workspaces') {
-        sendJson(200, { workspaces: mockWorkspaces });
+        sendJson(200, {
+          workspaces: mockWorkspaces,
+          ...(mockSummaries ? { summaries: mockSummaries } : {}),
+        });
         return;
+      }
+
+      const wsItemMatch = /^\/api\/workspaces\/([^/]+)$/.exec(pathname);
+      if (wsItemMatch) {
+        const wid = decodeURIComponent(wsItemMatch[1]!);
+        const wsIdx = mockWorkspaces.findIndex((w) => w.id === wid);
+        if (wsIdx < 0) {
+          sendJson(404, { error: { code: 'WORKSPACE_NOT_FOUND', message: `Workspace ${wid} not found` } });
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = parsedBody as { name?: string };
+          mockWorkspaces[wsIdx] = {
+            ...mockWorkspaces[wsIdx]!,
+            ...(body.name ? { name: body.name } : {}),
+          };
+          sendJson(200, { workspace: mockWorkspaces[wsIdx]! });
+          return;
+        }
+        if (method === 'DELETE') {
+          mockWorkspaces.splice(wsIdx, 1);
+          sendJson(200, { deleted: true });
+          return;
+        }
       }
 
       if (method === 'POST' && pathname === '/api/workspaces') {
@@ -304,8 +362,26 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         return;
       }
 
-      if (method === 'GET' && pathname === '/api/workspaces/ws-1/panes') {
+      if (method === 'GET' && /^\/api\/workspaces\/[^/]+\/panes$/.test(pathname)) {
         sendJson(200, { panes: mockPanes });
+        return;
+      }
+
+      const paneActionMatch = /^\/api\/workspaces\/([^/]+)\/panes\/([^/]+)\/(start|stop|restart|interrupt)$/.exec(
+        pathname,
+      );
+      if (method === 'POST' && paneActionMatch) {
+        const paneId = decodeURIComponent(paneActionMatch[2]!);
+        const action = paneActionMatch[3]!;
+        const target = mockPanes.find((p) => p.paneId === paneId);
+        if (!target) {
+          sendJson(404, { error: { code: 'PANE_NOT_FOUND', message: `Pane ${paneId} not found` } });
+          return;
+        }
+        const nextStatus =
+          action === 'stop' ? 'exited' : action === 'interrupt' ? 'idle' : 'working';
+        target.status = nextStatus;
+        sendJson(200, { runtime: { ...target } });
         return;
       }
 
@@ -410,6 +486,47 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         const rawTaskSegment = taskRouteMatch[1]!;
         const subAction = taskRouteMatch[2] ?? '';
         const matchedTask = findMockTask(rawTaskSegment);
+
+        if (method === 'GET' && subAction === '/diff') {
+          const diff: TaskDiffResponse = mockDiffResponse ?? {
+            taskId: matchedTask?.id ?? decodeURIComponent(rawTaskSegment),
+            workspaceId: 'ws-1',
+            baseBranch: 'main',
+            headBranch: '24h/fix-login-redirect',
+            headSha: 'abc1234def5678',
+            files: [
+              {
+                path: query.file || 'src/auth.ts',
+                status: 'modified',
+                additions: 2,
+                deletions: 1,
+                isBinary: false,
+                hunks: [
+                  {
+                    header: '@@ -10,3 +10,4 @@ export function redirect()',
+                    oldStart: 10,
+                    oldLines: 3,
+                    newStart: 10,
+                    newLines: 4,
+                    lines: [
+                      { kind: 'context', content: 'const next = url.search;' },
+                      { kind: 'del', content: 'return "/home";' },
+                      { kind: 'add', content: 'return `/home${next}`;' },
+                      { kind: 'add', content: '// preserve query params' },
+                    ],
+                  },
+                ],
+              },
+            ],
+            totalAdditions: 2,
+            totalDeletions: 1,
+            totalFiles: 1,
+            truncated: false,
+            generatedAt: '2026-11-21T10:15:00.000Z',
+          };
+          sendJson(200, diff);
+          return;
+        }
 
         if (method === 'GET' && subAction === '') {
           if (!matchedTask) {
@@ -677,6 +794,100 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         }
       }
 
+      if (method === 'GET' && pathname === '/api/workspaces/ws-1/patrols') {
+        sendJson(200, { patrols: mockPatrols, recentRuns: [] });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workspaces/ws-1/patrols') {
+        const validated = validateCreatePatrolRequest(parsedBody);
+        if (!validated.ok) {
+          sendJson(400, {
+            error: { code: 'VALIDATION_ERROR', message: validated.errors.join('; ') },
+          });
+          return;
+        }
+        const body = validated.data;
+        const created: PatrolConfig = {
+          id: `pat-${mockPatrols.length + 1}`,
+          workspaceId: 'ws-1',
+          name: body.name,
+          enabled: body.enabled ?? true,
+          kind: body.kind,
+          intervalSeconds: body.intervalSeconds,
+          command: body.command,
+          url: body.url,
+          targetPaneId: body.targetPaneId,
+          createTaskOnTrigger: body.createTaskOnTrigger ?? true,
+          wakePaneOnTrigger: body.wakePaneOnTrigger ?? true,
+          promptTemplate: body.promptTemplate,
+          dedupWindowSeconds: body.dedupWindowSeconds ?? 600,
+        };
+        mockPatrols.push(created);
+        sendJson(201, { patrol: created });
+        return;
+      }
+
+      const patrolMatch = /^\/api\/workspaces\/ws-1\/patrols\/([^/]+)(\/run)?$/.exec(pathname);
+      if (patrolMatch) {
+        const patId = decodeURIComponent(patrolMatch[1]!);
+        const isRun = patrolMatch[2] === '/run';
+        const patIdx = mockPatrols.findIndex((p) => p.id === patId);
+        if (patIdx < 0) {
+          sendJson(404, { error: { code: 'PATROL_NOT_FOUND', message: `Patrol ${patId} not found` } });
+          return;
+        }
+        if (isRun && method === 'POST') {
+          const run: PatrolRun = {
+            id: 'run-1',
+            patrolId: patId,
+            workspaceId: 'ws-1',
+            outcome: 'quiet',
+            durationMs: 42,
+            startedAt: '2026-11-21T10:15:00.000Z',
+            finishedAt: '2026-11-21T10:15:00.042Z',
+          };
+          sendJson(200, { run });
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = parsedBody as { enabled?: boolean };
+          mockPatrols[patIdx] = {
+            ...mockPatrols[patIdx]!,
+            ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+          };
+          sendJson(200, { patrol: mockPatrols[patIdx]! });
+          return;
+        }
+        if (method === 'DELETE') {
+          mockPatrols.splice(patIdx, 1);
+          sendJson(200, { deleted: true });
+          return;
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/workspaces/ws-1/alerts') {
+        const onlyUnacked = query.unacknowledged === 'true';
+        sendJson(200, {
+          alerts: onlyUnacked ? mockAlerts.filter((a) => !a.acknowledged) : mockAlerts,
+        });
+        return;
+      }
+
+      const alertAckMatch = /^\/api\/workspaces\/ws-1\/alerts\/([^/]+)\/ack$/.exec(pathname);
+      if (method === 'POST' && alertAckMatch) {
+        const alertId = decodeURIComponent(alertAckMatch[1]!);
+        const target = mockAlerts.find((a) => a.id === alertId);
+        if (!target) {
+          sendJson(404, { error: { code: 'ALERT_NOT_FOUND', message: `Alert ${alertId} not found` } });
+          return;
+        }
+        target.acknowledged = true;
+        target.acknowledgedAt = '2026-11-21T10:20:00.000Z';
+        sendJson(200, { alert: { ...target } });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/hooks/event') {
         sendJson(200, { ok: true, status: 'idle' });
         return;
@@ -723,6 +934,10 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       },
     ];
     mockTasks = [makeTask()];
+    mockSummaries = undefined;
+    mockPatrols = [];
+    mockAlerts = [];
+    mockDiffResponse = null;
     mockBufferResponse = {
       lines: ['line 1: tests running', 'line 2: 12 passed'],
       raw: 'line 1: tests running\nline 2: 12 passed\n',
@@ -1583,5 +1798,354 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(escRes.code).toBe(0);
     const escReq = requests.find((r) => r.method === 'POST' && r.url.endsWith('/handoff'));
     expect(escReq?.url).toBe('/api/workspaces/ws-1/tasks/%231/handoff');
+  });
+
+  it('supports --skill, skill show|path|install (symlink, copy, dry-run, idempotent, force guard) & install-bin offline', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), '24h-cli-install-test-'));
+    try {
+      // 1. --skill prints canonical SKILL.md offline
+      const flagRes = await execCli(['--skill'], { TWENTYFOUR_API_URL: 'http://127.0.0.1:1' });
+      expect(flagRes.code).toBe(0);
+      expect(flagRes.stdout).toContain('name: 24hours');
+      expect(flagRes.stdout).toContain('24h patrols create');
+
+      // 2. skill show & skill path
+      const showRes = await execCli(['skill', 'show']);
+      expect(showRes.code).toBe(0);
+      expect(showRes.stdout).toContain('name: 24hours');
+
+      const pathRes = await execCli(['skill', 'path', '--json']);
+      expect(pathRes.code).toBe(0);
+      const pathJson = JSON.parse(pathRes.stdout) as { path: string; dir: string };
+      expect(pathJson.path.endsWith(join('skills', '24hours', 'SKILL.md'))).toBe(true);
+      expect(existsSync(pathJson.path)).toBe(true);
+
+      // 3. skill install --dry-run (does not write)
+      const targetRoot = join(tmpRoot, 'agent-a', 'skills');
+      const dryRes = await execCli(['skill', 'install', '--target', targetRoot, '--dry-run', '--json']);
+      expect(dryRes.code).toBe(0);
+      const dryJson = JSON.parse(dryRes.stdout) as { entries: Array<{ status: string; target: string }> };
+      expect(dryJson.entries[0]?.status).toBe('would-link');
+      expect(existsSync(join(targetRoot, '24hours'))).toBe(false);
+
+      // 4. skill install (symlink) + idempotency
+      const linkRes = await execCli(['skill', 'install', '--target', targetRoot, '--json']);
+      expect(linkRes.code).toBe(0);
+      const linkJson = JSON.parse(linkRes.stdout) as { entries: Array<{ status: string; mode: string; target: string }> };
+      expect(linkJson.entries[0]?.status).toBe('linked');
+      expect(linkJson.entries[0]?.mode).toBe('symlink');
+      expect(lstatSync(join(targetRoot, '24hours')).isSymbolicLink()).toBe(true);
+      expect(realpathSync(join(targetRoot, '24hours'))).toBe(realpathSync(pathJson.dir));
+
+      const idempRes = await execCli(['skill', 'install', '--target', targetRoot, '--json']);
+      expect(idempRes.code).toBe(0);
+      expect((JSON.parse(idempRes.stdout) as { entries: Array<{ status: string }> }).entries[0]?.status).toBe(
+        'up-to-date',
+      );
+
+      // 5. skill install --copy
+      const copyRoot = join(tmpRoot, 'agent-copy', 'skills');
+      const copyRes = await execCli(['skill', 'install', '--target', copyRoot, '--copy', '--json']);
+      expect(copyRes.code).toBe(0);
+      expect((JSON.parse(copyRes.stdout) as { entries: Array<{ status: string }> }).entries[0]?.status).toBe(
+        'copied',
+      );
+      expect(lstatSync(join(copyRoot, '24hours')).isDirectory()).toBe(true);
+      expect(lstatSync(join(copyRoot, '24hours')).isSymbolicLink()).toBe(false);
+      expect(readFileSync(join(copyRoot, '24hours', 'SKILL.md'), 'utf8')).toContain('name: 24hours');
+
+      // 6. Refuses to overwrite an unrelated real directory without --force, succeeds with --force
+      const conflictRoot = join(tmpRoot, 'agent-conflict', 'skills');
+      mkdirSync(join(conflictRoot, '24hours'), { recursive: true });
+      writeFileSync(join(conflictRoot, '24hours', 'custom.txt'), 'keep me');
+      const refusedRes = await execCli(['skill', 'install', '--target', conflictRoot]);
+      expect(refusedRes.code).toBe(1);
+      expect(refusedRes.stderr).toContain('Refusing to overwrite');
+
+      const forcedRes = await execCli(['skill', 'install', '--target', conflictRoot, '--force', '--json']);
+      expect(forcedRes.code).toBe(0);
+      expect(lstatSync(join(conflictRoot, '24hours')).isSymbolicLink()).toBe(true);
+
+      // 7. installSkill auto-detects existing default roots under homeDir
+      const fakeHome = join(tmpRoot, 'fake-home');
+      mkdirSync(join(fakeHome, '.claude', 'skills'), { recursive: true });
+      mkdirSync(join(fakeHome, '.codex', 'skills'), { recursive: true });
+      const autoResult = installSkill({ homeDir: fakeHome });
+      expect(autoResult.entries.map((e) => e.target)).toEqual([
+        join(fakeHome, '.claude', 'skills', '24hours'),
+        join(fakeHome, '.codex', 'skills', '24hours'),
+      ]);
+
+      // 8. install-bin --dir <tmpBin>
+      const fakeEntry = join(tmpRoot, 'dist-entry.js');
+      writeFileSync(fakeEntry, '#!/usr/bin/env node\nconsole.log("ok");\n');
+      const binDir = join(tmpRoot, 'bin');
+      const binResult = installCliBin({
+        dir: binDir,
+        entryPath: fakeEntry,
+        pathEnv: `${binDir}:/usr/bin`,
+      });
+      expect(binResult.status).toBe('linked');
+      expect(binResult.onPath).toBe(true);
+      expect(lstatSync(join(binDir, '24h')).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(join(binDir, '24h'))).toBe(realpathSync(fakeEntry));
+
+      const binAgain = installCliBin({
+        dir: binDir,
+        entryPath: fakeEntry,
+        pathEnv: '/usr/bin',
+      });
+      expect(binAgain.status).toBe('up-to-date');
+      expect(binAgain.onPath).toBe(false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-resolves workspace by cwd (repo root, subdir, worktree) and by workspace name (-w ulegal)', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), '24h-cwd-resolve-'));
+    try {
+      const repoAlpha = join(tmpRoot, 'alpha');
+      const repoUlegal = join(tmpRoot, 'ulegal');
+      const subDir = join(repoUlegal, 'packages', 'api');
+      const wtDir = join(repoUlegal, '.24hours', 'worktrees', 'task-1');
+      mkdirSync(repoAlpha, { recursive: true });
+      mkdirSync(subDir, { recursive: true });
+      mkdirSync(wtDir, { recursive: true });
+
+      mockWorkspaces = [
+        {
+          id: 'ws_alpha',
+          name: 'Alpha Repo',
+          repoPath: repoAlpha,
+          defaultBranch: 'main',
+          worktreeEnabled: true,
+          maxReviewRounds: 2,
+          draftWaitMs: 15000,
+          stallTimeoutMs: 600000,
+          verifyCommands: [],
+          panes: [],
+          patrols: [],
+          autoStartPanes: false,
+          createdAt: '2026-11-21T10:00:00.000Z',
+          updatedAt: '2026-11-21T10:00:00.000Z',
+        },
+        {
+          id: 'ws_ulegal',
+          name: 'ulegal',
+          repoPath: repoUlegal,
+          defaultBranch: 'main',
+          worktreeEnabled: true,
+          maxReviewRounds: 2,
+          draftWaitMs: 15000,
+          stallTimeoutMs: 600000,
+          verifyCommands: [],
+          panes: [],
+          patrols: [],
+          autoStartPanes: false,
+          createdAt: '2026-11-21T10:00:00.000Z',
+          updatedAt: '2026-11-21T10:00:00.000Z',
+        },
+      ];
+      const env = { TWENTYFOUR_API_URL: baseUrl };
+
+      // Repo root
+      requests = [];
+      const rootRes = await execCli(['status', '--json'], env, repoUlegal);
+      expect(rootRes.code).toBe(0);
+      expect((JSON.parse(rootRes.stdout) as { workspaceId: string }).workspaceId).toBe('ws_ulegal');
+
+      // Subdirectory inside repo
+      const subRes = await execCli(['status', '--json'], env, subDir);
+      expect(subRes.code).toBe(0);
+      expect((JSON.parse(subRes.stdout) as { workspaceId: string }).workspaceId).toBe('ws_ulegal');
+
+      // Worktree inside repo
+      const wtRes = await execCli(['status', '--json'], env, wtDir);
+      expect(wtRes.code).toBe(0);
+      expect((JSON.parse(wtRes.stdout) as { workspaceId: string }).workspaceId).toBe('ws_ulegal');
+
+      // Explicit workspace name (-w ulegal) from unrelated cwd
+      const byNameRes = await execCli(['status', '-w', 'ulegal', '--json'], env, tmpRoot);
+      expect(byNameRes.code).toBe(0);
+      expect((JSON.parse(byNameRes.stdout) as { workspaceId: string }).workspaceId).toBe('ws_ulegal');
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('supports workspaces list summaries, rename, delete (--yes guard), panes lifecycle, tasks diff, patrols & alerts', async () => {
+    const env = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+
+    mockWorkspaces[0]!.name = 'Demo Repo';
+    mockSummaries = {
+      'ws-1': { runningPaneCount: 2, openTaskCount: 3, enabledPatrolCount: 1 },
+    };
+
+    // 1. workspaces list shows live summaries
+    const wsListRes = await execCli(['workspaces', 'list'], env);
+    expect(wsListRes.code).toBe(0);
+    expect(wsListRes.stdout).toContain('RUNNING');
+    expect(wsListRes.stdout).toContain('OPEN TASKS');
+    expect(wsListRes.stdout).toContain('2/0');
+    expect(wsListRes.stdout).toContain('3');
+
+    // 2. workspaces rename by name & delete (--yes guard)
+    const renameRes = await execCli(['workspaces', 'rename', 'Demo Repo', 'Demo', 'Renamed'], env);
+    expect(renameRes.code).toBe(0);
+    expect(renameRes.stdout).toContain('Renamed workspace ws-1 -> Demo Renamed');
+
+    const delGuard = await execCli(['workspaces', 'delete', 'ws-1'], env);
+    expect(delGuard.code).toBe(2);
+    expect(delGuard.stderr).toContain('--yes');
+
+    const delOk = await execCli(['workspaces', 'delete', 'Demo Renamed', '--yes'], env);
+    expect(delOk.code).toBe(0);
+    expect(delOk.stdout).toContain('Deleted workspace ws-1');
+
+    // 3. panes start / stop / restart / interrupt (single + all)
+    requests = [];
+    const panesListRes = await execCli(['panes'], env);
+    expect(panesListRes.code).toBe(0);
+    expect(panesListRes.stdout).toContain('p-dev');
+
+    const startAllRes = await execCli(['panes', 'start', 'all'], env);
+    expect(startAllRes.code).toBe(0);
+    expect(startAllRes.stdout).toContain('Started 3 pane(s)');
+
+    const stopOneRes = await execCli(['panes', 'stop', 'review'], env);
+    expect(stopOneRes.code).toBe(0);
+    expect(stopOneRes.stdout).toContain('Stopped pane p-rev');
+
+    const restartAllRes = await execCli(['panes', 'restart', 'all'], env);
+    expect(restartAllRes.code).toBe(0);
+    expect(restartAllRes.stdout).toContain('Restarted 3 pane(s)');
+
+    const intRes = await execCli(['panes', 'interrupt', 'dev'], env);
+    expect(intRes.code).toBe(0);
+    expect(intRes.stdout).toContain('Sent SIGINT to pane p-dev');
+
+    // 4. tasks diff (with --file and --max-lines)
+    requests = [];
+    const diffRes = await execCli(
+      ['tasks', 'diff', '#1', '--file', 'src/auth.ts', '--max-lines', '120'],
+      env,
+    );
+    expect(diffRes.code).toBe(0);
+    expect(diffRes.stdout).toContain('Diff for task-1: 24h/fix-login-redirect (abc1234) vs main');
+    expect(diffRes.stdout).toContain('+return `/home${next}`;');
+    expect(requests[0]?.pathname).toBe('/api/workspaces/ws-1/tasks/%231/diff');
+    expect(requests[0]?.query).toEqual({ file: 'src/auth.ts', maxLines: '120' });
+
+    // 5. patrols create (--endpoint avoids --url collision), list, run, disable, enable, delete
+    requests = [];
+    const patrolCreateRes = await execCli(
+      [
+        'patrols',
+        'create',
+        'Health',
+        'Probe',
+        '--kind',
+        'http_poll',
+        '--endpoint',
+        'http://127.0.0.1:9000/health',
+        '--pane',
+        'advisor',
+        '--interval',
+        '120',
+        '--prompt',
+        'Check health output',
+      ],
+      env,
+    );
+    expect(patrolCreateRes.code).toBe(0);
+    expect(patrolCreateRes.stdout).toContain('Created patrol pat-1 (Health Probe) [http_poll, every 120s]');
+    const createPatrolReq = requests.find((r) => r.method === 'POST' && r.pathname.endsWith('/patrols'));
+    expect(createPatrolReq?.body).toEqual({
+      name: 'Health Probe',
+      kind: 'http_poll',
+      intervalSeconds: 120,
+      enabled: true,
+      url: 'http://127.0.0.1:9000/health',
+      targetPaneId: 'p-adv',
+      promptTemplate: 'Check health output',
+    });
+
+    const patrolListRes = await execCli(['patrols', 'list'], env);
+    expect(patrolListRes.code).toBe(0);
+    expect(patrolListRes.stdout).toContain('Health Probe');
+
+    const patrolRunRes = await execCli(['patrols', 'run', 'Health Probe'], env);
+    expect(patrolRunRes.code).toBe(0);
+    expect(patrolRunRes.stdout).toContain('QUIET');
+
+    const patrolDisableRes = await execCli(['patrols', 'disable', 'Health Probe'], env);
+    expect(patrolDisableRes.code).toBe(0);
+    expect(patrolDisableRes.stdout).toContain('Disabled patrol pat-1');
+
+    const patrolEnableRes = await execCli(['patrols', 'enable', 'pat-1'], env);
+    expect(patrolEnableRes.code).toBe(0);
+    expect(patrolEnableRes.stdout).toContain('Enabled patrol pat-1');
+
+    const patrolDelGuard = await execCli(['patrols', 'delete', 'pat-1'], env);
+    expect(patrolDelGuard.code).toBe(2);
+
+    const patrolDelRes = await execCli(['patrols', 'delete', 'Health Probe', '--yes'], env);
+    expect(patrolDelRes.code).toBe(0);
+    expect(patrolDelRes.stdout).toContain('Deleted patrol pat-1');
+
+    // 6. alerts list (unacked default vs --all) & ack (single + all)
+    mockAlerts = [
+      {
+        id: 'al-1',
+        workspaceId: 'ws-1',
+        kind: 'pane_stalled',
+        severity: 'warning',
+        title: 'Dev pane stalled',
+        message: 'No output for 10m',
+        acknowledged: false,
+        createdAt: '2026-11-21T10:10:00.000Z',
+      },
+      {
+        id: 'al-2',
+        workspaceId: 'ws-1',
+        kind: 'merge_ready',
+        severity: 'info',
+        title: 'Task #1 ready to merge',
+        message: 'Verified & approved',
+        acknowledged: false,
+        createdAt: '2026-11-21T10:12:00.000Z',
+      },
+      {
+        id: 'al-3',
+        workspaceId: 'ws-1',
+        kind: 'patrol_triggered',
+        severity: 'info',
+        title: 'Old resolved alert',
+        message: 'Already acked',
+        acknowledged: true,
+        createdAt: '2026-11-21T09:00:00.000Z',
+      },
+    ];
+
+    const alertsOpenRes = await execCli(['alerts', 'list'], env);
+    expect(alertsOpenRes.code).toBe(0);
+    expect(alertsOpenRes.stdout).toContain('Dev pane stalled');
+    expect(alertsOpenRes.stdout).not.toContain('Old resolved alert');
+
+    const alertsAllRes = await execCli(['alerts', 'list', '--all'], env);
+    expect(alertsAllRes.code).toBe(0);
+    expect(alertsAllRes.stdout).toContain('Old resolved alert');
+
+    const ackOneRes = await execCli(['alerts', 'ack', 'al-1'], env);
+    expect(ackOneRes.code).toBe(0);
+    expect(ackOneRes.stdout).toContain('Acknowledged alert al-1');
+
+    const ackAllRes = await execCli(['alerts', 'ack', 'all'], env);
+    expect(ackAllRes.code).toBe(0);
+    expect(ackAllRes.stdout).toContain('Acknowledged 1 alert(s)');
   });
 });
