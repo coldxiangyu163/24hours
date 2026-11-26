@@ -12,11 +12,15 @@ import {
   X,
 } from 'lucide-react';
 import type { HandoffKind } from '@24hours/shared';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
   formatRelativeTime,
+  getHandoffDeliveryLabel,
+  getHandoffKindLabel,
+  getRoleLabel,
+  getTaskStatusLabel,
   HANDOFF_DELIVERY_META,
-  HANDOFF_KIND_LABELS,
 } from '../../utils/format';
 
 const MIN_TEXTAREA_HEIGHT_PX = 28;
@@ -28,6 +32,7 @@ function isMacPlatform(): boolean {
 }
 
 export function QuickHandoffBar() {
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const handoffs = useAppStore((s) => s.handoffs);
   const tasks = useAppStore((s) => s.tasks);
@@ -174,6 +179,13 @@ export function QuickHandoffBar() {
   const hasCustomOptions =
     Boolean(linkedTaskId) || kind !== 'human_note' || waitForIdle || queueIfStopped;
 
+  const formatFromRole = (fromRole?: (typeof handoffs)[number]['fromRole']): string => {
+    if (!fromRole || fromRole === 'human') return t('panes.handoff.fromHuman');
+    if (fromRole === 'daemon') return t('panes.handoff.fromDaemon');
+    if (fromRole === 'patrol') return t('panes.handoff.fromPatrol');
+    return getRoleLabel(fromRole, locale);
+  };
+
   return (
     <div
       ref={barRef}
@@ -188,13 +200,13 @@ export function QuickHandoffBar() {
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
-              Delivery & Task Options
+              {t('panes.handoff.optionsTitle')}
             </span>
             <button
               type="button"
               onClick={() => setOptionsOpen(false)}
               className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="Close options (Esc)"
+              title={t('panes.handoff.closeOptionsTitle')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -203,19 +215,20 @@ export function QuickHandoffBar() {
           <div className="space-y-2">
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                Linked Task
+                {t('panes.handoff.linkedTask')}
               </span>
               <select
                 data-testid="quick-handoff-task"
                 value={linkedTaskId}
                 onChange={(e) => setLinkedTaskId(e.target.value)}
-                title="Optionally link a task to route through task handoff tracking & review rounds"
+                title={t('panes.handoff.linkedTaskTitle')}
                 className="h-7 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               >
-                <option value="">No linked task</option>
-                {linkableTasks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.seq !== undefined ? `#${t.seq} ` : ''}[{t.status}] {t.title}
+                <option value="">{t('panes.handoff.noLinkedTask')}</option>
+                {linkableTasks.map((task) => (
+                  <option key={task.id} value={task.id}>
+                    {task.seq !== undefined ? `#${task.seq} ` : ''}[
+                    {getTaskStatusLabel(task.status, locale)}] {task.title}
                   </option>
                 ))}
               </select>
@@ -223,7 +236,7 @@ export function QuickHandoffBar() {
 
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                Handoff Kind
+                {t('panes.handoff.kindLabel')}
               </span>
               <select
                 data-testid="handoff-kind-select"
@@ -231,11 +244,17 @@ export function QuickHandoffBar() {
                 onChange={(e) => setKind(e.target.value as HandoffKind)}
                 className="h-7 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               >
-                <option value="human_note">Human Note</option>
-                <option value="assign">Assign Task</option>
-                <option value="review_request">Review Request</option>
-                <option value="advisor_guidance">Advisor Guidance</option>
-                <option value="advisor_escalation">Escalate</option>
+                <option value="human_note">{t('panes.handoff.kindOption.human_note')}</option>
+                <option value="assign">{t('panes.handoff.kindOption.assign')}</option>
+                <option value="review_request">
+                  {t('panes.handoff.kindOption.review_request')}
+                </option>
+                <option value="advisor_guidance">
+                  {t('panes.handoff.kindOption.advisor_guidance')}
+                </option>
+                <option value="advisor_escalation">
+                  {t('panes.handoff.kindOption.advisor_escalation')}
+                </option>
               </select>
             </label>
           </div>
@@ -243,11 +262,11 @@ export function QuickHandoffBar() {
           <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
             <label
               className="flex cursor-pointer items-center justify-between rounded-md px-1.5 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="Defer delivery if human typed recently in target pane"
+              title={t('panes.handoff.draftShieldTitle')}
             >
               <span className="inline-flex items-center gap-1.5">
                 <Shield className="h-3.5 w-3.5 text-amber-500" />
-                <span>Draft Shield</span>
+                <span>{t('panes.handoff.draftShield')}</span>
               </span>
               <input
                 type="checkbox"
@@ -260,11 +279,11 @@ export function QuickHandoffBar() {
 
             <label
               className="flex cursor-pointer items-center justify-between rounded-md px-1.5 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="Queue until target pane reports idle or done"
+              title={t('panes.handoff.waitIdleTitle')}
             >
               <span className="inline-flex items-center gap-1.5">
                 <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <span>Wait Idle</span>
+                <span>{t('panes.handoff.waitIdle')}</span>
               </span>
               <input
                 type="checkbox"
@@ -277,11 +296,11 @@ export function QuickHandoffBar() {
 
             <label
               className="flex cursor-pointer items-center justify-between rounded-md px-1.5 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="Queue message if target pane is stopped instead of failing immediately"
+              title={t('panes.handoff.queueIfStoppedTitle')}
             >
               <span className="inline-flex items-center gap-1.5">
                 <ListPlus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <span>Queue if stopped</span>
+                <span>{t('panes.handoff.queueIfStopped')}</span>
               </span>
               <input
                 type="checkbox"
@@ -304,7 +323,7 @@ export function QuickHandoffBar() {
           <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 px-3 py-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
               <Activity className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span>Activity</span>
+              <span>{t('panes.handoff.activityTitle')}</span>
               <span className="font-mono-code tabular-nums text-[var(--text-muted)]">
                 ({handoffs.length})
               </span>
@@ -313,7 +332,7 @@ export function QuickHandoffBar() {
               type="button"
               onClick={() => setTimelineExpanded(false)}
               className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="Close activity (Esc)"
+              title={t('panes.handoff.closeActivityTitle')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -322,12 +341,13 @@ export function QuickHandoffBar() {
           <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
             {handoffs.length === 0 ? (
               <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                No pane handoffs yet. Messages sent via UI or `24h handoff` appear live here.
+                {t('panes.handoff.activityEmpty')}
               </div>
             ) : (
               handoffs.slice(0, 20).map((h) => {
                 const targetName =
-                  panes.find((p) => p.id === h.toPaneId)?.name ?? h.toRole;
+                  panes.find((p) => p.id === h.toPaneId)?.name ??
+                  getRoleLabel(h.toRole, locale);
                 const deliveryMeta = HANDOFF_DELIVERY_META[h.deliveryStatus];
                 return (
                   <div
@@ -337,14 +357,14 @@ export function QuickHandoffBar() {
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono-code font-medium uppercase text-[var(--text-secondary)]">
-                          {h.fromRole ?? 'human'}
+                          {formatFromRole(h.fromRole)}
                         </span>
                         <ArrowRight className="h-3 w-3 text-[var(--text-muted)]" />
                         <span className="font-medium text-[var(--text-primary)]">
                           {targetName}
                         </span>
                         <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                          {HANDOFF_KIND_LABELS[h.kind]}
+                          {getHandoffKindLabel(h.kind, locale)}
                         </span>
                         {h.round !== undefined && h.maxRounds !== undefined && (
                           <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-600 dark:text-amber-300">
@@ -352,13 +372,15 @@ export function QuickHandoffBar() {
                           </span>
                         )}
                         {h.escalatedToAdvisor && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
+                          <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
                             <AlertTriangle className="h-2.5 w-2.5" />
-                            Escalated
+                            {t('panes.handoff.escalated')}
                           </span>
                         )}
-                        <span className={`rounded px-1.5 py-0.5 text-[10px] ${deliveryMeta.className}`}>
-                          {deliveryMeta.label}
+                        <span
+                          className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${deliveryMeta.className}`}
+                        >
+                          {getHandoffDeliveryLabel(h.deliveryStatus, locale)}
                         </span>
                       </div>
                       <p className="truncate text-[var(--text-secondary)]">{h.message}</p>
@@ -368,8 +390,8 @@ export function QuickHandoffBar() {
                         </p>
                       )}
                     </div>
-                    <span className="tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
-                      {formatRelativeTime(h.createdAt)}
+                    <span className="tabular-nums shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+                      {formatRelativeTime(h.createdAt, locale)}
                     </span>
                   </div>
                 );
@@ -381,12 +403,20 @@ export function QuickHandoffBar() {
 
       {/* Single-Row Unified Composer Dock */}
       <form onSubmit={handleSend} className="flex items-end gap-1 sm:gap-1.5">
+        <label
+          htmlFor="handoff-target-select"
+          className="hidden shrink-0 self-center whitespace-nowrap text-[11px] font-medium text-[var(--text-muted)] lg:inline"
+        >
+          {t('panes.handoff.toLabel')}
+        </label>
         {/* Target selector pill */}
         <select
+          id="handoff-target-select"
           data-testid="handoff-target-select"
+          aria-label={t('panes.handoff.targetPaneTitle')}
           value={targetPaneId}
           onChange={(e) => setTargetPaneId(e.target.value)}
-          title="Target pane"
+          title={t('panes.handoff.targetPaneTitle')}
           className="h-7 max-w-[88px] shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:max-w-[150px] sm:px-2"
         >
           {panes.map((p) => (
@@ -409,7 +439,10 @@ export function QuickHandoffBar() {
               void handleSend();
             }
           }}
-          placeholder={`Send guidance to ${targetPane?.name ?? 'pane'}… (${shortcutHint})`}
+          placeholder={t('panes.handoff.placeholder', {
+            target: targetPane?.name ?? t('panes.handoff.paneFallback'),
+            shortcut: shortcutHint,
+          })}
           className={`h-7 min-h-[28px] min-w-0 flex-1 resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-xs leading-[18px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:px-2.5 ${
             message.length === 0
               ? 'overflow-hidden whitespace-nowrap'
@@ -428,8 +461,8 @@ export function QuickHandoffBar() {
           }}
           title={
             respectDraftShield
-              ? 'Delivery & Task Options (Draft Shield ON)'
-              : 'Delivery & Task Options'
+              ? t('panes.handoff.optionsToggleWithShieldTitle')
+              : t('panes.handoff.optionsToggleTitle')
           }
           className={`relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition sm:px-2 ${
             optionsOpen
@@ -441,13 +474,13 @@ export function QuickHandoffBar() {
           {respectDraftShield && (
             <span
               className="h-1.5 w-1.5 rounded-full bg-amber-500"
-              title="Draft Shield active"
+              title={t('panes.handoff.draftShieldActiveDot')}
             />
           )}
           {hasCustomOptions && (
             <span
               className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-              title="Custom task/delivery options active"
+              title={t('panes.handoff.customOptionsActiveDot')}
             />
           )}
         </button>
@@ -461,15 +494,15 @@ export function QuickHandoffBar() {
             setOptionsOpen(false);
             setTimelineExpanded((v) => !v);
           }}
-          title="View live handoff activity"
-          className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition sm:px-2 ${
+          title={t('panes.handoff.activityToggleTitle')}
+          className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs font-medium transition sm:px-2 ${
             timelineExpanded
               ? 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
           }`}
         >
           <Activity className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <span className="hidden sm:inline">Activity</span>
+          <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
           <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
             ({handoffs.length})
           </span>
@@ -482,11 +515,11 @@ export function QuickHandoffBar() {
             data-testid="nudge-advisor-button"
             disabled={sending}
             onClick={() => void handleNudgeAdvisor()}
-            title="Nudge Advisor to check active panes"
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45 sm:px-2"
+            title={t('panes.handoff.nudgeAdvisorTitle')}
+            className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45 sm:px-2"
           >
             <Sparkles className="h-3 w-3 text-[var(--text-muted)]" />
-            <span className="hidden md:inline">Nudge Advisor</span>
+            <span className="hidden md:inline">{t('panes.handoff.nudgeAdvisor')}</span>
           </button>
         )}
 
@@ -494,13 +527,13 @@ export function QuickHandoffBar() {
         <button
           type="submit"
           data-testid="handoff-send-button"
-          aria-label="Send"
+          aria-label={t('panes.handoff.send')}
           disabled={sending || !message.trim()}
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--accent)] px-2 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45 sm:px-2.5"
-          title={`Send (${shortcutHint})`}
+          className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--accent)] px-2 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45 sm:px-2.5"
+          title={t('panes.handoff.sendTitle', { shortcut: shortcutHint })}
         >
           <Send className="h-3 w-3" />
-          <span className="hidden sm:inline">Send</span>
+          <span className="hidden sm:inline">{t('panes.handoff.send')}</span>
         </button>
       </form>
     </div>

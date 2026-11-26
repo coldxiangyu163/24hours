@@ -16,7 +16,12 @@ import {
   parseEnvText,
   parseShellArgs,
 } from '../../utils/args';
-import { PANE_STATUS_META, ROLE_META, type DetectedAdapter } from '../../utils/format';
+import {
+  getRoleLabel,
+  PANE_STATUS_META,
+  ROLE_META,
+  type DetectedAdapter,
+} from '../../utils/format';
 import { Switch } from '../common/Switch';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -90,7 +95,7 @@ function PaneInlineEditor({
   onSubmit,
   onCancel,
 }: PaneInlineEditorProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const advancedConfiguredCount = [
     form.command.trim(),
     form.argsText.trim(),
@@ -162,7 +167,7 @@ function PaneInlineEditor({
             >
               {PANE_ROLES.map((r) => (
                 <option key={r} value={r}>
-                  {ROLE_META[r].label} ({ROLE_META[r].shortLabel})
+                  {getRoleLabel(r, locale)} ({ROLE_META[r].shortLabel})
                 </option>
               ))}
             </select>
@@ -405,7 +410,7 @@ function PaneInlineEditor({
 }
 
 export function SquadSection() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const runtimePanes = useAppStore((s) => s.panes);
   const adapters = useAppStore((s) => s.adapters);
@@ -628,7 +633,7 @@ export function SquadSection() {
                 <div className="col-span-2 flex min-w-0 items-start gap-2.5 md:col-span-1 md:items-center">
                   <span
                     className={`font-mono-code inline-flex w-10 shrink-0 items-center justify-center rounded border py-0.5 text-[10px] font-medium uppercase tracking-wider ${roleMeta.badgeClass}`}
-                    title={roleMeta.label}
+                    title={getRoleLabel(pane.role, locale)}
                   >
                     {roleMeta.shortLabel}
                   </span>
@@ -764,7 +769,7 @@ export function SquadSection() {
           pendingDeletePane
             ? t('settings.squad.deleteDialogDesc', {
                 name: pendingDeletePane.name,
-                role: pendingDeletePane.role,
+                role: getRoleLabel(pendingDeletePane.role, locale),
               })
             : ''
         }

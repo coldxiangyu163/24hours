@@ -31,22 +31,35 @@ import {
   KANBAN_COLUMNS,
   shouldEscalateReview,
   type HandoffEvent,
+  type PaneRole,
+  type ReviewVerdict,
   type Task,
   type TaskEvent,
+  type TaskEventType,
   type TaskPriority,
   type TaskStatus,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
+import {
+  translate,
+  useI18n,
+  type Locale,
+  type TranslationKey,
+  type TranslationParams,
+} from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { isTaskEscalated } from '../../utils/briefing';
 import {
   formatDurationMs,
   formatRelativeTime,
+  getHandoffDeliveryLabel,
+  getHandoffKindLabel,
+  getPriorityLabel,
+  getRoleLabel,
+  getTaskStatusLabel,
   HANDOFF_DELIVERY_META,
-  HANDOFF_KIND_LABELS,
   shortSha,
-  TASK_STATUS_LABELS,
 } from '../../utils/format';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -60,6 +73,7 @@ interface TaskDetailDrawerProps {
 }
 
 type DrawerTabId = 'overview' | 'changes' | 'activity';
+type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
 const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
   inbox: 'bg-zinc-400 dark:bg-zinc-500',
@@ -68,6 +82,50 @@ const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
   ready: 'bg-cyan-500',
   done: 'bg-sky-500',
 };
+
+const TASK_EVENT_TYPE_KEYS: Record<TaskEventType, TranslationKey> = {
+  created: 'board.event.created',
+  status_changed: 'board.event.status_changed',
+  assigned: 'board.event.assigned',
+  handoff: 'board.event.handoff',
+  verify_passed: 'board.event.verify_passed',
+  verify_failed: 'board.event.verify_failed',
+  review_recorded: 'board.event.review_recorded',
+  escalated: 'board.event.escalated',
+  merged: 'board.event.merged',
+  archived: 'board.event.archived',
+  unarchived: 'board.event.unarchived',
+  comment: 'board.event.comment',
+};
+
+function getTaskEventLabel(type: TaskEventType, t: TranslateFn): string {
+  const key = TASK_EVENT_TYPE_KEYS[type];
+  return key ? t(key) : type.replace(/_/g, ' ');
+}
+
+function getVerdictDecisionLabel(
+  decision: ReviewVerdict['decision'],
+  t: TranslateFn,
+): string {
+  switch (decision) {
+    case 'approved':
+      return t('board.verdict.decision.approved');
+    case 'changes_requested':
+      return t('board.verdict.decision.changes_requested');
+    case 'escalated':
+      return t('board.verdict.decision.escalated');
+  }
+}
+
+function getActorLabel(actor: string, locale: Locale, t: TranslateFn): string {
+  if (actor === 'human') return t('board.actor.human');
+  if (actor === 'daemon') return t('board.actor.daemon');
+  if (actor === 'patrol') return t('board.actor.patrol');
+  if (actor === 'dev' || actor === 'review' || actor === 'advisor' || actor === 'custom') {
+    return getRoleLabel(actor as PaneRole, locale);
+  }
+  return actor;
+}
 
 export interface ReviewSubmitRouting {
   routesToAdvisorSynthesis: boolean;
@@ -81,8 +139,9 @@ export function resolveReviewSubmitRouting(params: {
   task: Pick<Task, 'reviewRound' | 'maxReviewRounds' | 'assignedPaneId'>;
   reviewerPaneId: string;
   decision: 'approved' | 'changes_requested' | 'escalated';
+  locale?: Locale;
 }): ReviewSubmitRouting {
-  const { workspace, task, reviewerPaneId, decision } = params;
+  const { workspace, task, reviewerPaneId, decision, locale = 'en' } = params;
   const reviewMode = workspace.reviewMode ?? 'single';
   const reviewPanes = workspace.panes.filter((p) => p.role === 'review');
   const selectedReviewer = workspace.panes.find((p) => p.id === reviewerPaneId);
@@ -113,14 +172,25 @@ export function resolveReviewSubmitRouting(params: {
   if (decision === 'changes_requested') {
     if (willHitReviewCap) {
       hintText = advisorPane
-        ? `Review cap (R${nextRound}/${maxRounds}) reached — will escalate to ${advisorPane.name}.`
-        : `Review cap (R${nextRound}/${maxRounds}) reached — will escalate for human review.`;
+        ? translate(locale, 'board.drawer.routing.capToAdvisor', {
+            round: nextRound,
+            max: maxRounds,
+            advisor: advisorPane.name,
+          })
+        : translate(locale, 'board.drawer.routing.capToHuman', {
+            round: nextRound,
+            max: maxRounds,
+          });
     } else if (routesToAdvisorSynthesis && advisorPane) {
-      hintText = `Will route findings to ${advisorPane.name} for synthesis.`;
+      hintText = translate(locale, 'board.drawer.routing.toAdvisorSynthesis', {
+        advisor: advisorPane.name,
+      });
     } else if (devPane) {
-      hintText = `Will deliver feedback to ${devPane.name} pane.`;
+      hintText = translate(locale, 'board.drawer.routing.toDevPane', {
+        dev: devPane.name,
+      });
     } else {
-      hintText = 'Will return task to In Progress (no Dev pane configured to notify).';
+      hintText = translate(locale, 'board.drawer.routing.noDevPane');
     }
   }
 
@@ -190,6 +260,7 @@ export function TaskDetailDrawer({
   onMergeGateScrolled,
   onClose,
 }: TaskDetailDrawerProps) {
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateTask = useAppStore((s) => s.updateTask);
   const deleteTask = useAppStore((s) => s.deleteTask);
@@ -365,7 +436,9 @@ export function TaskDetailDrawer({
       if (updated) {
         setConclusionInput(updated.conclusion ?? '');
         pushToast({
-          title: nextValue ? 'Conclusion updated' : 'Conclusion cleared',
+          title: nextValue
+            ? t('board.drawer.toast.conclusionUpdated')
+            : t('board.drawer.toast.conclusionCleared'),
           tone: 'success',
         });
         await loadDetail();
@@ -384,7 +457,7 @@ export function TaskDetailDrawer({
         description,
       });
       if (updated) {
-        pushToast({ title: 'Task saved', tone: 'success' });
+        pushToast({ title: t('board.drawer.toast.taskSaved'), tone: 'success' });
         await loadDetail();
       }
     } finally {
@@ -502,14 +575,19 @@ export function TaskDetailDrawer({
         tasks: s.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
       }));
       pushToast({
-        title: res.result.passed ? 'Verification passed' : 'Verification failed',
-        description: `Bound to SHA ${shortSha(res.result.headSha)} (${res.result.steps.length} steps)`,
+        title: res.result.passed
+          ? t('board.drawer.toast.verifyPassed')
+          : t('board.drawer.toast.verifyFailed'),
+        description: t('board.drawer.toast.verifyBoundDesc', {
+          sha: shortSha(res.result.headSha),
+          count: res.result.steps.length,
+        }),
         tone: res.result.passed ? 'success' : 'error',
       });
       await loadDetail();
     } catch (err) {
       pushToast({
-        title: 'Verification error',
+        title: t('board.drawer.toast.verifyError'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
@@ -524,6 +602,7 @@ export function TaskDetailDrawer({
         task,
         reviewerPaneId,
         decision: reviewDecision,
+        locale,
       })
     : null;
 
@@ -536,8 +615,8 @@ export function TaskDetailDrawer({
       const pulled = extractReviewVerdictFromLines(sourceLines);
       if (!pulled.summary) {
         pushToast({
-          title: 'No output found in reviewer pane',
-          description: 'Run the reviewer first or type the review verdict summary manually.',
+          title: t('board.drawer.toast.noReviewerOutput'),
+          description: t('board.drawer.toast.noReviewerOutputDesc'),
           tone: 'info',
         });
         return;
@@ -548,7 +627,7 @@ export function TaskDetailDrawer({
       }
     } catch (err) {
       pushToast({
-        title: 'Failed to read reviewer pane',
+        title: t('board.drawer.toast.readPaneFailed'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
@@ -566,6 +645,7 @@ export function TaskDetailDrawer({
         task,
         reviewerPaneId,
         decision: reviewDecision,
+        locale,
       });
       // Omit headSha so the daemon resolves the live HEAD of the task worktree.
       const ok = await recordReview(task.id, {
@@ -589,8 +669,8 @@ export function TaskDetailDrawer({
     ...events.map((ev) => ({
       id: `ev-${ev.id}`,
       createdAt: ev.createdAt,
-      badge: ev.type.replace(/_/g, ' '),
-      actor: ev.actor,
+      badge: getTaskEventLabel(ev.type, t),
+      actor: getActorLabel(ev.actor, locale, t),
       text: ev.summary,
       escalated: ev.type === 'escalated',
       positive: ev.type === 'merged' || ev.type === 'verify_passed',
@@ -600,8 +680,8 @@ export function TaskDetailDrawer({
     ...taskHandoffs.map((h) => ({
       id: `ho-${h.id}`,
       createdAt: h.createdAt,
-      badge: HANDOFF_KIND_LABELS[h.kind],
-      actor: `${h.fromRole ?? 'human'} → ${h.toRole}`,
+      badge: getHandoffKindLabel(h.kind, locale),
+      actor: `${getActorLabel(h.fromRole ?? 'human', locale, t)} → ${getActorLabel(h.toRole, locale, t)}`,
       text: h.message,
       escalated: h.escalatedToAdvisor,
       positive: h.kind === 'review_approved',
@@ -668,14 +748,14 @@ export function TaskDetailDrawer({
               />
               <select
                 data-testid="drawer-status-select"
-                aria-label="Task status"
+                aria-label={t('board.drawer.statusAria')}
                 value={status}
                 onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
                 className="h-7 cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-5 pr-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
               >
                 {KANBAN_COLUMNS.map((col) => (
                   <option key={col} value={col}>
-                    {TASK_STATUS_LABELS[col]}
+                    {getTaskStatusLabel(col, locale)}
                   </option>
                 ))}
               </select>
@@ -684,15 +764,15 @@ export function TaskDetailDrawer({
             {/* Clickable Priority Selector */}
             <select
               data-testid="drawer-priority-select"
-              aria-label="Task priority"
+              aria-label={t('board.drawer.priorityAria')}
               value={priority}
               onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
               className="h-7 shrink-0 cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             >
-              <option value="urgent">Urgent</option>
-              <option value="high">High</option>
-              <option value="medium">Medium</option>
-              <option value="low">Low</option>
+              <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
+              <option value="high">{getPriorityLabel('high', locale)}</option>
+              <option value="medium">{getPriorityLabel('medium', locale)}</option>
+              <option value="low">{getPriorityLabel('low', locale)}</option>
             </select>
 
             {/* Review Round / Escalation Indicator */}
@@ -709,7 +789,7 @@ export function TaskDetailDrawer({
               {escalated && <AlertTriangle className="h-3 w-3 shrink-0" />}
               <span>
                 R{task.reviewRound}/{task.maxReviewRounds}
-                {escalated ? ' · Escalated' : ''}
+                {escalated ? t('board.drawer.escalatedSuffix') : ''}
               </span>
             </span>
 
@@ -719,8 +799,8 @@ export function TaskDetailDrawer({
               iconOnly
               variant="ghost"
               size="xs"
-              title={`Copy task ID (${task.id})`}
-              aria-label="Copy task ID"
+              title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
+              aria-label={t('board.drawer.copyTaskId')}
               className="text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
             />
           </div>
@@ -731,8 +811,8 @@ export function TaskDetailDrawer({
               type="button"
               data-testid="drawer-width-toggle"
               onClick={() => setWideOverride(!isWide)}
-              title={isWide ? 'Switch to compact width' : 'Expand to wide view'}
-              aria-label={isWide ? 'Switch to compact width' : 'Expand to wide view'}
+              title={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
+              aria-label={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               {isWide ? (
@@ -749,8 +829,8 @@ export function TaskDetailDrawer({
                 data-testid="drawer-overflow-menu"
                 aria-haspopup="menu"
                 aria-expanded={overflowOpen}
-                aria-label="More task actions"
-                title="More actions"
+                aria-label={t('board.drawer.moreActionsAria')}
+                title={t('board.drawer.moreActions')}
                 onClick={() => setOverflowOpen((v) => !v)}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
@@ -777,7 +857,11 @@ export function TaskDetailDrawer({
                     ) : (
                       <Archive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     )}
-                    <span>{task.archived ? 'Unarchive task' : 'Archive task'}</span>
+                    <span>
+                      {task.archived
+                        ? t('board.drawer.restoreTask')
+                        : t('board.drawer.archiveTask')}
+                    </span>
                   </button>
 
                   <button
@@ -794,7 +878,9 @@ export function TaskDetailDrawer({
                     ) : (
                       <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     )}
-                    <span>{copiedTaskId ? 'Copied ID' : 'Copy task ID'}</span>
+                    <span>
+                      {copiedTaskId ? t('board.drawer.copiedId') : t('board.drawer.copyTaskId')}
+                    </span>
                   </button>
 
                   <div className="my-1 border-t border-[var(--border-subtle)]" />
@@ -810,7 +896,7 @@ export function TaskDetailDrawer({
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-500/[0.08] dark:text-rose-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>Delete task</span>
+                    <span>{t('board.drawer.deleteTask')}</span>
                   </button>
                 </div>
               )}
@@ -820,7 +906,7 @@ export function TaskDetailDrawer({
               type="button"
               data-testid="close-task-drawer"
               onClick={onClose}
-              aria-label="Close task drawer"
+              aria-label={t('board.drawer.closeAria')}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
@@ -831,7 +917,7 @@ export function TaskDetailDrawer({
         {/* Segmented Tab Bar */}
         <nav
           role="tablist"
-          aria-label="Task detail sections"
+          aria-label={t('board.drawer.tabsAria')}
           className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5"
         >
           <button
@@ -846,7 +932,7 @@ export function TaskDetailDrawer({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
             }`}
           >
-            <span>Overview</span>
+            <span>{t('board.drawer.tab.overview')}</span>
             {activeTab === 'overview' && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-t-full bg-[var(--accent)]" />
             )}
@@ -864,7 +950,7 @@ export function TaskDetailDrawer({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
             }`}
           >
-            <span>Changes &amp; Merge</span>
+            <span>{t('board.drawer.tab.changes')}</span>
             {mergeSummary && mergeSummary.filesCount > 0 && (
               <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                 {mergeSummary.filesCount}
@@ -872,7 +958,9 @@ export function TaskDetailDrawer({
             )}
             {(task.mergedSha || mergeSummary?.canMerge) && (
               <CheckCircle2
-                aria-label={task.mergedSha ? 'Merged' : 'Mergeable'}
+                aria-label={
+                  task.mergedSha ? t('board.drawer.mergedAria') : t('board.drawer.mergeableAria')
+                }
                 className="h-3 w-3 text-emerald-500"
               />
             )}
@@ -893,7 +981,7 @@ export function TaskDetailDrawer({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
             }`}
           >
-            <span>Activity</span>
+            <span>{t('board.drawer.tab.activity')}</span>
             <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
               {timeline.length}
             </span>
@@ -919,7 +1007,7 @@ export function TaskDetailDrawer({
                     void handleSave();
                   }
                 }}
-                aria-label="Task title"
+                aria-label={t('board.newTaskModal.titleAria')}
                 className="-mx-1.5 w-[calc(100%+12px)] rounded-md bg-transparent px-1.5 py-1 text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
               />
               <textarea
@@ -933,8 +1021,8 @@ export function TaskDetailDrawer({
                     void handleSave();
                   }
                 }}
-                placeholder="Add task details, reproduction notes, or acceptance criteria..."
-                aria-label="Task description"
+                placeholder={t('board.drawer.descPlaceholder')}
+                aria-label={t('board.newTaskModal.descAria')}
                 className="-mx-1.5 w-[calc(100%+12px)] resize-y rounded-md bg-transparent px-1.5 py-1 text-[13px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
               />
 
@@ -949,7 +1037,7 @@ export function TaskDetailDrawer({
                     }}
                     className="h-7 rounded-md px-2.5 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    Discard
+                    {t('board.drawer.discard')}
                   </button>
                   <button
                     type="button"
@@ -959,7 +1047,7 @@ export function TaskDetailDrawer({
                     className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-50"
                   >
                     <Save className="h-3 w-3" />
-                    <span>{saving ? 'Saving...' : 'Save'}</span>
+                    <span>{saving ? t('board.drawer.saving') : t('common.save')}</span>
                   </button>
                 </div>
               )}
@@ -975,7 +1063,7 @@ export function TaskDetailDrawer({
                   htmlFor="task-conclusion-field"
                   className="text-[11px] font-medium text-[var(--text-muted)]"
                 >
-                  Conclusion
+                  {t('board.drawer.conclusion')}
                 </label>
                 {(conclusionDirty || conclusionFocused) && (
                   <div className="flex items-center gap-1.5">
@@ -988,7 +1076,7 @@ export function TaskDetailDrawer({
                         onClick={() => void handleSaveConclusion(null)}
                         className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
                       >
-                        Clear
+                        {t('board.drawer.clear')}
                       </button>
                     )}
                     <button
@@ -1000,7 +1088,9 @@ export function TaskDetailDrawer({
                       className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-45"
                     >
                       <Save className="h-2.5 w-2.5" />
-                      <span>{savingConclusion ? 'Saving...' : 'Save'}</span>
+                      <span>
+                        {savingConclusion ? t('board.drawer.saving') : t('common.save')}
+                      </span>
                     </button>
                   </div>
                 )}
@@ -1010,8 +1100,7 @@ export function TaskDetailDrawer({
                   aria-hidden="true"
                   className="pointer-events-none invisible col-start-1 row-start-1 min-h-[26px] whitespace-pre-wrap break-words py-0.5 text-[13px] font-medium leading-relaxed"
                 >
-                  {(conclusionInput ||
-                    'Add concise Advisor headline or merge readiness conclusion...') + '\u200b'}
+                  {(conclusionInput || t('board.drawer.conclusionPlaceholder')) + '\u200b'}
                 </div>
                 <textarea
                   id="task-conclusion-field"
@@ -1033,7 +1122,7 @@ export function TaskDetailDrawer({
                       void handleSaveConclusion();
                     }
                   }}
-                  placeholder="Add concise Advisor headline or merge readiness conclusion..."
+                  placeholder={t('board.drawer.conclusionPlaceholder')}
                   className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words bg-transparent py-0.5 text-[13px] font-medium leading-relaxed text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus:outline-none"
                 />
               </div>
@@ -1041,21 +1130,21 @@ export function TaskDetailDrawer({
 
             {/* Compact 2-Column Hairline Property Grid */}
             <dl className="grid grid-cols-[116px_1fr] items-center gap-x-4 gap-y-2.5 border-y border-[var(--border-subtle)] py-3.5 text-xs">
-              <dt className="text-[var(--text-muted)]">Status</dt>
+              <dt className="text-[var(--text-muted)]">{t('board.field.status')}</dt>
               <dd className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
                 <span className={`h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`} />
-                <span>{TASK_STATUS_LABELS[status]}</span>
+                <span>{getTaskStatusLabel(status, locale)}</span>
                 {task.mergedSha && (
                   <code className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--text-muted)]">
-                    Merged {shortSha(task.mergedSha)}
+                    {t('board.drawer.mergedSha', { sha: shortSha(task.mergedSha) })}
                   </code>
                 )}
               </dd>
 
-              <dt className="text-[var(--text-muted)]">Priority</dt>
-              <dd className="capitalize text-[var(--text-primary)]">{priority}</dd>
+              <dt className="text-[var(--text-muted)]">{t('board.field.priority')}</dt>
+              <dd className="text-[var(--text-primary)]">{getPriorityLabel(priority, locale)}</dd>
 
-              <dt className="text-[var(--text-muted)]">Assigned pane</dt>
+              <dt className="text-[var(--text-muted)]">{t('board.field.assignedPane')}</dt>
               <dd className="flex min-w-0 items-center gap-1.5">
                 {assignedPane ? (
                   <button
@@ -1064,23 +1153,23 @@ export function TaskDetailDrawer({
                       jumpToPane(assignedPane.id);
                       onClose();
                     }}
-                    title={`Jump to ${assignedPane.name} pane`}
+                    title={t('board.drawer.jumpToPaneTitle', { name: assignedPane.name })}
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 -ml-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"
                   >
                     <span>{assignedPane.name}</span>
                     <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                      ({assignedPane.role})
+                      ({getRoleLabel(assignedPane.role, locale)})
                     </span>
                     <ArrowUpRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   </button>
                 ) : (
-                  <span className="text-[var(--text-faint)]">Unassigned</span>
+                  <span className="text-[var(--text-faint)]">{t('board.drawer.unassigned')}</span>
                 )}
               </dd>
 
               {task.branchName && (
                 <>
-                  <dt className="text-[var(--text-muted)]">Branch</dt>
+                  <dt className="text-[var(--text-muted)]">{t('board.field.branch')}</dt>
                   <dd className="flex min-w-0 items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
@@ -1096,8 +1185,8 @@ export function TaskDetailDrawer({
                       iconOnly
                       variant="ghost"
                       size="xs"
-                      title="Copy branch name"
-                      aria-label="Copy branch name"
+                      title={t('board.drawer.copyBranch')}
+                      aria-label={t('board.drawer.copyBranch')}
                     />
                   </dd>
                 </>
@@ -1105,7 +1194,7 @@ export function TaskDetailDrawer({
 
               {task.worktreePath && (
                 <>
-                  <dt className="text-[var(--text-muted)]">Worktree</dt>
+                  <dt className="text-[var(--text-muted)]">{t('board.field.worktree')}</dt>
                   <dd className="flex min-w-0 items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
@@ -1121,15 +1210,15 @@ export function TaskDetailDrawer({
                       data-testid="copy-worktree-path"
                       variant="ghost"
                       size="xs"
-                      label="Copy"
-                      copiedLabel="Copied"
-                      title="Copy worktree path"
+                      title={t('board.drawer.copyWorktree')}
                     />
                   </dd>
                 </>
               )}
 
-              <dt className="self-start pt-1 text-[var(--text-muted)]">Labels</dt>
+              <dt className="self-start pt-1 text-[var(--text-muted)]">
+                {t('board.field.labels')}
+              </dt>
               <dd className="flex flex-wrap items-center gap-1.5">
                 {task.labels.map((label) => (
                   <span
@@ -1142,7 +1231,7 @@ export function TaskDetailDrawer({
                       type="button"
                       data-testid={`remove-label-${label}`}
                       onClick={() => void handleRemoveLabel(label)}
-                      aria-label={`Remove label ${label}`}
+                      aria-label={t('board.drawer.removeLabelAria', { label })}
                       className="rounded p-0.5 text-[var(--text-faint)] transition hover:text-rose-500"
                     >
                       <X className="h-2.5 w-2.5" />
@@ -1161,7 +1250,7 @@ export function TaskDetailDrawer({
                         void handleAddLabel();
                       }
                     }}
-                    placeholder="Add label..."
+                    placeholder={t('board.drawer.addLabelPlaceholder')}
                     className="h-6 w-24 rounded-md border border-[var(--border-subtle)] bg-transparent px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
                   <button
@@ -1172,7 +1261,7 @@ export function TaskDetailDrawer({
                     className="inline-flex h-6 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Plus className="h-3 w-3" />
-                    <span>Add</span>
+                    <span>{t('board.drawer.addLabel')}</span>
                   </button>
                 </div>
               </dd>
@@ -1188,7 +1277,7 @@ export function TaskDetailDrawer({
                     className={primaryBtnClass}
                   >
                     <GitMerge className="h-3.5 w-3.5" />
-                    <span>Review &amp; Merge</span>
+                    <span>{t('board.drawer.action.reviewAndMerge')}</span>
                   </button>
                 )}
 
@@ -1197,7 +1286,9 @@ export function TaskDetailDrawer({
                   data-testid="task-dispatch-dev"
                   disabled={dispatching || !devPane}
                   title={
-                    devPane ? `Dispatch task to ${devPane.name}` : 'No Dev pane in this squad'
+                    devPane
+                      ? t('board.drawer.action.dispatchDevTitle', { name: devPane.name })
+                      : t('board.drawer.action.noDevPane')
                   }
                   onClick={() => void handleDispatchDev()}
                   className={
@@ -1205,7 +1296,7 @@ export function TaskDetailDrawer({
                   }
                 >
                   <Send className="h-3.5 w-3.5" />
-                  <span>Dispatch to Dev</span>
+                  <span>{t('board.drawer.action.dispatchDev')}</span>
                 </button>
 
                 <button
@@ -1214,8 +1305,8 @@ export function TaskDetailDrawer({
                   disabled={dispatching || !reviewPane}
                   title={
                     reviewPane
-                      ? `Handoff task to ${reviewPane.name}`
-                      : 'No Review pane in this squad'
+                      ? t('board.drawer.action.handoffReviewTitle', { name: reviewPane.name })
+                      : t('board.drawer.action.noReviewPane')
                   }
                   onClick={() => void handleHandoffReview()}
                   className={
@@ -1224,7 +1315,10 @@ export function TaskDetailDrawer({
                 >
                   <ArrowRight className="h-3.5 w-3.5" />
                   <span className="tabular-nums">
-                    Handoff to Review (R{task.reviewRound}/{task.maxReviewRounds})
+                    {t('board.drawer.action.handoffReview', {
+                      round: task.reviewRound,
+                      max: task.maxReviewRounds,
+                    })}
                   </span>
                 </button>
 
@@ -1240,7 +1334,7 @@ export function TaskDetailDrawer({
                   }
                 >
                   <ClipboardCheck className="h-3.5 w-3.5" />
-                  <span>Record Verdict</span>
+                  <span>{t('board.drawer.action.recordVerdict')}</span>
                 </button>
 
                 <button
@@ -1249,8 +1343,8 @@ export function TaskDetailDrawer({
                   disabled={dispatching || !advisorPane}
                   title={
                     advisorPane
-                      ? `Ask ${advisorPane.name} for guidance`
-                      : 'No Advisor pane in this squad'
+                      ? t('board.drawer.action.askAdvisorTitle', { name: advisorPane.name })
+                      : t('board.drawer.action.noAdvisorPane')
                   }
                   onClick={() => {
                     if (advisorPane) {
@@ -1263,7 +1357,7 @@ export function TaskDetailDrawer({
                   }
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>Ask Advisor</span>
+                  <span>{t('board.drawer.action.askAdvisor')}</span>
                 </button>
 
                 <button
@@ -1274,7 +1368,11 @@ export function TaskDetailDrawer({
                   className={secondaryBtnClass}
                 >
                   <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                  <span>{verifying ? 'Verifying...' : 'Run Verify'}</span>
+                  <span>
+                    {verifying
+                      ? t('board.drawer.action.verifying')
+                      : t('board.drawer.action.runVerify')}
+                  </span>
                 </button>
               </div>
 
@@ -1285,7 +1383,9 @@ export function TaskDetailDrawer({
                     rows={2}
                     value={advisorPrompt}
                     onChange={(e) => setAdvisorPrompt(e.target.value)}
-                    placeholder={`Question for ${advisorPane.name} (leave blank for automatic check-in)...`}
+                    placeholder={t('board.drawer.advisor.placeholder', {
+                      name: advisorPane.name,
+                    })}
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
                   <div className="flex justify-end gap-2">
@@ -1294,7 +1394,7 @@ export function TaskDetailDrawer({
                       onClick={() => setAdvisorPromptOpen(false)}
                       className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                      Cancel
+                      {t('common.cancel')}
                     </button>
                     <button
                       type="button"
@@ -1303,7 +1403,7 @@ export function TaskDetailDrawer({
                       onClick={() => void handleAskAdvisor()}
                       className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
                     >
-                      Send to Advisor
+                      {t('board.drawer.advisor.send')}
                     </button>
                   </div>
                 </div>
@@ -1323,7 +1423,7 @@ export function TaskDetailDrawer({
                     >
                       {panes.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} ({p.role})
+                          {p.name} ({getRoleLabel(p.role, locale)})
                         </option>
                       ))}
                     </select>
@@ -1337,9 +1437,11 @@ export function TaskDetailDrawer({
                       }
                       className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     >
-                      <option value="approved">Approved</option>
-                      <option value="changes_requested">Changes Requested</option>
-                      <option value="escalated">Escalate to Advisor</option>
+                      <option value="approved">{t('board.verdict.decision.approved')}</option>
+                      <option value="changes_requested">
+                        {t('board.verdict.decision.changes_requested')}
+                      </option>
+                      <option value="escalated">{t('board.verdict.option.escalated')}</option>
                     </select>
                   </div>
                   <textarea
@@ -1347,7 +1449,7 @@ export function TaskDetailDrawer({
                     data-testid="review-summary-input"
                     value={reviewSummary}
                     onChange={(e) => setReviewSummary(e.target.value)}
-                    placeholder="Concise review verdict summary..."
+                    placeholder={t('board.drawer.verdict.placeholder')}
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
                   {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
@@ -1368,11 +1470,15 @@ export function TaskDetailDrawer({
                       data-testid="pull-review-from-pane"
                       disabled={!reviewerPaneId || pullingFromPane}
                       onClick={() => void handlePullReviewFromPane()}
-                      title="Pull the latest review verdict summary from the selected reviewer pane buffer"
+                      title={t('board.drawer.verdict.pullTitle')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <Terminal className="h-3 w-3 text-[var(--text-muted)]" />
-                      <span>{pullingFromPane ? 'Pulling...' : 'Pull from pane'}</span>
+                      <span>
+                        {pullingFromPane
+                          ? t('board.drawer.verdict.pulling')
+                          : t('board.drawer.verdict.pullFromPane')}
+                      </span>
                     </button>
                     <div className="flex items-center gap-2">
                       <button
@@ -1380,7 +1486,7 @@ export function TaskDetailDrawer({
                         onClick={() => setReviewFormOpen(false)}
                         className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
-                        Cancel
+                        {t('common.cancel')}
                       </button>
                       <button
                         type="button"
@@ -1389,7 +1495,7 @@ export function TaskDetailDrawer({
                         onClick={() => void handleSubmitReview()}
                         className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
                       >
-                        Record Verdict
+                        {t('board.drawer.action.recordVerdict')}
                       </button>
                     </div>
                   </div>
@@ -1405,7 +1511,7 @@ export function TaskDetailDrawer({
               >
                 <div className="flex items-center justify-between">
                   <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    Reviewer Verdicts
+                    {t('board.drawer.verdictsTitle')}
                   </h4>
                   <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
                     {task.reviewVerdicts.length}
@@ -1437,9 +1543,9 @@ export function TaskDetailDrawer({
                                 {reviewerPane ? reviewerPane.name : verdict.reviewerPaneId}
                               </span>
                               <span
-                                className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${decisionTone}`}
+                                className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${decisionTone}`}
                               >
-                                {verdict.decision.replace(/_/g, ' ')}
+                                {getVerdictDecisionLabel(verdict.decision, t)}
                               </span>
                               {verdict.headSha && (
                                 <code className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
@@ -1448,7 +1554,7 @@ export function TaskDetailDrawer({
                               )}
                             </div>
                             <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-                              {formatRelativeTime(verdict.createdAt)}
+                              {formatRelativeTime(verdict.createdAt, locale)}
                             </span>
                           </div>
                           {verdict.summary && (
@@ -1474,14 +1580,16 @@ export function TaskDetailDrawer({
                       <XCircle className="h-3.5 w-3.5 text-rose-500" />
                     )}
                     <span>
-                      Verification {task.lastVerifyResult.passed ? 'Passed' : 'Failed'}
+                      {task.lastVerifyResult.passed
+                        ? t('board.drawer.verify.passed')
+                        : t('board.drawer.verify.failed')}
                     </span>
                     <code className="font-mono-code text-[11px] font-normal text-[var(--text-muted)]">
                       @{shortSha(task.lastVerifyResult.headSha)}
                     </code>
                   </div>
                   <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-                    {formatRelativeTime(task.lastVerifyResult.finishedAt)}
+                    {formatRelativeTime(task.lastVerifyResult.finishedAt, locale)}
                   </span>
                 </div>
 
@@ -1573,7 +1681,7 @@ export function TaskDetailDrawer({
           <div className="flex-1 overflow-y-auto px-6 py-5">
             {timeline.length === 0 ? (
               <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-                No activity recorded yet.
+                {t('board.drawer.activityEmpty')}
               </div>
             ) : (
               <ol className="relative ml-2 border-l border-[var(--border-subtle)] pl-5 space-y-5">
@@ -1593,7 +1701,7 @@ export function TaskDetailDrawer({
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
+                            className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
                               item.escalated
                                 ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
                                 : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
@@ -1608,12 +1716,12 @@ export function TaskDetailDrawer({
                             <span
                               className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
                             >
-                              {HANDOFF_DELIVERY_META[item.deliveryStatus].label}
+                              {getHandoffDeliveryLabel(item.deliveryStatus, locale)}
                             </span>
                           )}
                         </div>
                         <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-                          {formatRelativeTime(item.createdAt)}
+                          {formatRelativeTime(item.createdAt, locale)}
                         </span>
                       </div>
 
@@ -1638,9 +1746,9 @@ export function TaskDetailDrawer({
 
       <ConfirmDialog
         open={confirmDeleteOpen}
-        title="Delete Task"
-        description={`Are you sure you want to permanently delete "${task.title}"? This action cannot be undone.`}
-        confirmLabel="Delete Task"
+        title={t('board.drawer.deleteDialog.title')}
+        description={t('board.drawer.deleteDialog.desc', { title: task.title })}
+        confirmLabel={t('board.drawer.deleteDialog.confirm')}
         busy={deleting}
         onConfirm={handleConfirmDelete}
         onCancel={() => setConfirmDeleteOpen(false)}

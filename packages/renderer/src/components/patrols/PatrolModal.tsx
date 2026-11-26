@@ -15,8 +15,9 @@ import {
   type PatrolConfig,
   type PatrolKind,
 } from '@24hours/shared';
+import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { formatInterval } from '../../utils/format';
+import { formatInterval, getPatrolKindLabel, getRoleLabel } from '../../utils/format';
 import { Switch } from '../common/Switch';
 
 interface PatrolModalProps {
@@ -25,19 +26,7 @@ interface PatrolModalProps {
   onClose: () => void;
 }
 
-const PATROL_KIND_OPTIONS: Array<{ value: PatrolKind; label: string }> = [
-  { value: 'command', label: 'Shell Command' },
-  { value: 'http_poll', label: 'HTTP Endpoint' },
-  { value: 'git_status', label: 'Git Working Tree' },
-  { value: 'issue_poll', label: 'Issue / Alert Poller' },
-];
-
-const PATROL_KIND_SHORT_LABEL: Record<PatrolKind, string> = {
-  command: 'Shell Command',
-  http_poll: 'HTTP Endpoint',
-  git_status: 'Git Working Tree',
-  issue_poll: 'Issue / Alert Poller',
-};
+const PATROL_KINDS: PatrolKind[] = ['command', 'http_poll', 'git_status', 'issue_poll'];
 
 const CADENCE_PRESETS: Array<{ label: string; seconds: number }> = [
   { label: '1m', seconds: 60 },
@@ -49,8 +38,8 @@ const CADENCE_PRESETS: Array<{ label: string; seconds: number }> = [
 
 interface StarterPreset {
   id: string;
-  label: string;
-  name: string;
+  labelKey: TranslationKey;
+  promptKey: TranslationKey;
   kind: PatrolKind;
   intervalSeconds: number;
   icon: ComponentType<{ className?: string }>;
@@ -58,26 +47,23 @@ interface StarterPreset {
   url?: string;
   createTaskOnTrigger: boolean;
   wakePaneOnTrigger: boolean;
-  promptTemplate: string;
 }
 
 const STARTER_PRESETS: StarterPreset[] = [
   {
     id: 'git-status-watch',
-    label: 'Git Working Tree Watch',
-    name: 'Git Working Tree Watch',
+    labelKey: 'patrols.modal.preset.gitWatch.label',
+    promptKey: 'patrols.modal.preset.gitWatch.prompt',
     kind: 'git_status',
     intervalSeconds: 600,
     icon: GitBranch,
     createTaskOnTrigger: false,
     wakePaneOnTrigger: true,
-    promptTemplate:
-      'Repository working tree changed:\n{{output}}\nCheck Dev & Review panes via `24h status` and stay quiet if everything is progressing cleanly.',
   },
   {
     id: 'script-probe',
-    label: 'Cross-Platform Script Probe',
-    name: 'Cross-Platform Script Probe',
+    labelKey: 'patrols.modal.preset.scriptProbe.label',
+    promptKey: 'patrols.modal.preset.scriptProbe.prompt',
     kind: 'command',
     intervalSeconds: 300,
     icon: Terminal,
@@ -85,26 +71,22 @@ const STARTER_PRESETS: StarterPreset[] = [
       'node -e "const fs=require(\'fs\'); if(fs.existsSync(\'alerts.log\')) console.log(fs.readFileSync(\'alerts.log\',\'utf8\').trim())"',
     createTaskOnTrigger: true,
     wakePaneOnTrigger: true,
-    promptTemplate:
-      'Script probe detected new output:\n{{output}}\nInspect logs and determine if intervention is required.',
   },
   {
     id: 'http-endpoint',
-    label: 'Service HTTP Endpoint Probe',
-    name: 'Service HTTP Endpoint Probe',
+    labelKey: 'patrols.modal.preset.httpEndpoint.label',
+    promptKey: 'patrols.modal.preset.httpEndpoint.prompt',
     kind: 'http_poll',
     intervalSeconds: 180,
     icon: Globe,
     url: 'http://127.0.0.1:3000/health',
     createTaskOnTrigger: false,
     wakePaneOnTrigger: true,
-    promptTemplate:
-      'Service HTTP endpoint response changed:\n{{output}}\nVerify whether the service state requires attention.',
   },
   {
     id: 'todo-check',
-    label: 'Issue / Todo Check',
-    name: 'Issue / Todo Check',
+    labelKey: 'patrols.modal.preset.todoCheck.label',
+    promptKey: 'patrols.modal.preset.todoCheck.prompt',
     kind: 'command',
     intervalSeconds: 600,
     icon: ListChecks,
@@ -112,12 +94,11 @@ const STARTER_PRESETS: StarterPreset[] = [
       'node -e "const fs=require(\'fs\'); const f=[\'TODO.md\',\'ISSUES.md\'].find(p=>fs.existsSync(p)); if(f) console.log(fs.readFileSync(f,\'utf8\').split(/\\r?\\n/).filter(l=>/^\\s*-\\s*\\[ \\]/.test(l)).slice(0,20).join(\'\\n\'))"',
     createTaskOnTrigger: true,
     wakePaneOnTrigger: true,
-    promptTemplate:
-      'Open checklist or TODO items changed:\n{{output}}\nTriage, deduplicate against existing board tasks, and prioritize if actionable.',
   },
 ];
 
 export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) {
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const createPatrol = useAppStore((s) => s.createPatrol);
   const updatePatrol = useAppStore((s) => s.updatePatrol);
@@ -139,11 +120,13 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
   const [wakePaneOnTrigger, setWakePaneOnTrigger] = useState(true);
   const [promptTemplate, setPromptTemplate] = useState('');
   const [enabled, setEnabled] = useState(true);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setSelectedPresetId(null);
+    setValidationError(null);
     if (editingPatrol) {
       setName(editingPatrol.name);
       setKind(editingPatrol.kind);
@@ -189,22 +172,40 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
     const preset = STARTER_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     setSelectedPresetId(preset.id);
-    setName(preset.name);
+    setValidationError(null);
+    setName(t(preset.labelKey));
     setKind(preset.kind);
     setIntervalSeconds(preset.intervalSeconds);
     setCommand(preset.command ?? '');
     setUrl(preset.url ?? '');
     setCreateTaskOnTrigger(preset.createTaskOnTrigger);
     setWakePaneOnTrigger(preset.wakePaneOnTrigger);
-    setPromptTemplate(preset.promptTemplate);
+    setPromptTemplate(t(preset.promptKey));
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    if (kind === 'command' && !command.trim()) return;
-    if (kind === 'http_poll' && !url.trim()) return;
+    if (!name.trim()) {
+      setValidationError(t('patrols.modal.validation.nameRequired'));
+      return;
+    }
+    if (kind === 'command' && !command.trim()) {
+      setValidationError(t('patrols.modal.validation.commandRequired'));
+      return;
+    }
+    if (kind === 'http_poll') {
+      const trimmedUrl = url.trim();
+      if (!trimmedUrl) {
+        setValidationError(t('patrols.modal.validation.urlRequired'));
+        return;
+      }
+      if (!/^https?:\/\/\S+/i.test(trimmedUrl)) {
+        setValidationError(t('patrols.modal.validation.urlInvalid'));
+        return;
+      }
+    }
 
+    setValidationError(null);
     setSubmitting(true);
     try {
       const safeInterval = Math.max(5, Number(intervalSeconds) || 60);
@@ -254,7 +255,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
   const dedupDisplay =
     Number.isFinite(dedupWindowSeconds) && dedupWindowSeconds > 0
       ? formatInterval(Math.round(dedupWindowSeconds))
-      : 'off';
+      : t('patrols.modal.dedupOff');
 
   return (
     <div
@@ -276,27 +277,27 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               id="patrol-modal-title"
               className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
             >
-              {editingPatrol ? 'Edit Patrol' : 'New 24h Patrol'}
+              {editingPatrol ? t('patrols.modal.editTitle') : t('patrols.modal.newTitle')}
             </h3>
           </div>
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
-            aria-label="Close patrol modal"
+            aria-label={t('patrols.modal.closeAria')}
             className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4 p-5">
           {/* 2x2 Selectable Starter Preset Mini-Cards */}
           {!editingPatrol && (
             <div>
               <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                 <Sparkles className="h-3 w-3 text-[var(--accent-fg)]" />
-                <span>Starter Presets</span>
+                <span>{t('patrols.modal.starterPresets')}</span>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {STARTER_PRESETS.map((preset) => {
@@ -326,15 +327,19 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-                          {preset.label}
+                          {t(preset.labelKey)}
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                          <span className="truncate">{PATROL_KIND_SHORT_LABEL[preset.kind]}</span>
+                          <span className="truncate">
+                            {getPatrolKindLabel(preset.kind, locale)}
+                          </span>
                           <span aria-hidden="true" className="text-[var(--text-faint)]">
                             ·
                           </span>
                           <span className="font-mono-code tabular-nums shrink-0">
-                            Every {formatInterval(preset.intervalSeconds)}
+                            {t('patrols.card.everyInterval', {
+                              interval: formatInterval(preset.intervalSeconds),
+                            })}
                           </span>
                         </div>
                       </div>
@@ -352,7 +357,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 htmlFor="patrol-name-input"
                 className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
               >
-                Patrol Name
+                {t('patrols.modal.nameLabel')}
               </label>
               <input
                 id="patrol-name-input"
@@ -363,8 +368,9 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 onChange={(e) => {
                   setName(e.target.value);
                   setSelectedPresetId(null);
+                  setValidationError(null);
                 }}
-                placeholder="e.g. Prod Health Probe"
+                placeholder={t('patrols.modal.namePlaceholder')}
                 className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
               />
             </div>
@@ -374,7 +380,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 htmlFor="patrol-kind-select"
                 className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
               >
-                Trigger Kind
+                {t('patrols.modal.kindLabel')}
               </label>
               <select
                 id="patrol-kind-select"
@@ -384,12 +390,13 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 onChange={(e) => {
                   setKind(e.target.value as PatrolKind);
                   setSelectedPresetId(null);
+                  setValidationError(null);
                 }}
                 className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {PATROL_KIND_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                {PATROL_KINDS.map((kindOption) => (
+                  <option key={kindOption} value={kindOption}>
+                    {getPatrolKindLabel(kindOption, locale)}
                   </option>
                 ))}
               </select>
@@ -403,7 +410,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 htmlFor="patrol-url-input"
                 className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
               >
-                Endpoint URL
+                {t('patrols.modal.urlLabel')}
               </label>
               <input
                 id="patrol-url-input"
@@ -411,13 +418,15 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 required
                 data-testid="patrol-url-input"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setValidationError(null);
+                }}
                 placeholder="http://127.0.0.1:3000/health"
                 className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
               />
               <p className="text-[11px] leading-snug text-[var(--text-muted)]">
-                Use a stable endpoint body (avoid endpoints returning changing timestamps or uptime
-                counters, which trigger on every interval).
+                {t('patrols.modal.urlHint')}
               </p>
             </div>
           ) : kind === 'git_status' ? (
@@ -427,12 +436,11 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
             >
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
               <span>
-                Built-in Git probe: runs{' '}
+                {t('patrols.modal.gitStatusNoteBefore')}
                 <code className="font-mono-code text-[var(--text-primary)]">
                   git status --porcelain
-                </code>{' '}
-                in the workspace repository automatically. Custom shell commands are not executed
-                for this trigger kind.
+                </code>
+                {t('patrols.modal.gitStatusNoteAfter')}
               </span>
             </div>
           ) : (
@@ -441,7 +449,9 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 htmlFor="patrol-command-input"
                 className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
               >
-                Shell Command {kind === 'command' ? '(required)' : '(optional override)'}
+                {kind === 'command'
+                  ? t('patrols.modal.commandRequiredLabel')
+                  : t('patrols.modal.commandOptionalLabel')}
               </label>
               <input
                 id="patrol-command-input"
@@ -449,8 +459,11 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 required={kind === 'command'}
                 data-testid="patrol-command-input"
                 value={command}
-                onChange={(e) => setCommand(e.target.value)}
-                placeholder='e.g. node -e "..."'
+                onChange={(e) => {
+                  setCommand(e.target.value);
+                  setValidationError(null);
+                }}
+                placeholder={t('patrols.modal.commandPlaceholder')}
                 className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
               />
             </div>
@@ -460,11 +473,11 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-[var(--text-secondary)]">
-                Check Cadence
+                {t('patrols.modal.cadenceLabel')}
               </span>
               <div
                 role="group"
-                aria-label="Quick cadence presets"
+                aria-label={t('patrols.modal.cadencePresetsAria')}
                 className="flex flex-wrap items-center gap-1"
               >
                 {CADENCE_PRESETS.map((preset) => {
@@ -496,7 +509,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                     htmlFor="patrol-interval-input"
                     className="text-xs font-medium text-[var(--text-secondary)]"
                   >
-                    Interval (sec)
+                    {t('patrols.modal.intervalLabel')}
                   </label>
                   <span className="font-mono-code tabular-nums text-[10.5px] text-[var(--text-muted)]">
                     {intervalDisplay}
@@ -519,7 +532,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                     htmlFor="patrol-dedup-input"
                     className="text-xs font-medium text-[var(--text-secondary)]"
                   >
-                    Dedup Window (sec)
+                    {t('patrols.modal.dedupLabel')}
                   </label>
                   <span className="font-mono-code tabular-nums text-[10.5px] text-[var(--text-muted)]">
                     {dedupDisplay}
@@ -540,7 +553,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   htmlFor="patrol-target-pane-select"
                   className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
                 >
-                  Target Pane
+                  {t('patrols.modal.targetPaneLabel')}
                 </label>
                 <select
                   id="patrol-target-pane-select"
@@ -548,10 +561,10 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   onChange={(e) => setTargetPaneId(e.target.value)}
                   className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
                 >
-                  <option value="">None</option>
+                  <option value="">{t('patrols.modal.targetPaneNone')}</option>
                   {panes.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({p.role})
+                      {p.name} ({getRoleLabel(p.role, locale)})
                     </option>
                   ))}
                 </select>
@@ -566,9 +579,11 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 htmlFor="patrol-enabled-switch"
                 className="min-w-0 flex-1 cursor-pointer select-none"
               >
-                <div className="text-xs font-medium text-[var(--text-primary)]">Enabled</div>
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  {t('patrols.modal.enabledLabel')}
+                </div>
                 <div className="text-[11px] text-[var(--text-muted)]">
-                  Run automatically on the configured schedule
+                  {t('patrols.modal.enabledDesc')}
                 </div>
               </label>
               <Switch
@@ -576,7 +591,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 size="sm"
                 checked={enabled}
                 onChange={setEnabled}
-                aria-label="Enabled"
+                aria-label={t('patrols.modal.enabledLabel')}
               />
             </div>
 
@@ -586,10 +601,10 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 className="min-w-0 flex-1 cursor-pointer select-none"
               >
                 <div className="text-xs font-medium text-[var(--text-primary)]">
-                  Wake Target Pane
+                  {t('patrols.modal.wakeLabel')}
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)]">
-                  Deliver wake prompt to the target pane only when output hash changes
+                  {t('patrols.modal.wakeDesc')}
                 </div>
               </label>
               <Switch
@@ -597,7 +612,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 size="sm"
                 checked={wakePaneOnTrigger}
                 onChange={setWakePaneOnTrigger}
-                aria-label="Wake Target Pane"
+                aria-label={t('patrols.modal.wakeLabel')}
               />
             </div>
 
@@ -607,10 +622,10 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 className="min-w-0 flex-1 cursor-pointer select-none"
               >
                 <div className="text-xs font-medium text-[var(--text-primary)]">
-                  Create Task on Trigger
+                  {t('patrols.modal.createTaskLabel')}
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)]">
-                  Open a deduplicated Inbox task when new output is detected
+                  {t('patrols.modal.createTaskDesc')}
                 </div>
               </label>
               <Switch
@@ -618,7 +633,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 size="sm"
                 checked={createTaskOnTrigger}
                 onChange={setCreateTaskOnTrigger}
-                aria-label="Create Task on Trigger"
+                aria-label={t('patrols.modal.createTaskLabel')}
               />
             </div>
           </div>
@@ -629,17 +644,27 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               htmlFor="patrol-prompt-textarea"
               className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
             >
-              Natural-Language Wake Prompt (optional)
+              {t('patrols.modal.promptLabel')}
             </label>
             <textarea
               id="patrol-prompt-textarea"
               rows={3}
               value={promptTemplate}
               onChange={(e) => setPromptTemplate(e.target.value)}
-              placeholder="Concise 1-2 line prompt sent only when output hash changes..."
+              placeholder={t('patrols.modal.promptPlaceholder')}
               className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
             />
           </div>
+
+          {validationError && (
+            <div
+              role="alert"
+              data-testid="patrol-validation-error"
+              className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {validationError}
+            </div>
+          )}
 
           {/* Footer Actions */}
           <div className="flex justify-end gap-2 pt-1">
@@ -649,7 +674,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               onClick={onClose}
               className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
-              Cancel
+              {t('patrols.modal.cancel')}
             </button>
             <button
               type="submit"
@@ -659,7 +684,11 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
             >
               <Plus className="h-3.5 w-3.5" />
               <span>
-                {submitting ? 'Saving…' : editingPatrol ? 'Save Patrol' : 'Create Patrol'}
+                {submitting
+                  ? t('patrols.modal.saving')
+                  : editingPatrol
+                    ? t('patrols.modal.savePatrol')
+                    : t('patrols.modal.createPatrol')}
               </span>
             </button>
           </div>

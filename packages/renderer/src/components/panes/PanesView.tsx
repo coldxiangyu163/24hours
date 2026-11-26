@@ -17,10 +17,12 @@ import {
   Square,
 } from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
+import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore, type PaneLayoutMode } from '../../store/appStore';
 import { PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
 import {
+  DEFAULT_PANE_TAB,
   cloneDefaultSplitRatios,
   computePaneLayout,
   groupPanesByTab,
@@ -40,14 +42,34 @@ export interface PanesViewProps {
 
 const LAYOUT_OPTIONS: Array<{
   id: PaneLayoutMode;
-  label: string;
-  title: string;
+  labelKey: TranslationKey;
+  titleKey: TranslationKey;
   icon: typeof PanelRight;
 }> = [
-  { id: 'autopilot', label: 'Autopilot', title: '3-Pane Autopilot', icon: PanelRight },
-  { id: 'split3', label: '3-Col', title: '3-Column Split', icon: Columns3 },
-  { id: 'split2', label: '2-Col', title: '2-Column Split', icon: Columns2 },
-  { id: 'grid', label: 'Grid', title: 'Grid Layout', icon: LayoutGrid },
+  {
+    id: 'autopilot',
+    labelKey: 'panes.layout.autopilot',
+    titleKey: 'panes.layout.autopilotTitle',
+    icon: PanelRight,
+  },
+  {
+    id: 'split3',
+    labelKey: 'panes.layout.split3',
+    titleKey: 'panes.layout.split3Title',
+    icon: Columns3,
+  },
+  {
+    id: 'split2',
+    labelKey: 'panes.layout.split2',
+    titleKey: 'panes.layout.split2Title',
+    icon: Columns2,
+  },
+  {
+    id: 'grid',
+    labelKey: 'panes.layout.grid',
+    titleKey: 'panes.layout.gridTitle',
+    icon: LayoutGrid,
+  },
 ];
 
 function useIsCompactViewport(): boolean {
@@ -69,6 +91,7 @@ function useIsCompactViewport(): boolean {
 }
 
 export function PanesView({ isVisible = true }: PanesViewProps) {
+  const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const panes = useAppStore((s) => s.panes);
   const paneLayout = useAppStore((s) => s.paneLayout);
@@ -276,15 +299,15 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                   type="button"
                   data-testid={`layout-${opt.id}`}
                   onClick={() => setPaneLayout(opt.id)}
-                  title={opt.title}
-                  className={`inline-flex h-[20px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition ${
+                  title={t(opt.titleKey)}
+                  className={`inline-flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition ${
                     active
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Icon className="h-3 w-3 shrink-0" />
-                  <span className="hidden sm:inline">{opt.label}</span>
+                  <span className="hidden sm:inline">{t(opt.labelKey)}</span>
                 </button>
               );
             })}
@@ -295,7 +318,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
             <div
               data-testid="pane-tab-bar"
               role="tablist"
-              aria-label="Pane tab groups"
+              aria-label={t('panes.tabs.ariaLabel')}
               className="flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] pl-2"
             >
               {tabGroups.map((group) => {
@@ -316,6 +339,8 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                       : hasRunning
                         ? 'bg-emerald-500/70'
                         : 'border border-zinc-400 dark:border-zinc-500 bg-transparent';
+                const tabDisplayName =
+                  group.name === DEFAULT_PANE_TAB ? t('panes.tabs.default') : group.name;
 
                 return (
                   <button
@@ -333,14 +358,14 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                         toggleMaximizePane(validMaximizedPaneId);
                       }
                     }}
-                    className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
+                    className={`inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition ${
                       isActiveTab
                         ? 'border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
                         : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
-                    <span>{group.name}</span>
+                    <span>{tabDisplayName}</span>
                     <span className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
                       {group.paneIds.length}
                     </span>
@@ -355,10 +380,10 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               type="button"
               data-testid="exit-pane-maximize"
               onClick={() => toggleMaximizePane(validMaximizedPaneId)}
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[11px] font-medium text-[var(--accent-fg)] transition hover:brightness-110"
+              className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[11px] font-medium text-[var(--accent-fg)] transition hover:brightness-110"
             >
               <Minimize2 className="h-3 w-3" />
-              <span>Exit Focus</span>
+              <span>{t('panes.exitFocus')}</span>
             </button>
           )}
         </div>
@@ -375,7 +400,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               disabled={terminalFontSize <= 10}
               onClick={() => adjustTerminalFontSize?.(-1)}
               className="inline-flex h-6 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
-              title="Decrease terminal font size (Cmd/Ctrl+-)"
+              title={t('panes.font.decreaseTitle')}
             >
               <Minus className="h-3 w-3" />
             </button>
@@ -384,7 +409,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               data-testid="terminal-font-reset"
               onClick={() => resetTerminalFontSize?.()}
               className="font-mono-code tabular-nums inline-flex h-6 items-center rounded px-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="Reset terminal font size to 13px (Cmd/Ctrl+0)"
+              title={t('panes.font.resetTitle')}
             >
               {terminalFontSize}px
             </button>
@@ -394,7 +419,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               disabled={terminalFontSize >= 22}
               onClick={() => adjustTerminalFontSize?.(1)}
               className="inline-flex h-6 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
-              title="Increase terminal font size (Cmd/Ctrl+=)"
+              title={t('panes.font.increaseTitle')}
             >
               <Plus className="h-3 w-3" />
             </button>
@@ -406,28 +431,30 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
             type="button"
             data-testid="start-all-panes"
             onClick={() => void handleStartAll()}
-            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)]"
+            title={t('panes.startAll')}
+            className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)]"
           >
             <Play className="h-3 w-3" />
-            <span className="hidden md:inline">Start All</span>
+            <span className="hidden md:inline">{t('panes.startAll')}</span>
           </button>
           <button
             type="button"
             data-testid="stop-all-panes"
             onClick={() => void handleStopAll()}
-            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-rose-500/10 hover:text-rose-500"
+            title={t('panes.stopAll')}
+            className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-rose-500/10 hover:text-rose-500"
           >
             <Square className="h-3 w-3" />
-            <span className="hidden md:inline">Stop All</span>
+            <span className="hidden md:inline">{t('panes.stopAll')}</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveView('settings')}
-            title="Manage Squad"
-            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            title={t('panes.manageSquadTitle')}
+            className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Plus className="h-3 w-3" />
-            <span className="hidden sm:inline">Squad</span>
+            <span className="hidden sm:inline">{t('panes.squad')}</span>
           </button>
         </div>
       </div>
@@ -437,18 +464,18 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         {orderedConfigs.length === 0 ? (
           <div className="m-1 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center">
             <p className="text-sm font-medium text-[var(--text-primary)]">
-              No panes in this workspace
+              {t('panes.empty.title')}
             </p>
             <p className="text-xs text-[var(--text-muted)]">
-              Add interactive Dev, Review, or Advisor panes in Runtimes & Config.
+              {t('panes.empty.description')}
             </p>
             <button
               type="button"
               onClick={() => setActiveView('settings')}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:brightness-110"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:brightness-110"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Configure Squad</span>
+              <span>{t('panes.empty.configureSquad')}</span>
             </button>
           </div>
         ) : (
@@ -526,7 +553,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     data-testid={`split-divider-${divider.id}`}
                     role="separator"
                     aria-orientation={divider.orientation}
-                    title="Drag to resize · Double-click to reset"
+                    title={t('panes.divider.resizeTitle')}
                     onPointerDown={(e) => handleDividerPointerDown(divider, e)}
                     onDoubleClick={() => handleDividerDoubleClick(divider)}
                     className={`group/divider absolute ${zClass} flex items-center justify-center touch-none ${

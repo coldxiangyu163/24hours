@@ -29,6 +29,7 @@ import { apiClient, ApiClientError } from '../api/client';
 import { wsClient, type WsConnectionStatus } from '../api/ws';
 import type { DetectedAdapter } from '../utils/format';
 import { extractAndStripUrlToken } from '../utils/urlToken';
+import { translate } from '../i18n/translate';
 import {
   LOCALE_STORAGE_KEY,
   resolveInitialLocale,
@@ -395,6 +396,7 @@ function getErrorMessage(err: unknown): string {
 }
 
 function buildHandoffDeliveryToast(
+  locale: Locale,
   handoff: HandoffEvent,
   fallbackDescription: string,
   options?: {
@@ -406,8 +408,8 @@ function buildHandoffDeliveryToast(
   const isTaskHandoff = Boolean(options?.isTaskHandoff);
   const escalated = Boolean(options?.escalated);
   const escalationTitle = options?.manualEscalation
-    ? 'Escalated to Advisor'
-    : 'Review cap reached — Escalated to Advisor';
+    ? translate(locale, 'toast.handoff.escalatedManual')
+    : translate(locale, 'toast.handoff.escalatedCapReached');
   const errDetail = handoff.deliveryError || handoff.error || undefined;
 
   switch (handoff.deliveryStatus) {
@@ -416,8 +418,8 @@ function buildHandoffDeliveryToast(
         title: escalated
           ? escalationTitle
           : isTaskHandoff
-            ? 'Handoff delivered'
-            : 'Delivered to pane',
+            ? translate(locale, 'toast.handoff.deliveredTask')
+            : translate(locale, 'toast.handoff.deliveredPane'),
         description: fallbackDescription,
         tone: escalated ? 'warning' : 'success',
       };
@@ -425,18 +427,17 @@ function buildHandoffDeliveryToast(
     case 'waiting_draft_shield':
       return {
         title: escalated
-          ? `${escalationTitle} (deferred by Draft Shield)`
-          : 'Deferred by Human-Typing Shield',
-        description:
-          errDetail || 'Queued until human typing pauses in the target pane.',
+          ? translate(locale, 'toast.handoff.escalatedDraftShield', { title: escalationTitle })
+          : translate(locale, 'toast.handoff.deferredDraftShield'),
+        description: errDetail || translate(locale, 'toast.handoff.draftShieldDesc'),
         tone: 'warning',
       };
 
     case 'waiting_idle':
       return {
         title: escalated
-          ? `${escalationTitle} (queued until idle)`
-          : 'Queued until pane is idle',
+          ? translate(locale, 'toast.handoff.escalatedWaitingIdle', { title: escalationTitle })
+          : translate(locale, 'toast.handoff.waitingIdle'),
         description: errDetail || fallbackDescription,
         tone: 'info',
       };
@@ -444,26 +445,28 @@ function buildHandoffDeliveryToast(
     case 'queued':
       return {
         title: escalated
-          ? `${escalationTitle} (queued)`
+          ? translate(locale, 'toast.handoff.escalatedQueued', { title: escalationTitle })
           : isTaskHandoff
-            ? 'Handoff queued'
-            : 'Message queued',
-        description:
-          errDetail ||
-          'Queued until target pane starts or becomes ready to receive input.',
+            ? translate(locale, 'toast.handoff.queuedTask')
+            : translate(locale, 'toast.handoff.queuedPane'),
+        description: errDetail || translate(locale, 'toast.handoff.queuedDesc'),
         tone: 'warning',
       };
 
     case 'failed':
       return {
-        title: isTaskHandoff ? 'Handoff delivery failed' : 'Message delivery failed',
-        description: errDetail || 'Failed to deliver message (pane may be stopped)',
+        title: isTaskHandoff
+          ? translate(locale, 'toast.handoff.failedTask')
+          : translate(locale, 'toast.handoff.failedPane'),
+        description: errDetail || translate(locale, 'toast.handoff.failedDesc'),
         tone: 'error',
       };
 
     case 'cancelled':
       return {
-        title: isTaskHandoff ? 'Handoff cancelled' : 'Message delivery cancelled',
+        title: isTaskHandoff
+          ? translate(locale, 'toast.handoff.cancelledTask')
+          : translate(locale, 'toast.handoff.cancelledPane'),
         description: errDetail || fallbackDescription,
         tone: 'warning',
       };
@@ -692,7 +695,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     wsClient.connect(daemonUrl, authToken);
     await Promise.all([get().fetchHealth(), get().fetchAdapters(), get().fetchWorkspaces()]);
     get().pushToast({
-      title: 'Daemon target updated',
+      title: translate(get().locale, 'toast.daemon.targetUpdated'),
       description: daemonUrl,
       tone: 'success',
     });
@@ -756,9 +759,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       if (refresh) {
         const count = adapters.filter((a) => a.detected).length;
+        const locale = get().locale;
         get().pushToast({
-          title: 'CLI scan complete',
-          description: `${count} of ${adapters.length} local runtimes detected.`,
+          title: translate(locale, 'toast.adapters.scanComplete'),
+          description: translate(locale, 'toast.adapters.scanCompleteDesc', {
+            count,
+            total: adapters.length,
+          }),
           tone: 'info',
         });
       }
@@ -766,7 +773,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ adaptersLoading: false });
       if (refresh) {
         get().pushToast({
-          title: 'Failed to scan CLIs',
+          title: translate(get().locale, 'toast.adapters.scanFailed'),
           description: getErrorMessage(err),
           tone: 'error',
         });
@@ -859,7 +866,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       set({ loadingSnapshot: false });
       get().pushToast({
-        title: 'Failed to load workspace',
+        title: translate(get().locale, 'toast.workspace.loadFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -905,9 +912,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           event.state.status === 'waiting_input' &&
           prevPane?.status !== 'waiting_input'
         ) {
+          const locale = get().locale;
           emitDesktopNotification(
-            `${event.state.name} waiting for input`,
-            event.state.statusDetail || 'Interactive pane requires your input.',
+            translate(locale, 'notif.paneWaitingInputTitle', { name: event.state.name }),
+            event.state.statusDetail || translate(locale, 'notif.paneWaitingInputFallbackBody'),
             {
               workspaceId: event.workspaceId,
               paneId: event.paneId,
@@ -944,10 +952,13 @@ export const useAppStore = create<AppState>((set, get) => ({
             !updated.archived &&
             prevTask?.status !== 'ready'
           ) {
+            const locale = get().locale;
             const prefix = typeof updated.seq === 'number' ? `#${updated.seq} ` : '';
             emitDesktopNotification(
-              `Ready to Merge: ${prefix}${updated.title}`,
-              updated.conclusion || 'Verified & reviewed — ready for local merge.',
+              translate(locale, 'notif.readyToMergeTitle', {
+                task: `${prefix}${updated.title}`,
+              }),
+              updated.conclusion || translate(locale, 'notif.readyToMergeFallbackBody'),
               {
                 workspaceId: event.workspaceId,
                 taskId: updated.id,
@@ -1101,23 +1112,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (workspaceId === get().activeWorkspaceId) {
         await get().refreshActiveWorkspace();
       }
+      const locale = get().locale;
       get().pushToast(
         trust
           ? {
-              title: 'Repo config trusted & applied',
-              description: '.24hours/workspace.json commands and patrols are now enabled.',
+              title: translate(locale, 'toast.workspace.trustAppliedTitle'),
+              description: translate(locale, 'toast.workspace.trustAppliedDesc'),
               tone: 'success',
             }
           : {
-              title: 'Repo config remains untrusted',
-              description: 'Repo-defined executable commands stay paused.',
+              title: translate(locale, 'toast.workspace.trustUntrustedTitle'),
+              description: translate(locale, 'toast.workspace.trustUntrustedDesc'),
               tone: 'info',
             },
       );
       return workspace;
     } catch (err) {
       get().pushToast({
-        title: 'Failed to update repo trust',
+        title: translate(get().locale, 'toast.workspace.trustFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1132,9 +1144,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       newWorkspaceModalOpen: false,
     }));
     await get().selectWorkspace(workspace.id);
+    const locale = get().locale;
     get().pushToast({
-      title: `Workspace "${workspace.name}" created`,
-      description: `${workspace.panes.length} pane${workspace.panes.length === 1 ? '' : 's'} configured.`,
+      title: translate(locale, 'toast.workspace.createdTitle', { name: workspace.name }),
+      description: translate(
+        locale,
+        workspace.panes.length === 1
+          ? 'toast.workspace.panesConfiguredSingle'
+          : 'toast.workspace.panesConfiguredPlural',
+        { count: workspace.panes.length },
+      ),
       tone: 'success',
     });
     return workspace;
@@ -1149,10 +1168,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeWorkspace: workspace,
         workspaces: state.workspaces.map((w) => (w.id === workspace.id ? workspace : w)),
       }));
-      get().pushToast({ title: 'Workspace settings saved', tone: 'success' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.workspace.savedTitle'),
+        tone: 'success',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to update workspace',
+        title: translate(get().locale, 'toast.workspace.updateFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1166,10 +1188,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       const remaining = get().workspaces.filter((w) => w.id !== workspaceId);
       set({ workspaces: remaining });
       await get().selectWorkspace(remaining[0]?.id ?? null);
-      get().pushToast({ title: 'Workspace deleted', tone: 'info' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.workspace.deletedTitle'),
+        tone: 'info',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to delete workspace',
+        title: translate(get().locale, 'toast.workspace.deleteFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1194,10 +1219,13 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : null,
       }));
-      get().pushToast({ title: `Pane "${res.pane.name}" added`, tone: 'success' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.pane.addedTitle', { name: res.pane.name }),
+        tone: 'success',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to add pane',
+        title: translate(get().locale, 'toast.pane.addFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1211,10 +1239,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       await apiClient.updatePane(wid, paneId, payload);
       await get().refreshActiveWorkspace();
-      get().pushToast({ title: 'Pane configuration saved', tone: 'success' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.pane.savedTitle'),
+        tone: 'success',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to update pane',
+        title: translate(get().locale, 'toast.pane.updateFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1229,10 +1260,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       await apiClient.deletePane(wid, paneId);
       wsClient.clearPaneCache(paneId);
       await get().refreshActiveWorkspace();
-      get().pushToast({ title: 'Pane removed', tone: 'info' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.pane.removedTitle'),
+        tone: 'info',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to remove pane',
+        title: translate(get().locale, 'toast.pane.removeFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1257,11 +1291,22 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       }
       if (action === 'interrupt') {
-        get().pushToast({ title: 'Sent Ctrl+C interrupt', tone: 'info' });
+        get().pushToast({
+          title: translate(get().locale, 'toast.pane.interruptSent'),
+          tone: 'info',
+        });
       }
     } catch (err) {
+      const actionFailedKey =
+        action === 'start'
+          ? 'toast.pane.actionFailed.start'
+          : action === 'stop'
+            ? 'toast.pane.actionFailed.stop'
+            : action === 'restart'
+              ? 'toast.pane.actionFailed.restart'
+              : 'toast.pane.actionFailed.interrupt';
       get().pushToast({
-        title: `Pane ${action} failed`,
+        title: translate(get().locale, actionFailedKey),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1276,7 +1321,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         handoffs: [handoff, ...state.handoffs.filter((h) => h.id !== handoff.id)].slice(0, 120),
       }));
-      const toast = buildHandoffDeliveryToast(handoff, payload.text.slice(0, 90));
+      const toast = buildHandoffDeliveryToast(get().locale, handoff, payload.text.slice(0, 90));
       get().pushToast({
         ...toast,
         dedupKey: `pane-send:${handoff.id}`,
@@ -1284,7 +1329,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return handoff;
     } catch (err) {
       get().pushToast({
-        title: 'Failed to send message',
+        title: translate(get().locale, 'toast.pane.sendFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1300,11 +1345,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
       }));
-      get().pushToast({ title: 'Task created', description: task.title, tone: 'success' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.createdTitle'),
+        description: task.title,
+        tone: 'success',
+      });
       return task;
     } catch (err) {
       get().pushToast({
-        title: 'Failed to create task',
+        title: translate(get().locale, 'toast.task.createFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1323,7 +1372,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return task;
     } catch (err) {
       get().pushToast({
-        title: 'Failed to update task',
+        title: translate(get().locale, 'toast.task.updateFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1340,10 +1389,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         tasks: state.tasks.filter((t) => t.id !== taskId),
         selectedTaskId: state.selectedTaskId === taskId ? null : state.selectedTaskId,
       }));
-      get().pushToast({ title: 'Task deleted', tone: 'info' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.deletedTitle'),
+        tone: 'info',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to delete task',
+        title: translate(get().locale, 'toast.task.deleteFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1363,6 +1415,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ),
       }));
       const toast = buildHandoffDeliveryToast(
+        get().locale,
         res.handoff,
         res.handoff.message.slice(0, 100),
         {
@@ -1383,7 +1436,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return res.handoff.deliveryStatus !== 'failed';
     } catch (err) {
       get().pushToast({
-        title: 'Handoff failed',
+        title: translate(get().locale, 'toast.task.handoffFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1402,22 +1455,44 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? [res.handoff, ...state.handoffs.filter((h) => h.id !== res.handoff!.id)].slice(0, 120)
           : state.handoffs,
       }));
+      const locale = get().locale;
       const notifyFailed = res.handoff?.deliveryStatus === 'failed';
       const notifyQueued =
         res.handoff?.deliveryStatus === 'queued' ||
         res.handoff?.deliveryStatus === 'waiting_draft_shield' ||
         res.handoff?.deliveryStatus === 'waiting_idle';
       const escalatedWithoutAdvisor = res.escalated && !res.handoff;
+      const decisionLabel =
+        res.verdict.decision === 'approved'
+          ? translate(locale, 'toast.review.decision.approved')
+          : res.verdict.decision === 'changes_requested'
+            ? translate(locale, 'toast.review.decision.changes_requested')
+            : res.verdict.decision === 'escalated'
+              ? translate(locale, 'toast.review.decision.escalated')
+              : String(res.verdict.decision).replace('_', ' ');
+      const queuedStatusLabel =
+        res.handoff?.deliveryStatus === 'queued'
+          ? translate(locale, 'toast.review.deliveryStatus.queued')
+          : res.handoff?.deliveryStatus === 'waiting_draft_shield'
+            ? translate(locale, 'toast.review.deliveryStatus.waiting_draft_shield')
+            : res.handoff?.deliveryStatus === 'waiting_idle'
+              ? translate(locale, 'toast.review.deliveryStatus.waiting_idle')
+              : (res.handoff?.deliveryStatus.replace(/_/g, ' ') ?? '');
       get().pushToast({
         title: escalatedWithoutAdvisor
-          ? 'Human review needed (no Advisor pane)'
+          ? translate(locale, 'toast.review.humanNeeded')
           : res.escalated
-            ? 'Review escalated to Advisor'
-            : `Review recorded: ${res.verdict.decision.replace('_', ' ')}`,
+            ? translate(locale, 'toast.review.escalated')
+            : translate(locale, 'toast.review.recorded', { decision: decisionLabel }),
         description: notifyFailed
-          ? `Verdict saved, but pane notification failed: ${res.handoff?.deliveryError || res.handoff?.error || 'pane may be stopped'}`
+          ? translate(locale, 'toast.review.notifyFailed', {
+              reason:
+                res.handoff?.deliveryError ||
+                res.handoff?.error ||
+                translate(locale, 'toast.review.paneMayBeStopped'),
+            })
           : notifyQueued
-            ? `Verdict saved (follow-up handoff queued: ${res.handoff?.deliveryStatus.replace(/_/g, ' ')})`
+            ? translate(locale, 'toast.review.notifyQueued', { status: queuedStatusLabel })
             : res.verdict.summary.slice(0, 90),
         tone: notifyFailed ? 'error' : res.escalated || notifyQueued ? 'warning' : 'success',
         dedupKey: res.escalated ? `escalation:${taskId}` : `review:${taskId}:${res.verdict.round}`,
@@ -1425,7 +1500,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return true;
     } catch (err) {
       get().pushToast({
-        title: 'Failed to record review',
+        title: translate(get().locale, 'toast.review.recordFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1441,10 +1516,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         patrols: [...state.patrols.filter((p) => p.id !== patrol.id), patrol],
       }));
-      get().pushToast({ title: `Patrol "${patrol.name}" created`, tone: 'success' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.patrol.createdTitle', { name: patrol.name }),
+        tone: 'success',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to create patrol',
+        title: translate(get().locale, 'toast.patrol.createFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1462,7 +1540,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
     } catch (err) {
       get().pushToast({
-        title: 'Failed to update patrol',
+        title: translate(get().locale, 'toast.patrol.updateFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1478,10 +1556,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         patrols: state.patrols.filter((p) => p.id !== patrolId),
       }));
-      get().pushToast({ title: 'Patrol deleted', tone: 'info' });
+      get().pushToast({
+        title: translate(get().locale, 'toast.patrol.deletedTitle'),
+        tone: 'info',
+      });
     } catch (err) {
       get().pushToast({
-        title: 'Failed to delete patrol',
+        title: translate(get().locale, 'toast.patrol.deleteFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1509,13 +1590,18 @@ export const useAppStore = create<AppState>((set, get) => ({
             : p,
         ),
       }));
+      const locale = get().locale;
       get().pushToast({
         title:
           run.outcome === 'quiet'
-            ? 'Patrol quiet (0 tokens)'
+            ? translate(locale, 'toast.patrol.runQuiet')
             : run.outcome === 'triggered'
-              ? 'Patrol triggered — woke agent'
-              : `Patrol ${run.outcome}`,
+              ? translate(locale, 'toast.patrol.runTriggered')
+              : run.outcome === 'skipped'
+                ? translate(locale, 'toast.patrol.runSkipped')
+                : run.outcome === 'error'
+                  ? translate(locale, 'toast.patrol.runError')
+                  : translate(locale, 'toast.patrol.runOutcome', { outcome: run.outcome }),
         description: run.error || run.outputSnippet?.slice(0, 100),
         tone:
           run.outcome === 'error'
@@ -1528,7 +1614,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return run;
     } catch (err) {
       get().pushToast({
-        title: 'Patrol run failed',
+        title: translate(get().locale, 'toast.patrol.runFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -1546,7 +1632,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
     } catch (err) {
       get().pushToast({
-        title: 'Failed to acknowledge alert',
+        title: translate(get().locale, 'toast.alert.ackFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });

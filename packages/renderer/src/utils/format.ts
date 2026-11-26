@@ -10,6 +10,9 @@ import type {
   TaskPriority,
   TaskStatus,
 } from '@24hours/shared';
+import type { TranslationKey } from '../i18n/en';
+import { translate } from '../i18n/translate';
+import type { Locale } from '../i18n/types';
 
 export interface DetectedAdapter extends CliAdapterPreset {
   detected: boolean;
@@ -320,36 +323,135 @@ export const PATROL_KIND_LABELS: Record<PatrolKind, string> = {
   issue_poll: 'Issue Poller',
 };
 
-export function getPatrolOutcomeMeta(outcome?: PatrolOutcome | string): {
+const ROLE_KEYS: Record<PaneRole, TranslationKey> = {
+  dev: 'fmt.role.dev',
+  review: 'fmt.role.review',
+  advisor: 'fmt.role.advisor',
+  custom: 'fmt.role.custom',
+};
+
+const PANE_STATUS_KEYS: Record<PaneStatus, TranslationKey> = {
+  working: 'fmt.paneStatus.working',
+  idle: 'fmt.paneStatus.idle',
+  waiting_input: 'fmt.paneStatus.waiting_input',
+  blocked: 'fmt.paneStatus.blocked',
+  done: 'fmt.paneStatus.done',
+  exited: 'fmt.paneStatus.exited',
+};
+
+const PRIORITY_KEYS: Record<TaskPriority, TranslationKey> = {
+  urgent: 'fmt.priority.urgent',
+  high: 'fmt.priority.high',
+  medium: 'fmt.priority.medium',
+  low: 'fmt.priority.low',
+};
+
+const TASK_STATUS_KEYS: Record<TaskStatus, TranslationKey> = {
+  inbox: 'fmt.taskStatus.inbox',
+  active: 'fmt.taskStatus.active',
+  review: 'fmt.taskStatus.review',
+  ready: 'fmt.taskStatus.ready',
+  done: 'fmt.taskStatus.done',
+};
+
+const HANDOFF_KIND_KEYS: Record<HandoffKind, TranslationKey> = {
+  assign: 'fmt.handoffKind.assign',
+  review_request: 'fmt.handoffKind.review_request',
+  review_feedback: 'fmt.handoffKind.review_feedback',
+  review_approved: 'fmt.handoffKind.review_approved',
+  advisor_escalation: 'fmt.handoffKind.advisor_escalation',
+  advisor_guidance: 'fmt.handoffKind.advisor_guidance',
+  human_note: 'fmt.handoffKind.human_note',
+  patrol_wake: 'fmt.handoffKind.patrol_wake',
+};
+
+const HANDOFF_DELIVERY_KEYS: Record<HandoffDeliveryStatus, TranslationKey> = {
+  queued: 'fmt.handoffDelivery.queued',
+  waiting_draft_shield: 'fmt.handoffDelivery.waiting_draft_shield',
+  waiting_idle: 'fmt.handoffDelivery.waiting_idle',
+  delivered: 'fmt.handoffDelivery.delivered',
+  failed: 'fmt.handoffDelivery.failed',
+  cancelled: 'fmt.handoffDelivery.cancelled',
+};
+
+const PATROL_KIND_KEYS: Record<PatrolKind, TranslationKey> = {
+  command: 'fmt.patrolKind.command',
+  http_poll: 'fmt.patrolKind.http_poll',
+  git_status: 'fmt.patrolKind.git_status',
+  issue_poll: 'fmt.patrolKind.issue_poll',
+};
+
+export function getRoleLabel(role: PaneRole, locale: Locale = 'en'): string {
+  const key = ROLE_KEYS[role];
+  return key ? translate(locale, key) : (ROLE_META[role]?.label ?? String(role));
+}
+
+export function getPaneStatusLabel(status: PaneStatus, locale: Locale = 'en'): string {
+  const key = PANE_STATUS_KEYS[status];
+  return key ? translate(locale, key) : (PANE_STATUS_META[status]?.label ?? String(status));
+}
+
+export function getTaskStatusLabel(status: TaskStatus, locale: Locale = 'en'): string {
+  const key = TASK_STATUS_KEYS[status];
+  return key ? translate(locale, key) : (TASK_STATUS_LABELS[status] ?? String(status));
+}
+
+export function getPriorityLabel(priority: TaskPriority, locale: Locale = 'en'): string {
+  const key = PRIORITY_KEYS[priority];
+  return key ? translate(locale, key) : (PRIORITY_META[priority]?.label ?? String(priority));
+}
+
+export function getHandoffKindLabel(kind: HandoffKind, locale: Locale = 'en'): string {
+  const key = HANDOFF_KIND_KEYS[kind];
+  return key ? translate(locale, key) : (HANDOFF_KIND_LABELS[kind] ?? String(kind));
+}
+
+export function getHandoffDeliveryLabel(
+  status: HandoffDeliveryStatus,
+  locale: Locale = 'en',
+): string {
+  const key = HANDOFF_DELIVERY_KEYS[status];
+  return key ? translate(locale, key) : (HANDOFF_DELIVERY_META[status]?.label ?? String(status));
+}
+
+export function getPatrolKindLabel(kind: PatrolKind, locale: Locale = 'en'): string {
+  const key = PATROL_KIND_KEYS[kind];
+  return key ? translate(locale, key) : (PATROL_KIND_LABELS[kind] ?? String(kind));
+}
+
+export function getPatrolOutcomeMeta(
+  outcome?: PatrolOutcome | string,
+  locale: Locale = 'en',
+): {
   label: string;
   className: string;
 } {
   switch (outcome) {
     case 'quiet':
       return {
-        label: 'quiet · 0 tokens',
+        label: translate(locale, 'fmt.patrolOutcome.quiet'),
         className:
           'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
       };
     case 'triggered':
       return {
-        label: 'triggered · woke agent',
+        label: translate(locale, 'fmt.patrolOutcome.triggered'),
         className:
           'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
       };
     case 'error':
       return {
-        label: 'error',
+        label: translate(locale, 'fmt.patrolOutcome.error'),
         className: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35',
       };
     case 'skipped':
       return {
-        label: 'skipped · dedup',
+        label: translate(locale, 'fmt.patrolOutcome.skipped'),
         className: 'bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 border-zinc-500/25',
       };
     default:
       return {
-        label: 'never run',
+        label: translate(locale, 'fmt.patrolOutcome.never'),
         className: 'bg-zinc-500/10 text-zinc-500 border-zinc-500/20',
       };
   }
@@ -362,19 +464,19 @@ export const ALERT_SEVERITY_CLASSES: Record<AlertSeverity, string> = {
   critical: 'bg-rose-600/20 text-rose-700 dark:text-rose-200 border-rose-500/50',
 };
 
-export function formatRelativeTime(iso?: string): string {
+export function formatRelativeTime(iso?: string, locale: Locale = 'en'): string {
   if (!iso) return '—';
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return iso;
   const diffSec = Math.floor((Date.now() - ms) / 1000);
-  if (diffSec < 5) return 'just now';
-  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 5) return translate(locale, 'fmt.time.justNow');
+  if (diffSec < 60) return translate(locale, 'fmt.time.secondsAgo', { n: diffSec });
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return translate(locale, 'fmt.time.minutesAgo', { n: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
+  if (diffHr < 24) return translate(locale, 'fmt.time.hoursAgo', { n: diffHr });
   const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
+  return translate(locale, 'fmt.time.daysAgo', { n: diffDay });
 }
 
 export function formatInterval(seconds: number): string {

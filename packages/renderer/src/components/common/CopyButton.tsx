@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 export async function writeTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -152,7 +153,7 @@ const SIZE_CLASSES: Record<
 export function CopyButton({
   text,
   label,
-  copiedLabel = 'Copied',
+  copiedLabel,
   title,
   variant = 'secondary',
   size = 'sm',
@@ -163,12 +164,14 @@ export function CopyButton({
   onCopied,
   iconOnly = false,
 }: CopyButtonProps) {
+  const { t } = useI18n();
   const { copied, copy } = useCopyFeedback(2000);
   const variantStyles = VARIANT_CLASSES[variant];
   const sizeStyles = SIZE_CLASSES[size];
 
-  const resolvedLabel = label ?? 'Copy';
-  const resolvedTitle = copied ? copiedLabel : (title ?? resolvedLabel);
+  const resolvedLabel = label ?? t('copyBtn.copy');
+  const resolvedCopiedLabel = copiedLabel ?? t('copyBtn.copied');
+  const resolvedTitle = copied ? resolvedCopiedLabel : (title ?? resolvedLabel);
   const resolvedAriaLabel = ariaLabel ?? (iconOnly ? resolvedTitle : undefined);
 
   const handleClick = async () => {
@@ -198,9 +201,9 @@ export function CopyButton({
         <Copy className={sizeStyles.icon} aria-hidden="true" />
       )}
       {iconOnly ? (
-        <span className="sr-only">{copied ? copiedLabel : resolvedLabel}</span>
+        <span className="sr-only">{copied ? resolvedCopiedLabel : resolvedLabel}</span>
       ) : (
-        <span>{copied ? copiedLabel : resolvedLabel}</span>
+        <span>{copied ? resolvedCopiedLabel : resolvedLabel}</span>
       )}
     </button>
   );

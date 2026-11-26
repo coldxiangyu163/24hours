@@ -20,7 +20,7 @@ const SEVERITY_LABEL_KEYS: Record<AlertSeverity, TranslationKey> = {
 };
 
 export function AlertsPopover() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const open = useAppStore((s) => s.alertsPopoverOpen);
   const setOpen = useAppStore((s) => s.setAlertsPopoverOpen);
   const alerts = useAppStore((s) => s.alerts);
@@ -127,7 +127,7 @@ export function AlertsPopover() {
                     </span>
                   </div>
                   <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
-                    {formatRelativeTime(alert.createdAt)}
+                    {formatRelativeTime(alert.createdAt, locale)}
                   </span>
                 </div>
                 <p className="pl-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">

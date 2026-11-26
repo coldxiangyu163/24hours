@@ -1,0 +1,801 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  HandoffDeliveryStatus,
+  HandoffKind,
+  PaneConfig,
+  PaneRole,
+  PaneRuntimeState,
+  PaneStatus,
+  PatrolConfig,
+  PatrolKind,
+  PatrolRun,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  WorkspaceConfig,
+} from '@24hours/shared';
+
+// In Zustand v5, React.useSyncExternalStore's SSR snapshot reads api.getInitialState().
+// Redirect getInitialState() to api.getState() in this SSR test suite so useAppStore.setState()
+// updates are reflected cleanly in renderToStaticMarkup without modifying production store code.
+vi.mock('zustand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('zustand')>();
+  const { createStore } = await import('zustand/vanilla');
+  const wrapCreate = (createState?: unknown): unknown => {
+    if (!createState) return wrapCreate;
+    const api = createStore(createState as never);
+    const ssrApi = { ...api, getInitialState: () => api.getState() };
+    const useBoundStore = (selector?: (s: unknown) => unknown) =>
+      actual.useStore(ssrApi as never, selector as never);
+    return Object.assign(useBoundStore, api);
+  };
+  return {
+    ...actual,
+    create: wrapCreate,
+  };
+});
+
+// Keep xterm packages safe to import under Node SSR without DOM globals.
+vi.mock('@xterm/xterm', () => ({ Terminal: class {} }));
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class {} }));
+vi.mock('@xterm/addon-search', () => ({ SearchAddon: class {} }));
+vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
+vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
+
+import { EN_MESSAGES, ZH_CN_MESSAGES, type TranslationKey } from '../src/i18n';
+import { BOARD_EN } from '../src/i18n/board.en';
+import { BOARD_ZH_CN } from '../src/i18n/board.zh-CN';
+import { COMMON_EN } from '../src/i18n/common.en';
+import { COMMON_ZH_CN } from '../src/i18n/common.zh-CN';
+import { PANES_EN } from '../src/i18n/panes.en';
+import { PANES_ZH_CN } from '../src/i18n/panes.zh-CN';
+import { PATROLS_EN } from '../src/i18n/patrols.en';
+import { PATROLS_ZH_CN } from '../src/i18n/patrols.zh-CN';
+import { SETTINGS_EN } from '../src/i18n/settings.en';
+import { SETTINGS_ZH_CN } from '../src/i18n/settings.zh-CN';
+import { SHELL_EN } from '../src/i18n/shell.en';
+import { SHELL_ZH_CN } from '../src/i18n/shell.zh-CN';
+import { BoardView } from '../src/components/board/BoardView';
+import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { resolveReviewSubmitRouting } from '../src/components/board/TaskDetailDrawer';
+import { CopyButton } from '../src/components/common/CopyButton';
+import { PanesView } from '../src/components/panes/PanesView';
+import { PatrolModal } from '../src/components/patrols/PatrolModal';
+import { PatrolsView } from '../src/components/patrols/PatrolsView';
+import { useAppStore } from '../src/store/appStore';
+import {
+  formatRelativeTime,
+  getHandoffDeliveryLabel,
+  getHandoffKindLabel,
+  getPaneStatusLabel,
+  getPatrolKindLabel,
+  getPatrolOutcomeMeta,
+  getPriorityLabel,
+  getRoleLabel,
+  getTaskStatusLabel,
+} from '../src/utils/format';
+
+function extractPlaceholders(template: string): string[] {
+  const matches = template.match(/\{([a-zA-Z0-9_]+)\}/g) ?? [];
+  return [...new Set(matches)].sort();
+}
+
+function makeWorkspace(overrides?: Partial<WorkspaceConfig>): WorkspaceConfig {
+  return {
+    id: 'ws-wave2',
+    name: 'Wave2 Demo',
+    repoPath: '/tmp/wave2-demo',
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    worktreeBaseDir: '.24hours/worktrees',
+    maxReviewRounds: 2,
+    reviewMode: 'single',
+    mergeAuthority: 'human',
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    panes: [
+      {
+        id: 'p-dev',
+        workspaceId: 'ws-wave2',
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        permissionScope: 'workspace-write',
+        autoRestart: true,
+        persistent: true,
+        order: 0,
+      },
+      {
+        id: 'p-rev',
+        workspaceId: 'ws-wave2',
+        name: 'Review A',
+        role: 'review',
+        adapterId: 'codex',
+        permissionScope: 'read-only',
+        autoRestart: true,
+        persistent: true,
+        order: 1,
+      },
+      {
+        id: 'p-adv',
+        workspaceId: 'ws-wave2',
+        name: 'Advisor',
+        role: 'advisor',
+        adapterId: 'codex',
+        permissionScope: 'read-only',
+        autoRestart: true,
+        persistent: true,
+        order: 2,
+      },
+    ],
+    patrols: [],
+    autoStartPanes: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makePaneRuntime(
+  overrides: Partial<PaneRuntimeState> & { paneId: string },
+): PaneRuntimeState {
+  return {
+    workspaceId: 'ws-wave2',
+    name: 'Dev',
+    role: 'dev',
+    adapterId: 'claude',
+    status: 'working',
+    statusSource: 'pty_activity',
+    cwd: '/tmp/wave2-demo',
+    cols: 120,
+    rows: 36,
+    restartCount: 0,
+    stalled: false,
+    ...overrides,
+  };
+}
+
+function makeTask(overrides: Partial<Task> & { id: string }): Task {
+  return {
+    workspaceId: 'ws-wave2',
+    seq: 1,
+    title: 'Sample task',
+    description: 'Task details',
+    status: 'inbox',
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makePatrol(overrides: Partial<PatrolConfig> & { id: string }): PatrolConfig {
+  return {
+    workspaceId: 'ws-wave2',
+    name: 'Health Probe',
+    enabled: true,
+    kind: 'command',
+    intervalSeconds: 300,
+    dedupWindowSeconds: 1800,
+    command: 'echo ok',
+    targetPaneId: 'p-adv',
+    createTaskOnTrigger: true,
+    wakePaneOnTrigger: true,
+    lastOutcome: 'quiet',
+    lastRunAt: new Date(Date.now() - 120_000).toISOString(),
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makePatrolRun(overrides: Partial<PatrolRun> & { id: string }): PatrolRun {
+  return {
+    patrolId: 'pat-1',
+    workspaceId: 'ws-wave2',
+    outcome: 'quiet',
+    durationMs: 42,
+    outputHash: 'aabbccdd11223344556677889900aabb',
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    finishedAt: new Date(Date.now() - 59_000).toISOString(),
+    ...overrides,
+  };
+}
+
+describe('Wave 2 i18n full-app dictionary integrity', () => {
+  it('enforces zero key collisions across all 6 domain modules and 100% EN/zh-CN key + placeholder parity', () => {
+    const domainModules: Array<{
+      name: string;
+      en: Record<string, string>;
+      zh: Record<string, string>;
+    }> = [
+      { name: 'shell', en: SHELL_EN, zh: SHELL_ZH_CN },
+      { name: 'settings', en: SETTINGS_EN, zh: SETTINGS_ZH_CN },
+      { name: 'panes', en: PANES_EN, zh: PANES_ZH_CN },
+      { name: 'board', en: BOARD_EN, zh: BOARD_ZH_CN },
+      { name: 'patrols', en: PATROLS_EN, zh: PATROLS_ZH_CN },
+      { name: 'common', en: COMMON_EN, zh: COMMON_ZH_CN },
+    ];
+
+    const seenKeys = new Map<string, string>();
+    let totalModuleKeyCount = 0;
+
+    for (const mod of domainModules) {
+      const modEnKeys = Object.keys(mod.en).sort();
+      const modZhKeys = Object.keys(mod.zh).sort();
+
+      expect(modEnKeys.length, `Module "${mod.name}" EN dictionary must be non-empty`).toBeGreaterThan(
+        0,
+      );
+      expect(modZhKeys, `Module "${mod.name}" ZH-CN keys must match EN keys`).toEqual(modEnKeys);
+
+      for (const key of modEnKeys) {
+        const prevOwner = seenKeys.get(key);
+        expect(
+          prevOwner,
+          `Duplicate i18n key "${key}" found in both "${prevOwner}" and "${mod.name}"`,
+        ).toBeUndefined();
+        seenKeys.set(key, mod.name);
+      }
+      totalModuleKeyCount += modEnKeys.length;
+    }
+
+    const mergedEnKeys = Object.keys(EN_MESSAGES).sort() as TranslationKey[];
+    const mergedZhKeys = Object.keys(ZH_CN_MESSAGES).sort() as TranslationKey[];
+
+    expect(mergedEnKeys.length).toBe(totalModuleKeyCount);
+    expect(mergedZhKeys).toEqual(mergedEnKeys);
+
+    for (const key of mergedEnKeys) {
+      const enVal = EN_MESSAGES[key];
+      const zhVal = ZH_CN_MESSAGES[key];
+
+      expect(enVal.trim().length, `EN key "${key}" must be non-empty`).toBeGreaterThan(0);
+      expect(zhVal.trim().length, `ZH-CN key "${key}" must be non-empty`).toBeGreaterThan(0);
+      expect(
+        extractPlaceholders(zhVal),
+        `Interpolation tokens for key "${key}" must match between EN and ZH-CN`,
+      ).toEqual(extractPlaceholders(enVal));
+    }
+  });
+});
+
+describe('Wave 2 localized format.ts helpers, routing hints & CopyButton', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('localizes formatRelativeTime in both en and zh-CN across all time buckets', () => {
+    const now = Date.parse('2026-06-01T12:00:00.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+
+    expect(formatRelativeTime(undefined, 'en')).toBe('—');
+    expect(formatRelativeTime(undefined, 'zh-CN')).toBe('—');
+
+    const iso2s = new Date(now - 2_000).toISOString();
+    expect(formatRelativeTime(iso2s, 'en')).toBe('just now');
+    expect(formatRelativeTime(iso2s, 'zh-CN')).toBe('刚刚');
+
+    const iso30s = new Date(now - 30_000).toISOString();
+    expect(formatRelativeTime(iso30s, 'en')).toBe('30s ago');
+    expect(formatRelativeTime(iso30s, 'zh-CN')).toBe('30秒前');
+
+    const iso12m = new Date(now - 12 * 60_000).toISOString();
+    expect(formatRelativeTime(iso12m, 'en')).toBe('12m ago');
+    expect(formatRelativeTime(iso12m, 'zh-CN')).toBe('12分钟前');
+
+    const iso5h = new Date(now - 5 * 3_600_000).toISOString();
+    expect(formatRelativeTime(iso5h, 'en')).toBe('5h ago');
+    expect(formatRelativeTime(iso5h, 'zh-CN')).toBe('5小时前');
+
+    const iso3d = new Date(now - 3 * 86_400_000).toISOString();
+    expect(formatRelativeTime(iso3d, 'en')).toBe('3d ago');
+    expect(formatRelativeTime(iso3d, 'zh-CN')).toBe('3天前');
+  });
+
+  it('localizes all enum label helpers cleanly in en and zh-CN', () => {
+    const roles: Array<[PaneRole, string, string]> = [
+      ['dev', 'Dev', 'Dev'],
+      ['review', 'Review', 'Review'],
+      ['advisor', 'Advisor', 'Advisor'],
+      ['custom', 'Custom', '自定义'],
+    ];
+    for (const [role, en, zh] of roles) {
+      expect(getRoleLabel(role, 'en')).toBe(en);
+      expect(getRoleLabel(role, 'zh-CN')).toBe(zh);
+    }
+
+    const paneStatuses: Array<[PaneStatus, string, string]> = [
+      ['working', 'Working', '运行中'],
+      ['idle', 'Idle', '空闲'],
+      ['waiting_input', 'Waiting Input', '等待输入'],
+      ['blocked', 'Blocked', '已阻塞'],
+      ['done', 'Done', '已完成'],
+      ['exited', 'Exited', '已退出'],
+    ];
+    for (const [status, en, zh] of paneStatuses) {
+      expect(getPaneStatusLabel(status, 'en')).toBe(en);
+      expect(getPaneStatusLabel(status, 'zh-CN')).toBe(zh);
+    }
+
+    const taskStatuses: Array<[TaskStatus, string, string]> = [
+      ['inbox', 'Inbox', '待分配'],
+      ['active', 'In Progress', '进行中'],
+      ['review', 'Review', '评审中'],
+      ['ready', 'Ready to Merge', '待合并'],
+      ['done', 'Done', '已完成'],
+    ];
+    for (const [status, en, zh] of taskStatuses) {
+      expect(getTaskStatusLabel(status, 'en')).toBe(en);
+      expect(getTaskStatusLabel(status, 'zh-CN')).toBe(zh);
+    }
+
+    const priorities: Array<[TaskPriority, string, string]> = [
+      ['urgent', 'Urgent', '紧急'],
+      ['high', 'High', '高'],
+      ['medium', 'Medium', '中'],
+      ['low', 'Low', '低'],
+    ];
+    for (const [priority, en, zh] of priorities) {
+      expect(getPriorityLabel(priority, 'en')).toBe(en);
+      expect(getPriorityLabel(priority, 'zh-CN')).toBe(zh);
+    }
+
+    const handoffKinds: Array<[HandoffKind, string, string]> = [
+      ['assign', 'Assign', '指派'],
+      ['review_request', 'Review Req', '请求评审'],
+      ['review_feedback', 'Feedback', '修改意见'],
+      ['review_approved', 'Approved', '评审通过'],
+      ['advisor_escalation', 'Escalation', '升级顾问'],
+      ['advisor_guidance', 'Advisor Note', '顾问意见'],
+      ['human_note', 'Human Note', '人工备注'],
+      ['patrol_wake', 'Patrol Wake', '巡检唤醒'],
+    ];
+    for (const [kind, en, zh] of handoffKinds) {
+      expect(getHandoffKindLabel(kind, 'en')).toBe(en);
+      expect(getHandoffKindLabel(kind, 'zh-CN')).toBe(zh);
+    }
+
+    const deliveries: Array<[HandoffDeliveryStatus, string, string]> = [
+      ['queued', 'Queued', '排队中'],
+      ['waiting_draft_shield', 'Draft Shield', '输入防打断'],
+      ['waiting_idle', 'Waiting Idle', '等待空闲'],
+      ['delivered', 'Delivered', '已投递'],
+      ['failed', 'Failed', '投递失败'],
+      ['cancelled', 'Cancelled', '已取消'],
+    ];
+    for (const [status, en, zh] of deliveries) {
+      expect(getHandoffDeliveryLabel(status, 'en')).toBe(en);
+      expect(getHandoffDeliveryLabel(status, 'zh-CN')).toBe(zh);
+    }
+
+    const patrolKinds: Array<[PatrolKind, string, string]> = [
+      ['command', 'Command Probe', '命令探测'],
+      ['http_poll', 'HTTP Poll', 'HTTP 轮询'],
+      ['git_status', 'Git / Watchdog', 'Git / 状态监控'],
+      ['issue_poll', 'Issue Poller', 'Issue 轮询'],
+    ];
+    for (const [kind, en, zh] of patrolKinds) {
+      expect(getPatrolKindLabel(kind, 'en')).toBe(en);
+      expect(getPatrolKindLabel(kind, 'zh-CN')).toBe(zh);
+    }
+
+    expect(getPatrolOutcomeMeta('quiet', 'en').label).toBe('quiet · 0 tokens');
+    expect(getPatrolOutcomeMeta('quiet', 'zh-CN').label).toBe('静默 · 0 token');
+    expect(getPatrolOutcomeMeta('triggered', 'en').label).toBe('triggered · woke agent');
+    expect(getPatrolOutcomeMeta('triggered', 'zh-CN').label).toBe('已触发 · 唤醒 Agent');
+    expect(getPatrolOutcomeMeta('error', 'en').label).toBe('error');
+    expect(getPatrolOutcomeMeta('error', 'zh-CN').label).toBe('异常');
+    expect(getPatrolOutcomeMeta('skipped', 'en').label).toBe('skipped · dedup');
+    expect(getPatrolOutcomeMeta('skipped', 'zh-CN').label).toBe('跳过 · 去重');
+    expect(getPatrolOutcomeMeta(undefined, 'en').label).toBe('never run');
+    expect(getPatrolOutcomeMeta(undefined, 'zh-CN').label).toBe('尚未运行');
+  });
+
+  it('localizes resolveReviewSubmitRouting hints in en and zh-CN', () => {
+    const panes: PaneConfig[] = [
+      {
+        id: 'p-dev',
+        workspaceId: 'ws-wave2',
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        permissionScope: 'workspace-write',
+        autoRestart: true,
+        persistent: true,
+        order: 0,
+      },
+      {
+        id: 'p-rev-1',
+        workspaceId: 'ws-wave2',
+        name: 'Review A',
+        role: 'review',
+        adapterId: 'codex',
+        permissionScope: 'read-only',
+        autoRestart: true,
+        persistent: true,
+        order: 1,
+      },
+      {
+        id: 'p-rev-2',
+        workspaceId: 'ws-wave2',
+        name: 'Review B',
+        role: 'review',
+        adapterId: 'omp',
+        permissionScope: 'read-only',
+        autoRestart: true,
+        persistent: true,
+        order: 2,
+      },
+      {
+        id: 'p-adv',
+        workspaceId: 'ws-wave2',
+        name: 'Advisor',
+        role: 'advisor',
+        adapterId: 'codex',
+        permissionScope: 'read-only',
+        autoRestart: true,
+        persistent: true,
+        order: 3,
+      },
+    ];
+
+    const singleEn = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'single', maxReviewRounds: 2, panes },
+      task: { reviewRound: 0, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'changes_requested',
+      locale: 'en',
+    });
+    const singleZh = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'single', maxReviewRounds: 2, panes },
+      task: { reviewRound: 0, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'changes_requested',
+      locale: 'zh-CN',
+    });
+    expect(singleEn.hintText).toContain('Will deliver feedback to Dev pane');
+    expect(singleZh.hintText).toBe('会将修改意见自动发送至 Dev 窗格。');
+
+    const synthZh = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'advisor_synthesizes', maxReviewRounds: 2, panes },
+      task: { reviewRound: 0, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'changes_requested',
+      locale: 'zh-CN',
+    });
+    expect(synthZh.routesToAdvisorSynthesis).toBe(true);
+    expect(synthZh.hintText).toBe('会将评审意见汇总至 Advisor 进行综合裁决。');
+
+    const capZh = resolveReviewSubmitRouting({
+      workspace: { reviewMode: 'single', maxReviewRounds: 2, panes },
+      task: { reviewRound: 1, maxReviewRounds: 2, assignedPaneId: 'p-dev' },
+      reviewerPaneId: 'p-rev-1',
+      decision: 'changes_requested',
+      locale: 'zh-CN',
+    });
+    expect(capZh.willHitReviewCap).toBe(true);
+    expect(capZh.hintText).toBe('已达评审轮次上限（R2/2）— 将自动升级至 Advisor。');
+  });
+
+  it('localizes CopyButton default label in en and zh-CN while honoring custom label override', () => {
+    useAppStore.setState({ locale: 'en' });
+    const enHtml = renderToStaticMarkup(createElement(CopyButton, { text: 'hello' }));
+    expect(enHtml).toContain('>Copy<');
+
+    useAppStore.setState({ locale: 'zh-CN' });
+    const zhHtml = renderToStaticMarkup(createElement(CopyButton, { text: 'hello' }));
+    expect(zhHtml).toContain('>复制<');
+    expect(zhHtml).not.toContain('>Copy<');
+
+    const customHtml = renderToStaticMarkup(
+      createElement(CopyButton, { text: 'abc1234', label: '复制哈希' }),
+    );
+    expect(customHtml).toContain('>复制哈希<');
+  });
+});
+
+describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, MergeGateCard)', () => {
+  const originalWindow = globalThis.window;
+
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'window', {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    const ws = makeWorkspace();
+    useAppStore.setState({
+      locale: 'zh-CN',
+      theme: 'dark',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      paneLayout: 'autopilot',
+      focusedPaneId: 'p-dev',
+      maximizedPaneId: null,
+      activePaneTab: null,
+      terminalFontSize: 13,
+      panes: [
+        makePaneRuntime({ paneId: 'p-dev', name: 'Dev', role: 'dev', status: 'working' }),
+        makePaneRuntime({ paneId: 'p-rev', name: 'Review A', role: 'review', status: 'idle' }),
+        makePaneRuntime({
+          paneId: 'p-adv',
+          name: 'Advisor',
+          role: 'advisor',
+          status: 'exited',
+          exitCode: 0,
+        }),
+      ],
+      tasks: [
+        makeTask({ id: 't-inbox', seq: 1, title: '整理巡检文档', status: 'inbox', priority: 'high' }),
+        makeTask({
+          id: 't-active',
+          seq: 2,
+          title: '修复日志去重',
+          status: 'active',
+          priority: 'urgent',
+          assignedPaneId: 'p-dev',
+          branchName: '24h/fix-dedup',
+        }),
+        makeTask({
+          id: 't-ready',
+          seq: 3,
+          title: '完成 Wave 2 本地化',
+          status: 'ready',
+          priority: 'medium',
+          branchName: '24h/wave2-i18n',
+        }),
+      ],
+      patrols: [
+        makePatrol({
+          id: 'pat-1',
+          name: '生产健康检查',
+          kind: 'command',
+          intervalSeconds: 300,
+          dedupWindowSeconds: 1800,
+          lastOutcome: 'quiet',
+        }),
+        makePatrol({
+          id: 'pat-2',
+          name: '仓库变更监控',
+          kind: 'git_status',
+          command: undefined,
+          intervalSeconds: 600,
+          dedupWindowSeconds: 3600,
+          lastOutcome: 'triggered',
+        }),
+      ],
+      recentPatrolRuns: [
+        makePatrolRun({
+          id: 'run-2',
+          patrolId: 'pat-1',
+          outcome: 'quiet',
+          outputHash: '11223344aabbccdd556677889900eeff',
+          startedAt: '2026-06-01T11:55:00.000Z',
+          finishedAt: '2026-06-01T11:55:01.000Z',
+        }),
+        makePatrolRun({
+          id: 'run-1',
+          patrolId: 'pat-1',
+          outcome: 'triggered',
+          outputHash: '11223344aabbccdd556677889900eeff',
+          outputSnippet: 'alert: latency spike',
+          startedAt: '2026-06-01T11:50:00.000Z',
+          finishedAt: '2026-06-01T11:50:01.000Z',
+        }),
+      ],
+      handoffs: [],
+      alerts: [],
+      selectedTaskId: null,
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Object.defineProperty(globalThis, 'window', {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it('renders PanesView in zh-CN with Chinese layout/toolbar/handoff chrome and no leftover English controls', () => {
+    const html = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
+
+    expect(html).toContain('data-testid="panes-view"');
+    expect(html).toContain('自动聚焦');
+    expect(html).toContain('三栏');
+    expect(html).toContain('双栏');
+    expect(html).toContain('网格');
+    expect(html).toContain('全部启动');
+    expect(html).toContain('全部停止');
+    expect(html).toContain('团队');
+    expect(html).toContain('运行中');
+    expect(html).toContain('空闲');
+    expect(html).toContain('终端已停止');
+    expect(html).toContain('发送给');
+    expect(html).toContain('>发送<');
+    expect(html).toContain('提醒 Advisor');
+    expect(html).toContain('动态');
+
+    // No leftover English layout/toolbar chrome
+    expect(html).not.toContain('>Autopilot<');
+    expect(html).not.toContain('>3-Col<');
+    expect(html).not.toContain('>2-Col<');
+    expect(html).not.toContain('>Grid<');
+    expect(html).not.toContain('>Start All<');
+    expect(html).not.toContain('>Stop All<');
+    expect(html).not.toContain('>Squad<');
+    expect(html).not.toContain('>Pane stopped<');
+
+    // Empty panes state in zh-CN
+    useAppStore.setState({
+      activeWorkspace: makeWorkspace({ panes: [] }),
+      panes: [],
+    });
+    const emptyHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
+    expect(emptyHtml).toContain('当前工作区暂无终端窗格');
+    expect(emptyHtml).toContain('配置团队');
+  });
+
+  it('renders BoardView in zh-CN with Chinese columns, filters, and card actions without English chrome', () => {
+    const html = renderToStaticMarkup(
+      createElement(BoardView, { newTaskModalOpen: false, setNewTaskModalOpen: () => {} }),
+    );
+
+    expect(html).toContain('data-testid="board-view"');
+    expect(html).toContain('placeholder="筛选任务…"');
+    expect(html).toContain('>全部<');
+    expect(html).toContain('>紧急<');
+    expect(html).toContain('>高<');
+    expect(html).toContain('>中<');
+    expect(html).toContain('>低<');
+    expect(html).toContain('已归档');
+    expect(html).toContain('新建任务');
+
+    // All 5 kanban column titles in zh-CN
+    expect(html).toContain('待分配');
+    expect(html).toContain('进行中');
+    expect(html).toContain('评审中');
+    expect(html).toContain('待合并');
+    expect(html).toContain('已完成');
+
+    // TaskCard quick actions & empty column hint
+    expect(html).toContain('派发开发');
+    expect(html).toContain('提交评审');
+    expect(html).toContain('合并门禁');
+    expect(html).toContain('暂无任务');
+
+    // No leftover English column/toolbar labels
+    expect(html).not.toContain('>New Task<');
+    expect(html).not.toContain('>Ready to Merge<');
+    expect(html).not.toContain('>In Progress<');
+    expect(html).not.toContain('>No tasks<');
+  });
+
+  it('renders PatrolsView and PatrolModal in zh-CN with Chinese stats, pills, ledger, and modal fields', () => {
+    const html = renderToStaticMarkup(createElement(PatrolsView));
+
+    expect(html).toContain('data-testid="patrols-view"');
+    expect(html).toContain('24h 巡检与触发器');
+    expect(html).toContain('默认静默 · 无变化时零 Token 消耗');
+    expect(html).toContain('新建巡检');
+    expect(html).toContain('零 Token 静默率');
+    expect(html).toContain('Agent 唤醒');
+    expect(html).toContain('启用巡检');
+    expect(html).toContain('运行健康');
+    expect(html).toContain('全部正常');
+    expect(html).toContain('已配置巡检');
+    expect(html).toContain('命令探测');
+    expect(html).toContain('Git / 状态监控');
+    expect(html).toContain('每 5m');
+    expect(html).toContain('去重 30m');
+    expect(html).toContain('静默 · 0 tok');
+    expect(html).toContain('已触发');
+    expect(html).toContain('>运行<');
+    expect(html).toContain('近期巡检记录');
+    expect(html).toContain('>全部<');
+    expect(html).toContain('>静默<');
+    expect(html).toContain('>异常<');
+    expect(html).toContain('全部巡检');
+    expect(html).toContain('>时间<');
+    expect(html).toContain('>巡检项<');
+    expect(html).toContain('>结果<');
+    expect(html).toContain('>SHA-256<');
+    expect(html).toContain('>耗时<');
+    expect(html).toContain('>输出摘要<');
+    expect(html).toContain('= 去重');
+    expect(html).toContain('无输出变化');
+
+    // No leftover English PatrolsView chrome
+    expect(html).not.toContain('24h Patrols &amp; Triggers');
+    expect(html).not.toContain('0-Token Quiet Rate');
+    expect(html).not.toContain('Agent Wakes');
+    expect(html).not.toContain('Active Patrols');
+    expect(html).not.toContain('Configured Patrols');
+    expect(html).not.toContain('Recent Patrol Runs');
+    expect(html).not.toContain('All patrols');
+    expect(html).not.toContain('= dedup');
+    expect(html).not.toContain('No output diff');
+
+    // PatrolModal open in zh-CN
+    const modalHtml = renderToStaticMarkup(
+      createElement(PatrolModal, { open: true, editingPatrol: null, onClose: () => {} }),
+    );
+    expect(modalHtml).toContain('data-testid="patrol-modal"');
+    expect(modalHtml).toContain('新建 24h 巡检');
+    expect(modalHtml).toContain('快速预设');
+    expect(modalHtml).toContain('巡检名称');
+    expect(modalHtml).toContain('巡检类型');
+    expect(modalHtml).toContain('命令探测');
+    expect(modalHtml).toContain('HTTP 轮询');
+    expect(modalHtml).toContain('Git / 状态监控');
+    expect(modalHtml).toContain('Issue 轮询');
+    expect(modalHtml).toContain('轮询频率');
+    expect(modalHtml).toContain('去重窗口（秒）');
+    expect(modalHtml).toContain('触发时唤醒窗格');
+    expect(modalHtml).toContain('触发时创建任务');
+    expect(modalHtml).toContain('唤醒提示词（可选）');
+    expect(modalHtml).toContain('创建巡检');
+    expect(modalHtml).toContain('取消');
+    expect(modalHtml).not.toContain('New 24h Patrol');
+    expect(modalHtml).not.toContain('Natural-Language Wake Prompt');
+  });
+
+  it('renders MergeGateCard in zh-CN for inbox guidance, merged state, and merge authority badges', () => {
+    const inboxTask = makeTask({
+      id: 't-inbox-mg',
+      status: 'inbox',
+      branchName: undefined,
+      mergedSha: undefined,
+    });
+
+    const inboxHtml = renderToStaticMarkup(
+      createElement(MergeGateCard, {
+        workspaceId: 'ws-wave2',
+        task: inboxTask,
+        onMerged: () => {},
+      }),
+    );
+
+    expect(inboxHtml).toContain('data-testid="merge-gate-card"');
+    expect(inboxHtml).toContain('合并门禁');
+    expect(inboxHtml).toContain('仅本地合并');
+    expect(inboxHtml).toContain('仅人工');
+    expect(inboxHtml).toContain('请先将此任务派发给 Dev，以创建独立 Worktree 与任务分支');
+    expect(inboxHtml).not.toContain('>Merge Gate<');
+    expect(inboxHtml).not.toContain('>Local only<');
+    expect(inboxHtml).not.toContain('>Human Only<');
+
+    // Already-merged task with advisor authority badge
+    useAppStore.setState({
+      activeWorkspace: makeWorkspace({ mergeAuthority: 'advisor' }),
+    });
+    const mergedTask = makeTask({
+      id: 't-merged-mg',
+      status: 'done',
+      branchName: '24h/done-branch',
+      mergedSha: 'abcdef1234567890',
+    });
+    const mergedHtml = renderToStaticMarkup(
+      createElement(MergeGateCard, {
+        workspaceId: 'ws-wave2',
+        task: mergedTask,
+        onMerged: () => {},
+      }),
+    );
+    expect(mergedHtml).toContain('data-testid="merge-gate-merged-banner"');
+    expect(mergedHtml).toContain('仅顾问');
+    expect(mergedHtml).toContain('已本地合并至目标分支，提交 ');
+    expect(mergedHtml).toContain('abcdef1');
+    expect(mergedHtml).not.toContain('Merged locally');
+  });
+});

@@ -6,6 +6,7 @@ import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { wsClient } from '../../api/ws';
+import { useI18n } from '../../i18n';
 import { useAppStore, type ThemeMode } from '../../store/appStore';
 import { copyToClipboard } from '../../utils/format';
 
@@ -116,6 +117,7 @@ export function TerminalView({
   const scheduleFitRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
 
+  const { t } = useI18n();
   const theme = useAppStore((s) => s.theme);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
 
@@ -517,13 +519,15 @@ export function TerminalView({
                 runSearch(e.shiftKey ? 'prev' : 'next');
               }
             }}
-            placeholder="Find in terminal…"
+            placeholder={t('panes.terminal.searchPlaceholder')}
+            aria-label={t('panes.terminal.searchPlaceholder')}
             className="w-36 min-w-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-44"
           />
 
           {matchLabel && (
             <span
               data-testid="terminal-search-count"
+              title={t('panes.terminal.matchCountTitle', { label: matchLabel })}
               className="font-mono-code tabular-nums shrink-0 px-1 text-[10px] text-[var(--text-muted)]"
             >
               {matchLabel}
@@ -533,6 +537,7 @@ export function TerminalView({
           <button
             type="button"
             data-testid="terminal-search-case"
+            aria-pressed={caseSensitive}
             onClick={() => {
               const nextCase = !caseSensitive;
               setCaseSensitive(nextCase);
@@ -545,7 +550,7 @@ export function TerminalView({
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-[var(--accent-border)]'
                 : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             }`}
-            title="Toggle case sensitivity"
+            title={t('panes.terminal.caseSensitiveTitle')}
           >
             Aa
           </button>
@@ -556,7 +561,7 @@ export function TerminalView({
             disabled={!searchQuery}
             onClick={() => runSearch('prev')}
             className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            title="Previous match (Shift+Enter)"
+            title={t('panes.terminal.prevMatchTitle')}
           >
             <ChevronUp className="h-3.5 w-3.5" />
           </button>
@@ -567,7 +572,7 @@ export function TerminalView({
             disabled={!searchQuery}
             onClick={() => runSearch('next')}
             className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            title="Next match (Enter)"
+            title={t('panes.terminal.nextMatchTitle')}
           >
             <ChevronDown className="h-3.5 w-3.5" />
           </button>
@@ -577,7 +582,7 @@ export function TerminalView({
             data-testid="terminal-search-close"
             onClick={closeSearch}
             className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            title="Close search (Esc)"
+            title={t('panes.terminal.closeSearchTitle')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -595,11 +600,11 @@ export function TerminalView({
             setScrolledUp(false);
             termRef.current?.focus();
           }}
-          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
-          title="Jump to latest output"
+          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
+          title={t('panes.terminal.jumpBottomTitle')}
         >
           <ArrowDown className="h-3 w-3 text-[var(--accent-fg)]" />
-          <span>Jump to Bottom</span>
+          <span>{t('panes.terminal.jumpBottom')}</span>
         </button>
       )}
     </div>

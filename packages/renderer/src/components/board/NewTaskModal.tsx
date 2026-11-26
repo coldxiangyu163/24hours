@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { GitBranch, Send, Tag, X } from 'lucide-react';
 import { KANBAN_COLUMNS, type TaskPriority, type TaskStatus } from '@24hours/shared';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { TASK_STATUS_LABELS } from '../../utils/format';
+import { getPriorityLabel, getTaskStatusLabel } from '../../utils/format';
 import { Switch } from '../common/Switch';
 
 interface NewTaskModalProps {
@@ -11,6 +12,7 @@ interface NewTaskModalProps {
 }
 
 export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const createTask = useAppStore((s) => s.createTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
@@ -117,14 +119,14 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               /
             </span>
             <h3 id="new-task-modal-title" className="font-medium text-[var(--text-primary)]">
-              New Task
+              {t('board.newTask')}
             </h3>
           </div>
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
-            aria-label="Close new task modal"
+            aria-label={t('board.newTaskModal.closeAria')}
             className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <X className="h-4 w-4" />
@@ -141,8 +143,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               data-testid="task-title-input"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Task title"
-              aria-label="Task title"
+              placeholder={t('board.newTaskModal.titlePlaceholder')}
+              aria-label={t('board.newTaskModal.titleAria')}
               className="w-full bg-transparent text-[15px] font-medium tracking-[-0.01em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none"
             />
 
@@ -151,8 +153,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               data-testid="task-desc-input"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Add description, reproduction notes, or acceptance criteria..."
-              aria-label="Task description"
+              placeholder={t('board.newTaskModal.descPlaceholder')}
+              aria-label={t('board.newTaskModal.descAria')}
               className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] focus:outline-none"
             />
 
@@ -160,25 +162,25 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             <div className="flex flex-wrap items-center gap-2 pt-2">
               <select
                 data-testid="task-priority-select"
-                aria-label="Priority"
+                aria-label={t('board.field.priority')}
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as TaskPriority)}
                 className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
               >
-                <option value="urgent">Urgent</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
+                <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
+                <option value="high">{getPriorityLabel('high', locale)}</option>
+                <option value="medium">{getPriorityLabel('medium', locale)}</option>
+                <option value="low">{getPriorityLabel('low', locale)}</option>
               </select>
 
               <select
                 data-testid="task-status-select"
-                aria-label="Initial column"
+                aria-label={t('board.newTaskModal.initialColumnAria')}
                 disabled={dispatchToDev}
                 title={
                   dispatchToDev
-                    ? 'Dispatched tasks start in In Progress'
-                    : 'Initial Kanban column'
+                    ? t('board.newTaskModal.dispatchedStartsActive')
+                    : t('board.newTaskModal.initialColumnTitle')
                 }
                 value={dispatchToDev ? 'active' : status}
                 onChange={(e) => setStatus(e.target.value as TaskStatus)}
@@ -186,7 +188,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               >
                 {KANBAN_COLUMNS.map((col) => (
                   <option key={col} value={col}>
-                    {TASK_STATUS_LABELS[col]}
+                    {getTaskStatusLabel(col, locale)}
                   </option>
                 ))}
               </select>
@@ -200,8 +202,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   type="text"
                   value={labelsInput}
                   onChange={(e) => setLabelsInput(e.target.value)}
-                  placeholder="Labels (a, b)"
-                  aria-label="Labels"
+                  placeholder={t('board.newTaskModal.labelsPlaceholder')}
+                  aria-label={t('board.field.labels')}
                   className="h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
@@ -215,8 +217,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   type="text"
                   value={branchName}
                   onChange={(e) => setBranchName(e.target.value)}
-                  placeholder="Branch (auto)"
-                  aria-label="Branch name"
+                  placeholder={t('board.newTaskModal.branchPlaceholder')}
+                  aria-label={t('board.newTaskModal.branchAria')}
                   className="font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
@@ -233,14 +235,14 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   checked={dispatchToDev}
                   onChange={setDispatchToDev}
                   disabled={submitting}
-                  aria-label={`Dispatch to ${devPane.name}`}
+                  aria-label={t('board.newTaskModal.dispatchTo', { name: devPane.name })}
                 />
                 <label
                   htmlFor="new-task-dispatch-switch"
                   className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] select-none"
                 >
                   <Send className="h-3 w-3 text-[var(--accent-fg)]" />
-                  <span>Dispatch to {devPane.name}</span>
+                  <span>{t('board.newTaskModal.dispatchTo', { name: devPane.name })}</span>
                 </label>
               </div>
             ) : (
@@ -254,7 +256,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 onClick={onClose}
                 className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
@@ -262,7 +264,9 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 disabled={submitting || !title.trim()}
                 className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                <span>{submitting ? 'Creating...' : 'Create Task'}</span>
+                <span>
+                  {submitting ? t('board.newTaskModal.creating') : t('board.newTaskModal.create')}
+                </span>
                 {!submitting && (
                   <kbd className="font-mono-code rounded bg-white/15 px-1 py-0.5 text-[10px] font-normal leading-none text-white/90">
                     {submitShortcut}

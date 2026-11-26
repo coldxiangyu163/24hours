@@ -30,6 +30,7 @@ import {
   type TaskDiffResponse,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
+import { useI18n, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
@@ -57,22 +58,24 @@ type DiffLineCompat = DiffLine & {
   newLine?: number | null;
 };
 
+type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
+
 const MERGE_AUTHORITY_BADGE: Record<
   MergeAuthority,
-  { label: string; className: string }
+  { labelKey: TranslationKey; className: string }
 > = {
   human: {
-    label: 'Human only',
+    labelKey: 'board.merge.authority.human',
     className:
       'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]',
   },
   advisor: {
-    label: 'Advisor autonomous',
+    labelKey: 'board.merge.authority.advisor',
     className:
       'border-cyan-500/25 bg-cyan-500/[0.08] text-cyan-700 dark:text-cyan-300',
   },
   either: {
-    label: 'Human or Advisor',
+    labelKey: 'board.merge.authority.either',
     className:
       'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]',
   },
@@ -81,7 +84,7 @@ const MERGE_AUTHORITY_BADGE: Record<
 const STRATEGY_LABELS: Record<MergeStrategy, string> = {
   merge: '--no-ff',
   'ff-only': 'ff-only',
-  squash: 'squash',
+  squash: 'Squash',
 };
 
 function isBinaryInDiffStat(diffStat: string | undefined, filePath: string): boolean {
@@ -98,12 +101,13 @@ function isBinaryInDiffStat(diffStat: string | undefined, filePath: string): boo
 function getFileStatusChip(
   rawStatus: string | undefined,
   isBinary: boolean,
+  t: TranslateFn,
 ): { code: string; className: string; title: string } {
   if (isBinary) {
     return {
       code: 'BIN',
       className: 'bg-zinc-500/[0.12] text-zinc-600 dark:text-zinc-400',
-      title: 'Binary file',
+      title: t('board.merge.fileStatus.binary'),
     };
   }
   const normalized = (rawStatus ?? 'M').trim().toLowerCase();
@@ -111,27 +115,27 @@ function getFileStatusChip(
     return {
       code: 'A',
       className: 'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-400',
-      title: 'Added',
+      title: t('board.merge.fileStatus.added'),
     };
   }
   if (normalized === 'd' || normalized === 'deleted') {
     return {
       code: 'D',
       className: 'bg-rose-500/[0.12] text-rose-700 dark:text-rose-400',
-      title: 'Deleted',
+      title: t('board.merge.fileStatus.deleted'),
     };
   }
   if (normalized.startsWith('r') || normalized === 'renamed' || normalized === 'copied' || normalized.startsWith('c')) {
     return {
       code: 'R',
       className: 'bg-sky-500/[0.12] text-sky-700 dark:text-sky-400',
-      title: 'Renamed',
+      title: t('board.merge.fileStatus.renamed'),
     };
   }
   return {
     code: 'M',
     className: 'bg-amber-500/[0.12] text-amber-700 dark:text-amber-400',
-    title: 'Modified',
+    title: t('board.merge.fileStatus.modified'),
   };
 }
 
@@ -192,6 +196,7 @@ interface InlineFileDiffProps {
   loading: boolean;
   error: string | null;
   wrapLines: boolean;
+  t: TranslateFn;
 }
 
 function InlineFileDiff({
@@ -201,6 +206,7 @@ function InlineFileDiff({
   loading,
   error,
   wrapLines,
+  t,
 }: InlineFileDiffProps) {
   const isTruncated = Boolean(diffFile?.truncated || diffResponse?.truncated);
 
@@ -213,13 +219,13 @@ function InlineFileDiff({
       {loading && !diffFile && (
         <div className="flex items-center gap-2 px-5 py-3 text-xs text-[var(--text-muted)]">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
-          <span>Loading unified diff...</span>
+          <span>{t('board.merge.diff.loading')}</span>
         </div>
       )}
 
       {!loading && error && (
         <div className="px-5 py-2.5 text-xs text-rose-600 dark:text-rose-400">
-          Failed to load diff: {error}
+          {t('board.merge.diff.loadFailed', { error })}
         </div>
       )}
 
@@ -230,29 +236,28 @@ function InlineFileDiff({
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
           <span>
-            {diffResponse?.truncatedReason ||
-              'Diff output was truncated to stay within size/line limits.'}
+            {diffResponse?.truncatedReason || t('board.merge.diff.truncatedFallback')}
           </span>
         </div>
       )}
 
       {!loading && !error && !diffFile && (
         <div className="px-5 py-3 text-xs text-[var(--text-muted)]">
-          No diff hunks available for this file.
+          {t('board.merge.diff.noHunks')}
         </div>
       )}
 
       {diffFile && diffFile.isBinary && (
         <div className="px-5 py-3 text-xs italic text-[var(--text-muted)]">
-          Binary file — inline preview unavailable
+          {t('board.merge.diff.binaryUnavailable')}
         </div>
       )}
 
       {diffFile && !diffFile.isBinary && diffFile.hunks.length === 0 && (
         <div className="px-5 py-3 text-xs text-[var(--text-muted)]">
           {diffFile.oldPath && diffFile.oldPath !== diffFile.path
-            ? `Renamed from ${diffFile.oldPath} with no content changes.`
-            : 'No textual line changes in this file.'}
+            ? t('board.merge.diff.renamedNoChanges', { oldPath: diffFile.oldPath })
+            : t('board.merge.diff.noTextChanges')}
         </div>
       )}
 
@@ -356,6 +361,7 @@ export function MergeGateCard({
   onMerged,
   onPreviewSummary,
 }: MergeGateCardProps) {
+  const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -442,12 +448,12 @@ export function MergeGateCard({
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Unable to load merge preview.',
+            : t('board.merge.error.previewLoad'),
       );
     } finally {
       setLoading(false);
     }
-  }, [workspaceId, task.id, shouldLoadPreview, isAlreadyMerged, resetDiffState, onPreviewSummary]);
+  }, [workspaceId, task.id, shouldLoadPreview, isAlreadyMerged, resetDiffState, onPreviewSummary, t]);
 
   useEffect(() => {
     void loadPreview();
@@ -476,13 +482,13 @@ export function MergeGateCard({
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Unable to load task diff.';
+            : t('board.merge.error.taskDiffLoad');
       setFullDiffError(msg);
       return null;
     } finally {
       setFullDiffLoading(false);
     }
-  }, [fullDiff, fullDiffLoading, workspaceId, task.id]);
+  }, [fullDiff, fullDiffLoading, workspaceId, task.id, t]);
 
   const loadSingleFileDiff = useCallback(
     async (filePath: string) => {
@@ -502,14 +508,14 @@ export function MergeGateCard({
             ? err.message
             : err instanceof Error
               ? err.message
-              : 'Unable to load file diff.';
+              : t('board.merge.error.fileDiffLoad');
         setSingleFileDiffs((prev) => ({
           ...prev,
           [filePath]: { response: null, loading: false, error: msg },
         }));
       }
     },
-    [workspaceId, task.id],
+    [workspaceId, task.id, t],
   );
 
   const handleToggleFileDiff = (filePath: string) => {
@@ -573,7 +579,7 @@ export function MergeGateCard({
       });
       if (res.result.ok) {
         pushToast({
-          title: 'Merged locally (no remote push)',
+          title: t('board.merge.toast.mergedTitle'),
           description: `${preview.sourceBranch} → ${res.result.targetBranch} @ ${shortSha(res.result.mergedSha || res.result.headSha)}`,
           tone: 'success',
         });
@@ -582,14 +588,14 @@ export function MergeGateCard({
         onMerged(res.task);
       } else {
         pushToast({
-          title: 'Merge blocked',
-          description: res.result.error || 'Merge failed.',
+          title: t('board.merge.toast.blockedTitle'),
+          description: res.result.error || t('board.merge.toast.failedFallback'),
           tone: 'error',
         });
       }
     } catch (err) {
       pushToast({
-        title: 'Merge rejected',
+        title: t('board.merge.toast.rejectedTitle'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
@@ -602,6 +608,7 @@ export function MergeGateCard({
     preview?.mergeAuthority ?? activeWorkspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
   const authorityMeta =
     MERGE_AUTHORITY_BADGE[effectiveMergeAuthority] ?? MERGE_AUTHORITY_BADGE.human;
+  const authorityLabel = t(authorityMeta.labelKey);
 
   const totalInsertions = preview
     ? preview.filesChanged.reduce((sum, f) => sum + f.insertions, 0)
@@ -666,7 +673,7 @@ export function MergeGateCard({
                 <button
                   type="button"
                   onClick={() => void copySha(preview.headSha)}
-                  title={`Copy full HEAD SHA: ${preview.headSha}`}
+                  title={t('board.merge.copyHeadShaTitle', { sha: preview.headSha })}
                   className={`font-mono-code inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[11px] font-medium transition ${
                     copiedSha
                       ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-emerald-700 dark:text-emerald-300'
@@ -679,7 +686,7 @@ export function MergeGateCard({
                   {copiedSha ? (
                     <span className="inline-flex items-center gap-0.5 text-[10.5px] font-sans font-medium text-emerald-600 dark:text-emerald-400">
                       <Check className="h-3 w-3" />
-                      <span>Copied</span>
+                      <span>{t('copyBtn.copied')}</span>
                     </span>
                   ) : (
                     <Copy className="h-2.5 w-2.5 text-[var(--text-muted)]" />
@@ -689,7 +696,7 @@ export function MergeGateCard({
             ) : (
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                 <GitMerge className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
-                <span>Merge Gate</span>
+                <span>{t('board.merge.title')}</span>
               </div>
             )}
 
@@ -699,8 +706,8 @@ export function MergeGateCard({
                 data-testid="refresh-merge-preview"
                 onClick={() => void loadPreview()}
                 disabled={loading}
-                title="Refresh merge preview"
-                aria-label="Refresh merge preview"
+                title={t('board.merge.refreshTitle')}
+                aria-label={t('board.merge.refreshTitle')}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -711,15 +718,15 @@ export function MergeGateCard({
           <div className="flex shrink-0 items-center gap-1.5">
             <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
               <Lock className="h-2.5 w-2.5" />
-              <span>Local only</span>
+              <span>{t('board.merge.localOnly')}</span>
             </span>
             <span
               data-testid="merge-authority-badge"
               className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${authorityMeta.className}`}
-              title={`Workspace merge authority: ${effectiveMergeAuthority}`}
+              title={t('board.merge.authorityTitle', { authority: authorityLabel })}
             >
               {effectiveMergeAuthority === 'advisor' && <Sparkles className="h-2.5 w-2.5" />}
-              <span>{authorityMeta.label}</span>
+              <span>{authorityLabel}</span>
             </span>
           </div>
         </div>
@@ -733,17 +740,17 @@ export function MergeGateCard({
                 className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
               >
                 <ShieldCheck className="h-3 w-3" />
-                <span>No verify scripts (Advisor-judged)</span>
+                <span>{t('board.merge.pill.noVerifyScripts')}</span>
               </span>
             ) : preview.shaMatchesVerification ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
                 <ShieldCheck className="h-3 w-3" />
-                <span>Verified</span>
+                <span>{t('board.merge.pill.verified')}</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="h-3 w-3" />
-                <span>Unverified</span>
+                <span>{t('board.merge.pill.unverified')}</span>
               </span>
             )}
 
@@ -755,32 +762,42 @@ export function MergeGateCard({
               }`}
             >
               <CheckCircle2 className="h-3 w-3" />
-              <span>{preview.shaMatchesReview ? 'Reviewed' : 'Review not SHA-bound'}</span>
+              <span>
+                {preview.shaMatchesReview
+                  ? t('board.merge.pill.reviewed')
+                  : t('board.merge.pill.reviewNotShaBound')}
+              </span>
             </span>
 
             {isCleanTree ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
                 <Check className="h-3 w-3" />
-                <span>Clean tree</span>
+                <span>{t('board.merge.pill.cleanTree')}</span>
               </span>
             ) : (
               <>
                 {preview.conflictCheckIndeterminate && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
                     <ShieldAlert className="h-3 w-3" />
-                    <span>Conflict check indeterminate</span>
+                    <span>{t('board.merge.pill.conflictIndeterminate')}</span>
                   </span>
                 )}
                 {(preview.hasWorktreeChanges || preview.hasMainRepoChanges) && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
                     <XCircle className="h-3 w-3" />
-                    <span>{preview.hasMainRepoChanges ? 'Main repo dirty' : 'Worktree dirty'}</span>
+                    <span>
+                      {preview.hasMainRepoChanges
+                        ? t('board.merge.pill.mainRepoDirty')
+                        : t('board.merge.pill.worktreeDirty')}
+                    </span>
                   </span>
                 )}
                 {preview.conflictFiles.length > 0 && (
                   <span className="tabular-nums inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
                     <AlertTriangle className="h-3 w-3" />
-                    <span>{preview.conflictFiles.length} conflict(s)</span>
+                    <span>
+                      {t('board.merge.pill.conflicts', { count: preview.conflictFiles.length })}
+                    </span>
                   </span>
                 )}
               </>
@@ -799,11 +816,10 @@ export function MergeGateCard({
             <GitBranch className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-fg)]" />
             <div className="space-y-1">
               <div className="font-medium text-[var(--text-primary)]">
-                Dispatch this task to Dev first to create an isolated worktree &amp; branch
+                {t('board.merge.inbox.title')}
               </div>
               <p className="text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                Once a task branch has commits, the SHA-bound merge preview, inline unified diff
-                viewer, and local merge controls will appear here.
+                {t('board.merge.inbox.desc')}
               </p>
             </div>
           </div>
@@ -816,8 +832,9 @@ export function MergeGateCard({
           >
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
             <span>
-              Merged locally into target branch at{' '}
-              <code className="font-mono-code font-semibold">{shortSha(task.mergedSha)}</code>.
+              {t('board.merge.alreadyMergedPrefix')}
+              <code className="font-mono-code font-semibold">{shortSha(task.mergedSha)}</code>
+              {t('board.merge.alreadyMergedSuffix')}
             </span>
           </div>
         )}
@@ -825,7 +842,7 @@ export function MergeGateCard({
         {shouldLoadPreview && loading && !preview && (
           <div className="flex items-center gap-2 px-5 py-8 text-xs text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
-            <span>Inspecting task branch &amp; worktree...</span>
+            <span>{t('board.merge.loadingPreview')}</span>
           </div>
         )}
 
@@ -851,11 +868,10 @@ export function MergeGateCard({
                     <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
                     <div className="space-y-0.5">
                       <div className="font-semibold">
-                        Merge conflict pre-check could not be verified
+                        {t('board.merge.indeterminate.title')}
                       </div>
                       <p className="text-[11.5px] leading-relaxed">
-                        {preview.conflictCheckError ||
-                          'Git merge-tree check was indeterminate (for example, Git < 2.38). Do not assume zero conflicts — inspect the diff carefully before merging.'}
+                        {preview.conflictCheckError || t('board.merge.indeterminate.fallback')}
                       </p>
                     </div>
                   </div>
@@ -871,7 +887,9 @@ export function MergeGateCard({
                     ))}
                     {preview.conflictFiles.length > 0 && (
                       <div className="font-mono-code pt-0.5 text-rose-600 dark:text-rose-300">
-                        Conflicts: {preview.conflictFiles.join(', ')}
+                        {t('board.merge.conflictsList', {
+                          files: preview.conflictFiles.join(', '),
+                        })}
                       </div>
                     )}
                   </div>
@@ -884,12 +902,13 @@ export function MergeGateCard({
                   >
                     <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-500" />
                     <div>
-                      <div className="font-semibold">Advisor autonomous merge policy active</div>
+                      <div className="font-semibold">{t('board.merge.advisorNotice.title')}</div>
                       <p className="mt-0.5 leading-relaxed">
-                        This workspace delegates local merges to the verified Advisor pane (
-                        <code className="font-mono-code">mergeAuthority: advisor</code>). Ask the
-                        Advisor pane to run <code className="font-mono-code">24h tasks merge</code>
-                        , or switch Merge Authority in Settings &rarr; Guardrails.
+                        {t('board.merge.advisorNotice.part1')}
+                        <code className="font-mono-code">mergeAuthority: advisor</code>
+                        {t('board.merge.advisorNotice.part2')}
+                        <code className="font-mono-code">24h tasks merge</code>
+                        {t('board.merge.advisorNotice.part3')}
                       </p>
                     </div>
                   </div>
@@ -900,17 +919,20 @@ export function MergeGateCard({
             {/* Changed Files Toolbar + Full-Flow Unified Diff Viewer */}
             {preview.filesChanged.length === 0 ? (
               <div className="px-5 py-10 text-center text-xs text-[var(--text-muted)]">
-                No changed files on this branch yet.
+                {t('board.merge.files.empty')}
               </div>
             ) : (
               <div>
                 {/* Changed Files Toolbar (replaces raw ASCII diffStat <pre>) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2">
                   <div className="flex items-center gap-2 text-xs">
-                    <span className="font-semibold text-[var(--text-primary)]">Changed Files</span>
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {t('board.merge.files.title')}
+                    </span>
                     <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
-                      {preview.filesChanged.length}{' '}
-                      {preview.filesChanged.length === 1 ? 'file' : 'files'}
+                      {preview.filesChanged.length === 1
+                        ? t('board.merge.files.countOne', { count: preview.filesChanged.length })
+                        : t('board.merge.files.countMany', { count: preview.filesChanged.length })}
                     </span>
                     <span aria-hidden="true" className="text-[var(--text-faint)]">
                       ·
@@ -928,7 +950,11 @@ export function MergeGateCard({
                       type="button"
                       aria-pressed={wrapLines}
                       onClick={() => setWrapLines((v) => !v)}
-                      title={wrapLines ? 'Disable line wrapping' : 'Wrap long diff lines'}
+                      title={
+                        wrapLines
+                          ? t('board.merge.files.disableWrapTitle')
+                          : t('board.merge.files.enableWrapTitle')
+                      }
                       className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] font-medium transition ${
                         wrapLines
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
@@ -936,7 +962,7 @@ export function MergeGateCard({
                       }`}
                     >
                       <WrapText className="h-3 w-3" />
-                      <span>Wrap</span>
+                      <span>{t('board.merge.files.wrap')}</span>
                     </button>
 
                     <button
@@ -945,7 +971,9 @@ export function MergeGateCard({
                       onClick={handleToggleAllFiles}
                       className="h-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                     >
-                      {allFilesExpanded ? 'Collapse All' : 'Expand All'}
+                      {allFilesExpanded
+                        ? t('board.merge.files.collapseAll')
+                        : t('board.merge.files.expandAll')}
                     </button>
                   </div>
                 </div>
@@ -973,7 +1001,7 @@ export function MergeGateCard({
                         isBinaryInDiffStat(preview.diffStat, f.path) ||
                         f.status?.toLowerCase() === 'binary',
                     );
-                    const chip = getFileStatusChip(resolvedDiffFile?.status ?? f.status, isBinary);
+                    const chip = getFileStatusChip(resolvedDiffFile?.status ?? f.status, isBinary, t);
 
                     return (
                       <div key={f.path}>
@@ -1006,7 +1034,7 @@ export function MergeGateCard({
 
                           {isBinary ? (
                             <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                              Binary
+                              {t('board.merge.files.binary')}
                             </span>
                           ) : (
                             <span className="font-mono-code tabular-nums shrink-0 text-[11px] font-medium">
@@ -1028,6 +1056,7 @@ export function MergeGateCard({
                             loading={resolvedLoading}
                             error={resolvedError}
                             wrapLines={wrapLines}
+                            t={t}
                           />
                         )}
                       </div>
@@ -1049,7 +1078,7 @@ export function MergeGateCard({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label className="block text-[11px] font-medium text-[var(--text-muted)]">
-                    Merge Strategy
+                    {t('board.merge.options.strategy')}
                   </label>
                   <select
                     value={strategy}
@@ -1057,21 +1086,21 @@ export function MergeGateCard({
                     onChange={(e) => setStrategy(e.target.value as MergeStrategy)}
                     className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                   >
-                    <option value="merge">Merge commit (--no-ff)</option>
-                    <option value="ff-only">Fast-forward only</option>
-                    <option value="squash">Squash merge</option>
+                    <option value="merge">{t('board.merge.options.strategyMerge')}</option>
+                    <option value="ff-only">{t('board.merge.options.strategyFfOnly')}</option>
+                    <option value="squash">{t('board.merge.options.strategySquash')}</option>
                   </select>
                 </div>
                 <div className="space-y-1">
                   <label className="block text-[11px] font-medium text-[var(--text-muted)]">
-                    Commit Message (optional)
+                    {t('board.merge.options.commitMessage')}
                   </label>
                   <input
                     type="text"
                     value={commitMessage}
                     disabled={advisorOnlyAuthority}
                     onChange={(e) => setCommitMessage(e.target.value)}
-                    placeholder="Default merge commit message"
+                    placeholder={t('board.merge.options.commitMessagePlaceholder')}
                     className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                   />
                 </div>
@@ -1084,13 +1113,13 @@ export function MergeGateCard({
                   disabled={advisorOnlyAuthority}
                   checked={cleanupWorktree}
                   onChange={setCleanupWorktree}
-                  aria-label="Clean up task worktree after merge"
+                  aria-label={t('board.merge.options.cleanupWorktree')}
                 />
                 <label
                   htmlFor="merge-cleanup-worktree-switch"
                   className="cursor-pointer text-xs text-[var(--text-secondary)] select-none"
                 >
-                  Clean up task worktree after merge
+                  {t('board.merge.options.cleanupWorktree')}
                 </label>
               </div>
             </div>
@@ -1112,7 +1141,7 @@ export function MergeGateCard({
                   }`}
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                  <span>Options</span>
+                  <span>{t('board.merge.options.button')}</span>
                   <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
                     {STRATEGY_LABELS[strategy]}
                   </span>
@@ -1127,13 +1156,13 @@ export function MergeGateCard({
                       disabled={advisorOnlyAuthority}
                       checked={allowUnverified}
                       onChange={setAllowUnverified}
-                      aria-label="Allow unverified SHA"
+                      aria-label={t('board.merge.allowUnverified')}
                     />
                     <label
                       htmlFor="merge-allow-unverified-switch"
                       className="cursor-pointer text-xs font-medium text-amber-700 select-none dark:text-amber-400"
                     >
-                      Allow unverified SHA
+                      {t('board.merge.allowUnverified')}
                     </label>
                   </div>
                 )}
@@ -1144,9 +1173,7 @@ export function MergeGateCard({
                 data-testid="merge-approve-start"
                 disabled={!canApproveMerge}
                 title={
-                  advisorOnlyAuthority
-                    ? 'Disabled because mergeAuthority is set to Advisor autonomous'
-                    : undefined
+                  advisorOnlyAuthority ? t('board.merge.disabledAdvisorOnlyTitle') : undefined
                 }
                 onClick={() => {
                   setOptionsOpen(false);
@@ -1157,8 +1184,10 @@ export function MergeGateCard({
                 <GitMerge className="h-3.5 w-3.5" />
                 <span>
                   {advisorOnlyAuthority
-                    ? 'Merge Delegated to Advisor'
-                    : 'Approve & Merge Locally'}
+                    ? t('board.merge.delegatedToAdvisor')
+                    : strategy === 'squash'
+                      ? t('board.merge.squashMergeLocally')
+                      : t('board.merge.approveAndMerge')}
                 </span>
                 {!advisorOnlyAuthority && (
                   <code className="font-mono-code tabular-nums rounded bg-white/15 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
@@ -1173,7 +1202,7 @@ export function MergeGateCard({
               className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/35 bg-emerald-500/[0.08] px-3.5 py-2.5 text-xs"
             >
               <div className="min-w-0 leading-relaxed text-[var(--text-primary)]">
-                <span className="font-semibold">Merge </span>
+                <span className="font-semibold">{t('board.merge.confirm.mergePrefix')}</span>
                 <code className="font-mono-code font-semibold">{preview.sourceBranch}</code>
                 <span className="mx-1 text-[var(--text-muted)]">&rarr;</span>
                 <code className="font-mono-code font-semibold text-emerald-700 dark:text-emerald-400">
@@ -1184,7 +1213,7 @@ export function MergeGateCard({
                   {shortSha(preview.headSha)}
                 </code>
                 <span className="ml-1.5 text-[11.5px] text-[var(--text-secondary)]">
-                  (local only, no push)
+                  {t('board.merge.confirm.localNoPush')}
                 </span>
               </div>
 
@@ -1195,7 +1224,7 @@ export function MergeGateCard({
                   onClick={() => setConfirmOpen(false)}
                   className="h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -1205,7 +1234,9 @@ export function MergeGateCard({
                   className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>{merging ? 'Merging...' : 'Confirm Local Merge'}</span>
+                  <span>
+                    {merging ? t('board.merge.confirm.merging') : t('board.merge.confirm.button')}
+                  </span>
                 </button>
               </div>
             </div>

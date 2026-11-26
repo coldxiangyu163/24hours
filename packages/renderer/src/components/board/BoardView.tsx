@@ -10,7 +10,9 @@ import {
   X,
 } from 'lucide-react';
 import type { Task, TaskPriority, TaskStatus } from '@24hours/shared';
+import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { getTaskStatusLabel } from '../../utils/format';
 import { TaskCard } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 import { NewTaskModal } from './NewTaskModal';
@@ -22,52 +24,46 @@ interface BoardViewProps {
 
 const COLUMNS: Array<{
   id: TaskStatus;
-  title: string;
-  subtitle: string;
+  subtitleKey: TranslationKey;
   dotClass: string;
 }> = [
   {
     id: 'inbox',
-    title: 'Inbox',
-    subtitle: 'Awaiting pickup or triage',
+    subtitleKey: 'board.col.inbox.subtitle',
     dotClass: 'bg-zinc-400 dark:bg-zinc-500',
   },
   {
     id: 'active',
-    title: 'In Progress',
-    subtitle: 'Active in Dev pane',
+    subtitleKey: 'board.col.active.subtitle',
     dotClass: 'bg-emerald-500',
   },
   {
     id: 'review',
-    title: 'Review',
-    subtitle: 'Independent review & verify',
+    subtitleKey: 'board.col.review.subtitle',
     dotClass: 'bg-amber-500',
   },
   {
     id: 'ready',
-    title: 'Ready to Merge',
-    subtitle: 'SHA-bound human merge gate',
+    subtitleKey: 'board.col.ready.subtitle',
     dotClass: 'bg-cyan-500',
   },
   {
     id: 'done',
-    title: 'Done',
-    subtitle: 'Merged & completed',
+    subtitleKey: 'board.col.done.subtitle',
     dotClass: 'bg-sky-500',
   },
 ];
 
 const PRIORITY_FILTER_OPTIONS: Array<{
   id: 'all' | TaskPriority;
-  label: string;
+  labelKey: TranslationKey;
   dotClass?: string;
 }> = [
-  { id: 'all', label: 'All' },
-  { id: 'urgent', label: 'Urgent', dotClass: 'bg-rose-500' },
-  { id: 'high', label: 'High', dotClass: 'bg-amber-500' },
-  { id: 'medium', label: 'Med' },
-  { id: 'low', label: 'Low' },
+  { id: 'all', labelKey: 'board.filter.all' },
+  { id: 'urgent', labelKey: 'board.filter.urgent', dotClass: 'bg-rose-500' },
+  { id: 'high', labelKey: 'board.filter.high', dotClass: 'bg-amber-500' },
+  { id: 'medium', labelKey: 'board.filter.medium' },
+  { id: 'low', labelKey: 'board.filter.low' },
 ];
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -78,6 +74,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewProps) {
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const tasks = useAppStore((s) => s.tasks);
   const alerts = useAppStore((s) => s.alerts);
@@ -203,8 +200,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                   }
                 }
               }}
-              placeholder="Filter tasks..."
-              aria-label="Filter tasks"
+              placeholder={t('board.search.placeholder')}
+              aria-label={t('board.search.aria')}
               className="h-7 w-44 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none sm:w-56"
             />
             {search ? (
@@ -214,7 +211,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                   setSearch('');
                   searchInputRef.current?.focus();
                 }}
-                aria-label="Clear filter"
+                aria-label={t('board.search.clearAria')}
                 className="absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-3 w-3" />
@@ -232,7 +229,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           {/* Compact Priority Filter Pills */}
           <div
             role="group"
-            aria-label="Filter by priority"
+            aria-label={t('board.filter.priorityAria')}
             className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
           >
             {PRIORITY_FILTER_OPTIONS.map((opt) => {
@@ -253,7 +250,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                   {opt.dotClass && (
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
                   )}
-                  <span>{opt.label}</span>
+                  <span>{t(opt.labelKey)}</span>
                 </button>
               );
             })}
@@ -273,7 +270,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
             }`}
           >
             <Archive className="h-3 w-3 shrink-0" />
-            <span>Archived</span>
+            <span>{t('board.archived')}</span>
             {archivedCount > 0 && (
               <span className="font-mono-code tabular-nums text-[10px] opacity-75">
                 {archivedCount}
@@ -289,7 +286,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>New Task</span>
+          <span>{t('board.newTask')}</span>
         </button>
       </div>
 
@@ -302,7 +299,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           <div className="flex min-w-0 items-center gap-2 text-rose-700 dark:text-rose-300">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
             <span className="tabular-nums shrink-0 font-medium">
-              {unackedEscalations.length} escalated
+              {t('board.alerts.escalatedCount', { count: unackedEscalations.length })}
             </span>
             <span aria-hidden="true" className="text-rose-500/40">
               ·
@@ -324,7 +321,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                 }}
                 className="rounded px-2 py-0.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-500/[0.12] dark:text-rose-300"
               >
-                Inspect
+                {t('board.alerts.inspect')}
               </button>
             )}
             <button
@@ -333,7 +330,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
               className="inline-flex items-center gap-1 rounded border border-rose-500/25 px-2 py-0.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-500/[0.10] dark:text-rose-300"
             >
               <Check className="h-3 w-3" />
-              <span>Ack</span>
+              <span>{t('board.alerts.ack')}</span>
             </button>
           </div>
         </div>
@@ -345,6 +342,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
         className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3 sm:p-4 lg:flex-row lg:overflow-x-auto lg:overflow-y-hidden"
       >
         {COLUMNS.map((col) => {
+          const colTitle = getTaskStatusLabel(col.id, locale);
+          const colSubtitle = t(col.subtitleKey);
           const colTasks = filteredTasks
             .filter((t) => t.status === col.id)
             .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
@@ -386,8 +385,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                   type="button"
                   data-testid="toggle-done-column"
                   onClick={() => setDoneCollapsed(false)}
-                  title={`Expand ${col.title} (${col.subtitle})`}
-                  aria-label="Expand Done column"
+                  title={t('board.col.expandTitle', { title: colTitle, subtitle: colSubtitle })}
+                  aria-label={t('board.col.expandDoneAria')}
                   className="flex h-full w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-hover)]/40 lg:flex-col lg:justify-start lg:px-1 lg:py-2.5"
                 >
                   <ChevronLeft className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
@@ -396,20 +395,20 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                     {colTasks.length}
                   </span>
                   <span className="text-[12px] font-medium text-[var(--text-secondary)] lg:[writing-mode:vertical-rl]">
-                    {col.title}
+                    {colTitle}
                   </span>
                 </button>
               ) : (
                 <>
                   {/* Single 32px Column Header */}
                   <header
-                    title={col.subtitle}
+                    title={colSubtitle}
                     className="flex h-8 shrink-0 items-center justify-between gap-2 px-2.5 pt-1"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
                       <h3 className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                        {col.title}
+                        {colTitle}
                       </h3>
                       <span className="font-mono-code tabular-nums text-[11px] font-medium text-[var(--text-muted)]">
                         {colTasks.length}
@@ -421,8 +420,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                         type="button"
                         data-testid="toggle-done-column"
                         onClick={() => setDoneCollapsed(true)}
-                        title="Collapse Done column"
-                        aria-label="Collapse Done column"
+                        title={t('board.col.collapseDone')}
+                        aria-label={t('board.col.collapseDone')}
                         className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         <ChevronRight className="h-3.5 w-3.5" />
@@ -441,7 +440,9 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
 
                     {colTasks.length === 0 ? (
                       <div className="flex min-h-[88px] items-center justify-center rounded-md px-3 text-center text-[11px] text-[var(--text-faint)]">
-                        {isDropTarget ? `Drop to move to ${col.title}` : 'No tasks'}
+                        {isDropTarget
+                          ? t('board.col.dropToMove', { title: colTitle })
+                          : t('board.col.empty')}
                       </div>
                     ) : (
                       colTasks.map((task) => (

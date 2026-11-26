@@ -10,9 +10,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { PatrolConfig, PatrolKind, PatrolOutcome, PatrolRun } from '@24hours/shared';
+import type { PatrolConfig, PatrolOutcome, PatrolRun } from '@24hours/shared';
+import { useI18n, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { formatDurationMs, formatInterval, formatRelativeTime } from '../../utils/format';
+import {
+  formatDurationMs,
+  formatInterval,
+  formatRelativeTime,
+  getPatrolKindLabel,
+  getPatrolOutcomeMeta,
+} from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -24,26 +31,42 @@ interface PatrolsViewProps {
 }
 
 type RunOutcomeFilter = 'all' | 'triggered' | 'quiet' | 'error';
+type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
-const PATROL_KIND_DISPLAY: Record<PatrolKind, string> = {
-  command: 'Shell Command',
-  http_poll: 'HTTP Endpoint',
-  git_status: 'Git Working Tree',
-  issue_poll: 'Issue Poller',
-};
-
-const OUTCOME_FILTERS: Array<{ id: RunOutcomeFilter; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'triggered', label: 'Triggered' },
-  { id: 'quiet', label: 'Quiet' },
-  { id: 'error', label: 'Errors' },
+const OUTCOME_FILTERS: Array<{ id: RunOutcomeFilter; labelKey: TranslationKey }> = [
+  { id: 'all', labelKey: 'patrols.filter.all' },
+  { id: 'triggered', labelKey: 'patrols.filter.triggered' },
+  { id: 'quiet', labelKey: 'patrols.filter.quiet' },
+  { id: 'error', labelKey: 'patrols.filter.error' },
 ];
 
 function resolveRunOutcome(run: PatrolRun): PatrolOutcome | string | undefined {
   return run.outcome ?? (run as unknown as { status?: string }).status;
 }
 
-function getCardOutcomeDisplay(outcome?: PatrolOutcome | string): {
+function getCompactOutcomeLabel(
+  outcome: PatrolOutcome | string | undefined,
+  t: TranslateFn,
+  fallbackKey: TranslationKey,
+): string {
+  switch (outcome) {
+    case 'quiet':
+      return t('patrols.outcome.quiet');
+    case 'triggered':
+      return t('patrols.outcome.triggered');
+    case 'error':
+      return t('patrols.outcome.error');
+    case 'skipped':
+      return t('patrols.outcome.skipped');
+    default:
+      return outcome || t(fallbackKey);
+  }
+}
+
+function getCardOutcomeDisplay(
+  outcome: PatrolOutcome | string | undefined,
+  t: TranslateFn,
+): {
   label: string;
   dotClass: string;
   textClass: string;
@@ -51,45 +74,49 @@ function getCardOutcomeDisplay(outcome?: PatrolOutcome | string): {
   switch (outcome) {
     case 'quiet':
       return {
-        label: 'quiet · 0 tok',
+        label: t('patrols.outcome.quiet'),
         dotClass: 'bg-emerald-500',
         textClass: 'text-emerald-700 dark:text-emerald-400',
       };
     case 'triggered':
       return {
-        label: 'triggered',
+        label: t('patrols.outcome.triggered'),
         dotClass: 'bg-amber-500',
         textClass: 'text-amber-700 dark:text-amber-400',
       };
     case 'error':
       return {
-        label: 'error',
+        label: t('patrols.outcome.error'),
         dotClass: 'bg-rose-500',
         textClass: 'text-rose-700 dark:text-rose-400',
       };
     case 'skipped':
       return {
-        label: 'skipped · dedup',
+        label: t('patrols.outcome.skipped'),
         dotClass: 'bg-[var(--text-muted)]',
         textClass: 'text-[var(--text-muted)]',
       };
     default:
       return {
-        label: 'never run',
+        label: t('patrols.outcome.never'),
         dotClass: 'bg-[var(--text-faint)]',
         textClass: 'text-[var(--text-muted)]',
       };
   }
 }
 
-function getRunPillStyle(outcome?: PatrolOutcome | string, hasError?: boolean): {
+function getRunPillStyle(
+  outcome: PatrolOutcome | string | undefined,
+  hasError: boolean | undefined,
+  t: TranslateFn,
+): {
   label: string;
   dotClass: string;
   pillClass: string;
 } {
   if (outcome === 'error' || (hasError && outcome !== 'triggered')) {
     return {
-      label: outcome === 'error' ? 'error' : outcome || 'error',
+      label: getCompactOutcomeLabel(outcome, t, 'patrols.outcome.error'),
       dotClass: 'bg-rose-500',
       pillClass:
         'border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300',
@@ -98,28 +125,28 @@ function getRunPillStyle(outcome?: PatrolOutcome | string, hasError?: boolean): 
   switch (outcome) {
     case 'quiet':
       return {
-        label: 'quiet · 0 tok',
+        label: t('patrols.outcome.quiet'),
         dotClass: 'bg-emerald-500',
         pillClass:
           'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
       };
     case 'triggered':
       return {
-        label: 'triggered',
+        label: t('patrols.outcome.triggered'),
         dotClass: 'bg-amber-500',
         pillClass:
           'border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300',
       };
     case 'skipped':
       return {
-        label: 'skipped · dedup',
+        label: t('patrols.outcome.skipped'),
         dotClass: 'bg-[var(--text-muted)]',
         pillClass:
           'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]',
       };
     default:
       return {
-        label: outcome || 'unknown',
+        label: outcome || t('patrols.outcome.unknown'),
         dotClass: 'bg-[var(--text-faint)]',
         pillClass:
           'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]',
@@ -140,6 +167,7 @@ export function PatrolsView({
   newPatrolModalOpen = false,
   setNewPatrolModalOpen,
 }: PatrolsViewProps) {
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const patrols = useAppStore((s) => s.patrols);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
@@ -258,11 +286,14 @@ export function PatrolsView({
     for (const run of recentPatrolRuns) {
       if (!seen.has(run.patrolId)) {
         seen.add(run.patrolId);
-        options.push({ id: run.patrolId, name: `Deleted (${run.patrolId.slice(0, 8)})` });
+        options.push({
+          id: run.patrolId,
+          name: t('patrols.filter.deletedPatrol', { id: run.patrolId.slice(0, 8) }),
+        });
       }
     }
     return options;
-  }, [patrols, recentPatrolRuns]);
+  }, [patrols, recentPatrolRuns, t]);
 
   const effectivePatrolFilter =
     patrolFilter === 'all' || patrolFilterOptions.some((o) => o.id === patrolFilter)
@@ -343,11 +374,10 @@ export function PatrolsView({
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               <Radar className="h-4 w-4 text-[var(--accent-fg)]" />
-              <span>24h Patrols & Triggers</span>
+              <span>{t('patrols.header.title')}</span>
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              Quiet-by-default background loops with SHA-256 output-hash dedup — zero LLM tokens
-              burned while state is unchanged.
+              {t('patrols.header.subtitle')}
             </p>
           </div>
           <button
@@ -357,7 +387,7 @@ export function PatrolsView({
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>New Patrol</span>
+            <span>{t('patrols.header.newPatrol')}</span>
           </button>
         </div>
 
@@ -369,7 +399,7 @@ export function PatrolsView({
           {/* 1. 0-Token Quiet Rate */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
             <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
-              0-Token Quiet Rate
+              {t('patrols.stats.quietRate')}
             </div>
             <div className="mt-1 flex items-baseline gap-2">
               <span
@@ -382,14 +412,19 @@ export function PatrolsView({
                 {roiStats.quietRatePct !== null ? formatPercent(roiStats.quietRatePct) : '—'}
               </span>
               <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-                {roiStats.quietRuns}/{roiStats.totalRuns} ticks quiet
+                {t('patrols.stats.ticksQuiet', {
+                  quiet: roiStats.quietRuns,
+                  total: roiStats.totalRuns,
+                })}
               </span>
             </div>
           </div>
 
           {/* 2. Agent Wakes */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">Agent Wakes</div>
+            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
+              {t('patrols.stats.agentWakes')}
+            </div>
             <div className="mt-1 flex items-baseline gap-1.5">
               <span
                 className={`tabular-nums text-base font-semibold tracking-[-0.02em] ${
@@ -407,7 +442,7 @@ export function PatrolsView({
                     : 'text-[var(--text-muted)]'
                 }`}
               >
-                triggered
+                {t('patrols.stats.triggered')}
               </span>
             </div>
           </div>
@@ -415,31 +450,40 @@ export function PatrolsView({
           {/* 3. Active Patrols */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
             <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
-              Active Patrols
+              {t('patrols.stats.activePatrols')}
             </div>
             <div className="mt-1 flex items-baseline gap-1.5">
               <span className="tabular-nums text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                 {roiStats.enabledPatrols} / {roiStats.totalPatrols}
               </span>
-              <span className="text-[11px] text-[var(--text-muted)]">enabled</span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {t('patrols.stats.enabled')}
+              </span>
             </div>
           </div>
 
           {/* 4. Health / Errors */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
             <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
-              Health / Errors
+              {t('patrols.stats.health')}
             </div>
             <div className="mt-1 flex items-baseline gap-2">
               {roiStats.failingPatrols > 0 ? (
                 <>
                   <span className="inline-flex items-center gap-1.5 text-base font-semibold tracking-[-0.02em] text-rose-600 dark:text-rose-400">
                     <span className="h-1.5 w-1.5 rounded-full bg-rose-500" aria-hidden="true" />
-                    <span className="tabular-nums">{roiStats.failingPatrols} failing</span>
+                    <span className="tabular-nums">
+                      {t('patrols.stats.failingCount', { count: roiStats.failingPatrols })}
+                    </span>
                   </span>
                   {roiStats.errorRuns > 0 && (
                     <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-                      {roiStats.errorRuns} err {roiStats.errorRuns === 1 ? 'tick' : 'ticks'}
+                      {t(
+                        roiStats.errorRuns === 1
+                          ? 'patrols.stats.errorTickSingle'
+                          : 'patrols.stats.errorTickPlural',
+                        { count: roiStats.errorRuns },
+                      )}
                     </span>
                   )}
                 </>
@@ -449,7 +493,7 @@ export function PatrolsView({
                     className="h-1.5 w-1.5 rounded-full bg-emerald-500/70"
                     aria-hidden="true"
                   />
-                  <span>All nominal</span>
+                  <span>{t('patrols.stats.allNominal')}</span>
                 </span>
               )}
             </div>
@@ -460,7 +504,7 @@ export function PatrolsView({
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Configured Patrols{' '}
+              {t('patrols.configured.heading')}{' '}
               <span className="tabular-nums font-medium">({patrols.length})</span>
             </h3>
           </div>
@@ -469,11 +513,10 @@ export function PatrolsView({
             <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-10 text-center">
               <Radar className="mx-auto h-6 w-6 text-[var(--text-muted)]" />
               <h3 className="mt-2.5 text-sm font-medium text-[var(--text-primary)]">
-                No 24h patrols configured
+                {t('patrols.configured.emptyTitle')}
               </h3>
               <p className="mx-auto mt-1 max-w-md text-xs text-[var(--text-muted)]">
-                Add an issue poller, health check command, or Git working tree watchdog. Patrols
-                stay quiet until output actually changes.
+                {t('patrols.configured.emptyDesc')}
               </p>
               <button
                 type="button"
@@ -481,19 +524,20 @@ export function PatrolsView({
                 className="mt-4 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-medium text-white transition hover:brightness-110"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Add Your First Patrol</span>
+                <span>{t('patrols.configured.emptyCta')}</span>
               </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
               {patrols.map((patrol) => {
-                const outcomeDisplay = getCardOutcomeDisplay(patrol.lastOutcome);
+                const outcomeDisplay = getCardOutcomeDisplay(patrol.lastOutcome, t);
+                const fullOutcomeMeta = getPatrolOutcomeMeta(patrol.lastOutcome, locale);
                 const targetPane = panes.find((p) => p.id === patrol.targetPaneId);
                 const targetProbeText =
                   patrol.kind === 'git_status'
                     ? 'git status --porcelain'
                     : patrol.command || patrol.url || '';
-                const kindLabel = PATROL_KIND_DISPLAY[patrol.kind] ?? patrol.kind;
+                const kindLabel = getPatrolKindLabel(patrol.kind, locale);
                 const isRunning = runningId === patrol.id;
 
                 const borderAccentClass = !patrol.enabled
@@ -528,8 +572,15 @@ export function PatrolsView({
                         size="sm"
                         checked={patrol.enabled}
                         data-testid={`patrol-toggle-${patrol.id}`}
-                        aria-label={`${patrol.enabled ? 'Disable' : 'Enable'} ${patrol.name}`}
-                        title={patrol.enabled ? 'Disable patrol' : 'Enable patrol'}
+                        aria-label={t(
+                          patrol.enabled ? 'patrols.card.disableAria' : 'patrols.card.enableAria',
+                          { name: patrol.name },
+                        )}
+                        title={t(
+                          patrol.enabled
+                            ? 'patrols.card.disableTitle'
+                            : 'patrols.card.enableTitle',
+                        )}
                         onChange={(nextEnabled) =>
                           void updatePatrol(patrol.id, { enabled: nextEnabled })
                         }
@@ -547,10 +598,8 @@ export function PatrolsView({
                         </code>
                         <CopyButton
                           text={targetProbeText}
-                          label="Copy"
-                          copiedLabel="Copied"
-                          title="Copy probe command or URL"
-                          aria-label={`Copy probe for ${patrol.name}`}
+                          title={t('patrols.card.copyProbeTitle')}
+                          aria-label={t('patrols.card.copyProbeAria', { name: patrol.name })}
                           variant="ghost"
                           size="xs"
                           className="h-5 px-1.5 text-[10px] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 data-[copied=true]:opacity-100"
@@ -568,7 +617,9 @@ export function PatrolsView({
                               : 'text-[var(--text-muted)]'
                           }`}
                         >
-                          Every {formatInterval(patrol.intervalSeconds)}
+                          {t('patrols.card.everyInterval', {
+                            interval: formatInterval(patrol.intervalSeconds),
+                          })}
                         </span>
                         <span aria-hidden="true" className="text-[var(--text-faint)]">
                           ·
@@ -580,7 +631,9 @@ export function PatrolsView({
                               : 'text-[var(--text-muted)]'
                           }`}
                         >
-                          Dedup {formatInterval(patrol.dedupWindowSeconds)}
+                          {t('patrols.card.dedupWindow', {
+                            window: formatInterval(patrol.dedupWindowSeconds),
+                          })}
                         </span>
                         {targetPane && (
                           <>
@@ -607,8 +660,11 @@ export function PatrolsView({
                           }`}
                           title={
                             patrol.lastRunAt
-                              ? `Last run ${formatRelativeTime(patrol.lastRunAt)}`
-                              : 'No runs recorded yet'
+                              ? t('patrols.card.lastRunTooltip', {
+                                  outcome: fullOutcomeMeta.label,
+                                  time: formatRelativeTime(patrol.lastRunAt, locale),
+                                })
+                              : t('patrols.card.noRunsTooltip')
                           }
                         >
                           <span
@@ -621,7 +677,7 @@ export function PatrolsView({
                         </span>
                         {patrol.lastRunAt && (
                           <span className="tabular-nums text-[10.5px] text-[var(--text-faint)]">
-                            {formatRelativeTime(patrol.lastRunAt)}
+                            {formatRelativeTime(patrol.lastRunAt, locale)}
                           </span>
                         )}
                       </div>
@@ -633,8 +689,8 @@ export function PatrolsView({
                             setEditingPatrol(patrol);
                             setLocalModalOpen(true);
                           }}
-                          aria-label={`Edit ${patrol.name}`}
-                          title="Edit patrol"
+                          aria-label={t('patrols.card.editAria', { name: patrol.name })}
+                          title={t('patrols.card.editTitle')}
                           className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -643,8 +699,8 @@ export function PatrolsView({
                           type="button"
                           data-testid={`patrol-delete-${patrol.id}`}
                           onClick={() => setPendingDeletePatrol(patrol)}
-                          aria-label={`Delete ${patrol.name}`}
-                          title="Delete patrol"
+                          aria-label={t('patrols.card.deleteAria', { name: patrol.name })}
+                          title={t('patrols.card.deleteTitle')}
                           className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -663,7 +719,9 @@ export function PatrolsView({
                           ) : (
                             <Play className="h-3 w-3" />
                           )}
-                          <span>{isRunning ? 'Running…' : 'Run'}</span>
+                          <span>
+                            {isRunning ? t('patrols.card.running') : t('patrols.card.run')}
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -678,7 +736,7 @@ export function PatrolsView({
         <section className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Recent Patrol Runs{' '}
+              {t('patrols.runs.heading')}{' '}
               <span className="tabular-nums font-medium">
                 (
                 {hasActiveRunFilters
@@ -692,7 +750,7 @@ export function PatrolsView({
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
-                aria-label="Filter runs by outcome"
+                aria-label={t('patrols.runs.filterByOutcomeAria')}
                 className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
               >
                 {OUTCOME_FILTERS.map((filter) => {
@@ -710,20 +768,20 @@ export function PatrolsView({
                           : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
                       }`}
                     >
-                      {filter.label}
+                      {t(filter.labelKey)}
                     </button>
                   );
                 })}
               </div>
 
               <select
-                aria-label="Filter runs by patrol"
+                aria-label={t('patrols.runs.filterByPatrolAria')}
                 data-testid="patrol-runs-patrol-filter"
                 value={effectivePatrolFilter}
                 onChange={(e) => setPatrolFilter(e.target.value)}
                 className="h-7 max-w-[190px] cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
               >
-                <option value="all">All patrols</option>
+                <option value="all">{t('patrols.runs.allPatrols')}</option>
                 {patrolFilterOptions.map((option) => (
                   <option key={option.id} value={option.id}>
                     {option.name}
@@ -739,12 +797,11 @@ export function PatrolsView({
           >
             {recentPatrolRuns.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-                No patrol ticks recorded yet. Click &ldquo;Run&rdquo; on any patrol to verify quiet
-                vs triggered SHA-256 deduplication.
+                {t('patrols.runs.emptyNoRuns')}
               </div>
             ) : filteredRuns.length === 0 ? (
               <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-                <span>No patrol runs match the selected filters.</span>
+                <span>{t('patrols.runs.emptyFiltered')}</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -753,7 +810,7 @@ export function PatrolsView({
                   }}
                   className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                 >
-                  Reset filters
+                  {t('patrols.runs.resetFilters')}
                 </button>
               </div>
             ) : (
@@ -761,14 +818,14 @@ export function PatrolsView({
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 text-[11px] text-[var(--text-muted)]">
                     <tr>
-                      <th className="px-3.5 py-2 font-medium">Time</th>
-                      <th className="px-3.5 py-2 font-medium">Patrol</th>
-                      <th className="px-3.5 py-2 font-medium">Outcome</th>
-                      <th className="px-3.5 py-2 font-medium">SHA-256</th>
-                      <th className="px-3.5 py-2 font-medium">Duration</th>
-                      <th className="px-3.5 py-2 font-medium">Output / Summary</th>
+                      <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colTime')}</th>
+                      <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colPatrol')}</th>
+                      <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colOutcome')}</th>
+                      <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colSha256')}</th>
+                      <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colDuration')}</th>
+                      <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colOutput')}</th>
                       <th className="relative w-8 py-2 pr-3 pl-1">
-                        <span className="sr-only">Inspect</span>
+                        <span className="sr-only">{t('patrols.runs.colInspect')}</span>
                       </th>
                     </tr>
                   </thead>
@@ -777,7 +834,8 @@ export function PatrolsView({
                       const outcome = resolveRunOutcome(run);
                       const hasNonZeroExit = typeof run.exitCode === 'number' && run.exitCode !== 0;
                       const hasErrorDetail = Boolean(run.error);
-                      const pill = getRunPillStyle(outcome, hasErrorDetail || hasNonZeroExit);
+                      const pill = getRunPillStyle(outcome, hasErrorDetail || hasNonZeroExit, t);
+                      const fullOutcomeMeta = getPatrolOutcomeMeta(outcome, locale);
                       const isDedupMatch = dedupMatchedRunIds.has(run.id);
                       const hasOutput = Boolean(run.error || run.outputSnippet);
                       const patrolName =
@@ -791,7 +849,7 @@ export function PatrolsView({
                           className="group cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/50"
                         >
                           <td className="tabular-nums whitespace-nowrap px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
-                            {formatRelativeTime(run.finishedAt || run.startedAt)}
+                            {formatRelativeTime(run.finishedAt || run.startedAt, locale)}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2 font-medium text-[var(--text-primary)]">
                             {patrolName}
@@ -799,7 +857,7 @@ export function PatrolsView({
                           <td className="whitespace-nowrap px-3.5 py-2">
                             {/* Single unified pill — merges exit N directly into outcome pill */}
                             <span
-                              title={run.error ?? undefined}
+                              title={run.error ?? fullOutcomeMeta.label}
                               className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${pill.pillClass}`}
                             >
                               <span
@@ -807,16 +865,18 @@ export function PatrolsView({
                                 aria-hidden="true"
                               />
                               <span>{pill.label}</span>
-                              {hasNonZeroExit && (
+                              {typeof run.exitCode === 'number' && run.exitCode !== 0 && (
                                 <span
                                   data-testid="patrol-run-exit-code"
                                   className="font-mono-code tabular-nums"
                                 >
-                                  · exit {run.exitCode}
+                                  {t('patrols.runs.exitCodeBadge', { code: run.exitCode })}
                                 </span>
                               )}
                               {hasErrorDetail && outcome !== 'error' && (
-                                <span data-testid="patrol-run-error-badge">· error</span>
+                                <span data-testid="patrol-run-error-badge">
+                                  {t('patrols.runs.errorBadge')}
+                                </span>
                               )}
                             </span>
                           </td>
@@ -826,8 +886,8 @@ export function PatrolsView({
                                 className="inline-flex items-center gap-1.5"
                                 title={
                                   isDedupMatch
-                                    ? `SHA-256 ${run.outputHash} — matches immediately prior run for this patrol; deduplicated so 0 LLM tokens were spent.`
-                                    : `SHA-256 ${run.outputHash}`
+                                    ? t('patrols.runs.hashDedupTooltip', { hash: run.outputHash })
+                                    : t('patrols.runs.hashTooltip', { hash: run.outputHash })
                                 }
                               >
                                 <span className="font-mono-code tabular-nums text-[var(--text-muted)]">
@@ -842,7 +902,7 @@ export function PatrolsView({
                                       className="h-1 w-1 rounded-full bg-emerald-500"
                                       aria-hidden="true"
                                     />
-                                    <span>= dedup</span>
+                                    <span>{t('patrols.runs.dedupBadge')}</span>
                                   </span>
                                 )}
                               </div>
@@ -874,7 +934,9 @@ export function PatrolsView({
                                 )}
                               </div>
                             ) : (
-                              <span className="text-[var(--text-faint)]">No output diff</span>
+                              <span className="text-[var(--text-faint)]">
+                                {t('patrols.runs.noOutputDiff')}
+                              </span>
                             )}
                           </td>
                           <td className="w-8 whitespace-nowrap py-2 pr-3 pl-1 text-right">
@@ -885,11 +947,11 @@ export function PatrolsView({
                                 e.stopPropagation();
                                 setSelectedRun(run);
                               }}
-                              aria-label={`Inspect output for ${patrolName}`}
+                              aria-label={t('patrols.runs.inspectAria', { name: patrolName })}
                               title={
                                 hasOutput
-                                  ? 'Inspect run output'
-                                  : 'Inspect run details (no output diff)'
+                                  ? t('patrols.runs.inspectOutputTitle')
+                                  : t('patrols.runs.inspectDetailsTitle')
                               }
                               className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition group-hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
                                 hasOutput
@@ -917,7 +979,7 @@ export function PatrolsView({
           const outcome = resolveRunOutcome(selectedRun);
           const hasNonZeroExit =
             typeof selectedRun.exitCode === 'number' && selectedRun.exitCode !== 0;
-          const pill = getRunPillStyle(outcome, Boolean(selectedRun.error) || hasNonZeroExit);
+          const pill = getRunPillStyle(outcome, Boolean(selectedRun.error) || hasNonZeroExit, t);
           const patrolName =
             patrolNameById.get(selectedRun.patrolId) ?? selectedRun.patrolId.slice(0, 8);
           const patrolExists = patrols.some((p) => p.id === selectedRun.patrolId);
@@ -925,16 +987,19 @@ export function PatrolsView({
           const isDedupMatch = dedupMatchedRunIds.has(selectedRun.id);
 
           const combinedCopyParts: string[] = [];
-          if (selectedRun.error) combinedCopyParts.push(`Error:\n${selectedRun.error}`);
+          if (selectedRun.error) {
+            combinedCopyParts.push(`${t('patrols.inspector.errorLabel')}:\n${selectedRun.error}`);
+          }
           if (selectedRun.outputSnippet) combinedCopyParts.push(selectedRun.outputSnippet);
-          const combinedCopyText = combinedCopyParts.join('\n\n') || 'No output diff';
+          const combinedCopyText =
+            combinedCopyParts.join('\n\n') || t('patrols.runs.noOutputDiff');
 
           return (
             <div
               data-testid="patrol-output-modal"
               role="dialog"
               aria-modal="true"
-              aria-label="Patrol Run Output"
+              aria-label={t('patrols.inspector.dialogAria')}
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
               onMouseDown={(e) => {
                 if (e.target === e.currentTarget) setSelectedRun(null);
@@ -956,22 +1021,27 @@ export function PatrolsView({
                           aria-hidden="true"
                         />
                         <span>{pill.label}</span>
-                        {hasNonZeroExit && (
+                        {typeof selectedRun.exitCode === 'number' && selectedRun.exitCode !== 0 && (
                           <span className="font-mono-code tabular-nums">
-                            · exit {selectedRun.exitCode}
+                            {t('patrols.runs.exitCodeBadge', { code: selectedRun.exitCode })}
                           </span>
                         )}
                       </span>
                     </div>
                     <div className="tabular-nums mt-0.5 text-[11px] text-[var(--text-muted)]">
-                      Finished {formatRelativeTime(selectedRun.finishedAt || selectedRun.startedAt)}
+                      {t('patrols.inspector.finishedAt', {
+                        time: formatRelativeTime(
+                          selectedRun.finishedAt || selectedRun.startedAt,
+                          locale,
+                        ),
+                      })}
                     </div>
                   </div>
                   <button
                     type="button"
                     data-testid="patrol-output-close"
                     onClick={() => setSelectedRun(null)}
-                    aria-label="Close patrol output modal"
+                    aria-label={t('patrols.inspector.closeAria')}
                     className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
                   >
                     <X className="h-4 w-4" />
@@ -990,10 +1060,12 @@ export function PatrolsView({
                             : 'text-[var(--text-primary)]'
                         }
                       >
-                        Exit{' '}
-                        {selectedRun.exitCode !== undefined && selectedRun.exitCode !== null
-                          ? selectedRun.exitCode
-                          : '—'}
+                        {t('patrols.inspector.exitCode', {
+                          code:
+                            selectedRun.exitCode !== undefined && selectedRun.exitCode !== null
+                              ? selectedRun.exitCode
+                              : '—',
+                        })}
                       </span>
                       <span aria-hidden="true" className="text-[var(--text-faint)]">
                         ·
@@ -1004,7 +1076,7 @@ export function PatrolsView({
                       </span>
                       <span
                         className="whitespace-nowrap"
-                        title={selectedRun.outputHash ?? 'No SHA-256 hash recorded'}
+                        title={selectedRun.outputHash ?? t('patrols.inspector.noHashTooltip')}
                       >
                         SHA-256{' '}
                         <span className="text-[var(--text-primary)]">
@@ -1014,13 +1086,13 @@ export function PatrolsView({
                       {isDedupMatch && (
                         <span
                           className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-px font-sans text-[10px] font-medium text-emerald-700 dark:text-emerald-400"
-                          title="Matched immediately prior run hash — 0 LLM tokens spent"
+                          title={t('patrols.inspector.dedupMatchTooltip')}
                         >
                           <span
                             className="h-1 w-1 rounded-full bg-emerald-500"
                             aria-hidden="true"
                           />
-                          <span>= dedup</span>
+                          <span>{t('patrols.runs.dedupBadge')}</span>
                         </span>
                       )}
                     </div>
@@ -1028,10 +1100,9 @@ export function PatrolsView({
                     {selectedRun.outputHash && (
                       <CopyButton
                         text={selectedRun.outputHash}
-                        label="Copy hash"
-                        copiedLabel="Copied"
-                        title="Copy full SHA-256 hash"
-                        aria-label="Copy full SHA-256 hash"
+                        label={t('patrols.inspector.copyHash')}
+                        title={t('patrols.inspector.copyHashTitle')}
+                        aria-label={t('patrols.inspector.copyHashTitle')}
                         variant="ghost"
                         size="xs"
                       />
@@ -1051,20 +1122,23 @@ export function PatrolsView({
                           <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                         )}
                         <span>
-                          {selectedRun.error ? 'Error & Output' : 'Patrol Output'}
+                          {selectedRun.error
+                            ? t('patrols.inspector.errorAndOutput')
+                            : t('patrols.inspector.patrolOutput')}
                         </span>
                       </div>
 
                       <div className="flex items-center gap-1.5">
                         <CopyButton
                           text={combinedCopyText}
-                          label="Copy"
-                          copiedLabel="Copied"
                           data-testid="patrol-output-copy"
                           variant="secondary"
                           size="xs"
                           onCopied={() =>
-                            pushToast({ title: 'Copied patrol output', tone: 'info' })
+                            pushToast({
+                              title: t('patrols.inspector.copiedOutputToast'),
+                              tone: 'info',
+                            })
                           }
                         />
                         {patrolExists && (
@@ -1078,7 +1152,11 @@ export function PatrolsView({
                             <RotateCw
                               className={`h-3 w-3 ${isRerunning ? 'animate-spin' : ''}`}
                             />
-                            <span>{isRerunning ? 'Running…' : 'Run Patrol Again'}</span>
+                            <span>
+                              {isRerunning
+                                ? t('patrols.card.running')
+                                : t('patrols.inspector.runAgain')}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -1088,7 +1166,7 @@ export function PatrolsView({
                       {selectedRun.error && (
                         <div className="border-b border-rose-500/20 bg-rose-500/8 px-3.5 py-2.5">
                           <div className="text-[10px] font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">
-                            Error
+                            {t('patrols.inspector.errorLabel')}
                           </div>
                           <pre className="font-mono-code mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-rose-700 dark:text-rose-300">
                             {selectedRun.error}
@@ -1104,7 +1182,7 @@ export function PatrolsView({
                             : 'text-[var(--text-muted)]'
                         }`}
                       >
-                        {selectedRun.outputSnippet || 'No output diff recorded for this run.'}
+                        {selectedRun.outputSnippet || t('patrols.inspector.noOutputRecorded')}
                       </pre>
                     </div>
                   </div>
@@ -1118,13 +1196,13 @@ export function PatrolsView({
 
       <ConfirmDialog
         open={Boolean(pendingDeletePatrol)}
-        title="Delete Patrol"
+        title={t('patrols.deleteDialog.title')}
         description={
           pendingDeletePatrol
-            ? `Are you sure you want to delete the patrol "${pendingDeletePatrol.name}"? Scheduled checks for this patrol will stop immediately.`
+            ? t('patrols.deleteDialog.description', { name: pendingDeletePatrol.name })
             : ''
         }
-        confirmLabel="Delete Patrol"
+        confirmLabel={t('patrols.deleteDialog.confirm')}
         busy={deletingPatrol}
         onConfirm={handleConfirmDeletePatrol}
         onCancel={() => setPendingDeletePatrol(null)}

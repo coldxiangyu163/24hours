@@ -11,8 +11,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { PaneConfig, PaneRole, ReviewVerdict, Task, TaskPriority } from '@24hours/shared';
+import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { isTaskEscalated } from '../../utils/briefing';
-import { formatRelativeTime, shortSha } from '../../utils/format';
+import { formatRelativeTime, getPriorityLabel, shortSha } from '../../utils/format';
 
 interface TaskCardProps {
   task: Task;
@@ -29,22 +30,55 @@ interface TaskCardProps {
   onOpenMergeGate?: (task: Task) => void;
 }
 
-const ROLE_SHORT_LABEL: Record<PaneRole, string> = {
-  dev: 'Dev',
-  review: 'Rev',
-  advisor: 'Adv',
-  custom: 'Aux',
-};
+type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
-function PriorityIndicator({ priority }: { priority: TaskPriority }) {
+function getRoleShortLabel(role: PaneRole, t: TranslateFn): string {
+  switch (role) {
+    case 'dev':
+      return 'Dev';
+    case 'review':
+      return 'Rev';
+    case 'advisor':
+      return 'Adv';
+    case 'custom':
+      return t('board.card.roleShort.custom');
+  }
+}
+
+function getVerdictDecisionLabel(
+  decision: ReviewVerdict['decision'],
+  t: TranslateFn,
+): string {
+  switch (decision) {
+    case 'approved':
+      return t('board.verdict.decision.approved');
+    case 'changes_requested':
+      return t('board.verdict.decision.changes_requested');
+    case 'escalated':
+      return t('board.verdict.decision.escalated');
+  }
+}
+
+function PriorityIndicator({
+  priority,
+  locale,
+  t,
+}: {
+  priority: TaskPriority;
+  locale: Locale;
+  t: TranslateFn;
+}) {
+  const priorityLabel = getPriorityLabel(priority, locale);
+  const priorityTitle = t('board.card.priorityTitle', { priority: priorityLabel });
+
   if (priority === 'urgent') {
     return (
       <span
-        title="Urgent priority"
+        title={priorityTitle}
         className="inline-flex shrink-0 items-center gap-0.5 rounded bg-rose-500/[0.09] px-1 py-0.5 text-[10px] font-semibold leading-none text-rose-600 dark:text-rose-400"
       >
         <AlertCircle className="h-2.5 w-2.5 shrink-0" />
-        <span>Urgent</span>
+        <span>{priorityLabel}</span>
       </span>
     );
   }
@@ -52,11 +86,11 @@ function PriorityIndicator({ priority }: { priority: TaskPriority }) {
   if (priority === 'high') {
     return (
       <span
-        title="High priority"
+        title={priorityTitle}
         className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium leading-none text-amber-600 dark:text-amber-400"
       >
         <span className="h-2.5 w-[2.5px] rounded-full bg-amber-500" aria-hidden="true" />
-        <span>High</span>
+        <span>{priorityLabel}</span>
       </span>
     );
   }
@@ -65,8 +99,8 @@ function PriorityIndicator({ priority }: { priority: TaskPriority }) {
   const bars = priority === 'medium' ? 2 : 1;
   return (
     <span
-      title={priority === 'medium' ? 'Medium priority' : 'Low priority'}
-      aria-label={priority === 'medium' ? 'Medium priority' : 'Low priority'}
+      title={priorityTitle}
+      aria-label={priorityTitle}
       className="inline-flex shrink-0 items-end gap-[1.5px] py-0.5 text-[var(--text-faint)]"
     >
       <span className="h-1.5 w-[2px] rounded-[0.5px] bg-current opacity-85" />
@@ -81,6 +115,7 @@ function PriorityIndicator({ priority }: { priority: TaskPriority }) {
 function summarizeLatestRoundVerdicts(
   verdicts: readonly ReviewVerdict[],
   panes: readonly PaneConfig[],
+  t: TranslateFn,
 ): {
   label: string;
   tooltip: string;
@@ -107,7 +142,7 @@ function summarizeLatestRoundVerdicts(
 
   const paneName = (id: string) => panes.find((p) => p.id === id)?.name ?? id;
   const tooltip = roundVerdicts
-    .map((v) => `R${v.round} ${paneName(v.reviewerPaneId)}: ${v.decision.replace(/_/g, ' ')}`)
+    .map((v) => `R${v.round} ${paneName(v.reviewerPaneId)}: ${getVerdictDecisionLabel(v.decision, t)}`)
     .join('\n');
 
   const toneClass =
@@ -134,6 +169,7 @@ export function TaskCard({
   onQuickReview,
   onOpenMergeGate,
 }: TaskCardProps) {
+  const { locale, t } = useI18n();
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId);
   const escalated = isTaskEscalated(task);
   const isReady = task.status === 'ready';
@@ -143,7 +179,7 @@ export function TaskCard({
   const trimmedDescription = task.description?.trim() || '';
   const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
   const verdictSummary = hasVerdicts
-    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes)
+    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t)
     : null;
 
   const handleDragStart = (e: DragEvent<HTMLDivElement>) => {
@@ -190,7 +226,7 @@ export function TaskCard({
             )}
             {task.mergedSha && (
               <span
-                title={`Merged @ ${shortSha(task.mergedSha)}`}
+                title={t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })}
                 className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[10.5px] text-[var(--text-muted)]"
               >
                 <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-500/80" />
@@ -199,13 +235,13 @@ export function TaskCard({
             )}
             {task.archived && (
               <Archive
-                aria-label="Archived"
+                aria-label={t('board.archived')}
                 className="h-3 w-3 shrink-0 text-[var(--text-faint)]"
               />
             )}
           </div>
           <span className="tabular-nums shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
-            {formatRelativeTime(task.updatedAt)}
+            {formatRelativeTime(task.updatedAt, locale)}
           </span>
         </div>
 
@@ -232,7 +268,7 @@ export function TaskCard({
   const showFooter = hasStatusSignals || visibleLabels.length > 0 || Boolean(assignedPane);
 
   const roleInitials = assignedPane
-    ? ROLE_SHORT_LABEL[assignedPane.role] ?? assignedPane.name.slice(0, 3)
+    ? getRoleShortLabel(assignedPane.role, t) || assignedPane.name.slice(0, 3)
     : null;
 
   const conclusionAccentClass = escalated
@@ -280,17 +316,17 @@ export function TaskCard({
               #{task.seq}
             </span>
           )}
-          <PriorityIndicator priority={task.priority} />
+          <PriorityIndicator priority={task.priority} locale={locale} t={t} />
           {task.archived && (
             <Archive
-              aria-label="Archived"
+              aria-label={t('board.archived')}
               className="h-3 w-3 shrink-0 text-[var(--text-faint)]"
             />
           )}
         </div>
 
         <span className="tabular-nums shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
-          {formatRelativeTime(task.updatedAt)}
+          {formatRelativeTime(task.updatedAt, locale)}
         </span>
       </div>
 
@@ -323,7 +359,10 @@ export function TaskCard({
               <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
                 <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
                 <span>
-                  Escalated · R{task.reviewRound}/{task.maxReviewRounds}
+                  {t('board.card.escalatedRound', {
+                    round: task.reviewRound,
+                    max: task.maxReviewRounds,
+                  })}
                 </span>
               </span>
             ) : showVerdictChip && verdictSummary ? (
@@ -344,8 +383,8 @@ export function TaskCard({
 
             {verifyFailed && (
               <span
-                title="Latest verification failed"
-                aria-label="Verification failed"
+                title={t('board.card.verifyFailedTitle')}
+                aria-label={t('board.card.verifyFailedAria')}
                 className="inline-flex shrink-0 items-center text-rose-500"
               >
                 <XCircle className="h-3.5 w-3.5" />
@@ -354,8 +393,8 @@ export function TaskCard({
 
             {showVerifiedIcon && (
               <span
-                title={`Verified @ ${shortSha(task.verifiedSha)}`}
-                aria-label="Verified"
+                title={t('board.card.verifiedAtTitle', { sha: shortSha(task.verifiedSha) })}
+                aria-label={t('board.card.verifiedAria')}
                 className="inline-flex shrink-0 items-center text-emerald-500"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
@@ -374,7 +413,7 @@ export function TaskCard({
 
           {assignedPane && roleInitials && (
             <span
-              title={`Assigned to ${assignedPane.name}`}
+              title={t('board.card.assignedToTitle', { name: assignedPane.name })}
               className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
             >
               {roleInitials}
@@ -389,7 +428,7 @@ export function TaskCard({
           type="button"
           data-testid={`task-quick-dispatch-${task.id}`}
           disabled={!hasDevPane}
-          title={hasDevPane ? 'Dispatch task to Dev pane' : 'No Dev pane configured'}
+          title={hasDevPane ? t('board.card.dispatchTitle') : t('board.card.noDevPane')}
           onClick={(e) => {
             e.stopPropagation();
             onQuickDispatch?.(task);
@@ -397,7 +436,7 @@ export function TaskCard({
           className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Send className="h-2.5 w-2.5 text-emerald-500" />
-          <span>Dispatch</span>
+          <span>{t('board.card.dispatch')}</span>
         </button>
       )}
 
@@ -406,7 +445,7 @@ export function TaskCard({
           type="button"
           data-testid={`task-quick-review-${task.id}`}
           disabled={!hasReviewPane}
-          title={hasReviewPane ? 'Send task to Review pane' : 'No Review pane configured'}
+          title={hasReviewPane ? t('board.card.reviewTitle') : t('board.card.noReviewPane')}
           onClick={(e) => {
             e.stopPropagation();
             onQuickReview?.(task);
@@ -414,7 +453,7 @@ export function TaskCard({
           className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-45"
         >
           <ArrowRight className="h-2.5 w-2.5 text-amber-500" />
-          <span>Send to Review</span>
+          <span>{t('board.card.sendToReview')}</span>
         </button>
       )}
 
@@ -429,7 +468,7 @@ export function TaskCard({
           className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
         >
           <GitMerge className="h-2.5 w-2.5 text-emerald-500" />
-          <span>Merge Gate</span>
+          <span>{t('board.card.mergeGate')}</span>
         </button>
       )}
     </div>
