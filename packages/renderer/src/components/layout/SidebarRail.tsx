@@ -118,7 +118,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         {/* Brand header (h-11 = 44px aligned with TopBar) */}
         <div
           className={`flex h-11 shrink-0 items-center border-b border-[var(--border-subtle)] ${
-            effectiveCollapsed ? 'justify-center px-1' : 'justify-between px-2.5'
+            effectiveCollapsed ? 'justify-center px-1' : 'justify-between px-2'
           }`}
         >
           <button
@@ -127,7 +127,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               setActiveView('panes');
               closeDrawer();
             }}
-            className="flex min-w-0 items-center gap-2 overflow-hidden text-left"
+            className={`flex min-w-0 items-center gap-2 overflow-hidden text-left ${
+              effectiveCollapsed ? '' : 'pl-[5px]'
+            }`}
             title={`${APP_NAME} v${APP_VERSION}`}
           >
             <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
@@ -169,7 +171,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         <div
           ref={dropdownRef}
           className={`relative border-b border-[var(--border-subtle)] ${
-            effectiveCollapsed ? 'p-1.5' : 'p-2'
+            effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
           }`}
         >
           <button
@@ -177,7 +179,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             data-testid="workspace-switcher"
             onClick={() => setWsDropdownOpen((v) => !v)}
             className={`flex w-full items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 text-left text-xs transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
+              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-[9px]'
             }`}
             title={
               activeWorkspace
@@ -268,7 +270,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
         {/* Primary navigation */}
         <nav
-          className={`flex-1 space-y-0.5 ${effectiveCollapsed ? 'p-1.5' : 'px-1.5 py-2'}`}
+          className={`flex-1 space-y-0.5 ${effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'}`}
           aria-label={t('shell.primaryNav')}
         >
           {NAV_ITEMS.map((item) => {
@@ -304,7 +306,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 }}
                 title={`${label} (${modKey}${item.shortcut})`}
                 className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
-                  effectiveCollapsed ? 'justify-center px-0' : 'justify-between gap-1.5 px-2'
+                  effectiveCollapsed ? 'justify-center px-0' : 'justify-between gap-1.5 px-2.5'
                 } ${
                   active
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
@@ -355,7 +357,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         {/* Bottom utilities */}
         <div
           className={`space-y-0.5 border-t border-[var(--border-subtle)] ${
-            effectiveCollapsed ? 'p-1.5' : 'px-1.5 py-2'
+            effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
           }`}
         >
           {/* Desktop expand toggle when rail is collapsed */}
@@ -380,7 +382,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               closeDrawer();
             }}
             className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
+              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
             } ${
               alertsPopoverOpen
                 ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
@@ -424,7 +426,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             data-testid="theme-toggle"
             onClick={toggleTheme}
             className={`group flex w-full items-center rounded-md py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
+              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
             }`}
             title={theme === 'dark' ? t('shell.switchToLight') : t('shell.switchToDark')}
           >
@@ -440,7 +442,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             </div>
           </button>
 
-          {/* Daemon status: single 6px dot + muted label */}
+          {/* Daemon status: optical-centered 6px dot inside 14px slot + muted label */}
           <button
             type="button"
             data-testid="daemon-status"
@@ -450,23 +452,31 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               closeDrawer();
             }}
             className={`flex w-full items-center rounded-md py-1.5 text-left text-[11px] transition hover:bg-[var(--bg-elevated)] ${
-              effectiveCollapsed ? 'justify-center px-0' : 'gap-2 px-2'
+              effectiveCollapsed ? 'justify-center px-0' : 'gap-2 px-2.5'
             }`}
             title={t('shell.daemonTooltip', {
               url: daemonUrl,
               httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
-              wsStatus,
+              wsStatus:
+                wsStatus === 'connected'
+                  ? t('settings.daemon.wsConnected')
+                  : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+                    ? t('settings.daemon.wsReconnecting')
+                    : t('settings.daemon.wsDisconnected'),
             })}
           >
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                isOnline && isWsLive
-                  ? 'bg-emerald-500'
-                  : isOnline
-                    ? 'bg-amber-500 animate-pulse'
-                    : 'bg-rose-500'
-              }`}
-            />
+            <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+              <span
+                data-testid="daemon-status-dot"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isOnline && isWsLive
+                    ? 'bg-emerald-500'
+                    : isOnline
+                      ? 'bg-amber-500 animate-pulse'
+                      : 'bg-rose-500'
+                }`}
+              />
+            </span>
             {!effectiveCollapsed && (
               <span
                 className={`truncate ${

@@ -31,12 +31,16 @@ import {
   translate,
   type TranslationKey,
 } from '../src/i18n';
-import { AdaptersSection } from '../src/components/settings/AdaptersSection';
+import {
+  AdaptersSection,
+  formatDisplayBinaryPath,
+} from '../src/components/settings/AdaptersSection';
 import { DaemonConnectionSection } from '../src/components/settings/DaemonConnectionSection';
 import { GeneralSection } from '../src/components/settings/GeneralSection';
 import { GuardrailsSection } from '../src/components/settings/GuardrailsSection';
 import { SettingsView } from '../src/components/settings/SettingsView';
 import { SquadSection } from '../src/components/settings/SquadSection';
+import { PatrolsView } from '../src/components/patrols/PatrolsView';
 import { DEFAULT_TERMINAL_FONT_SIZE, useAppStore } from '../src/store/appStore';
 
 function makeWorkspace(overrides?: Partial<WorkspaceConfig>): WorkspaceConfig {
@@ -224,12 +228,14 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     });
   });
 
-  it('renders ONLY the active discrete tab in SettingsView and uses flush-left 2-pane split without mx-auto', () => {
+  it('renders ONLY the active discrete tab in SettingsView with flush-left secondary rail and unified centered max-w-4xl canvas', () => {
     const generalHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'general' }),
     );
     expect(generalHtml).toContain('data-testid="settings-view"');
-    expect(generalHtml).not.toContain('mx-auto');
+    // Unified centered max-w-4xl canvas across all 5 tabs (no max-w-3xl width jump)
+    expect(generalHtml).toContain('mx-auto w-full max-w-4xl');
+    expect(generalHtml).not.toContain('max-w-3xl');
     expect(generalHtml).toContain('data-testid="settings-tab-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-adapters"');
     expect(generalHtml).toContain('data-testid="settings-tab-daemon"');
@@ -244,10 +250,12 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).not.toContain('data-testid="squad-section"');
     expect(generalHtml).not.toContain('data-testid="guardrails-section"');
 
-    // Policy tab renders ONLY GuardrailsSection
+    // Policy tab renders ONLY GuardrailsSection with identical max-w-4xl width
     const policyHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'policy' }),
     );
+    expect(policyHtml).toContain('mx-auto w-full max-w-4xl');
+    expect(policyHtml).not.toContain('max-w-3xl');
     expect(policyHtml).toContain('data-testid="guardrails-section"');
     expect(policyHtml).not.toContain('data-testid="general-section"');
     expect(policyHtml).not.toContain('data-testid="adapters-section"');
@@ -258,6 +266,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const adaptersHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'adapters' }),
     );
+    expect(adaptersHtml).toContain('mx-auto w-full max-w-4xl');
     expect(adaptersHtml).toContain('data-testid="adapters-section"');
     expect(adaptersHtml).not.toContain('data-testid="general-section"');
     expect(adaptersHtml).not.toContain('data-testid="guardrails-section"');
@@ -266,6 +275,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const daemonHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'daemon' }),
     );
+    expect(daemonHtml).toContain('mx-auto w-full max-w-4xl');
     expect(daemonHtml).toContain('data-testid="daemon-connection-section"');
     expect(daemonHtml).not.toContain('data-testid="general-section"');
     expect(daemonHtml).not.toContain('data-testid="open-shortcuts-button"');
@@ -275,6 +285,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const squadHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'squad' }),
     );
+    expect(squadHtml).toContain('mx-auto w-full max-w-4xl');
     expect(squadHtml).toContain('data-testid="squad-section"');
     expect(squadHtml).not.toContain('data-testid="general-section"');
     expect(squadHtml).not.toContain('data-testid="guardrails-section"');
@@ -412,5 +423,87 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(squadHtml).toContain('2 个窗格');
     expect(squadHtml).toContain('添加窗格');
     expect(squadHtml).toContain('窗格与角色');
+    expect(squadHtml).toContain('md:opacity-50');
+    expect(squadHtml).not.toContain('md:opacity-0');
+  });
+
+  it('shortens home-directory binary paths with ~/ while keeping full absolute path in tooltip', () => {
+    expect(formatDisplayBinaryPath('/home/coldxiangyu/.local/bin/claude')).toBe(
+      '~/.local/bin/claude',
+    );
+    expect(formatDisplayBinaryPath('/Users/alice/.nvm/bin/codex')).toBe('~/.nvm/bin/codex');
+    expect(formatDisplayBinaryPath('/usr/local/bin/claude')).toBe('/usr/local/bin/claude');
+
+    useAppStore.setState({
+      locale: 'zh-CN',
+      adapters: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          command: 'claude',
+          description: 'Anthropic coding CLI',
+          detected: true,
+          version: '1.0.24',
+          binaryPath: '/home/coldxiangyu/.local/bin/claude',
+          capabilities: { hooks: true, osc: true, resume: true, readOnly: true },
+        },
+      ],
+    });
+    const html = renderToStaticMarkup(createElement(AdaptersSection));
+    expect(html).toContain('>~/.local/bin/claude<');
+    expect(html).toContain('title="点击复制：/home/coldxiangyu/.local/bin/claude"');
+  });
+
+  it('localizes DaemonConnectionSection wsStatus and renders consistent 3-card headings', () => {
+    useAppStore.setState({ locale: 'zh-CN', wsStatus: 'connected' });
+    const zhConnected = renderToStaticMarkup(createElement(DaemonConnectionSection));
+    expect(zhConnected).toContain('已连接 · WS 已连接');
+    expect(zhConnected).not.toContain('WS connected');
+    expect(zhConnected).toContain('远程访问链接');
+    expect(zhConnected).toContain('目标服务地址');
+    expect(zhConnected).toContain('运行诊断');
+
+    useAppStore.setState({ locale: 'zh-CN', wsStatus: 'reconnecting' });
+    const zhReconnecting = renderToStaticMarkup(createElement(DaemonConnectionSection));
+    expect(zhReconnecting).toContain('已连接 · WS 重连中');
+
+    useAppStore.setState({ locale: 'en', wsStatus: 'connected' });
+    const enConnected = renderToStaticMarkup(createElement(DaemonConnectionSection));
+    expect(enConnected).toContain('Connected · WS connected');
+    expect(enConnected).toContain('Remote Access Link');
+    expect(enConnected).toContain('Target Daemon');
+    expect(enConnected).toContain('Runtime Diagnostics');
+  });
+
+  it('uses full-width single column for 1 patrol and 2-column grid for 2+ patrols in PatrolsView', () => {
+    const basePatrol = {
+      id: 'patrol-1',
+      workspaceId: 'ws-demo',
+      name: 'Git Dirty Check',
+      kind: 'git_status' as const,
+      intervalSeconds: 300,
+      enabled: true,
+      autoCreateTask: true,
+      createTaskSeverity: 'normal' as const,
+      notifyOnTrigger: true,
+      targetPaneId: 'pane-dev',
+      createdAt: '2026-11-26T00:00:00.000Z',
+      updatedAt: '2026-11-26T00:00:00.000Z',
+    };
+
+    useAppStore.setState({ locale: 'zh-CN', patrols: [basePatrol], patrolRuns: [] });
+    const singleHtml = renderToStaticMarkup(createElement(PatrolsView));
+    expect(singleHtml).toContain('data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1"');
+    expect(singleHtml).not.toContain('md:grid-cols-2');
+
+    useAppStore.setState({
+      locale: 'zh-CN',
+      patrols: [basePatrol, { ...basePatrol, id: 'patrol-2', name: 'Health Probe' }],
+      patrolRuns: [],
+    });
+    const multiHtml = renderToStaticMarkup(createElement(PatrolsView));
+    expect(multiHtml).toContain(
+      'data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1 md:grid-cols-2"',
+    );
   });
 });

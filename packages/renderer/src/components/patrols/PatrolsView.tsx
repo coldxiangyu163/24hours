@@ -528,7 +528,10 @@ export function PatrolsView({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            <div
+              data-testid="patrols-grid"
+              className={`grid gap-2.5 ${patrols.length <= 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}
+            >
               {patrols.map((patrol) => {
                 const outcomeDisplay = getCardOutcomeDisplay(patrol.lastOutcome, t);
                 const fullOutcomeMeta = getPatrolOutcomeMeta(patrol.lastOutcome, locale);

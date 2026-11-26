@@ -131,7 +131,11 @@ export const SETTINGS_EN = {
   'settings.daemon.subtitle':
     'Connect from MacBook or phone over LAN / Tailscale directly to your 24/7 daemon.',
   'settings.daemon.connected': 'Connected · WS {status}',
+  'settings.daemon.wsConnected': 'connected',
+  'settings.daemon.wsReconnecting': 'reconnecting',
+  'settings.daemon.wsDisconnected': 'disconnected',
   'settings.daemon.disconnected': 'Disconnected',
+  'settings.daemon.remoteAccessCardTitle': 'Remote Access Link',
   'settings.daemon.webUiLink': 'Web UI / Remote Browser Link',
   'settings.daemon.copyBaseUrl': 'Copy Base URL',
   'settings.daemon.copyAuthLink': 'Copy Auth Link',
@@ -145,6 +149,7 @@ export const SETTINGS_EN = {
   'settings.daemon.loopbackDesc':
     'Bound to {url} (local machine only). Restart the daemon bound to all interfaces with a bearer token, then open via your LAN or Tailscale IP:',
   'settings.daemon.targetCardTitle': 'Target Daemon',
+  'settings.daemon.diagnosticsCardTitle': 'Runtime Diagnostics',
   'settings.daemon.urlLabel': 'Daemon URL',
   'settings.daemon.urlLabelElectron': 'Daemon URL (Local or Remote Host)',
   'settings.daemon.tokenLabel': 'Auth Token (optional)',

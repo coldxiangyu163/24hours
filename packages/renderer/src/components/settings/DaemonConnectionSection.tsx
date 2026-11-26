@@ -100,6 +100,13 @@ export function DaemonConnectionSection() {
     }
   };
 
+  const wsStatusLabel =
+    wsStatus === 'connected'
+      ? t('settings.daemon.wsConnected')
+      : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+        ? t('settings.daemon.wsReconnecting')
+        : t('settings.daemon.wsDisconnected');
+
   return (
     <section
       id="settings-daemon"
@@ -108,7 +115,7 @@ export function DaemonConnectionSection() {
     >
       <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
         <div className="min-w-0 flex-1">
-          <h3 className="text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
             {t('settings.tab.daemon')}
           </h3>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -116,7 +123,10 @@ export function DaemonConnectionSection() {
           </p>
         </div>
 
-        <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium">
+        <span
+          data-testid="daemon-connection-status"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium"
+        >
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
               isOnline && isWsLive
@@ -136,14 +146,18 @@ export function DaemonConnectionSection() {
             }
           >
             {isOnline
-              ? t('settings.daemon.connected', { status: wsStatus })
+              ? t('settings.daemon.connected', { status: wsStatusLabel })
               : t('settings.daemon.disconnected')}
           </span>
         </span>
       </div>
 
-      {/* Shareable Web URL + Collapsible Loopback Disclosure Card */}
-      <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      {/* Card 1: Shareable Web URL + Collapsible Loopback Disclosure */}
+      <div className="space-y-2">
+        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+          {t('settings.daemon.remoteAccessCardTitle')}
+        </h4>
+        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="px-4 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -258,9 +272,10 @@ export function DaemonConnectionSection() {
             )}
           </div>
         )}
+        </div>
       </div>
 
-      {/* Target Daemon Switcher Card */}
+      {/* Card 2: Target Daemon Switcher */}
       <div className="space-y-2">
         <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
           {t('settings.daemon.targetCardTitle')}
@@ -311,43 +326,48 @@ export function DaemonConnectionSection() {
         </form>
       </div>
 
-      {/* Compact 4-cell Daemon Diagnostics Strip */}
+      {/* Card 3: Compact 4-cell Daemon Diagnostics Strip */}
       {health && (
-        <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 text-xs sm:grid-cols-4">
-          <div className="min-w-0">
-            <div className="text-[11px] text-[var(--text-muted)]">
-              {t('settings.daemon.diagPlatform')}
+        <div className="space-y-2">
+          <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+            {t('settings.daemon.diagnosticsCardTitle')}
+          </h4>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 text-xs sm:grid-cols-4">
+            <div className="min-w-0">
+              <div className="text-[11px] text-[var(--text-muted)]">
+                {t('settings.daemon.diagPlatform')}
+              </div>
+              <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
+                {health.platform} · {health.nodeVersion}
+              </div>
             </div>
-            <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
-              {health.platform} · {health.nodeVersion}
-            </div>
-          </div>
 
-          <div className="min-w-0">
-            <div className="text-[11px] text-[var(--text-muted)]">
-              {t('settings.daemon.diagStoragePty')}
+            <div className="min-w-0">
+              <div className="text-[11px] text-[var(--text-muted)]">
+                {t('settings.daemon.diagStoragePty')}
+              </div>
+              <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
+                {health.sqliteDriver} · PTY{' '}
+                {health.ptyReady ? t('settings.daemon.ptyReady') : t('settings.daemon.ptyOff')}
+              </div>
             </div>
-            <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
-              {health.sqliteDriver} · PTY{' '}
-              {health.ptyReady ? t('settings.daemon.ptyReady') : t('settings.daemon.ptyOff')}
-            </div>
-          </div>
 
-          <div className="min-w-0">
-            <div className="text-[11px] text-[var(--text-muted)]">
-              {t('settings.daemon.diagPidUptime')}
+            <div className="min-w-0">
+              <div className="text-[11px] text-[var(--text-muted)]">
+                {t('settings.daemon.diagPidUptime')}
+              </div>
+              <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
+                #{health.pid} · {formatUptime(health.uptimeSeconds)}
+              </div>
             </div>
-            <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
-              #{health.pid} · {formatUptime(health.uptimeSeconds)}
-            </div>
-          </div>
 
-          <div className="min-w-0">
-            <div className="text-[11px] text-[var(--text-muted)]">
-              {t('settings.daemon.diagClient')}
-            </div>
-            <div className="font-mono-code mt-0.5 truncate font-medium text-[var(--text-primary)]">
-              {isElectron ? t('settings.daemon.clientElectron') : t('settings.daemon.clientWeb')}
+            <div className="min-w-0">
+              <div className="text-[11px] text-[var(--text-muted)]">
+                {t('settings.daemon.diagClient')}
+              </div>
+              <div className="font-mono-code mt-0.5 truncate font-medium text-[var(--text-primary)]">
+                {isElectron ? t('settings.daemon.clientElectron') : t('settings.daemon.clientWeb')}
+              </div>
             </div>
           </div>
         </div>

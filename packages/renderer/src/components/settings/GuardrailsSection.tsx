@@ -236,7 +236,7 @@ export function GuardrailsSection() {
   return (
     <section id="settings-guardrails" data-testid="guardrails-section" className="space-y-6">
       <div>
-        <h3 className="text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.policy')}
         </h3>
         <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.policy.subtitle')}</p>
@@ -339,7 +339,7 @@ export function GuardrailsSection() {
                   data-testid="guardrails-merge-authority"
                   value={mergeAuthority}
                   onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
-                  className={`shrink-0 sm:w-52 ${INPUT_CLASS}`}
+                  className={`${INPUT_CLASS} shrink-0 sm:w-64`}
                 >
                   <option value="human">{t('settings.policy.mergeAuthority.human')}</option>
                   <option value="advisor">{t('settings.policy.mergeAuthority.advisor')}</option>
@@ -389,8 +389,12 @@ export function GuardrailsSection() {
                 {verifyCommands.length > 0 ? (
                   <>
                     <div className="hidden bg-[var(--bg-elevated)]/60 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_72px_32px] sm:gap-2.5">
-                      <span>{t('settings.policy.verifyStepName')}</span>
-                      <span>{t('settings.policy.verifyShellCommand')}</span>
+                      <span className="border-x border-transparent px-2">
+                        {t('settings.policy.verifyStepName')}
+                      </span>
+                      <span className="border-x border-transparent px-2">
+                        {t('settings.policy.verifyShellCommand')}
+                      </span>
                       <span className="text-center">{t('settings.policy.verifyOptional')}</span>
                       <span className="sr-only">{t('settings.policy.verifyRemove')}</span>
                     </div>

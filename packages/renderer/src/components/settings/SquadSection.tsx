@@ -550,7 +550,7 @@ export function SquadSection() {
       <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h3 className="text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
               {t('settings.tab.squad')}
             </h3>
             <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
@@ -597,12 +597,12 @@ export function SquadSection() {
         )}
 
         {/* Table Header */}
-        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] md:grid md:grid-cols-[minmax(0,2.3fr)_minmax(130px,1.25fr)_minmax(140px,1.4fr)_minmax(86px,0.75fr)_64px] md:gap-3">
+        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] md:grid md:grid-cols-[minmax(0,1.85fr)_minmax(185px,1.45fr)_minmax(145px,1.2fr)_76px_64px] md:gap-3">
           <span>{t('settings.squad.colPaneRole')}</span>
           <span>{t('settings.squad.colRuntimeModel')}</span>
           <span>{t('settings.squad.colScopeGroup')}</span>
           <span>{t('settings.squad.colStatus')}</span>
-          <span className="sr-only">{t('settings.squad.colActions')}</span>
+          <span className="text-right">{t('settings.squad.colActions')}</span>
         </div>
 
         {orderedPanes.map((pane) => {
@@ -623,7 +623,7 @@ export function SquadSection() {
           return (
             <div key={pane.id} data-testid={`squad-pane-${pane.id}`}>
               <div
-                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition md:grid-cols-[minmax(0,2.3fr)_minmax(130px,1.25fr)_minmax(140px,1.4fr)_minmax(86px,0.75fr)_64px] md:items-center md:gap-3 ${
+                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition md:grid-cols-[minmax(0,1.85fr)_minmax(185px,1.45fr)_minmax(145px,1.2fr)_76px_64px] md:items-center md:gap-3 ${
                   isEditing
                     ? 'bg-[var(--bg-elevated)]/60'
                     : 'hover:bg-[var(--bg-elevated)]/40'
@@ -692,12 +692,12 @@ export function SquadSection() {
                   </span>
                 </div>
 
-                {/* Col 5: Subtle hover/focus-revealed Edit / Remove */}
+                {/* Col 5: Subtly visible Edit / Remove actions (brighter on hover/focus) */}
                 <div
                   className={`flex items-center justify-end gap-1 transition-opacity ${
                     isEditing
                       ? 'opacity-100'
-                      : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
+                      : 'opacity-100 md:opacity-50 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
                   }`}
                 >
                   <button

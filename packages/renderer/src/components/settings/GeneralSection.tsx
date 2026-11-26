@@ -91,7 +91,7 @@ export function GeneralSection() {
   return (
     <section id="settings-general" data-testid="general-section" className="space-y-6">
       <div>
-        <h3 className="text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.general')}
         </h3>
         <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.general.subtitle')}</p>

@@ -119,7 +119,11 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   // Daemon & Remote section
   'settings.daemon.subtitle': '通过局域网或 Tailscale 从笔记本或手机直连 24/7 后台服务。',
   'settings.daemon.connected': '已连接 · WS {status}',
+  'settings.daemon.wsConnected': '已连接',
+  'settings.daemon.wsReconnecting': '重连中',
+  'settings.daemon.wsDisconnected': '已断开',
   'settings.daemon.disconnected': '未连接',
+  'settings.daemon.remoteAccessCardTitle': '远程访问链接',
   'settings.daemon.webUiLink': 'Web 界面 / 远程浏览器链接',
   'settings.daemon.copyBaseUrl': '复制基础链接',
   'settings.daemon.copyAuthLink': '复制认证链接',
@@ -133,6 +137,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.daemon.loopbackDesc':
     '当前仅绑定在 {url}（仅本机可访问）。请使用监听所有网卡并携带认证令牌的方式重启 Daemon，随后通过局域网或 Tailscale IP 打开：',
   'settings.daemon.targetCardTitle': '目标服务地址',
+  'settings.daemon.diagnosticsCardTitle': '运行诊断',
   'settings.daemon.urlLabel': 'Daemon 地址',
   'settings.daemon.urlLabelElectron': 'Daemon 地址（本机或远程主机）',
   'settings.daemon.tokenLabel': '认证令牌（可选）',

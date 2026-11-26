@@ -206,8 +206,6 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
     );
   };
 
-  const isWideTableTab = activeTab === 'adapters' || activeTab === 'squad';
-
   return (
     <div
       data-testid="settings-view"
@@ -244,10 +242,10 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
       {/* Desktop (lg+): Flush-left Secondary Rail docked against main sidebar */}
       <aside
         aria-label={t('settings.navAriaLabel')}
-        className="hidden w-56 shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-3 py-5 lg:block"
+        className="hidden w-56 shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-3 py-6 sm:py-7 lg:block"
       >
         <div className="mb-4 px-2.5">
-          <h2 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+          <h2 className="text-sm font-semibold leading-6 tracking-[-0.015em] text-[var(--text-primary)]">
             {t('settings.title')}
           </h2>
         </div>
@@ -276,13 +274,9 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         </nav>
       </aside>
 
-      {/* Right Content Canvas: Independent scroll, left-aligned calm max-width, discrete tab ONLY */}
+      {/* Right Content Canvas: Independent scroll, centered unified max-w-4xl across all 5 tabs */}
       <div ref={contentScrollRef} className="min-w-0 flex-1 overflow-y-auto">
-        <div
-          className={`${
-            isWideTableTab ? 'max-w-4xl' : 'max-w-3xl'
-          } px-6 py-6 sm:px-8 sm:py-7`}
-        >
+        <div className="mx-auto w-full max-w-4xl px-6 py-6 sm:px-10 sm:py-7">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'adapters' && <AdaptersSection />}
           {activeTab === 'daemon' && <DaemonConnectionSection />}
