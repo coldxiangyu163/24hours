@@ -1,0 +1,216 @@
+import { useEffect } from 'react';
+import { X } from 'lucide-react';
+import { APP_NAME, APP_VERSION } from '@24hours/shared';
+import { useAppStore } from '../../store/appStore';
+
+export interface ShortcutRow {
+  label: string;
+  keys: string[];
+}
+
+export interface ShortcutSection {
+  id: 'navigation' | 'terminal' | 'desktop';
+  title: string;
+  rows: ShortcutRow[];
+}
+
+export function buildShortcutSections(options: {
+  isMac: boolean;
+  isElectron: boolean;
+}): ShortcutSection[] {
+  const { isMac, isElectron } = options;
+  const mod = isMac ? '⌘' : 'Ctrl+';
+
+  const sections: ShortcutSection[] = [
+    {
+      id: 'navigation',
+      title: 'Navigation',
+      rows: [
+        { label: 'Command Palette', keys: [`${mod}K`] },
+        { label: 'Live Panes', keys: [`${mod}1`] },
+        { label: 'Kanban Board', keys: [`${mod}2`] },
+        { label: '24h Patrols', keys: [`${mod}3`] },
+        { label: 'Runtimes & Config', keys: [`${mod}4`, `${mod},`] },
+      ],
+    },
+    {
+      id: 'terminal',
+      title: 'Terminal Panes',
+      rows: [
+        { label: 'Search scrollback', keys: [`${mod}F`] },
+        { label: 'Terminal font size', keys: [`${mod}=`, `${mod}-`, `${mod}0`] },
+        {
+          label: 'Copy / Paste',
+          keys: isMac ? ['⌘C', '⌘V'] : ['Ctrl+Shift+C', 'Ctrl+Shift+V'],
+        },
+        { label: 'Send SIGINT to focused pane', keys: ['Ctrl+C'] },
+      ],
+    },
+  ];
+
+  if (isElectron) {
+    sections.push({
+      id: 'desktop',
+      title: 'Desktop Window',
+      rows: [
+        { label: 'Quit (confirms if agent panes are active)', keys: [`${mod}Q`] },
+        { label: 'Toggle Fullscreen', keys: [isMac ? '⌃⌘F' : 'F11'] },
+        { label: 'Toggle DevTools', keys: isMac ? ['⌥⌘I'] : ['F12', 'Ctrl+Shift+I'] },
+      ],
+    });
+  }
+
+  return sections;
+}
+
+export function handleShortcutsModalKeyDown(
+  e: Pick<KeyboardEvent, 'key' | 'preventDefault'>,
+  close: () => void,
+): boolean {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    close();
+    return true;
+  }
+  return false;
+}
+
+export interface ShortcutsAboutModalProps {
+  open?: boolean;
+  onClose?: () => void;
+}
+
+export function ShortcutsAboutModal({
+  open: openProp,
+  onClose,
+}: ShortcutsAboutModalProps = {}) {
+  const storeOpen = useAppStore((s) => s.shortcutsModalOpen);
+  const setStoreOpen = useAppStore((s) => s.setShortcutsModalOpen);
+  const open = openProp ?? storeOpen;
+  const close = onClose ?? (() => setStoreOpen(false));
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      handleShortcutsModalKeyDown(e, close);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, close]);
+
+  if (!open) return null;
+
+  const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+  const isElectron = Boolean(bridge?.isElectron || bridge?.versions?.electron);
+  const isMac =
+    bridge?.platform === 'darwin' ||
+    (typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform));
+  const versionLabel = bridge?.version || APP_VERSION;
+
+  const runtimeVersions = [
+    bridge?.versions?.electron ? `Electron ${bridge.versions.electron}` : null,
+    bridge?.versions?.chrome ? `Chrome ${bridge.versions.chrome}` : null,
+    bridge?.versions?.node ? `Node ${bridge.versions.node}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const sections = buildShortcutSections({ isMac, isElectron });
+
+  return (
+    <div
+      data-testid="shortcuts-about-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Keyboard Shortcuts & About"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-3 backdrop-blur-xs sm:px-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div className="flex max-h-[84vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <img src="/favicon.svg" alt="" className="h-7 w-7 shrink-0 rounded-md" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                  {APP_NAME}
+                </h2>
+                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-[var(--text-secondary)]">
+                  v{versionLabel}
+                </span>
+              </div>
+              <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                {isElectron
+                  ? runtimeVersions
+                    ? `Electron Desktop · ${runtimeVersions}`
+                    : 'Electron Desktop'
+                  : 'Web Client'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="shortcuts-about-close"
+            onClick={close}
+            aria-label="Close Keyboard Shortcuts & About"
+            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Grouped Shortcut Reference */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+          {sections.map((section) => (
+            <section key={section.id} className="space-y-1.5">
+              <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                {section.title}
+              </h3>
+              <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35">
+                {section.rows.map((row) => (
+                  <div
+                    key={row.label}
+                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                  >
+                    <span className="min-w-0 text-[var(--text-secondary)]">{row.label}</span>
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                      {row.keys.map((combo, idx) => (
+                        <span key={combo} className="inline-flex items-center gap-1">
+                          {idx > 0 && (
+                            <span className="text-[10px] text-[var(--text-faint)]">/</span>
+                          )}
+                          <kbd className="font-mono-code rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-[var(--text-primary)]">
+                            {combo}
+                          </kbd>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[11px] text-[var(--text-muted)]">
+          <span className="min-w-0 truncate">
+            {isElectron
+              ? 'Closing the window minimizes to system tray to keep agents running 24/7.'
+              : 'Accessible anytime from Command Palette or Runtimes & Config.'}
+          </span>
+          <span className="inline-flex shrink-0 items-center gap-1">
+            <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+              Esc
+            </kbd>
+            <span>Close</span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

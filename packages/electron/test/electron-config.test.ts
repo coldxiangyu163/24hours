@@ -53,7 +53,12 @@ import {
   saveDesktopConfig,
   type DesktopConfig,
 } from '../src/main/config.js';
-import { buildApplicationMenuTemplate } from '../src/main/menu.js';
+import {
+  buildApplicationMenuTemplate,
+  resolveDesktopShortcutAction,
+  shouldUseNativeApplicationMenu,
+  type DesktopShortcutInput,
+} from '../src/main/menu.js';
 import { resolveAppIconPath, shouldHideToTrayOnClose } from '../src/main/tray.js';
 
 function collectMenuItems(items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
@@ -187,51 +192,143 @@ describe('Electron app icon & application menu template', () => {
     expect(iconPath!.endsWith(join('build', 'icon.png'))).toBe(true);
   });
 
-  it('contains zero placeholder 404 external URLs and opens local About & Keyboard Shortcuts dialog', () => {
-    for (const platform of ['linux', 'win32', 'darwin'] as const) {
-      const template = buildApplicationMenuTemplate(callbacks, platform);
-      const allItems = collectMenuItems(template);
-
-      for (const item of allItems) {
-        const label = item.label ?? '';
-        const clickSrc = typeof item.click === 'function' ? item.click.toString() : '';
-        expect(label).not.toMatch(/24hours\.dev|https?:\/\//i);
-        expect(clickSrc).not.toMatch(/openExternal|https?:\/\/|24hours\.dev|github\.com\/24hours-dev/i);
-      }
-
-      const helpMenu = template.find((m) => m.role === 'help');
-      expect(helpMenu).toBeDefined();
-      const helpItems = Array.isArray(helpMenu?.submenu) ? helpMenu.submenu : [];
-      const aboutItem = helpItems.find((i) => i.label === 'About & Keyboard Shortcuts');
-      expect(aboutItem).toBeDefined();
-      expect(typeof aboutItem?.click).toBe('function');
-
-      showMessageBoxMock.mockClear();
-      (aboutItem!.click as () => void)();
-      expect(showMessageBoxMock).toHaveBeenCalledTimes(1);
-    }
+  it('uses native application menu ONLY on macOS and removes it on Linux & Windows', () => {
+    expect(shouldUseNativeApplicationMenu('darwin')).toBe(true);
+    expect(shouldUseNativeApplicationMenu('linux')).toBe(false);
+    expect(shouldUseNativeApplicationMenu('win32')).toBe(false);
   });
 
-  it('preserves Linux & Windows Ctrl+C terminal safety in Edit menu while keeping macOS roles', () => {
-    for (const platform of ['linux', 'win32'] as const) {
-      const template = buildApplicationMenuTemplate(callbacks, platform);
-      const editMenu = template.find((m) => m.label === 'Edit');
-      expect(editMenu).toBeDefined();
-      const editItems = Array.isArray(editMenu?.submenu) ? editMenu.submenu : [];
-      const actionItems = editItems.filter((item) => item.type !== 'separator');
-      expect(actionItems.length).toBeGreaterThanOrEqual(5);
+  it('resolves conflict-free desktop shortcuts on Linux/Windows while never intercepting terminal/editor/macOS keys', () => {
+    const keyEvent = (
+      overrides: Partial<DesktopShortcutInput> & { key: string },
+    ): DesktopShortcutInput => ({
+      type: 'keyDown',
+      control: false,
+      meta: false,
+      alt: false,
+      shift: false,
+      ...overrides,
+    });
 
-      for (const item of actionItems) {
-        expect(item.role).toBeUndefined();
-        expect(item.accelerator).toBeUndefined();
-        expect(typeof item.click).toBe('function');
+    for (const platform of ['linux', 'win32'] as const) {
+      // Positive desktop-only shortcuts
+      expect(resolveDesktopShortcutAction(keyEvent({ key: 'q', control: true }), platform)).toBe(
+        'quit',
+      );
+      expect(resolveDesktopShortcutAction(keyEvent({ key: 'Q', control: true }), platform)).toBe(
+        'quit',
+      );
+      expect(resolveDesktopShortcutAction(keyEvent({ key: ',', control: true }), platform)).toBe(
+        'settings',
+      );
+      expect(resolveDesktopShortcutAction(keyEvent({ key: 'F11' }), platform)).toBe(
+        'toggle-fullscreen',
+      );
+      expect(resolveDesktopShortcutAction(keyEvent({ key: 'F12' }), platform)).toBe(
+        'toggle-devtools',
+      );
+      expect(
+        resolveDesktopShortcutAction(
+          keyEvent({ key: 'I', control: true, shift: true }),
+          platform,
+        ),
+      ).toBe('toggle-devtools');
+      expect(
+        resolveDesktopShortcutAction(
+          keyEvent({ key: 'i', control: true, shift: true }),
+          platform,
+        ),
+      ).toBe('toggle-devtools');
+
+      // Non-interception safety: terminal, editor, renderer & keyUp events MUST return null
+      const mustPassThrough: DesktopShortcutInput[] = [
+        keyEvent({ key: 'c', control: true }),
+        keyEvent({ key: 'z', control: true }),
+        keyEvent({ key: 'a', control: true }),
+        keyEvent({ key: 'r', control: true }),
+        keyEvent({ key: 'f', control: true }),
+        keyEvent({ key: '=', control: true }),
+        keyEvent({ key: '+', control: true }),
+        keyEvent({ key: '-', control: true }),
+        keyEvent({ key: '0', control: true }),
+        keyEvent({ key: 'C', control: true, shift: true }),
+        keyEvent({ key: 'V', control: true, shift: true }),
+        keyEvent({ key: '1', control: true }),
+        keyEvent({ key: '2', control: true }),
+        keyEvent({ key: '3', control: true }),
+        keyEvent({ key: '4', control: true }),
+        keyEvent({ key: 'k', control: true }),
+        keyEvent({ key: 'Alt', alt: true }),
+        keyEvent({ key: 'b', alt: true }),
+        keyEvent({ key: 'f', alt: true }),
+        keyEvent({ type: 'keyUp', key: 'q', control: true }),
+        keyEvent({ type: 'keyUp', key: 'F11' }),
+        keyEvent({ type: 'keyUp', key: 'F12' }),
+        keyEvent({ type: 'keyUp', key: ',', control: true }),
+      ];
+
+      for (const evt of mustPassThrough) {
+        expect(resolveDesktopShortcutAction(evt, platform)).toBeNull();
       }
     }
 
+    // macOS always delegates to native OS menu
+    expect(resolveDesktopShortcutAction(keyEvent({ key: 'q', control: true }), 'darwin')).toBeNull();
+    expect(resolveDesktopShortcutAction(keyEvent({ key: ',', control: true }), 'darwin')).toBeNull();
+    expect(resolveDesktopShortcutAction(keyEvent({ key: 'F11' }), 'darwin')).toBeNull();
+    expect(resolveDesktopShortcutAction(keyEvent({ key: 'F12' }), 'darwin')).toBeNull();
+    expect(
+      resolveDesktopShortcutAction(keyEvent({ key: 'I', control: true, shift: true }), 'darwin'),
+    ).toBeNull();
+  });
+
+  it('keeps macOS menu template free of 404 URLs, zoom/reload hijacking, and preserves Edit roles & Help dialog', () => {
     const macTemplate = buildApplicationMenuTemplate(callbacks, 'darwin');
+    const allItems = collectMenuItems(macTemplate);
+
+    for (const item of allItems) {
+      const label = item.label ?? '';
+      const clickSrc = typeof item.click === 'function' ? item.click.toString() : '';
+      expect(label).not.toMatch(/24hours\.dev|https?:\/\//i);
+      expect(clickSrc).not.toMatch(/openExternal|https?:\/\/|24hours\.dev|github\.com\/24hours-dev/i);
+    }
+
+    // macOS Edit roles remain intact for Cmd+C/V/X/A/Z
     const macEdit = macTemplate.find((m) => m.label === 'Edit');
-    const macItems = Array.isArray(macEdit?.submenu) ? macEdit.submenu : [];
-    expect(macItems.some((item) => item.role === 'copy')).toBe(true);
-    expect(macItems.some((item) => item.role === 'paste')).toBe(true);
+    const macEditItems = Array.isArray(macEdit?.submenu) ? macEdit.submenu : [];
+    for (const role of [
+      'undo',
+      'redo',
+      'cut',
+      'copy',
+      'paste',
+      'pasteAndMatchStyle',
+      'delete',
+      'selectAll',
+    ]) {
+      expect(macEditItems.some((item) => item.role === role)).toBe(true);
+    }
+
+    // View submenu removes reload & zoom roles so TerminalView font zoom / Cmd+R aren't hijacked
+    const macView = macTemplate.find((m) => m.label === 'View');
+    const macViewItems = Array.isArray(macView?.submenu) ? macView.submenu : [];
+    const viewRoles = macViewItems.map((i) => i.role).filter(Boolean);
+    expect(viewRoles).toEqual(['forceReload', 'toggleDevTools', 'togglefullscreen']);
+    expect(viewRoles).not.toContain('reload');
+    expect(viewRoles).not.toContain('resetZoom');
+    expect(viewRoles).not.toContain('zoomIn');
+    expect(viewRoles).not.toContain('zoomOut');
+
+    // Help -> About & Keyboard Shortcuts still opens the local dialog cleanly
+    const helpMenu = macTemplate.find((m) => m.role === 'help');
+    expect(helpMenu).toBeDefined();
+    const helpItems = Array.isArray(helpMenu?.submenu) ? helpMenu.submenu : [];
+    const aboutItem = helpItems.find((i) => i.label === 'About & Keyboard Shortcuts');
+    expect(aboutItem).toBeDefined();
+    expect(typeof aboutItem?.click).toBe('function');
+
+    showMessageBoxMock.mockClear();
+    (aboutItem!.click as () => void)();
+    expect(showMessageBoxMock).toHaveBeenCalledTimes(1);
   });
 });

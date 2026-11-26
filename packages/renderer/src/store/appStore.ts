@@ -273,6 +273,7 @@ export interface AppState {
   selectedTaskId: string | null;
   newWorkspaceModalOpen: boolean;
   alertsPopoverOpen: boolean;
+  shortcutsModalOpen: boolean;
   quickSendTargetPaneId: string | null;
   toasts: ToastItem[];
 
@@ -316,6 +317,7 @@ export interface AppState {
   setSelectedTaskId: (taskId: string | null) => void;
   setNewWorkspaceModalOpen: (open: boolean) => void;
   setAlertsPopoverOpen: (open: boolean) => void;
+  setShortcutsModalOpen: (open: boolean) => void;
   setQuickSendTargetPaneId: (paneId: string | null) => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
@@ -460,6 +462,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedTaskId: null,
   newWorkspaceModalOpen: false,
   alertsPopoverOpen: false,
+  shortcutsModalOpen: false,
   quickSendTargetPaneId: null,
   toasts: [],
 
@@ -564,6 +567,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSelectedTaskId: (selectedTaskId) => set({ selectedTaskId }),
   setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
   setAlertsPopoverOpen: (alertsPopoverOpen) => set({ alertsPopoverOpen }),
+  setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
   setQuickSendTargetPaneId: (quickSendTargetPaneId) => set({ quickSendTargetPaneId }),
 
   pushToast: (toast) => {

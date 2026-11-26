@@ -14,6 +14,71 @@ export interface AppMenuCallbacks {
   onNavigate?: (view: NavigateView) => void;
 }
 
+export type DesktopShortcutAction =
+  | 'quit'
+  | 'settings'
+  | 'toggle-devtools'
+  | 'toggle-fullscreen';
+
+export interface DesktopShortcutInput {
+  type: string;
+  key: string;
+  control: boolean;
+  meta: boolean;
+  alt: boolean;
+  shift: boolean;
+}
+
+/**
+ * Native OS menu bar is kept strictly on macOS (0px window chrome cost, required for Cmd Edit roles)
+ * and removed completely on Linux & Windows so Alt never steals terminal focus and no OS gray strip
+ * consumes vertical terminal canvas.
+ */
+export function shouldUseNativeApplicationMenu(
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'darwin';
+}
+
+/**
+ * Resolves conflict-free desktop window shortcuts on Linux & Windows when the native application
+ * menu is removed. Returns `null` on macOS (native menu handles accelerators), on non-`keyDown`
+ * events, and for ALL terminal / editor / renderer shortcuts (`Alt`, `Ctrl+C/Z/A/R/F`,
+ * `Ctrl+Shift+C/V`, `Ctrl+=/-/0`, `Ctrl+1..4`, `Ctrl+K`).
+ */
+export function resolveDesktopShortcutAction(
+  input: DesktopShortcutInput,
+  platform: NodeJS.Platform = process.platform,
+): DesktopShortcutAction | null {
+  if (shouldUseNativeApplicationMenu(platform)) {
+    return null;
+  }
+  if (input.type !== 'keyDown') {
+    return null;
+  }
+
+  const key = input.key;
+  const lower = key.toLowerCase();
+
+  if (input.control && !input.meta && !input.alt && !input.shift) {
+    if (lower === 'q') return 'quit';
+    if (key === ',') return 'settings';
+    return null;
+  }
+
+  if (!input.control && !input.meta && !input.alt && !input.shift) {
+    if (key === 'F11') return 'toggle-fullscreen';
+    if (key === 'F12') return 'toggle-devtools';
+    return null;
+  }
+
+  if (input.control && input.shift && !input.meta && !input.alt && lower === 'i') {
+    return 'toggle-devtools';
+  }
+
+  return null;
+}
+
 function withFocusedWebContents(action: (wc: WebContents) => void): void {
   const win = BrowserWindow.getFocusedWindow();
   if (win && !win.isDestroyed()) {
@@ -190,13 +255,8 @@ export function buildApplicationMenuTemplate(
     {
       label: 'View',
       submenu: [
-        { role: 'reload' },
         { role: 'forceReload' },
         { role: 'toggleDevTools' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
         { type: 'separator' },
         { role: 'togglefullscreen' },
       ],

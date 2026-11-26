@@ -14,6 +14,7 @@ import {
 } from './components/layout/SecurityBanners';
 import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
 import { OnboardingEmptyState } from './components/layout/OnboardingEmptyState';
+import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
 import { AlertsPopover } from './components/layout/AlertsPopover';
 import { ToastContainer } from './components/layout/ToastContainer';
 import { PanesView } from './components/panes/PanesView';
@@ -27,6 +28,25 @@ import type { NavViewId } from './vite-env';
 export const XTERM_PLUGINS_READY = Boolean(Terminal && FitAddon && WebLinksAddon);
 
 const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
+
+export type GlobalAppShortcutAction = 'toggle-palette' | NavViewId;
+
+export function resolveGlobalAppShortcut(e: {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}): GlobalAppShortcutAction | null {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return null;
+  const lower = e.key.toLowerCase();
+  if (lower === 'k') return 'toggle-palette';
+  if (e.key === '1') return 'panes';
+  if (e.key === '2') return 'board';
+  if (e.key === '3') return 'patrols';
+  if (e.key === '4' || e.key === ',') return 'settings';
+  return null;
+}
 
 export function App() {
   const activeView = useAppStore((s) => s.activeView);
@@ -86,7 +106,7 @@ export function App() {
     };
   }, [setActiveView, setDaemonTarget, handleNotificationTarget]);
 
-  // Global Cmd/Ctrl+1..4 navigation shortcuts and Cmd/Ctrl+K Command Palette
+  // Global Cmd/Ctrl+1..4, Cmd/Ctrl+, navigation shortcuts and Cmd/Ctrl+K Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && mobileNavOpen) {
@@ -94,26 +114,14 @@ export function App() {
         return;
       }
 
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const action = resolveGlobalAppShortcut(e);
+      if (!action) return;
 
-      if (e.key.toLowerCase() === 'k') {
-        e.preventDefault();
+      e.preventDefault();
+      if (action === 'toggle-palette') {
         setCommandPaletteOpen((open) => !open);
-        return;
-      }
-
-      if (e.key === '1') {
-        e.preventDefault();
-        setActiveView('panes');
-      } else if (e.key === '2') {
-        e.preventDefault();
-        setActiveView('board');
-      } else if (e.key === '3') {
-        e.preventDefault();
-        setActiveView('patrols');
-      } else if (e.key === '4') {
-        e.preventDefault();
-        setActiveView('settings');
+      } else {
+        setActiveView(action);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -220,6 +228,7 @@ export function App() {
         onNewPatrol={() => setNewPatrolModalOpen(true)}
       />
       <NewWorkspaceModal />
+      <ShortcutsAboutModal />
       {activeView !== 'board' && activeWorkspace && (
         <NewTaskModal
           open={newTaskModalOpen}

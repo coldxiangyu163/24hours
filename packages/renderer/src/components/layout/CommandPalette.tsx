@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   FolderGit2,
   Kanban,
+  Keyboard,
   Moon,
   Play,
   Plus,
@@ -25,7 +26,7 @@ interface CommandPaletteProps {
   onNewPatrol: () => void;
 }
 
-interface PaletteItem {
+export interface PaletteItem {
   id: string;
   category: string;
   title: string;
@@ -37,7 +38,50 @@ interface PaletteItem {
   run: () => void;
 }
 
-function scoreMatch(query: string, item: PaletteItem): number {
+export function buildSystemPaletteItems(params: {
+  activeWorkspaceName?: string;
+  theme: 'dark' | 'light';
+  onRefreshWorkspace: () => void;
+  onToggleTheme: () => void;
+  onOpenShortcutsAbout: () => void;
+}): PaletteItem[] {
+  const result: PaletteItem[] = [];
+  if (params.activeWorkspaceName) {
+    result.push({
+      id: 'action-refresh-workspace',
+      category: 'System',
+      title: 'Refresh Workspace',
+      subtitle: `Sync snapshot for ${params.activeWorkspaceName}`,
+      keywords: 'reload sync refresh snapshot daemon',
+      icon: RefreshCw,
+      run: params.onRefreshWorkspace,
+    });
+  }
+
+  result.push(
+    {
+      id: 'action-toggle-theme',
+      category: 'System',
+      title: params.theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+      subtitle: `Currently ${params.theme}`,
+      keywords: 'toggle theme dark light mode appearance',
+      icon: params.theme === 'dark' ? Sun : Moon,
+      run: params.onToggleTheme,
+    },
+    {
+      id: 'action-shortcuts-about',
+      category: 'System',
+      title: 'Keyboard Shortcuts & About',
+      subtitle: 'Hotkeys, terminal bindings & version',
+      keywords: 'help shortcuts keybindings hotkeys about version',
+      icon: Keyboard,
+      run: params.onOpenShortcutsAbout,
+    },
+  );
+  return result;
+}
+
+export function scoreMatch(query: string, item: PaletteItem): number {
   const q = query.trim().toLowerCase();
   if (!q) return 1;
 
@@ -104,6 +148,7 @@ export function CommandPalette({
   const paneAction = useAppStore((s) => s.paneAction);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
+  const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
 
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -277,27 +322,15 @@ export function CommandPalette({
     }
 
     // System & Appearance
-    if (activeWorkspace) {
-      result.push({
-        id: 'action-refresh-workspace',
-        category: 'System',
-        title: 'Refresh Workspace',
-        subtitle: `Sync snapshot for ${activeWorkspace.name}`,
-        keywords: 'reload sync refresh snapshot daemon',
-        icon: RefreshCw,
-        run: () => void refreshActiveWorkspace(),
-      });
-    }
-
-    result.push({
-      id: 'action-toggle-theme',
-      category: 'System',
-      title: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
-      subtitle: `Currently ${theme}`,
-      keywords: 'toggle theme dark light mode appearance',
-      icon: theme === 'dark' ? Sun : Moon,
-      run: () => toggleTheme(),
-    });
+    result.push(
+      ...buildSystemPaletteItems({
+        activeWorkspaceName: activeWorkspace?.name,
+        theme,
+        onRefreshWorkspace: () => void refreshActiveWorkspace(),
+        onToggleTheme: () => toggleTheme(),
+        onOpenShortcutsAbout: () => setShortcutsModalOpen(true),
+      }),
+    );
 
     return result;
   }, [
@@ -313,6 +346,7 @@ export function CommandPalette({
     paneAction,
     toggleTheme,
     setNewWorkspaceModalOpen,
+    setShortcutsModalOpen,
     onNewTask,
     onNewPatrol,
   ]);

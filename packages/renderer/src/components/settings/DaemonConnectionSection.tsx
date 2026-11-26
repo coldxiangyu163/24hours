@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, ChevronRight, Copy, Info, KeyRound } from 'lucide-react';
-import { DEFAULT_DAEMON_URL } from '@24hours/shared';
+import { Check, ChevronRight, Copy, Info, Keyboard, KeyRound } from 'lucide-react';
+import { APP_NAME, APP_VERSION, DEFAULT_DAEMON_URL } from '@24hours/shared';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { Switch } from '../common/Switch';
@@ -37,6 +37,7 @@ export function DaemonConnectionSection() {
   const health = useAppStore((s) => s.health);
   const wsStatus = useAppStore((s) => s.wsStatus);
   const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
+  const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [urlInput, setUrlInput] = useState(daemonUrl);
@@ -406,6 +407,22 @@ export function DaemonConnectionSection() {
           </div>
         </div>
       )}
+
+      {/* Version & Keyboard Shortcuts footer strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3.5 text-xs">
+        <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+          {APP_NAME} v{APP_VERSION}
+        </span>
+        <button
+          type="button"
+          data-testid="open-shortcuts-button"
+          onClick={() => setShortcutsModalOpen(true)}
+          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+        >
+          <Keyboard className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <span>Keyboard Shortcuts</span>
+        </button>
+      </div>
     </section>
   );
 }

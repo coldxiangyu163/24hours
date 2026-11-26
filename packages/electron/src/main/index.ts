@@ -29,7 +29,11 @@ import {
   type DesktopConfig,
 } from './config.js';
 import { DaemonBridge } from './daemonBridge.js';
-import { buildApplicationMenu } from './menu.js';
+import {
+  buildApplicationMenu,
+  resolveDesktopShortcutAction,
+  shouldUseNativeApplicationMenu,
+} from './menu.js';
 import { createAppTray, loadAppIconImage, shouldHideToTrayOnClose } from './tray.js';
 
 // Note: electron-vite injects `__dirname` in ESM main bundles; never redeclare `const __dirname`.
@@ -118,6 +122,7 @@ function sendNavigateToRenderer(view: NavigateView): void {
 function createMainWindow(): BrowserWindow {
   const restored = resolveVisibleWindowBounds(desktopConfig.window);
   const windowIcon = loadAppIconImage(mainDir);
+  const useNativeMenu = shouldUseNativeApplicationMenu();
 
   const win = new BrowserWindow({
     x: restored.x,
@@ -128,7 +133,8 @@ function createMainWindow(): BrowserWindow {
     minHeight: 640,
     title: APP_NAME,
     icon: windowIcon.isEmpty() ? undefined : windowIcon,
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#09090b',
+    ...(!useNativeMenu ? { autoHideMenuBar: true } : {}),
     show: false,
     webPreferences: {
       preload: join(mainDir, '../preload/index.cjs'),
@@ -137,6 +143,32 @@ function createMainWindow(): BrowserWindow {
       sandbox: false,
     },
   });
+
+  if (!useNativeMenu) {
+    win.removeMenu();
+    win.setMenuBarVisibility(false);
+    win.webContents.on('before-input-event', (event, input) => {
+      const action = resolveDesktopShortcutAction(input);
+      if (!action) return;
+      if (action === 'quit') {
+        event.preventDefault();
+        void handleQuitRequest();
+      } else if (action === 'settings') {
+        event.preventDefault();
+        sendNavigateToRenderer('settings');
+      } else if (action === 'toggle-fullscreen') {
+        event.preventDefault();
+        if (!win.isDestroyed()) {
+          win.setFullScreen(!win.isFullScreen());
+        }
+      } else if (action === 'toggle-devtools') {
+        event.preventDefault();
+        if (!win.isDestroyed()) {
+          win.webContents.toggleDevTools();
+        }
+      }
+    });
+  }
 
   if (restored.isMaximized) {
     win.maximize();
@@ -473,10 +505,14 @@ if (gotSingleInstanceLock) {
 
     registerIpcHandlers();
 
-    const menu = buildApplicationMenu({
-      ensureMainWindow,
-    });
-    Menu.setApplicationMenu(menu);
+    if (shouldUseNativeApplicationMenu()) {
+      const menu = buildApplicationMenu({
+        ensureMainWindow,
+      });
+      Menu.setApplicationMenu(menu);
+    } else {
+      Menu.setApplicationMenu(null);
+    }
 
     createMainWindow();
 
