@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Cpu, Globe, Shield, SlidersHorizontal, Users } from 'lucide-react';
+import { Cpu, FolderGit2, Globe, Shield, SlidersHorizontal, Users } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore, type SettingsTabId } from '../../store/appStore';
 import { AdaptersSection } from './AdaptersSection';
@@ -7,6 +7,7 @@ import { DaemonConnectionSection } from './DaemonConnectionSection';
 import { GeneralSection } from './GeneralSection';
 import { GuardrailsSection } from './GuardrailsSection';
 import { SquadSection } from './SquadSection';
+import { WorkspacesSection } from './WorkspacesSection';
 
 export interface SettingsViewProps {
   activeTabOverride?: SettingsTabId;
@@ -21,6 +22,7 @@ interface NavItem {
 
 const HASH_TO_TAB: Record<string, SettingsTabId> = {
   'settings-general': 'general',
+  'settings-workspaces': 'workspaces',
   'settings-adapters': 'adapters',
   'settings-daemon': 'daemon',
   'settings-squad': 'squad',
@@ -30,6 +32,7 @@ const HASH_TO_TAB: Record<string, SettingsTabId> = {
 
 export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const { t } = useI18n();
+  const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const adapters = useAppStore((s) => s.adapters);
   const health = useAppStore((s) => s.health);
@@ -72,6 +75,12 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         label: t('settings.tab.general'),
         group: 'app',
         icon: SlidersHorizontal,
+      },
+      {
+        id: 'workspaces',
+        label: t('settings.tab.workspaces'),
+        group: 'app',
+        icon: FolderGit2,
       },
       {
         id: 'adapters',
@@ -124,6 +133,13 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   };
 
   const renderBadge = (id: SettingsTabId) => {
+    if (id === 'workspaces') {
+      return (
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+          {workspaces.length}
+        </span>
+      );
+    }
     if (id === 'adapters') {
       return (
         <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
@@ -274,10 +290,11 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         </nav>
       </aside>
 
-      {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all 5 tabs */}
+      {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all tabs */}
       <div ref={contentScrollRef} className="min-w-0 flex-1 overflow-y-auto">
         <div className="w-full px-6 py-6 sm:px-8 sm:py-7">
           {activeTab === 'general' && <GeneralSection />}
+          {activeTab === 'workspaces' && <WorkspacesSection />}
           {activeTab === 'adapters' && <AdaptersSection />}
           {activeTab === 'daemon' && <DaemonConnectionSection />}
           {activeTab === 'squad' && <SquadSection />}

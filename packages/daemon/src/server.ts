@@ -37,11 +37,13 @@ import {
   type GetAdaptersResponse,
   type HandoffEvent,
   type HookEventPayload,
+  type ListWorkspacesResponse,
   type PatrolConfig,
   type PatrolRun,
   type PatrolUpdateAction,
   type ReportPaneStatusRequest,
   type Task,
+  type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
   type WsServerEvent,
 } from '@24hours/shared';
@@ -851,7 +853,25 @@ export async function startDaemonServer(
     // 5b. Workspaces collection
     if (pathname === API_ROUTES.WORKSPACES) {
       if (method === 'GET') {
-        sendJson(res, 200, { workspaces: store.listWorkspaces() }, corsHeaders);
+        const workspaces = store.listWorkspaces();
+        const summaries: Record<string, WorkspaceRuntimeSummary> = {};
+        for (const ws of workspaces) {
+          const paneStates = ptyManager.listWorkspacePaneStates(ws.id);
+          const runningPaneCount = paneStates.filter((p) => p.status !== 'exited').length;
+          const openTaskCount = store
+            .listTasks(ws.id)
+            .filter((t) => !t.archived && t.status !== 'done').length;
+          const enabledPatrolCount = store
+            .listPatrols(ws.id)
+            .filter((p) => p.enabled).length;
+          summaries[ws.id] = {
+            runningPaneCount,
+            openTaskCount,
+            enabledPatrolCount,
+          };
+        }
+        const payload: ListWorkspacesResponse = { workspaces, summaries };
+        sendJson(res, 200, payload, corsHeaders);
         return;
       }
       if (method === 'POST') {

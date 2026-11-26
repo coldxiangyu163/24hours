@@ -164,8 +164,15 @@ export interface UpdateWorkspaceRequest {
   autoStartPanes?: boolean;
 }
 
+export interface WorkspaceRuntimeSummary {
+  runningPaneCount: number;
+  openTaskCount: number;
+  enabledPatrolCount: number;
+}
+
 export interface ListWorkspacesResponse {
   workspaces: WorkspaceConfig[];
+  summaries?: Record<string, WorkspaceRuntimeSummary>;
 }
 
 export interface WorkspaceResponse {

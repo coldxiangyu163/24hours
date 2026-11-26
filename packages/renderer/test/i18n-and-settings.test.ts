@@ -40,7 +40,14 @@ import { GeneralSection } from '../src/components/settings/GeneralSection';
 import { GuardrailsSection } from '../src/components/settings/GuardrailsSection';
 import { SettingsView } from '../src/components/settings/SettingsView';
 import { SquadSection } from '../src/components/settings/SquadSection';
+import {
+  WorkspacesSection,
+  filterWorkspaces,
+  formatCompactHomePath,
+} from '../src/components/settings/WorkspacesSection';
+import { CommandPalette } from '../src/components/layout/CommandPalette';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
+import { apiClient } from '../src/api/client';
 import { DEFAULT_TERMINAL_FONT_SIZE, useAppStore } from '../src/store/appStore';
 
 function makeWorkspace(overrides?: Partial<WorkspaceConfig>): WorkspaceConfig {
@@ -239,18 +246,31 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).not.toContain('max-w-3xl');
     expect(generalHtml).not.toContain('max-w-4xl');
     expect(generalHtml).toContain('data-testid="settings-tab-general"');
+    expect(generalHtml).toContain('data-testid="settings-tab-workspaces"');
     expect(generalHtml).toContain('data-testid="settings-tab-adapters"');
     expect(generalHtml).toContain('data-testid="settings-tab-daemon"');
     expect(generalHtml).toContain('data-testid="settings-tab-squad"');
     expect(generalHtml).toContain('data-testid="settings-tab-policy"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-general"');
+    expect(generalHtml).toContain('data-testid="settings-tab-mobile-workspaces"');
     expect(generalHtml).toContain('PulseLedger Demo');
     // Active general tab renders ONLY GeneralSection
     expect(generalHtml).toContain('data-testid="general-section"');
+    expect(generalHtml).not.toContain('data-testid="workspaces-section"');
     expect(generalHtml).not.toContain('data-testid="adapters-section"');
     expect(generalHtml).not.toContain('data-testid="daemon-connection-section"');
     expect(generalHtml).not.toContain('data-testid="squad-section"');
     expect(generalHtml).not.toContain('data-testid="guardrails-section"');
+
+    // Workspaces tab renders ONLY WorkspacesSection inside identical full-width canvas
+    const workspacesHtml = renderToStaticMarkup(
+      createElement(SettingsView, { activeTabOverride: 'workspaces' }),
+    );
+    expect(workspacesHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
+    expect(workspacesHtml).not.toContain('mx-auto');
+    expect(workspacesHtml).toContain('data-testid="workspaces-section"');
+    expect(workspacesHtml).not.toContain('data-testid="general-section"');
+    expect(workspacesHtml).not.toContain('data-testid="guardrails-section"');
 
     // Policy tab renders ONLY GuardrailsSection with identical full-width canvas
     const policyHtml = renderToStaticMarkup(
@@ -530,5 +550,190 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(threeHtml).toContain(
       'data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1 md:grid-cols-2 xl:grid-cols-3"',
     );
+  });
+
+  it('renders WorkspacesSection in zh-CN & en with live summaries, ~/ paths, search filtering, and CommandPalette entry', () => {
+    const wsActive = makeWorkspace({
+      id: 'ws-alpha',
+      name: 'PulseLedger Core',
+      repoPath: '/home/coldxiangyu/projects/pulseledger',
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      mergeAuthority: 'human',
+    });
+    const wsOther = makeWorkspace({
+      id: 'ws-beta',
+      name: 'Billing Gateway',
+      repoPath: '/Users/alice/work/billing-api',
+      defaultBranch: 'release/v2',
+      worktreeEnabled: false,
+      mergeAuthority: 'either',
+      panes: [wsActive.panes[0]],
+    });
+
+    // Helper unit checks
+    expect(formatCompactHomePath('/home/coldxiangyu/projects/pulseledger')).toBe(
+      '~/projects/pulseledger',
+    );
+    expect(formatCompactHomePath('/Users/alice/work/billing-api')).toBe('~/work/billing-api');
+    expect(formatCompactHomePath('/opt/repos/demo')).toBe('/opt/repos/demo');
+
+    expect(filterWorkspaces([wsActive, wsOther], '')).toHaveLength(2);
+    expect(filterWorkspaces([wsActive, wsOther], 'billing').map((w) => w.id)).toEqual(['ws-beta']);
+    expect(filterWorkspaces([wsActive, wsOther], 'release/v2').map((w) => w.id)).toEqual([
+      'ws-beta',
+    ]);
+    expect(filterWorkspaces([wsActive, wsOther], 'pulseledger').map((w) => w.id)).toEqual([
+      'ws-alpha',
+    ]);
+    expect(filterWorkspaces([wsActive, wsOther], 'nonexistent')).toHaveLength(0);
+
+    // Set store with active workspace (live panes/tasks/patrols) + non-active workspace summary
+    useAppStore.setState({
+      locale: 'zh-CN',
+      workspaces: [wsActive, wsOther],
+      activeWorkspaceId: wsActive.id,
+      activeWorkspace: wsActive,
+      workspaceSummaries: {
+        [wsOther.id]: { runningPaneCount: 1, openTaskCount: 3, enabledPatrolCount: 2 },
+      },
+      panes: [
+        {
+          paneId: wsActive.panes[0].id,
+          workspaceId: wsActive.id,
+          name: wsActive.panes[0].name,
+          role: wsActive.panes[0].role,
+          adapterId: wsActive.panes[0].adapterId,
+          status: 'working',
+          statusSource: 'hook',
+          draftShieldActive: false,
+          queuedMessageCount: 0,
+        },
+      ],
+      tasks: [
+        {
+          id: 'task-1',
+          workspaceId: wsActive.id,
+          seq: 1,
+          title: 'Open Task',
+          description: '',
+          status: 'active',
+          priority: 'medium',
+          source: 'manual',
+          reviewRound: 0,
+          reviewVerdicts: [],
+          verifyResults: [],
+          createdAt: '2026-11-26T00:00:00.000Z',
+          updatedAt: '2026-11-26T00:00:00.000Z',
+        },
+      ],
+      patrols: [],
+    });
+
+    const zhHtml = renderToStaticMarkup(createElement(WorkspacesSection));
+    expect(zhHtml).toContain('data-testid="workspaces-section"');
+    expect(zhHtml).toContain('工作区管理');
+    expect(zhHtml).toContain('data-testid="workspaces-new-button"');
+    expect(zhHtml).toContain('data-testid="workspaces-search"');
+    expect(zhHtml).toContain('data-testid="workspace-active-badge-ws-alpha"');
+    expect(zhHtml).toContain('当前');
+    expect(zhHtml).toContain('data-testid="workspace-open-ws-alpha"');
+    expect(zhHtml).toContain('进入终端');
+    expect(zhHtml).toContain('data-testid="workspace-switch-ws-beta"');
+    expect(zhHtml).toContain('切换');
+    expect(zhHtml).toContain('data-testid="workspace-config-ws-beta"');
+    expect(zhHtml).toContain('data-testid="workspace-rename-ws-beta"');
+    expect(zhHtml).toContain('data-testid="workspace-delete-ws-beta"');
+    expect(zhHtml).toContain('>~/projects/pulseledger<');
+    expect(zhHtml).toContain('>~/work/billing-api<');
+    expect(zhHtml).toContain('1/2 运行中');
+    expect(zhHtml).toContain('1/1 运行中');
+    expect(zhHtml).toContain('3 待办 · 2 巡检');
+    expect(zhHtml).toContain('仅人工');
+    expect(zhHtml).toContain('人工/顾问');
+
+    // English rendering
+    useAppStore.setState({ locale: 'en' });
+    const enHtml = renderToStaticMarkup(createElement(WorkspacesSection));
+    expect(enHtml).toContain('Workspaces');
+    expect(enHtml).toContain('Active');
+    expect(enHtml).toContain('Open Panes');
+    expect(enHtml).toContain('Switch');
+    expect(enHtml).toContain('1/2 running');
+    expect(enHtml).toContain('3 open · 2 patrols');
+    expect(enHtml).toContain('Human only');
+    expect(enHtml).toContain('Human / Advisor');
+
+    // Empty state
+    useAppStore.setState({ workspaces: [], activeWorkspace: null, activeWorkspaceId: null });
+    const emptyHtml = renderToStaticMarkup(createElement(WorkspacesSection));
+    expect(emptyHtml).toContain('data-testid="workspaces-empty"');
+    expect(emptyHtml).toContain('No workspaces configured yet');
+
+    // CommandPalette exposes Manage Workspaces in en and zh-CN
+    const enPalette = renderToStaticMarkup(
+      createElement(CommandPalette, {
+        open: true,
+        onClose: vi.fn(),
+        onNewTask: vi.fn(),
+        onNewPatrol: vi.fn(),
+      }),
+    );
+    expect(enPalette).toContain('data-testid="command-item-action-manage-workspaces"');
+    expect(enPalette).toContain('Manage Workspaces');
+
+    useAppStore.setState({ locale: 'zh-CN' });
+    const zhPalette = renderToStaticMarkup(
+      createElement(CommandPalette, {
+        open: true,
+        onClose: vi.fn(),
+        onNewTask: vi.fn(),
+        onNewPatrol: vi.fn(),
+      }),
+    );
+    expect(zhPalette).toContain('data-testid="command-item-action-manage-workspaces"');
+    expect(zhPalette).toContain('管理工作区');
+  });
+
+  it('renameWorkspace & deleteWorkspace update non-active workspaces without switching activeWorkspaceId', async () => {
+    const wsA = makeWorkspace({ id: 'ws-a', name: 'Alpha' });
+    const wsB = makeWorkspace({ id: 'ws-b', name: 'Beta' });
+
+    useAppStore.setState({
+      locale: 'zh-CN',
+      workspaces: [wsA, wsB],
+      workspaceSummaries: {
+        'ws-a': { runningPaneCount: 1, openTaskCount: 0, enabledPatrolCount: 0 },
+        'ws-b': { runningPaneCount: 0, openTaskCount: 2, enabledPatrolCount: 1 },
+      },
+      activeWorkspaceId: 'ws-a',
+      activeWorkspace: wsA,
+    });
+
+    const updateSpy = vi
+      .spyOn(apiClient, 'updateWorkspace')
+      .mockResolvedValue({ workspace: { ...wsB, name: 'Beta Renamed' } });
+    const deleteSpy = vi.spyOn(apiClient, 'deleteWorkspace').mockResolvedValue({ deleted: true });
+
+    // Rename non-active workspace B -> active stays A
+    await useAppStore.getState().renameWorkspace('ws-b', '  Beta Renamed  ');
+    expect(updateSpy).toHaveBeenCalledWith('ws-b', { name: 'Beta Renamed' });
+    expect(useAppStore.getState().activeWorkspaceId).toBe('ws-a');
+    expect(useAppStore.getState().activeWorkspace?.name).toBe('Alpha');
+    expect(useAppStore.getState().workspaces.find((w) => w.id === 'ws-b')?.name).toBe(
+      'Beta Renamed',
+    );
+
+    // Delete non-active workspace B -> active stays A, summary cleaned up
+    await useAppStore.getState().deleteWorkspace('ws-b');
+    expect(deleteSpy).toHaveBeenCalledWith('ws-b');
+    expect(useAppStore.getState().activeWorkspaceId).toBe('ws-a');
+    expect(useAppStore.getState().workspaces.map((w) => w.id)).toEqual(['ws-a']);
+    expect(useAppStore.getState().workspaceSummaries['ws-b']).toBeUndefined();
+    expect(useAppStore.getState().workspaceSummaries['ws-a']).toEqual({
+      runningPaneCount: 1,
+      openTaskCount: 0,
+      enabledPatrolCount: 0,
+    });
   });
 });

@@ -92,6 +92,8 @@ export const COMMON_EN = {
   'toast.workspace.panesConfiguredSingle': '{count} pane configured.',
   'toast.workspace.panesConfiguredPlural': '{count} panes configured.',
   'toast.workspace.savedTitle': 'Workspace settings saved',
+  'toast.workspace.renamedTitle': 'Workspace renamed to "{name}"',
+  'toast.workspace.renameFailed': 'Failed to rename workspace',
   'toast.workspace.updateFailed': 'Failed to update workspace',
   'toast.workspace.deletedTitle': 'Workspace deleted',
   'toast.workspace.deleteFailed': 'Failed to delete workspace',

@@ -12,6 +12,7 @@ import {
   RotateCw,
   Search,
   Settings,
+  SlidersHorizontal,
   Square,
   Sun,
   Terminal,
@@ -184,6 +185,7 @@ export function CommandPalette({
   const theme = useAppStore((s) => s.theme);
 
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
@@ -371,6 +373,19 @@ export function CommandPalette({
       });
     }
 
+    result.push({
+      id: 'action-manage-workspaces',
+      category: switchWorkspaceCategory,
+      title: t('palette.manageWorkspaces'),
+      subtitle: t('palette.manageWorkspacesSubtitle'),
+      keywords: 'manage workspaces repos projects rename delete 管理 工作区 仓库 项目',
+      icon: SlidersHorizontal,
+      run: () => {
+        setSettingsTab('workspaces');
+        setActiveView('settings');
+      },
+    });
+
     // System & Appearance
     result.push(
       ...buildSystemPaletteItems({
@@ -395,6 +410,7 @@ export function CommandPalette({
     t,
     setLocale,
     setActiveView,
+    setSettingsTab,
     selectWorkspace,
     refreshActiveWorkspace,
     jumpToPane,

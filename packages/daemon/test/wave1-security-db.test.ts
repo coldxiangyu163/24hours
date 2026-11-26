@@ -12,6 +12,7 @@ import {
   HOOK_ENV_VARS,
   type DaemonHealth,
   type InspectRepoResponse,
+  type ListWorkspacesResponse,
   type PaneConfig,
   type PatrolConfig,
   type Task,
@@ -1374,5 +1375,138 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     expect(customPromptWs.panes[0].systemPrompt).toBe('User-authored custom Dev prompt.');
     expect(customPromptWs.panes[0].cwd).toBe(subDir);
     expect(customPromptWs.panes[1].systemPrompt).toBe('Audit security issues.');
+  });
+
+  it('GET /api/workspaces returns backward-compatible workspaces plus accurate live summaries', async () => {
+    const repoA = initTempGitRepo('main');
+    const repoB = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('24h-ws-summary-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    // Create Workspace A with 2 shell panes (1 started, 1 exited)
+    const createA = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Summary Alpha',
+        repoPath: repoA,
+        panes: [
+          {
+            name: 'Live Shell',
+            role: 'dev',
+            adapterId: 'shell',
+            command: process.execPath,
+            args: ['-e', 'setInterval(() => {}, 1000)'],
+            permissionScope: 'workspace-write',
+            autoRestart: false,
+            persistent: true,
+            order: 0,
+          },
+          {
+            name: 'Idle Shell',
+            role: 'review',
+            adapterId: 'shell',
+            permissionScope: 'read-only',
+            autoRestart: false,
+            persistent: true,
+            order: 1,
+          },
+        ],
+      }),
+    });
+    expect(createA.status).toBe(201);
+    const { workspace: wsA } = (await createA.json()) as { workspace: WorkspaceConfig };
+
+    // Create Workspace B with 1 exited pane, no tasks, no patrols
+    const createB = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Summary Beta',
+        repoPath: repoB,
+      }),
+    });
+    expect(createB.status).toBe(201);
+    const { workspace: wsB } = (await createB.json()) as { workspace: WorkspaceConfig };
+
+    // Start pane 0 in Workspace A
+    const startRes = await fetch(
+      `${daemon.url}${API_ROUTES.paneStart(wsA.id, wsA.panes[0].id)}`,
+      { method: 'POST' },
+    );
+    expect(startRes.status).toBe(200);
+
+    // Create 4 tasks in Workspace A: 2 open (inbox + active), 1 done, 1 archived
+    const postTask = async (title: string) => {
+      const res = await fetch(`${daemon.url}${API_ROUTES.tasks(wsA.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { task: Task }).task;
+    };
+    await postTask('Open Inbox Task');
+    const taskActive = await postTask('Open Active Task');
+    const taskDone = await postTask('Completed Task');
+    const taskArchived = await postTask('Archived Task');
+
+    await fetch(`${daemon.url}${API_ROUTES.task(wsA.id, taskActive.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    await fetch(`${daemon.url}${API_ROUTES.task(wsA.id, taskDone.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'done' }),
+    });
+    await fetch(`${daemon.url}${API_ROUTES.task(wsA.id, taskArchived.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived: true }),
+    });
+
+    // Create 3 patrols in Workspace A: 2 enabled, 1 disabled
+    for (const [name, enabled] of [
+      ['Patrol Enabled 1', true],
+      ['Patrol Enabled 2', true],
+      ['Patrol Disabled', false],
+    ] as const) {
+      const pRes = await fetch(`${daemon.url}${API_ROUTES.patrols(wsA.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          kind: 'git_status',
+          intervalSeconds: 300,
+          enabled,
+        }),
+      });
+      expect(pRes.status).toBe(201);
+    }
+
+    const listRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`);
+    expect(listRes.status).toBe(200);
+    const body = (await listRes.json()) as ListWorkspacesResponse;
+    expect(body.workspaces.map((w) => w.id)).toEqual(expect.arrayContaining([wsA.id, wsB.id]));
+    expect(body.summaries).toBeDefined();
+    expect(body.summaries?.[wsA.id]).toEqual({
+      runningPaneCount: 1,
+      openTaskCount: 2,
+      enabledPatrolCount: 2,
+    });
+    expect(body.summaries?.[wsB.id]).toEqual({
+      runningPaneCount: 0,
+      openTaskCount: 0,
+      enabledPatrolCount: 0,
+    });
   });
 });

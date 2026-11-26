@@ -93,6 +93,8 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.workspace.panesConfiguredSingle': '已配置 {count} 个窗格。',
   'toast.workspace.panesConfiguredPlural': '已配置 {count} 个窗格。',
   'toast.workspace.savedTitle': '工作区设置已保存',
+  'toast.workspace.renamedTitle': '工作区已重命名为“{name}”',
+  'toast.workspace.renameFailed': '重命名工作区失败',
   'toast.workspace.updateFailed': '更新工作区失败',
   'toast.workspace.deletedTitle': '工作区已删除',
   'toast.workspace.deleteFailed': '删除工作区失败',

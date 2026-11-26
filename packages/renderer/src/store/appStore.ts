@@ -23,6 +23,7 @@ import {
   type UpdateTaskRequest,
   type UpdateWorkspaceRequest,
   type WorkspaceConfig,
+  type WorkspaceRuntimeSummary,
   type WsServerEvent,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../api/client';
@@ -39,7 +40,13 @@ import type { NavViewId, NotificationTarget } from '../vite-env';
 
 export type ThemeMode = 'dark' | 'light';
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
-export type SettingsTabId = 'general' | 'adapters' | 'daemon' | 'squad' | 'policy';
+export type SettingsTabId =
+  | 'general'
+  | 'workspaces'
+  | 'adapters'
+  | 'daemon'
+  | 'squad'
+  | 'policy';
 
 export interface ToastItem {
   id: string;
@@ -309,6 +316,7 @@ export interface AppState {
   loadingWorkspaces: boolean;
   loadingSnapshot: boolean;
   workspaces: WorkspaceConfig[];
+  workspaceSummaries: Record<string, WorkspaceRuntimeSummary>;
   activeWorkspaceId: string | null;
   activeWorkspace: WorkspaceConfig | null;
   panes: PaneRuntimeState[];
@@ -348,6 +356,7 @@ export interface AppState {
   fetchHealth: () => Promise<DaemonHealth | null>;
   fetchAdapters: (refresh?: boolean) => Promise<void>;
   fetchWorkspaces: () => Promise<void>;
+  refreshWorkspaceSummaries: () => Promise<void>;
   selectWorkspace: (workspaceId: string | null) => Promise<void>;
   refreshActiveWorkspace: () => Promise<void>;
   handleWsEvent: (event: WsServerEvent) => void;
@@ -357,6 +366,7 @@ export interface AppState {
   trustRepoConfig: (workspaceId: string, trust: boolean) => Promise<WorkspaceConfig | null>;
   createWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceConfig>;
   updateWorkspace: (payload: UpdateWorkspaceRequest) => Promise<void>;
+  renameWorkspace: (workspaceId: string, name: string) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
 
   createPane: (payload: CreatePaneRequest) => Promise<void>;
@@ -503,6 +513,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadingWorkspaces: false,
   loadingSnapshot: false,
   workspaces: [],
+  workspaceSummaries: {},
   activeWorkspaceId: readStorage(STORAGE_KEYS.activeWorkspaceId),
   activeWorkspace: null,
   panes: [],
@@ -629,7 +640,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         { ...toast, id, dedupKey },
       ],
     }));
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
       window.setTimeout(() => {
         get().dismissToast(id);
       }, 4000);
@@ -786,11 +797,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await apiClient.listWorkspaces();
       const workspaces = res.workspaces ?? [];
+      const workspaceSummaries = res.summaries ?? {};
       const currentId = get().activeWorkspaceId;
       const validCurrent = workspaces.find((w) => w.id === currentId);
       const nextId = validCurrent ? validCurrent.id : (workspaces[0]?.id ?? null);
 
-      set({ workspaces, loadingWorkspaces: false });
+      set({ workspaces, workspaceSummaries, loadingWorkspaces: false });
 
       if (nextId) {
         await get().selectWorkspace(nextId);
@@ -809,6 +821,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } catch {
       set({ loadingWorkspaces: false });
+    }
+  },
+
+  refreshWorkspaceSummaries: async () => {
+    try {
+      const res = await apiClient.listWorkspaces();
+      const workspaces = res.workspaces ?? [];
+      const summaries = res.summaries ?? {};
+      set((state) => ({
+        workspaces,
+        workspaceSummaries: summaries,
+        activeWorkspace: state.activeWorkspaceId
+          ? (workspaces.find((w) => w.id === state.activeWorkspaceId) ?? state.activeWorkspace)
+          : state.activeWorkspace,
+      }));
+    } catch {
+      // silent background summary refresh
     }
   },
 
@@ -854,6 +883,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         workspaces: state.workspaces.some((w) => w.id === snap.workspace.id)
           ? state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w))
           : [...state.workspaces, snap.workspace],
+        workspaceSummaries: {
+          ...state.workspaceSummaries,
+          [snap.workspace.id]: {
+            runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
+            openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
+            enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
+          },
+        },
         panes: snap.panes,
         tasks: snap.tasks,
         handoffs: snap.handoffs,
@@ -881,6 +918,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         activeWorkspace: snap.workspace,
         workspaces: state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w)),
+        workspaceSummaries: {
+          ...state.workspaceSummaries,
+          [snap.workspace.id]: {
+            runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
+            openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
+            enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
+          },
+        },
         panes: snap.panes,
         tasks: snap.tasks,
         handoffs: snap.handoffs,
@@ -1182,12 +1227,43 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  renameWorkspace: async (workspaceId, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    try {
+      const { workspace } = await apiClient.updateWorkspace(workspaceId, { name: trimmed });
+      set((state) => ({
+        activeWorkspace:
+          state.activeWorkspaceId === workspace.id ? workspace : state.activeWorkspace,
+        workspaces: state.workspaces.map((w) => (w.id === workspace.id ? workspace : w)),
+      }));
+      get().pushToast({
+        title: translate(get().locale, 'toast.workspace.renamedTitle', { name: workspace.name }),
+        tone: 'success',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.workspace.renameFailed'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      throw err;
+    }
+  },
+
   deleteWorkspace: async (workspaceId) => {
     try {
       await apiClient.deleteWorkspace(workspaceId);
+      const wasActive = get().activeWorkspaceId === workspaceId;
       const remaining = get().workspaces.filter((w) => w.id !== workspaceId);
-      set({ workspaces: remaining });
-      await get().selectWorkspace(remaining[0]?.id ?? null);
+      set((state) => {
+        const nextSummaries = { ...state.workspaceSummaries };
+        delete nextSummaries[workspaceId];
+        return { workspaces: remaining, workspaceSummaries: nextSummaries };
+      });
+      if (wasActive || !get().activeWorkspaceId) {
+        await get().selectWorkspace(remaining[0]?.id ?? null);
+      }
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.deletedTitle'),
         tone: 'info',

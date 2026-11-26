@@ -11,6 +11,7 @@ import {
   Plus,
   Radar,
   Settings,
+  SlidersHorizontal,
   Sun,
   Terminal,
   X,
@@ -250,7 +251,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   </div>
                 )}
               </div>
-              <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
+              <div className="mt-1 space-y-0.5 border-t border-[var(--border-subtle)] pt-1">
                 <button
                   type="button"
                   data-testid="new-workspace-button"
@@ -258,10 +259,23 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     closeDrawer();
                     setNewWorkspaceModalOpen(true);
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>{t('shell.newWorkspace')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="manage-workspaces-button"
+                  onClick={() => {
+                    closeDrawer();
+                    setSettingsTab('workspaces');
+                    setActiveView('settings');
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>{t('shell.manageWorkspaces')}</span>
                 </button>
               </div>
             </div>
