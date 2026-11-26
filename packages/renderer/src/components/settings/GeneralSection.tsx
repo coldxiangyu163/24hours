@@ -1,0 +1,288 @@
+import { useEffect, useState } from 'react';
+import { Keyboard, Minus, Moon, Plus, Sun } from 'lucide-react';
+import { APP_VERSION } from '@24hours/shared';
+import { useI18n } from '../../i18n';
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  useAppStore,
+} from '../../store/appStore';
+import { Switch } from '../common/Switch';
+
+export function GeneralSection() {
+  const { locale, setLocale, t } = useI18n();
+  const theme = useAppStore((s) => s.theme);
+  const setTheme = useAppStore((s) => s.setTheme);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize);
+  const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
+  const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
+  const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const hasDesktopPrefsBridge = Boolean(
+    typeof window !== 'undefined' && window.twentyFourHours?.getDesktopPreferences,
+  );
+  const [minimizeToTrayOnClose, setMinimizeToTrayOnClose] = useState<boolean>(true);
+  const [trayPrefLoading, setTrayPrefLoading] = useState<boolean>(hasDesktopPrefsBridge);
+  const [trayPrefSaving, setTrayPrefSaving] = useState<boolean>(false);
+
+  useEffect(() => {
+    const getPrefs = window.twentyFourHours?.getDesktopPreferences;
+    if (!getPrefs) return;
+    let active = true;
+    setTrayPrefLoading(true);
+    void getPrefs()
+      .then((prefs) => {
+        if (active && typeof prefs?.minimizeToTrayOnClose === 'boolean') {
+          setMinimizeToTrayOnClose(prefs.minimizeToTrayOnClose);
+        }
+      })
+      .catch(() => {
+        // fallback to default true
+      })
+      .finally(() => {
+        if (active) setTrayPrefLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleToggleTrayClose = async (next: boolean) => {
+    const setPrefs = window.twentyFourHours?.setDesktopPreferences;
+    if (!setPrefs) return;
+    const prev = minimizeToTrayOnClose;
+    setMinimizeToTrayOnClose(next);
+    setTrayPrefSaving(true);
+    try {
+      const updated = await setPrefs({ minimizeToTrayOnClose: next });
+      if (typeof updated?.minimizeToTrayOnClose === 'boolean') {
+        setMinimizeToTrayOnClose(updated.minimizeToTrayOnClose);
+      }
+      pushToast({
+        title: next
+          ? t('settings.general.trayEnabledToast')
+          : t('settings.general.trayDisabledToast'),
+        tone: 'info',
+      });
+    } catch (err) {
+      setMinimizeToTrayOnClose(prev);
+      pushToast({
+        title: t('settings.general.trayErrorToast'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error',
+      });
+    } finally {
+      setTrayPrefSaving(false);
+    }
+  };
+
+  const segmentedTrackClass =
+    'inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 dark:bg-[var(--bg-app)]';
+
+  const getSegmentClass = (active: boolean) =>
+    `inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
+      active
+        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+    }`;
+
+  return (
+    <section id="settings-general" data-testid="general-section" className="space-y-6">
+      <div>
+        <h3 className="text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          {t('settings.tab.general')}
+        </h3>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.general.subtitle')}</p>
+      </div>
+
+      {/* Card 1: Appearance & Language */}
+      <div className="space-y-2">
+        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+          {t('settings.general.appearanceLanguage')}
+        </h4>
+        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          {/* Language */}
+          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.general.language')}
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {t('settings.general.languageHint')}
+              </p>
+            </div>
+            <div className={segmentedTrackClass} role="group" aria-label={t('settings.general.language')}>
+              <button
+                type="button"
+                data-testid="locale-switch-zh"
+                aria-pressed={locale === 'zh-CN'}
+                onClick={() => setLocale('zh-CN')}
+                className={getSegmentClass(locale === 'zh-CN')}
+              >
+                中文
+              </button>
+              <button
+                type="button"
+                data-testid="locale-switch-en"
+                aria-pressed={locale === 'en'}
+                onClick={() => setLocale('en')}
+                className={getSegmentClass(locale === 'en')}
+              >
+                English
+              </button>
+            </div>
+          </div>
+
+          {/* Theme */}
+          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.general.theme')}
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {t('settings.general.themeHint')}
+              </p>
+            </div>
+            <div className={segmentedTrackClass} role="group" aria-label={t('settings.general.theme')}>
+              <button
+                type="button"
+                data-testid="theme-switch-dark"
+                aria-pressed={theme === 'dark'}
+                onClick={() => setTheme('dark')}
+                className={getSegmentClass(theme === 'dark')}
+              >
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t('settings.general.themeDark')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="theme-switch-light"
+                aria-pressed={theme === 'light'}
+                onClick={() => setTheme('light')}
+                className={getSegmentClass(theme === 'light')}
+              >
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t('settings.general.themeLight')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Terminal Font Size */}
+          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.general.terminalFontSize')}
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {t('settings.general.terminalFontSizeHint')}
+              </p>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {terminalFontSize !== DEFAULT_TERMINAL_FONT_SIZE && (
+                <button
+                  type="button"
+                  data-testid="font-size-reset"
+                  onClick={() => resetTerminalFontSize()}
+                  className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                >
+                  {t('settings.general.resetFontSize')}
+                </button>
+              )}
+
+              <div className="inline-flex items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                <button
+                  type="button"
+                  data-testid="font-size-decrease"
+                  disabled={terminalFontSize <= MIN_TERMINAL_FONT_SIZE}
+                  onClick={() => adjustTerminalFontSize(-1)}
+                  aria-label={t('settings.general.decreaseFontSize')}
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <span
+                  data-testid="font-size-value"
+                  className="font-mono-code tabular-nums flex h-7 min-w-[48px] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
+                >
+                  {terminalFontSize}px
+                </span>
+                <button
+                  type="button"
+                  data-testid="font-size-increase"
+                  disabled={terminalFontSize >= MAX_TERMINAL_FONT_SIZE}
+                  onClick={() => adjustTerminalFontSize(1)}
+                  aria-label={t('settings.general.increaseFontSize')}
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Card 2: Desktop & Shortcuts */}
+      <div className="space-y-2">
+        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+          {t('settings.general.desktopShortcuts')}
+        </h4>
+        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          {hasDesktopPrefsBridge && (
+            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className="min-w-0">
+                <label
+                  htmlFor="tray-close-toggle-input"
+                  className="cursor-pointer text-xs font-medium text-[var(--text-primary)]"
+                >
+                  {t('settings.general.minimizeToTray')}
+                </label>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {t('settings.general.minimizeToTrayHint')}
+                </p>
+              </div>
+
+              <Switch
+                id="tray-close-toggle-input"
+                data-testid="tray-close-toggle"
+                disabled={trayPrefLoading || trayPrefSaving}
+                checked={minimizeToTrayOnClose}
+                onChange={(next) => void handleToggleTrayClose(next)}
+                aria-label={t('settings.general.minimizeToTray')}
+              />
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-[var(--text-primary)]">
+                  {t('settings.general.shortcutsAndVersion')}
+                </span>
+                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                  {t('settings.general.version', { version: APP_VERSION })}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {t('settings.general.shortcutsHint')}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              data-testid="open-shortcuts-button"
+              onClick={() => setShortcutsModalOpen(true)}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+            >
+              <Keyboard className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+              <span>{t('settings.general.keyboardShortcuts')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

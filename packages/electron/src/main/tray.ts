@@ -1,9 +1,55 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { app, BrowserWindow, Menu, nativeImage, Tray } from 'electron';
+import { app, BrowserWindow, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
 import { APP_NAME } from '@24hours/shared';
-import type { NavigateView } from '../shared/ipc.js';
+import type { DesktopLocale, NavigateView } from '../shared/ipc.js';
+
+export function normalizeDesktopLocale(raw?: string | null): DesktopLocale {
+  if (typeof raw !== 'string') return 'en';
+  const normalized = raw.trim().toLowerCase().replace(/_/g, '-');
+  if (normalized.startsWith('zh')) {
+    return 'zh-CN';
+  }
+  return 'en';
+}
+
+export interface TrayStrings {
+  tooltip: string;
+  showApp: string;
+  hideWindow: string;
+  livePanes: string;
+  kanbanBoard: string;
+  patrols: string;
+  settings: string;
+  quitApp: string;
+}
+
+export function getTrayStrings(locale: DesktopLocale): TrayStrings {
+  if (locale === 'zh-CN') {
+    return {
+      tooltip: `${APP_NAME} — 多 Agent 常驻工作台`,
+      showApp: `显示 ${APP_NAME}`,
+      hideWindow: '隐藏窗口',
+      livePanes: '实时终端',
+      kanbanBoard: '任务看板',
+      patrols: '24h 巡检',
+      settings: '设置与环境',
+      quitApp: `退出 ${APP_NAME}`,
+    };
+  }
+
+  return {
+    tooltip: `${APP_NAME} — Multi-Agent Workbench`,
+    showApp: `Show ${APP_NAME}`,
+    hideWindow: 'Hide Window',
+    livePanes: 'Live Panes',
+    kanbanBoard: 'Kanban Board',
+    patrols: '24h Patrols',
+    settings: 'Settings',
+    quitApp: `Quit ${APP_NAME}`,
+  };
+}
 
 export interface CloseBehaviorContext {
   minimizeToTrayOnClose: boolean;
@@ -181,17 +227,85 @@ function createTrayIconImage(mainDir?: string): Electron.NativeImage {
 
 export interface TrayCallbacks {
   mainDir?: string;
+  locale?: DesktopLocale;
   getMainWindow: () => BrowserWindow | null;
   ensureMainWindow: () => BrowserWindow;
   onNavigate: (view: NavigateView) => void;
   onQuit?: () => void;
 }
 
+export interface AppTrayHandle {
+  tray: Tray;
+  getLocale: () => DesktopLocale;
+  setLocale: (locale: DesktopLocale) => void;
+  isDestroyed: () => boolean;
+  destroy: () => void;
+}
+
+export function buildTrayMenuTemplate(
+  callbacks: TrayCallbacks,
+  locale: DesktopLocale = 'en',
+): MenuItemConstructorOptions[] {
+  const strings = getTrayStrings(locale);
+
+  const showWindow = () => {
+    const win = callbacks.ensureMainWindow();
+    if (!win.isVisible()) win.show();
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  };
+
+  const hideWindow = () => {
+    const win = callbacks.getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.hide();
+    }
+  };
+
+  const showAndNavigate = (view: NavigateView) => {
+    showWindow();
+    callbacks.onNavigate(view);
+  };
+
+  return [
+    { label: strings.showApp, click: showWindow },
+    { label: strings.hideWindow, click: hideWindow },
+    { type: 'separator' },
+    { label: strings.livePanes, click: () => showAndNavigate('panes') },
+    { label: strings.kanbanBoard, click: () => showAndNavigate('board') },
+    { label: strings.patrols, click: () => showAndNavigate('patrols') },
+    { label: strings.settings, click: () => showAndNavigate('settings') },
+    { type: 'separator' },
+    {
+      label: strings.quitApp,
+      click: () => {
+        if (callbacks.onQuit) {
+          callbacks.onQuit();
+        } else {
+          app.quit();
+        }
+      },
+    },
+  ];
+}
+
+export function refreshTrayMenu(
+  tray: Tray,
+  callbacks: TrayCallbacks,
+  locale: DesktopLocale,
+): void {
+  if (tray.isDestroyed()) return;
+  const strings = getTrayStrings(locale);
+  tray.setToolTip(strings.tooltip);
+  const contextMenu = Menu.buildFromTemplate(buildTrayMenuTemplate(callbacks, locale));
+  tray.setContextMenu(contextMenu);
+}
+
 /**
  * Creates an optional system tray with quick show/hide/navigate/quit actions.
  * Falls back silently (returns null) on headless Linux or unsupported desktop environments.
  */
-export function createAppTray(callbacks: TrayCallbacks): Tray | null {
+export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
   if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
     return null;
   }
@@ -201,7 +315,7 @@ export function createAppTray(callbacks: TrayCallbacks): Tray | null {
     if (icon.isEmpty()) return null;
 
     const tray = new Tray(icon);
-    tray.setToolTip(`${APP_NAME} — Multi-Agent Workbench`);
+    let currentLocale: DesktopLocale = callbacks.locale ?? 'en';
 
     const toggleWindow = () => {
       const win = callbacks.getMainWindow();
@@ -218,37 +332,23 @@ export function createAppTray(callbacks: TrayCallbacks): Tray | null {
       }
     };
 
-    const showAndNavigate = (view: NavigateView) => {
-      const win = callbacks.ensureMainWindow();
-      if (!win.isVisible()) win.show();
-      if (win.isMinimized()) win.restore();
-      win.focus();
-      callbacks.onNavigate(view);
-    };
-
-    const contextMenu = Menu.buildFromTemplate([
-      { label: 'Show / Hide 24hours', click: toggleWindow },
-      { type: 'separator' },
-      { label: 'Live Panes', click: () => showAndNavigate('panes') },
-      { label: 'Kanban Board', click: () => showAndNavigate('board') },
-      { label: '24h Patrols', click: () => showAndNavigate('patrols') },
-      { label: 'Runtimes & Settings', click: () => showAndNavigate('settings') },
-      { type: 'separator' },
-      {
-        label: 'Quit 24hours',
-        click: () => {
-          if (callbacks.onQuit) {
-            callbacks.onQuit();
-          } else {
-            app.quit();
-          }
-        },
-      },
-    ]);
-
-    tray.setContextMenu(contextMenu);
+    refreshTrayMenu(tray, callbacks, currentLocale);
     tray.on('click', toggleWindow);
-    return tray;
+
+    return {
+      tray,
+      getLocale: () => currentLocale,
+      setLocale: (nextLocale: DesktopLocale) => {
+        currentLocale = nextLocale;
+        refreshTrayMenu(tray, callbacks, currentLocale);
+      },
+      isDestroyed: () => tray.isDestroyed(),
+      destroy: () => {
+        if (!tray.isDestroyed()) {
+          tray.destroy();
+        }
+      },
+    };
   } catch {
     return null;
   }

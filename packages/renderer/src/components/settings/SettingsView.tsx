@@ -1,189 +1,116 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Cpu,
-  Globe,
-  ListChecks,
-  Shield,
-  Users,
-} from 'lucide-react';
-import { useAppStore } from '../../store/appStore';
+import { useEffect, useMemo, useRef } from 'react';
+import { Cpu, Globe, Shield, SlidersHorizontal, Users } from 'lucide-react';
+import { useI18n } from '../../i18n';
+import { useAppStore, type SettingsTabId } from '../../store/appStore';
 import { AdaptersSection } from './AdaptersSection';
-import { SquadSection } from './SquadSection';
-import { GuardrailsSection } from './GuardrailsSection';
 import { DaemonConnectionSection } from './DaemonConnectionSection';
+import { GeneralSection } from './GeneralSection';
+import { GuardrailsSection } from './GuardrailsSection';
+import { SquadSection } from './SquadSection';
 
-type SettingsSectionId =
-  | 'settings-squad'
-  | 'settings-guardrails'
-  | 'settings-verify'
-  | 'settings-adapters'
-  | 'settings-daemon';
-
-interface NavEntry {
-  id: SettingsSectionId;
-  label: string;
-  shortLabel: string;
-  group: 'workspace' | 'environment';
-  isSubItem?: boolean;
-  icon: typeof Users;
+export interface SettingsViewProps {
+  activeTabOverride?: SettingsTabId;
 }
 
-export function SettingsView() {
+interface NavItem {
+  id: SettingsTabId;
+  label: string;
+  group: 'app' | 'workspace';
+  icon: typeof SlidersHorizontal;
+}
+
+const HASH_TO_TAB: Record<string, SettingsTabId> = {
+  'settings-general': 'general',
+  'settings-adapters': 'adapters',
+  'settings-daemon': 'daemon',
+  'settings-squad': 'squad',
+  'settings-guardrails': 'policy',
+  'settings-verify': 'policy',
+};
+
+export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
+  const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const adapters = useAppStore((s) => s.adapters);
   const health = useAppStore((s) => s.health);
   const wsStatus = useAppStore((s) => s.wsStatus);
+  const storeSettingsTab = useAppStore((s) => s.settingsTab);
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
 
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const clickLockUntilRef = useRef<number>(0);
+  const contentScrollRef = useRef<HTMLDivElement>(null);
 
-  const navEntries = useMemo<NavEntry[]>(() => {
-    const items: NavEntry[] = [];
-    if (activeWorkspace) {
-      items.push(
-        {
-          id: 'settings-squad',
-          label: 'Squad & Roles',
-          shortLabel: 'Squad',
-          group: 'workspace',
-          icon: Users,
-        },
-        {
-          id: 'settings-guardrails',
-          label: 'Guardrails & Policy',
-          shortLabel: 'Guardrails',
-          group: 'workspace',
-          icon: Shield,
-        },
-        {
-          id: 'settings-verify',
-          label: 'Verify Commands',
-          shortLabel: 'Verify',
-          group: 'workspace',
-          isSubItem: true,
-          icon: ListChecks,
-        },
-      );
+  const requestedTab = activeTabOverride ?? storeSettingsTab;
+  const activeTab: SettingsTabId =
+    !activeWorkspace && (requestedTab === 'squad' || requestedTab === 'policy')
+      ? 'general'
+      : requestedTab;
+
+  // Fall back smoothly to 'general' in store if activeWorkspace becomes null while on a workspace tab
+  useEffect(() => {
+    if (activeTabOverride) return;
+    if (!activeWorkspace && (storeSettingsTab === 'squad' || storeSettingsTab === 'policy')) {
+      setSettingsTab('general');
     }
-    items.push(
+  }, [activeTabOverride, activeWorkspace, storeSettingsTab, setSettingsTab]);
+
+  // Respect initial URL hash deep links if targeting a known settings section
+  useEffect(() => {
+    if (activeTabOverride || typeof window === 'undefined') return;
+    const hash = window.location.hash.replace(/^#/, '');
+    const mapped = HASH_TO_TAB[hash];
+    if (!mapped) return;
+    if ((mapped === 'squad' || mapped === 'policy') && !activeWorkspace) return;
+    setSettingsTab(mapped);
+    // Run only once on mount for deep-link support
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const appNavItems = useMemo<NavItem[]>(
+    () => [
       {
-        id: 'settings-adapters',
-        label: 'Local Agent CLIs',
-        shortLabel: 'Local CLIs',
-        group: 'environment',
+        id: 'general',
+        label: t('settings.tab.general'),
+        group: 'app',
+        icon: SlidersHorizontal,
+      },
+      {
+        id: 'adapters',
+        label: t('settings.tab.adapters'),
+        group: 'app',
         icon: Cpu,
       },
       {
-        id: 'settings-daemon',
-        label: 'Remote Access & Daemon',
-        shortLabel: 'Remote Access',
-        group: 'environment',
+        id: 'daemon',
+        label: t('settings.tab.daemon'),
+        group: 'app',
         icon: Globe,
       },
-    );
-    return items;
-  }, [activeWorkspace]);
-
-  const sectionIds = useMemo(() => navEntries.map((item) => item.id), [navEntries]);
-
-  const [activeSectionId, setActiveSectionId] = useState<SettingsSectionId>(
-    () => sectionIds[0] ?? 'settings-adapters',
+    ],
+    [t],
   );
 
-  useEffect(() => {
-    if (!sectionIds.includes(activeSectionId)) {
-      setActiveSectionId(sectionIds[0] ?? 'settings-adapters');
-    }
-  }, [sectionIds, activeSectionId]);
+  const workspaceNavItems = useMemo<NavItem[]>(() => {
+    if (!activeWorkspace) return [];
+    return [
+      {
+        id: 'squad',
+        label: t('settings.tab.squad'),
+        group: 'workspace',
+        icon: Users,
+      },
+      {
+        id: 'policy',
+        label: t('settings.tab.policy'),
+        group: 'workspace',
+        icon: Shield,
+      },
+    ];
+  }, [activeWorkspace, t]);
 
-  const updateActiveFromScroll = useCallback(() => {
-    const container = scrollContainerRef.current;
-    if (!container || sectionIds.length === 0) return;
-    if (Date.now() < clickLockUntilRef.current) return;
-
-    const { scrollTop, clientHeight, scrollHeight } = container;
-    if (scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 24) {
-      const lastId = sectionIds[sectionIds.length - 1];
-      if (lastId) setActiveSectionId(lastId);
-      return;
-    }
-
-    const containerTop = container.getBoundingClientRect().top;
-    const activationOffset = 104;
-    let current: SettingsSectionId = sectionIds[0];
-
-    for (const id of sectionIds) {
-      const el = document.getElementById(id);
-      if (!el) continue;
-      const relativeTop = el.getBoundingClientRect().top - containerTop;
-      if (relativeTop <= activationOffset) {
-        current = id;
-      }
-    }
-
-    setActiveSectionId(current);
-  }, [sectionIds]);
-
-  const scrollToSectionElement = useCallback(
-    (el: HTMLElement, behavior: ScrollBehavior) => {
-      const container = scrollContainerRef.current;
-      if (!container) return;
-      const offset = window.innerWidth >= 1024 ? 24 : 56;
-      const top =
-        el.getBoundingClientRect().top -
-        container.getBoundingClientRect().top +
-        container.scrollTop -
-        offset;
-      container.scrollTo({ top: Math.max(0, top), behavior });
-    },
-    [],
+  const allNavItems = useMemo(
+    () => [...appNavItems, ...workspaceNavItems],
+    [appNavItems, workspaceNavItems],
   );
-
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-
-    let rafId: number | null = null;
-    const handleScroll = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        updateActiveFromScroll();
-      });
-    };
-
-    container.addEventListener('scroll', handleScroll, { passive: true });
-    window.addEventListener('resize', handleScroll, { passive: true });
-
-    // Respect initial URL hash if targeting a known settings section
-    const hash = window.location.hash.replace(/^#/, '') as SettingsSectionId;
-    if (sectionIds.includes(hash)) {
-      const target = document.getElementById(hash);
-      if (target) {
-        setActiveSectionId(hash);
-        scrollToSectionElement(target, 'auto');
-      }
-    } else {
-      updateActiveFromScroll();
-    }
-
-    return () => {
-      container.removeEventListener('scroll', handleScroll);
-      window.removeEventListener('resize', handleScroll);
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
-    };
-  }, [sectionIds, updateActiveFromScroll, scrollToSectionElement]);
-
-  const jumpToSection = (id: SettingsSectionId) => {
-    setActiveSectionId(id);
-    clickLockUntilRef.current = Date.now() + 500;
-    const el = document.getElementById(id);
-    if (el) {
-      scrollToSectionElement(el, 'smooth');
-    }
-  };
 
   const detectedCount = adapters.filter((a) => a.detected).length;
   const paneCount = activeWorkspace?.panes.length ?? 0;
@@ -191,35 +118,29 @@ export function SettingsView() {
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
 
-  const workspaceNavItems = navEntries.filter((item) => item.group === 'workspace');
-  const environmentNavItems = navEntries.filter((item) => item.group === 'environment');
+  const handleSelectTab = (tab: SettingsTabId) => {
+    setSettingsTab(tab);
+    contentScrollRef.current?.scrollTo({ top: 0 });
+  };
 
-  const renderBadge = (id: SettingsSectionId) => {
-    if (id === 'settings-squad') {
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
-          {paneCount}
-        </span>
-      );
-    }
-    if (id === 'settings-verify' && verifyCount > 0) {
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-faint)]">
-          {verifyCount}
-        </span>
-      );
-    }
-    if (id === 'settings-adapters') {
+  const renderBadge = (id: SettingsTabId) => {
+    if (id === 'adapters') {
       return (
         <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
           {detectedCount}/{adapters.length}
         </span>
       );
     }
-    if (id === 'settings-daemon') {
+    if (id === 'daemon') {
       return (
         <span
-          aria-label={isOnline ? (isWsLive ? 'Daemon live' : 'Daemon reconnecting') : 'Daemon offline'}
+          aria-label={
+            isOnline
+              ? isWsLive
+                ? t('settings.status.daemonLive')
+                : t('settings.status.daemonReconnecting')
+              : t('settings.status.daemonOffline')
+          }
           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
             isOnline && isWsLive
               ? 'bg-emerald-500'
@@ -230,24 +151,37 @@ export function SettingsView() {
         />
       );
     }
+    if (id === 'squad') {
+      return (
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+          {paneCount}
+        </span>
+      );
+    }
+    if (id === 'policy' && verifyCount > 0) {
+      return (
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+          {verifyCount}
+        </span>
+      );
+    }
     return null;
   };
 
-  const renderRailButton = (item: NavEntry) => {
+  const renderRailButton = (item: NavItem) => {
     const Icon = item.icon;
-    const active = activeSectionId === item.id;
+    const active = activeTab === item.id;
     return (
       <button
         key={item.id}
         type="button"
-        onClick={() => jumpToSection(item.id)}
-        aria-current={active ? 'location' : undefined}
-        className={`group relative flex w-full items-center justify-between gap-2 rounded-md py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
-          item.isSubItem ? 'pl-7 pr-2' : 'px-2.5'
-        } ${
+        data-testid={`settings-tab-${item.id}`}
+        onClick={() => handleSelectTab(item.id)}
+        aria-current={active ? 'page' : undefined}
+        className={`group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
           active
-            ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
+            ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
         }`}
       >
         {active && (
@@ -257,131 +191,103 @@ export function SettingsView() {
           />
         )}
         <span className="flex min-w-0 items-center gap-2">
-          {!item.isSubItem && (
-            <Icon
-              className={`h-3.5 w-3.5 shrink-0 ${
-                active
-                  ? 'text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-              }`}
-            />
-          )}
-          <span className={`truncate ${item.isSubItem ? 'text-[11px]' : ''}`}>
-            {item.label}
-          </span>
+          <Icon
+            className={`h-3.5 w-3.5 shrink-0 ${
+              active
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+            }`}
+            aria-hidden="true"
+          />
+          <span className="truncate">{item.label}</span>
         </span>
         {renderBadge(item.id)}
       </button>
     );
   };
 
+  const isWideTableTab = activeTab === 'adapters' || activeTab === 'squad';
+
   return (
     <div
-      ref={scrollContainerRef}
       data-testid="settings-view"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row"
     >
-      {/* Compact sticky top pills on < lg viewports */}
-      <div className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:hidden">
-        <div className="mx-auto flex max-w-4xl items-center gap-1.5 overflow-x-auto">
-          {navEntries.map((item) => {
-            const active = activeSectionId === item.id;
+      {/* Mobile / Narrow (< lg): Sticky horizontal tab pills at top */}
+      <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:hidden">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          {allNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => jumpToSection(item.id)}
-                aria-current={active ? 'location' : undefined}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] transition ${
+                data-testid={`settings-tab-mobile-${item.id}`}
+                onClick={() => handleSelectTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
                   active
-                    ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]'
+                    ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
                     : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <span>{item.shortLabel}</span>
-                {item.id === 'settings-squad' && (
-                  <span className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
-                    {paneCount}
-                  </span>
-                )}
-                {item.id === 'settings-adapters' && (
-                  <span className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
-                    {detectedCount}/{adapters.length}
-                  </span>
-                )}
-                {item.id === 'settings-daemon' && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isOnline && isWsLive
-                        ? 'bg-emerald-500'
-                        : isOnline
-                          ? 'bg-amber-500'
-                          : 'bg-rose-500'
-                    }`}
-                  />
-                )}
+                <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{item.label}</span>
+                {renderBadge(item.id)}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Main 2-column settings layout */}
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:items-start lg:gap-10 lg:py-7">
-        {/* Left sticky sub-nav on desktop */}
-        <aside
-          aria-label="Settings sections"
-          className="sticky top-6 hidden w-52 shrink-0 self-start pt-1 lg:block"
-        >
-          <div className="mb-4 px-2.5">
-            <h2 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-              Runtimes &amp; Config
-            </h2>
-            <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-              {activeWorkspace ? activeWorkspace.name : 'Local daemon & CLIs'}
-            </p>
+      {/* Desktop (lg+): Flush-left Secondary Rail docked against main sidebar */}
+      <aside
+        aria-label={t('settings.navAriaLabel')}
+        className="hidden w-56 shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-3 py-5 lg:block"
+      >
+        <div className="mb-4 px-2.5">
+          <h2 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+            {t('settings.title')}
+          </h2>
+        </div>
+
+        <nav className="space-y-5">
+          {/* Group 1: App */}
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+              {t('settings.group.app')}
+            </div>
+            {appNavItems.map(renderRailButton)}
           </div>
 
-          <nav className="space-y-5">
-            {workspaceNavItems.length > 0 && (
-              <div className="space-y-0.5">
-                <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                  Workspace
-                </div>
-                {workspaceNavItems.map(renderRailButton)}
-              </div>
-            )}
-
+          {/* Group 2: Active Workspace */}
+          {activeWorkspace && workspaceNavItems.length > 0 && (
             <div className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                Environment
+              <div
+                className="truncate px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]"
+                title={activeWorkspace.name}
+              >
+                {activeWorkspace.name}
               </div>
-              {environmentNavItems.map(renderRailButton)}
-            </div>
-          </nav>
-        </aside>
-
-        {/* Right open typographic content column — Workspace first, Environment below */}
-        <div className="min-w-0 max-w-4xl flex-1 space-y-8">
-          {activeWorkspace && (
-            <div className="border-b border-[var(--border-subtle)] pb-8">
-              <SquadSection />
+              {workspaceNavItems.map(renderRailButton)}
             </div>
           )}
+        </nav>
+      </aside>
 
-          {activeWorkspace && (
-            <div className="border-b border-[var(--border-subtle)] pb-8">
-              <GuardrailsSection />
-            </div>
-          )}
-
-          <div className="border-b border-[var(--border-subtle)] pb-8">
-            <AdaptersSection />
-          </div>
-
-          <div className="pb-6">
-            <DaemonConnectionSection />
-          </div>
+      {/* Right Content Canvas: Independent scroll, left-aligned calm max-width, discrete tab ONLY */}
+      <div ref={contentScrollRef} className="min-w-0 flex-1 overflow-y-auto">
+        <div
+          className={`${
+            isWideTableTab ? 'max-w-4xl' : 'max-w-3xl'
+          } px-6 py-6 sm:px-8 sm:py-7`}
+        >
+          {activeTab === 'general' && <GeneralSection />}
+          {activeTab === 'adapters' && <AdaptersSection />}
+          {activeTab === 'daemon' && <DaemonConnectionSection />}
+          {activeTab === 'squad' && <SquadSection />}
+          {activeTab === 'policy' && <GuardrailsSection />}
         </div>
       </div>
     </div>

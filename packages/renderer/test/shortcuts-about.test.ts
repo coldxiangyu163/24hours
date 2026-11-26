@@ -2,31 +2,72 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
+
+// Zustand v5's useSyncExternalStore server snapshot reads api.getInitialState(), which stays
+// frozen at module load time during renderToStaticMarkup. Point getInitialState -> getState
+// in SSR unit tests so setState({ locale: 'zh-CN' }) reflects accurately in static renders.
+vi.mock('zustand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('zustand')>();
+  const vanilla = await import('zustand/vanilla');
+  return {
+    ...actual,
+    create: ((createState?: unknown) => {
+      const wrap = (fn: Parameters<typeof vanilla.createStore>[0]) => {
+        const rawApi = vanilla.createStore(fn);
+        const api = { ...rawApi, getInitialState: rawApi.getState };
+        const useBoundStore = (selector?: (s: unknown) => unknown) =>
+          actual.useStore(api, selector as never);
+        return Object.assign(useBoundStore, api);
+      };
+      return createState ? wrap(createState as Parameters<typeof vanilla.createStore>[0]) : wrap;
+    }) as typeof actual.create,
+  };
+});
+
 import { resolveGlobalAppShortcut } from '../src/App';
+import { AlertsPopover } from '../src/components/layout/AlertsPopover';
 import {
   buildSystemPaletteItems,
   CommandPalette,
   scoreMatch,
 } from '../src/components/layout/CommandPalette';
+import { ConfirmDialog } from '../src/components/layout/ConfirmDialog';
+import { MorningBriefingBar } from '../src/components/layout/MorningBriefingBar';
+import { NewWorkspaceModal } from '../src/components/layout/NewWorkspaceModal';
+import { OnboardingEmptyState } from '../src/components/layout/OnboardingEmptyState';
+import {
+  InsecureNetworkBanner,
+  UntrustedRepoConfigBanner,
+} from '../src/components/layout/SecurityBanners';
 import {
   buildShortcutSections,
   handleShortcutsModalKeyDown,
   ShortcutsAboutModal,
 } from '../src/components/layout/ShortcutsAboutModal';
-import { DaemonConnectionSection } from '../src/components/settings/DaemonConnectionSection';
+import { SidebarRail } from '../src/components/layout/SidebarRail';
+import { TopBar } from '../src/components/layout/TopBar';
 import { useAppStore } from '../src/store/appStore';
 
-describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+, shortcut', () => {
+describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, shortcut', () => {
   const originalWindow = globalThis.window;
 
   beforeEach(() => {
     useAppStore.setState({
       activeView: 'panes',
+      settingsTab: 'general',
       shortcutsModalOpen: false,
+      newWorkspaceModalOpen: false,
+      alertsPopoverOpen: false,
       activeWorkspace: null,
       workspaces: [],
       panes: [],
+      tasks: [],
+      alerts: [],
+      patrols: [],
+      recentPatrolRuns: [],
+      health: null,
       theme: 'dark',
+      locale: 'en',
     });
   });
 
@@ -39,11 +80,13 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+,
     });
   });
 
-  it('CommandPalette exposes Keyboard Shortcuts & About under System and opens ShortcutsAboutModal', () => {
+  it('CommandPalette exposes Keyboard Shortcuts & About under System in en and zh-CN and opens ShortcutsAboutModal', () => {
     const items = buildSystemPaletteItems({
       theme: 'dark',
+      locale: 'en',
       onRefreshWorkspace: vi.fn(),
       onToggleTheme: vi.fn(),
+      onSwitchLanguage: vi.fn(),
       onOpenShortcutsAbout: () => useAppStore.getState().setShortcutsModalOpen(true),
     });
 
@@ -53,12 +96,12 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+,
     expect(shortcutsItem?.title).toBe('Keyboard Shortcuts & About');
     expect(shortcutsItem?.subtitle).toBe('Hotkeys, terminal bindings & version');
 
-    // Matches fuzzy/keyword queries for help, shortcuts, about, version
-    for (const q of ['help', 'shortcuts', 'about', 'version', 'hotkeys']) {
+    // Matches fuzzy/keyword queries in both English and Chinese
+    for (const q of ['help', 'shortcuts', 'about', 'version', 'hotkeys', '快捷键', '帮助', '关于']) {
       expect(scoreMatch(q, shortcutsItem!)).toBeGreaterThan(0);
     }
 
-    // Rendered palette includes the command button
+    // Rendered palette includes the command button in English
     const paletteHtml = renderToStaticMarkup(
       createElement(CommandPalette, {
         open: true,
@@ -74,13 +117,98 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+,
     expect(useAppStore.getState().shortcutsModalOpen).toBe(false);
     shortcutsItem!.run();
     expect(useAppStore.getState().shortcutsModalOpen).toBe(true);
+
+    // Chinese locale renders localized labels
+    useAppStore.setState({ locale: 'zh-CN' });
+    const zhPaletteHtml = renderToStaticMarkup(
+      createElement(CommandPalette, {
+        open: true,
+        onClose: vi.fn(),
+        onNewTask: vi.fn(),
+        onNewPatrol: vi.fn(),
+      }),
+    );
+    expect(zhPaletteHtml).toContain('快捷键与关于');
+    expect(zhPaletteHtml).toContain('命令面板');
   });
 
-  it('ShortcutsAboutModal renders version, platform-adapted shortcuts, Electron runtime info, and closes on Esc', () => {
+  it('CommandPalette exposes Switch Language under System, matches 中文/language queries, and toggles locale between en and zh-CN', () => {
+    const toggleLocale = () => {
+      const curr = useAppStore.getState().locale;
+      useAppStore.getState().setLocale(curr === 'zh-CN' ? 'en' : 'zh-CN');
+    };
+
+    const enItems = buildSystemPaletteItems({
+      theme: 'dark',
+      locale: 'en',
+      onRefreshWorkspace: vi.fn(),
+      onToggleTheme: vi.fn(),
+      onSwitchLanguage: toggleLocale,
+      onOpenShortcutsAbout: vi.fn(),
+    });
+    const enLangItem = enItems.find((i) => i.id === 'action-switch-language');
+    expect(enLangItem).toBeDefined();
+    expect(enLangItem?.category).toBe('System');
+    expect(enLangItem?.title).toBe('Switch Language');
+    expect(enLangItem?.subtitle).toBe('Switch to 中文');
+
+    for (const q of ['language', 'lang', 'chinese', 'english', '中文', '英文', '语言']) {
+      expect(scoreMatch(q, enLangItem!)).toBeGreaterThan(0);
+    }
+
+    // Rendered palette exposes action-switch-language button in English
+    const enHtml = renderToStaticMarkup(
+      createElement(CommandPalette, {
+        open: true,
+        onClose: vi.fn(),
+        onNewTask: vi.fn(),
+        onNewPatrol: vi.fn(),
+      }),
+    );
+    expect(enHtml).toContain('data-testid="command-item-action-switch-language"');
+    expect(enHtml).toContain('Switch Language');
+    expect(enHtml).toContain('Switch to 中文');
+
+    // Executing toggles en -> zh-CN
+    expect(useAppStore.getState().locale).toBe('en');
+    enLangItem!.run();
+    expect(useAppStore.getState().locale).toBe('zh-CN');
+
+    // In zh-CN, subtitle prompts switching to English and running toggles zh-CN -> en
+    const zhItems = buildSystemPaletteItems({
+      theme: 'dark',
+      locale: 'zh-CN',
+      onRefreshWorkspace: vi.fn(),
+      onToggleTheme: vi.fn(),
+      onSwitchLanguage: toggleLocale,
+      onOpenShortcutsAbout: vi.fn(),
+    });
+    const zhLangItem = zhItems.find((i) => i.id === 'action-switch-language');
+    expect(zhLangItem?.category).toBe('系统');
+    expect(zhLangItem?.title).toBe('切换语言');
+    expect(zhLangItem?.subtitle).toBe('切换到 English');
+
+    const zhHtml = renderToStaticMarkup(
+      createElement(CommandPalette, {
+        open: true,
+        onClose: vi.fn(),
+        onNewTask: vi.fn(),
+        onNewPatrol: vi.fn(),
+      }),
+    );
+    expect(zhHtml).toContain('data-testid="command-item-action-switch-language"');
+    expect(zhHtml).toContain('切换语言');
+    expect(zhHtml).toContain('切换到 English');
+
+    zhLangItem!.run();
+    expect(useAppStore.getState().locale).toBe('en');
+  });
+
+  it('ShortcutsAboutModal renders cleanly in both en and zh-CN with relative ./favicon.svg, Electron runtime info, and closes on Esc', () => {
     // Closed state renders empty markup
     expect(renderToStaticMarkup(createElement(ShortcutsAboutModal))).toBe('');
 
-    // Open in Electron Linux environment
+    // Open in Electron Linux environment (English)
     Object.defineProperty(globalThis, 'window', {
       value: {
         twentyFourHours: {
@@ -100,6 +228,8 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+,
     expect(html).toContain('data-testid="shortcuts-about-modal"');
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('src="./favicon.svg"');
+    expect(html).not.toContain('src="/favicon.svg"');
     expect(html).toContain(`${APP_NAME}`);
     expect(html).toContain(`v${APP_VERSION}`);
     expect(html).toContain('Electron Desktop · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0');
@@ -111,18 +241,43 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+,
     expect(html).toContain('Ctrl+Shift+I');
     expect(html).toContain('system tray');
 
-    // Web client hides Desktop Window section and shows Web Client subtitle
+    // Open in Electron Linux environment (Chinese zh-CN)
+    useAppStore.setState({ locale: 'zh-CN' });
+    const zhElectronHtml = renderToStaticMarkup(
+      createElement(ShortcutsAboutModal, { open: true }),
+    );
+    expect(zhElectronHtml).toContain('src="./favicon.svg"');
+    expect(zhElectronHtml).not.toContain('src="/favicon.svg"');
+    expect(zhElectronHtml).toContain(
+      'Electron 桌面端 · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0',
+    );
+    expect(zhElectronHtml).toContain('全局导航');
+    expect(zhElectronHtml).toContain('终端窗格');
+    expect(zhElectronHtml).toContain('桌面窗口');
+    expect(zhElectronHtml).toContain('命令面板');
+    expect(zhElectronHtml).toContain('实时终端');
+    expect(zhElectronHtml).toContain('设置与环境');
+    expect(zhElectronHtml).toContain('向当前终端发送 SIGINT');
+    expect(zhElectronHtml).toContain('系统托盘');
+
+    // Web client hides Desktop Window section and shows localized Web Client subtitle
     Object.defineProperty(globalThis, 'window', {
       value: {},
       configurable: true,
       writable: true,
     });
+    const zhWebHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
+    expect(zhWebHtml).toContain('Web 客户端');
+    expect(zhWebHtml).not.toContain('桌面窗口');
+    expect(zhWebHtml).toContain('随时可从命令面板或「设置与环境」中打开。');
+
+    useAppStore.setState({ locale: 'en' });
     const webHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
     expect(webHtml).toContain('Web Client');
     expect(webHtml).not.toContain('Desktop Window');
 
     // macOS vs Web shortcut grouping helper
-    const macSections = buildShortcutSections({ isMac: true, isElectron: true });
+    const macSections = buildShortcutSections({ isMac: true, isElectron: true, locale: 'en' });
     expect(macSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
     expect(macSections[0].rows.find((r) => r.label === 'Runtimes & Config')?.keys).toEqual([
       '⌘4',
@@ -131,6 +286,14 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+,
     expect(macSections[1].rows.find((r) => r.label === 'Copy / Paste')?.keys).toEqual(['⌘C', '⌘V']);
     expect(macSections[2].rows.find((r) => r.label === 'Toggle Fullscreen')?.keys).toEqual(['⌃⌘F']);
     expect(macSections[2].rows.find((r) => r.label === 'Toggle DevTools')?.keys).toEqual(['⌥⌘I']);
+
+    const zhMacSections = buildShortcutSections({
+      isMac: true,
+      isElectron: true,
+      locale: 'zh-CN',
+    });
+    expect(zhMacSections[0].title).toBe('全局导航');
+    expect(zhMacSections[0].rows.find((r) => r.label === '设置与环境')?.keys).toEqual(['⌘4', '⌘,']);
 
     const webSections = buildShortcutSections({ isMac: false, isElectron: false });
     expect(webSections.map((s) => s.id)).toEqual(['navigation', 'terminal']);
@@ -154,16 +317,117 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette entry & Ctrl+,
     expect(useAppStore.getState().shortcutsModalOpen).toBe(true);
   });
 
-  it('DaemonConnectionSection renders version & Keyboard Shortcuts entry button', () => {
-    Object.defineProperty(globalThis, 'window', {
-      value: {},
-      configurable: true,
-      writable: true,
+  it('Shell and global modal components render localized zh-CN copy and relative ./favicon.svg cleanly', () => {
+    useAppStore.setState({
+      locale: 'zh-CN',
+      newWorkspaceModalOpen: true,
+      alertsPopoverOpen: true,
+      health: {
+        ok: true,
+        version: APP_VERSION,
+        uptimeSec: 12,
+        host: '0.0.0.0',
+        port: 24042,
+        insecureNonLoopback: true,
+        platform: 'linux',
+        pid: 1234,
+        ptyBackend: 'node-pty',
+        storageBackend: 'sqlite',
+      } as never,
+      activeWorkspace: {
+        id: 'ws-1',
+        name: 'demo-repo',
+        repoPath: '/tmp/demo-repo',
+        defaultBranch: 'main',
+        worktreeEnabled: true,
+        maxReviewRounds: 2,
+        draftWaitMs: 15_000,
+        stallTimeoutMs: 600_000,
+        verifyCommands: [],
+        panes: [],
+        patrols: [],
+        autoStartPanes: true,
+        repoConfigTrusted: false,
+        untrustedRepoConfigSummary: {
+          sourcePath: '.24hours/workspace.json',
+          hasVerifyCommands: true,
+          verifyCommandCount: 2,
+          hasCustomPaneCommands: false,
+          hasPatrols: false,
+        },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      tasks: [
+        {
+          id: 't-1',
+          workspaceId: 'ws-1',
+          title: 'Ship i18n',
+          description: '',
+          status: 'ready',
+          priority: 'medium',
+          source: 'manual',
+          labels: [],
+          archived: false,
+          reviewRound: 1,
+          maxReviewRounds: 2,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
     });
-    const html = renderToStaticMarkup(createElement(DaemonConnectionSection));
-    expect(html).toContain(`${APP_NAME} v${APP_VERSION}`);
-    expect(html).toContain('data-testid="open-shortcuts-button"');
-    expect(html).toContain('Keyboard Shortcuts');
+
+    const sidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
+    expect(sidebarHtml).toContain('src="./favicon.svg"');
+    expect(sidebarHtml).not.toContain('src="/favicon.svg"');
+    expect(sidebarHtml).toContain('实时终端');
+    expect(sidebarHtml).toContain('任务看板');
+    expect(sidebarHtml).toContain('24h 巡检');
+    expect(sidebarHtml).toContain('设置与环境');
+
+    const topbarHtml = renderToStaticMarkup(
+      createElement(TopBar, {
+        onQuickNewTask: vi.fn(),
+        onOpenCommandPalette: vi.fn(),
+        onOpenMobileNav: vi.fn(),
+      }),
+    );
+    expect(topbarHtml).toContain('命令');
+    expect(topbarHtml).toContain('任务');
+
+    const onboardingHtml = renderToStaticMarkup(createElement(OnboardingEmptyState));
+    expect(onboardingHtml).toContain('src="./favicon.svg"');
+    expect(onboardingHtml).not.toContain('src="/favicon.svg"');
+    expect(onboardingHtml).toContain('启动你的第一个自治工作区');
+
+    const newWsHtml = renderToStaticMarkup(createElement(NewWorkspaceModal));
+    expect(newWsHtml).toContain('创建工程工作区');
+    expect(newWsHtml).toContain('Worktree 隔离');
+
+    const insecureHtml = renderToStaticMarkup(createElement(InsecureNetworkBanner));
+    expect(insecureHtml).toContain('高安全风险');
+
+    const untrustedHtml = renderToStaticMarkup(createElement(UntrustedRepoConfigBanner));
+    expect(untrustedHtml).toContain('信任并应用仓库配置');
+
+    const alertsHtml = renderToStaticMarkup(createElement(AlertsPopover));
+    expect(alertsHtml).toContain('告警与升级');
+    expect(alertsHtml).toContain('0 条未读');
+
+    const confirmHtml = renderToStaticMarkup(
+      createElement(ConfirmDialog, {
+        open: true,
+        title: '删除工作区',
+        description: '确认删除？',
+        onConfirm: vi.fn(),
+        onCancel: vi.fn(),
+      }),
+    );
+    expect(confirmHtml).toContain('确认');
+    expect(confirmHtml).toContain('取消');
+
+    const briefingHtml = renderToStaticMarkup(createElement(MorningBriefingBar));
+    expect(briefingHtml).toContain('1 项待合并');
   });
 
   it('maps Ctrl+, and Cmd+, to settings navigation without hijacking Alt/Shift/terminal shortcuts', () => {

@@ -26,8 +26,11 @@ export interface NotificationTarget {
   view?: string;
 }
 
+export type DesktopLocale = 'en' | 'zh-CN';
+
 export interface DesktopPreferences {
   minimizeToTrayOnClose: boolean;
+  locale?: DesktopLocale;
 }
 
 export interface TwentyFourHoursBridge {
@@ -55,6 +58,7 @@ export interface TwentyFourHoursBridge {
   getDesktopPreferences?: () => Promise<DesktopPreferences>;
   setDesktopPreferences?: (patch: {
     minimizeToTrayOnClose?: boolean;
+    locale?: DesktopLocale;
   }) => Promise<DesktopPreferences>;
   onNavigate?: (cb: (view: string) => void) => () => void;
 }

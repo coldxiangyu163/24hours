@@ -3,6 +3,7 @@ import {
   FolderGit2,
   Kanban,
   Keyboard,
+  Languages,
   Moon,
   Play,
   Plus,
@@ -16,8 +17,10 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import type { PaneRole, PaneStatus } from '@24hours/shared';
+import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { PANE_STATUS_META, ROLE_META } from '../../utils/format';
+import { PANE_STATUS_META } from '../../utils/format';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -38,21 +41,44 @@ export interface PaletteItem {
   run: () => void;
 }
 
+const PANE_STATUS_KEYS: Record<PaneStatus, TranslationKey> = {
+  working: 'shell.paneStatus.working',
+  idle: 'shell.paneStatus.idle',
+  waiting_input: 'shell.paneStatus.waiting_input',
+  blocked: 'shell.paneStatus.blocked',
+  done: 'shell.paneStatus.done',
+  exited: 'shell.paneStatus.exited',
+};
+
+const PANE_ROLE_KEYS: Record<PaneRole, TranslationKey> = {
+  dev: 'shell.role.dev',
+  review: 'shell.role.review',
+  advisor: 'shell.role.advisor',
+  custom: 'shell.role.custom',
+};
+
 export function buildSystemPaletteItems(params: {
   activeWorkspaceName?: string;
   theme: 'dark' | 'light';
+  locale?: Locale;
   onRefreshWorkspace: () => void;
   onToggleTheme: () => void;
+  onSwitchLanguage?: () => void;
   onOpenShortcutsAbout: () => void;
 }): PaletteItem[] {
+  const locale: Locale = params.locale ?? 'en';
+  const t = (key: TranslationKey, vars?: Record<string, string | number>) =>
+    translate(locale, key, vars);
+  const systemCategory = t('palette.category.system');
   const result: PaletteItem[] = [];
+
   if (params.activeWorkspaceName) {
     result.push({
       id: 'action-refresh-workspace',
-      category: 'System',
-      title: 'Refresh Workspace',
-      subtitle: `Sync snapshot for ${params.activeWorkspaceName}`,
-      keywords: 'reload sync refresh snapshot daemon',
+      category: systemCategory,
+      title: t('palette.refreshWorkspace'),
+      subtitle: t('palette.refreshWorkspaceSubtitle', { name: params.activeWorkspaceName }),
+      keywords: 'reload sync refresh snapshot daemon 刷新 同步 工作区',
       icon: RefreshCw,
       run: params.onRefreshWorkspace,
     });
@@ -61,19 +87,34 @@ export function buildSystemPaletteItems(params: {
   result.push(
     {
       id: 'action-toggle-theme',
-      category: 'System',
-      title: params.theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
-      subtitle: `Currently ${params.theme}`,
-      keywords: 'toggle theme dark light mode appearance',
+      category: systemCategory,
+      title:
+        params.theme === 'dark'
+          ? t('palette.switchToLightMode')
+          : t('palette.switchToDarkMode'),
+      subtitle: t('palette.currentlyTheme', {
+        theme:
+          params.theme === 'dark' ? t('palette.themeDark') : t('palette.themeLight'),
+      }),
+      keywords: 'toggle theme dark light mode appearance 主题 深色 浅色 外观',
       icon: params.theme === 'dark' ? Sun : Moon,
       run: params.onToggleTheme,
     },
     {
+      id: 'action-switch-language',
+      category: systemCategory,
+      title: t('palette.switchLanguage'),
+      subtitle: locale === 'zh-CN' ? t('palette.switchToEn') : t('palette.switchToZhCN'),
+      keywords: 'language lang chinese english 中文 英文 语言',
+      icon: Languages,
+      run: params.onSwitchLanguage ?? (() => {}),
+    },
+    {
       id: 'action-shortcuts-about',
-      category: 'System',
-      title: 'Keyboard Shortcuts & About',
-      subtitle: 'Hotkeys, terminal bindings & version',
-      keywords: 'help shortcuts keybindings hotkeys about version',
+      category: systemCategory,
+      title: t('palette.shortcutsAbout'),
+      subtitle: t('palette.shortcutsAboutSubtitle'),
+      keywords: 'help shortcuts keybindings hotkeys about version 快捷键 帮助 关于 版本',
       icon: Keyboard,
       run: params.onOpenShortcutsAbout,
     },
@@ -136,6 +177,7 @@ export function CommandPalette({
   onNewTask,
   onNewPatrol,
 }: CommandPaletteProps) {
+  const { locale, setLocale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
@@ -160,44 +202,50 @@ export function CommandPalette({
   const modKey = isMac ? '⌘' : 'Ctrl+';
 
   const items = useMemo<PaletteItem[]>(() => {
+    const viewsCategory = t('palette.category.views');
+    const createCategory = t('palette.category.create');
+    const jumpCategory = t('palette.category.jumpToPane');
+    const paneControlsCategory = t('palette.category.paneControls');
+    const switchWorkspaceCategory = t('palette.category.switchWorkspace');
+
     const result: PaletteItem[] = [
       // Views
       {
         id: 'view-panes',
-        category: 'Views',
-        title: 'Live Panes',
-        subtitle: 'Interactive PTY terminals',
-        keywords: 'terminal shell view',
+        category: viewsCategory,
+        title: t('nav.panes'),
+        subtitle: t('palette.viewPanesSubtitle'),
+        keywords: 'live panes terminal shell view 实时终端 终端 视图',
         shortcut: `${modKey}1`,
         icon: Terminal,
         run: () => setActiveView('panes'),
       },
       {
         id: 'view-board',
-        category: 'Views',
-        title: 'Kanban Board',
-        subtitle: 'Task workflow & merge gate',
-        keywords: 'tasks board columns kanban',
+        category: viewsCategory,
+        title: t('palette.viewBoardTitle'),
+        subtitle: t('palette.viewBoardSubtitle'),
+        keywords: 'tasks board columns kanban 任务 看板 合并',
         shortcut: `${modKey}2`,
         icon: Kanban,
         run: () => setActiveView('board'),
       },
       {
         id: 'view-patrols',
-        category: 'Views',
-        title: '24h Patrols',
-        subtitle: 'Quiet-by-default background loops',
-        keywords: 'triggers cron monitors',
+        category: viewsCategory,
+        title: t('nav.patrols'),
+        subtitle: t('palette.viewPatrolsSubtitle'),
+        keywords: 'patrols triggers cron monitors 巡检 触发器 监控',
         shortcut: `${modKey}3`,
         icon: Radar,
         run: () => setActiveView('patrols'),
       },
       {
         id: 'view-settings',
-        category: 'Views',
-        title: 'Runtimes & Config',
-        subtitle: 'CLI adapters, squad roles & guardrails',
-        keywords: 'settings preferences config',
+        category: viewsCategory,
+        title: t('nav.settings'),
+        subtitle: t('palette.viewSettingsSubtitle'),
+        keywords: 'settings preferences config runtimes 设置 环境 配置',
         shortcut: `${modKey}4`,
         icon: Settings,
         run: () => setActiveView('settings'),
@@ -209,19 +257,19 @@ export function CommandPalette({
       result.push(
         {
           id: 'action-new-task',
-          category: 'Create',
-          title: 'New Task',
+          category: createCategory,
+          title: t('palette.newTask'),
           subtitle: activeWorkspace.name,
-          keywords: 'add ticket issue card',
+          keywords: 'new task add ticket issue card 新建 任务',
           icon: Plus,
           run: () => onNewTask(),
         },
         {
           id: 'action-new-patrol',
-          category: 'Create',
-          title: 'New Patrol',
+          category: createCategory,
+          title: t('palette.newPatrol'),
           subtitle: activeWorkspace.name,
-          keywords: 'add watchdog monitor trigger',
+          keywords: 'new patrol add watchdog monitor trigger 新建 巡检 监控',
           icon: Plus,
           run: () => onNewPatrol(),
         },
@@ -230,10 +278,10 @@ export function CommandPalette({
 
     result.push({
       id: 'action-new-workspace',
-      category: 'Create',
-      title: 'New Workspace...',
-      subtitle: 'Configure a Git repository squad',
-      keywords: 'create repo project workspace',
+      category: createCategory,
+      title: t('shell.newWorkspace'),
+      subtitle: t('palette.newWorkspaceSubtitle'),
+      keywords: 'create repo project workspace 新建 工作区 仓库',
       icon: Plus,
       run: () => setNewWorkspaceModalOpen(true),
     });
@@ -248,15 +296,16 @@ export function CommandPalette({
         const rt = panes.find((p) => p.paneId === pane.id);
         const status = rt?.status ?? 'exited';
         const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
-        const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
+        const statusLabel = t(PANE_STATUS_KEYS[status] ?? 'shell.paneStatus.exited');
+        const roleLabel = t(PANE_ROLE_KEYS[pane.role] ?? 'shell.role.custom');
         const tabSuffix = pane.tab?.trim() ? ` · ${pane.tab.trim()}` : '';
 
         result.push({
           id: `jump-pane-${pane.id}`,
-          category: 'Jump to Pane',
+          category: jumpCategory,
           title: pane.name,
-          subtitle: `${roleMeta.label} · ${pane.adapterId} · ${statusMeta.label}${tabSuffix}`,
-          keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} focus terminal`,
+          subtitle: `${roleLabel} · ${pane.adapterId} · ${statusLabel}${tabSuffix}`,
+          keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} focus terminal 跳转 终端`,
           icon: Terminal,
           statusDotClass: statusMeta.dotClass,
           run: () => jumpToPane(pane.id),
@@ -267,15 +316,16 @@ export function CommandPalette({
         const rt = panes.find((p) => p.paneId === pane.id);
         const status = rt?.status ?? 'exited';
         const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
+        const roleLabel = t(PANE_ROLE_KEYS[pane.role] ?? 'shell.role.custom');
         const isRunning = status !== 'exited';
 
         if (!isRunning) {
           result.push({
             id: `start-pane-${pane.id}`,
-            category: 'Pane Controls',
-            title: `Start ${pane.name}`,
-            subtitle: `${pane.adapterId} (${pane.role})`,
-            keywords: `start pane ${pane.role} ${pane.name} launch boot`,
+            category: paneControlsCategory,
+            title: t('palette.startPane', { name: pane.name }),
+            subtitle: `${pane.adapterId} (${roleLabel})`,
+            keywords: `start pane ${pane.role} ${pane.name} launch boot 启动 终端`,
             icon: Play,
             statusDotClass: statusMeta.dotClass,
             run: () => void paneAction(pane.id, 'start'),
@@ -283,10 +333,10 @@ export function CommandPalette({
         } else {
           result.push({
             id: `stop-pane-${pane.id}`,
-            category: 'Pane Controls',
-            title: `Stop ${pane.name}`,
-            subtitle: `${pane.adapterId} (${pane.role})`,
-            keywords: `stop pane ${pane.role} ${pane.name} halt kill`,
+            category: paneControlsCategory,
+            title: t('palette.stopPane', { name: pane.name }),
+            subtitle: `${pane.adapterId} (${roleLabel})`,
+            keywords: `stop pane ${pane.role} ${pane.name} halt kill 停止 终端`,
             icon: Square,
             statusDotClass: statusMeta.dotClass,
             run: () => void paneAction(pane.id, 'stop'),
@@ -295,10 +345,10 @@ export function CommandPalette({
 
         result.push({
           id: `restart-pane-${pane.id}`,
-          category: 'Pane Controls',
-          title: `Restart ${pane.name}`,
-          subtitle: `${pane.adapterId} (${pane.role})`,
-          keywords: `restart pane ${pane.role} ${pane.name} reboot reload`,
+          category: paneControlsCategory,
+          title: t('palette.restartPane', { name: pane.name }),
+          subtitle: `${pane.adapterId} (${roleLabel})`,
+          keywords: `restart pane ${pane.role} ${pane.name} reboot reload 重启 终端`,
           icon: RotateCw,
           statusDotClass: statusMeta.dotClass,
           run: () => void paneAction(pane.id, 'restart'),
@@ -311,10 +361,10 @@ export function CommandPalette({
       const isCurrent = ws.id === activeWorkspace?.id;
       result.push({
         id: `workspace-${ws.id}`,
-        category: 'Switch Workspace',
+        category: switchWorkspaceCategory,
         title: ws.name,
-        subtitle: isCurrent ? `Current · ${ws.repoPath}` : ws.repoPath,
-        keywords: `switch workspace repo project ${ws.defaultBranch}`,
+        subtitle: isCurrent ? t('palette.currentWorkspace', { path: ws.repoPath }) : ws.repoPath,
+        keywords: `switch workspace repo project ${ws.defaultBranch} 切换 工作区 仓库`,
         icon: FolderGit2,
         statusDotClass: isCurrent ? 'bg-[var(--accent)]' : undefined,
         run: () => void selectWorkspace(ws.id),
@@ -326,8 +376,10 @@ export function CommandPalette({
       ...buildSystemPaletteItems({
         activeWorkspaceName: activeWorkspace?.name,
         theme,
+        locale,
         onRefreshWorkspace: () => void refreshActiveWorkspace(),
         onToggleTheme: () => toggleTheme(),
+        onSwitchLanguage: () => setLocale(locale === 'zh-CN' ? 'en' : 'zh-CN'),
         onOpenShortcutsAbout: () => setShortcutsModalOpen(true),
       }),
     );
@@ -338,7 +390,10 @@ export function CommandPalette({
     workspaces,
     panes,
     theme,
+    locale,
     modKey,
+    t,
+    setLocale,
     setActiveView,
     selectWorkspace,
     refreshActiveWorkspace,
@@ -395,7 +450,7 @@ export function CommandPalette({
       data-testid="command-palette"
       role="dialog"
       aria-modal="true"
-      aria-label="Command Palette"
+      aria-label={t('palette.title')}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -430,7 +485,7 @@ export function CommandPalette({
                 executeItem(filtered[selectedIndex]);
               }
             }}
-            placeholder="Type a command, view, workspace, or pane..."
+            placeholder={t('palette.placeholder')}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           {query && (
@@ -438,7 +493,7 @@ export function CommandPalette({
               type="button"
               onClick={() => setQuery('')}
               className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              aria-label="Clear search"
+              aria-label={t('palette.clearSearch')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -452,7 +507,7 @@ export function CommandPalette({
         <div ref={listRef} className="flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-              No matching commands for &ldquo;{query}&rdquo;.
+              {t('palette.noMatches', { query })}
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -532,22 +587,24 @@ export function CommandPalette({
               <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
                 ↓
               </kbd>
-              <span>Navigate</span>
+              <span>{t('palette.footerNavigate')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
                 ↵
               </kbd>
-              <span>Select</span>
+              <span>{t('palette.footerSelect')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
                 Esc
               </kbd>
-              <span>Close</span>
+              <span>{t('common.close')}</span>
             </span>
           </div>
-          <span className="font-mono-code tabular-nums">{filtered.length} commands</span>
+          <span className="font-mono-code tabular-nums">
+            {t('palette.commandCount', { count: filtered.length })}
+          </span>
         </div>
       </div>
     </div>

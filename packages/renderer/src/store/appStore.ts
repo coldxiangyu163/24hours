@@ -29,10 +29,16 @@ import { apiClient, ApiClientError } from '../api/client';
 import { wsClient, type WsConnectionStatus } from '../api/ws';
 import type { DetectedAdapter } from '../utils/format';
 import { extractAndStripUrlToken } from '../utils/urlToken';
+import {
+  LOCALE_STORAGE_KEY,
+  resolveInitialLocale,
+  type Locale,
+} from '../i18n/types';
 import type { NavViewId, NotificationTarget } from '../vite-env';
 
 export type ThemeMode = 'dark' | 'light';
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
+export type SettingsTabId = 'general' | 'adapters' | 'daemon' | 'squad' | 'policy';
 
 export interface ToastItem {
   id: string;
@@ -60,6 +66,7 @@ const VALID_NAV_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols
 
 const STORAGE_KEYS = {
   theme: '24hours:theme',
+  locale: LOCALE_STORAGE_KEY,
   daemonUrl: '24hours:daemonUrl',
   authToken: '24hours:authToken',
   activeWorkspaceId: '24hours:activeWorkspaceId',
@@ -107,7 +114,9 @@ function resolveTabForPaneJump(
 
 function readStorage(key: string): string | null {
   try {
-    return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
+    return typeof window !== 'undefined' && window.localStorage
+      ? window.localStorage.getItem(key)
+      : null;
   } catch {
     return null;
   }
@@ -115,7 +124,7 @@ function readStorage(key: string): string | null {
 
 function writeStorage(key: string, value: string): void {
   try {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(key, value);
     }
   } catch {
@@ -260,10 +269,17 @@ function applyThemeToDocument(theme: ThemeMode): void {
   document.documentElement.classList.toggle('dark', theme === 'dark');
 }
 
+function applyLocaleToDocument(locale: Locale): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = locale;
+}
+
 export interface AppState {
   // UI Shell
   theme: ThemeMode;
+  locale: Locale;
   activeView: NavViewId;
+  settingsTab: SettingsTabId;
   railCollapsed: boolean;
   paneLayout: PaneLayoutMode;
   activePaneTab: string | null;
@@ -304,7 +320,9 @@ export interface AppState {
   // Actions: UI
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
+  setLocale: (locale: Locale) => void;
   setActiveView: (view: NavViewId) => void;
+  setSettingsTab: (tab: SettingsTabId) => void;
   toggleRailCollapsed: () => void;
   setPaneLayout: (layout: PaneLayoutMode) => void;
   setActivePaneTab: (tab: string | null) => void;
@@ -364,9 +382,11 @@ export interface AppState {
 const initialDaemonUrl = resolveInitialDaemonUrl();
 const initialAuthToken = resolveInitialAuthToken();
 const initialTheme = resolveInitialTheme();
+const initialLocale = resolveInitialLocale();
 
 apiClient.setConfig(initialDaemonUrl, initialAuthToken);
 applyThemeToDocument(initialTheme);
+applyLocaleToDocument(initialLocale);
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof ApiClientError) return err.message;
@@ -452,7 +472,9 @@ function buildHandoffDeliveryToast(
 
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
+  locale: initialLocale,
   activeView: 'panes',
+  settingsTab: 'general',
   railCollapsed: readStorage(STORAGE_KEYS.railCollapsed) === '1',
   paneLayout: (readStorage(STORAGE_KEYS.paneLayout) as PaneLayoutMode) || 'autopilot',
   activePaneTab: null,
@@ -498,7 +520,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().setTheme(next);
   },
 
+  setLocale: (locale) => {
+    writeStorage(STORAGE_KEYS.locale, locale);
+    applyLocaleToDocument(locale);
+    set({ locale });
+    if (typeof window !== 'undefined' && window.twentyFourHours?.setDesktopPreferences) {
+      void Promise.resolve(window.twentyFourHours.setDesktopPreferences({ locale })).catch(() => {
+        // ignore IPC errors
+      });
+    }
+  },
+
   setActiveView: (activeView) => set({ activeView }),
+
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
 
   toggleRailCollapsed: () => {
     const next = !get().railCollapsed;
@@ -774,7 +809,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!workspaceId) {
       writeStorage(STORAGE_KEYS.activeWorkspaceId, '');
       wsClient.subscribeWorkspace(null);
-      set({
+      set((state) => ({
         activeWorkspaceId: null,
         activeWorkspace: null,
         panes: [],
@@ -787,7 +822,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         focusedPaneId: null,
         maximizedPaneId: null,
         activePaneTab: null,
-      });
+        settingsTab:
+          state.settingsTab === 'squad' || state.settingsTab === 'policy'
+            ? 'general'
+            : state.settingsTab,
+      }));
       return;
     }
 

@@ -6,7 +6,9 @@ import {
   type PaneConfig,
   type PanePermissionScope,
   type PaneRole,
+  type PaneStatus,
 } from '@24hours/shared';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
   formatEnvRecord,
@@ -88,6 +90,7 @@ function PaneInlineEditor({
   onSubmit,
   onCancel,
 }: PaneInlineEditorProps) {
+  const { t } = useI18n();
   const advancedConfiguredCount = [
     form.command.trim(),
     form.argsText.trim(),
@@ -104,13 +107,17 @@ function PaneInlineEditor({
     >
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-[var(--text-primary)]">
-          {mode === 'new' ? 'New Squad Pane' : `Edit Pane · ${form.name || 'Untitled'}`}
+          {mode === 'new'
+            ? t('settings.squad.editorNewTitle')
+            : t('settings.squad.editorEditTitle', {
+                name: form.name || t('settings.squad.untitled'),
+              })}
         </h4>
         <button
           type="button"
           onClick={onCancel}
-          aria-label="Close pane editor"
-          className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          aria-label={t('settings.squad.closePaneEditor')}
+          className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -130,7 +137,7 @@ function PaneInlineEditor({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              Pane Name
+              {t('settings.squad.fieldName')}
             </label>
             <input
               type="text"
@@ -138,14 +145,14 @@ function PaneInlineEditor({
               data-testid="pane-form-name"
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="e.g. Reviewer"
+              placeholder={t('settings.squad.fieldNamePlaceholder')}
               className={INPUT_CLASS}
             />
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              Role
+              {t('settings.squad.fieldRole')}
             </label>
             <select
               disabled={mode !== 'new'}
@@ -163,7 +170,7 @@ function PaneInlineEditor({
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              CLI Adapter
+              {t('settings.squad.fieldAdapter')}
             </label>
             <select
               data-testid="pane-form-adapter"
@@ -183,20 +190,20 @@ function PaneInlineEditor({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              Model Override
+              {t('settings.squad.fieldModel')}
             </label>
             <input
               type="text"
               value={form.model}
               onChange={(e) => setForm({ ...form, model: e.target.value })}
-              placeholder="Adapter default"
+              placeholder={t('settings.squad.adapterDefault')}
               className={`font-mono-code ${INPUT_CLASS}`}
             />
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              Permission Scope
+              {t('settings.squad.fieldPermissionScope')}
             </label>
             <select
               value={form.permissionScope}
@@ -215,7 +222,7 @@ function PaneInlineEditor({
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              Tab Group
+              {t('settings.squad.fieldTabGroup')}
             </label>
             <input
               type="text"
@@ -223,7 +230,7 @@ function PaneInlineEditor({
               data-testid="pane-form-tab"
               value={form.tab}
               onChange={(e) => setForm({ ...form, tab: e.target.value })}
-              placeholder="Default (leave blank to clear)"
+              placeholder={t('settings.squad.fieldTabPlaceholder')}
               className={INPUT_CLASS}
             />
           </div>
@@ -231,35 +238,37 @@ function PaneInlineEditor({
 
         {/* Unified Switch toggles */}
         <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
             <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">Auto-restart</div>
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.squad.autoRestart')}
+              </div>
               <div className="text-[11px] text-[var(--text-muted)]">
-                Respawn PTY after unexpected exit
+                {t('settings.squad.autoRestartHint')}
               </div>
             </div>
             <Switch
               size="sm"
               checked={form.autoRestart}
               onChange={(checked) => setForm({ ...form, autoRestart: checked })}
-              aria-label="Auto-restart on unexpected exit"
+              aria-label={t('settings.squad.autoRestart')}
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-[var(--text-primary)]">
-                Persistent session
+                {t('settings.squad.persistent')}
               </div>
               <div className="text-[11px] text-[var(--text-muted)]">
-                Keep CLI state warm across tasks
+                {t('settings.squad.persistentHint')}
               </div>
             </div>
             <Switch
               size="sm"
               checked={form.persistent}
               onChange={(checked) => setForm({ ...form, persistent: checked })}
-              aria-label="Persistent session"
+              aria-label={t('settings.squad.persistent')}
             />
           </div>
         </div>
@@ -279,13 +288,13 @@ function PaneInlineEditor({
               advancedOpen ? 'rotate-90' : ''
             }`}
           />
-          <span>Advanced</span>
+          <span>{t('settings.squad.advanced')}</span>
           <span className="text-[11px] font-normal text-[var(--text-muted)]">
-            (Command, Args, CWD, Env, Prompt)
+            {t('settings.squad.advancedHint')}
           </span>
           {advancedConfiguredCount > 0 && (
             <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-              {advancedConfiguredCount} set
+              {t('settings.squad.advancedSetCount', { count: advancedConfiguredCount })}
             </span>
           )}
         </button>
@@ -295,27 +304,27 @@ function PaneInlineEditor({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                  Custom Command Override
+                  {t('settings.squad.fieldCommand')}
                 </label>
                 <input
                   type="text"
                   value={form.command}
                   onChange={(e) => setForm({ ...form, command: e.target.value })}
-                  placeholder="Adapter default"
+                  placeholder={t('settings.squad.adapterDefault')}
                   className={`font-mono-code ${INPUT_CLASS}`}
                 />
               </div>
 
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                  Extra Args (shell-quoted)
+                  {t('settings.squad.fieldArgs')}
                 </label>
                 <input
                   type="text"
                   data-testid="pane-form-args"
                   value={form.argsText}
                   onChange={(e) => setForm({ ...form, argsText: e.target.value })}
-                  placeholder='e.g. --sandbox --prompt "focus on tests"'
+                  placeholder={t('settings.squad.fieldArgsPlaceholder')}
                   className={`font-mono-code ${INPUT_CLASS}`}
                 />
               </div>
@@ -323,21 +332,21 @@ function PaneInlineEditor({
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                Working Directory Override (cwd)
+                {t('settings.squad.fieldCwd')}
               </label>
               <input
                 type="text"
                 data-testid="pane-form-cwd"
                 value={form.cwd}
                 onChange={(e) => setForm({ ...form, cwd: e.target.value })}
-                placeholder="Defaults to workspace repo or isolated task worktree"
+                placeholder={t('settings.squad.fieldCwdPlaceholder')}
                 className={`font-mono-code ${INPUT_CLASS}`}
               />
             </div>
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                Pane Environment Variables (KEY=VALUE, one per line)
+                {t('settings.squad.fieldEnv')}
               </label>
               <textarea
                 rows={3}
@@ -351,14 +360,14 @@ function PaneInlineEditor({
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                Natural-Language Role Prompt
+                {t('settings.squad.fieldPrompt')}
               </label>
               <textarea
                 rows={3}
                 data-testid="pane-form-prompt"
                 value={form.systemPrompt}
                 onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
-                placeholder="Concise natural-language role instructions..."
+                placeholder={t('settings.squad.fieldPromptPlaceholder')}
                 className={`leading-relaxed ${INPUT_CLASS}`}
               />
             </div>
@@ -373,7 +382,7 @@ function PaneInlineEditor({
           onClick={onCancel}
           className="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
         >
-          Cancel
+          {t('settings.squad.cancel')}
         </button>
         <button
           type="submit"
@@ -382,7 +391,13 @@ function PaneInlineEditor({
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Save className="h-3.5 w-3.5" />
-          <span>{saving ? 'Saving...' : mode === 'new' ? 'Create Pane' : 'Save Pane'}</span>
+          <span>
+            {saving
+              ? t('settings.squad.saving')
+              : mode === 'new'
+                ? t('settings.squad.createPane')
+                : t('settings.squad.savePane')}
+          </span>
         </button>
       </div>
     </form>
@@ -390,6 +405,7 @@ function PaneInlineEditor({
 }
 
 export function SquadSection() {
+  const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const runtimePanes = useAppStore((s) => s.panes);
   const adapters = useAppStore((s) => s.adapters);
@@ -409,6 +425,15 @@ export function SquadSection() {
   if (!activeWorkspace) return null;
 
   const orderedPanes = activeWorkspace.panes.slice().sort((a, b) => a.order - b.order);
+
+  const statusLabels: Record<PaneStatus, string> = {
+    working: t('settings.squad.status.working'),
+    idle: t('settings.squad.status.idle'),
+    waiting_input: t('settings.squad.status.waiting_input'),
+    blocked: t('settings.squad.status.blocked'),
+    done: t('settings.squad.status.done'),
+    exited: t('settings.squad.status.exited'),
+  };
 
   const openNew = () => {
     setFormError(null);
@@ -516,25 +541,21 @@ export function SquadSection() {
   };
 
   return (
-    <section
-      id="settings-squad"
-      data-testid="squad-section"
-      className="scroll-mt-14 space-y-4 lg:scroll-mt-6"
-    >
+    <section id="settings-squad" data-testid="squad-section" className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-              Squad &amp; Roles
+            <h3 className="text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+              {t('settings.tab.squad')}
             </h3>
             <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-              {orderedPanes.length} {orderedPanes.length === 1 ? 'pane' : 'panes'}
+              {orderedPanes.length === 1
+                ? t('settings.squad.paneCountSingle', { count: orderedPanes.length })
+                : t('settings.squad.paneCountPlural', { count: orderedPanes.length })}
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            Configure heterogeneous CLI/model roles, optional tab groups, working directories, and
-            pane-scoped environment variables for{' '}
-            <span className="font-medium text-[var(--text-primary)]">{activeWorkspace.name}</span>.
+            {t('settings.squad.subtitle', { name: activeWorkspace.name })}
           </p>
         </div>
 
@@ -542,15 +563,15 @@ export function SquadSection() {
           type="button"
           data-testid="add-pane-button"
           onClick={openNew}
-          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>Add Pane</span>
+          <span>{t('settings.squad.addPane')}</span>
         </button>
       </div>
 
       {/* Column-aligned pane table + inline creation/edit accordion */}
-      <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
+      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         {/* Inline creation drawer at top when clicking + Add Pane */}
         {editingPaneId === 'new' && (
           <PaneInlineEditor
@@ -571,33 +592,33 @@ export function SquadSection() {
         )}
 
         {/* Table Header */}
-        <div className="hidden bg-[var(--bg-elevated)]/50 px-3.5 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] md:grid md:grid-cols-[minmax(0,2.3fr)_minmax(130px,1.25fr)_minmax(140px,1.4fr)_minmax(86px,0.75fr)_64px] md:gap-3">
-          <span>Pane &amp; Role</span>
-          <span>Runtime &amp; Model</span>
-          <span>Scope &amp; Group</span>
-          <span>Status</span>
-          <span className="sr-only">Actions</span>
+        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] md:grid md:grid-cols-[minmax(0,2.3fr)_minmax(130px,1.25fr)_minmax(140px,1.4fr)_minmax(86px,0.75fr)_64px] md:gap-3">
+          <span>{t('settings.squad.colPaneRole')}</span>
+          <span>{t('settings.squad.colRuntimeModel')}</span>
+          <span>{t('settings.squad.colScopeGroup')}</span>
+          <span>{t('settings.squad.colStatus')}</span>
+          <span className="sr-only">{t('settings.squad.colActions')}</span>
         </div>
 
         {orderedPanes.map((pane) => {
           const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
           const rt = runtimePanes.find((p) => p.paneId === pane.id);
-          const status = rt?.status ?? 'exited';
+          const status: PaneStatus = rt?.status ?? 'exited';
           const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
-          const shortStatusLabel = status === 'waiting_input' ? 'Waiting' : statusMeta.label;
+          const shortStatusLabel = statusLabels[status] ?? statusMeta.label;
           const isEditing = editingPaneId === pane.id;
           const envCount = pane.env ? Object.keys(pane.env).length : 0;
 
           const runtimeLabel = `${pane.adapterId}${pane.model ? ` · ${pane.model}` : ''}`;
           const scopeParts: string[] = [pane.permissionScope];
-          if (pane.tab) scopeParts.push(`Tab: ${pane.tab}`);
-          if (envCount > 0) scopeParts.push(`${envCount} env`);
+          if (pane.tab) scopeParts.push(t('settings.squad.tabTag', { tab: pane.tab }));
+          if (envCount > 0) scopeParts.push(t('settings.squad.envTag', { count: envCount }));
           const scopeSummary = scopeParts.join(' · ');
 
           return (
             <div key={pane.id} data-testid={`squad-pane-${pane.id}`}>
               <div
-                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-3.5 py-2.5 transition md:grid-cols-[minmax(0,2.3fr)_minmax(130px,1.25fr)_minmax(140px,1.4fr)_minmax(86px,0.75fr)_64px] md:items-center md:gap-3 ${
+                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition md:grid-cols-[minmax(0,2.3fr)_minmax(130px,1.25fr)_minmax(140px,1.4fr)_minmax(86px,0.75fr)_64px] md:items-center md:gap-3 ${
                   isEditing
                     ? 'bg-[var(--bg-elevated)]/60'
                     : 'hover:bg-[var(--bg-elevated)]/40'
@@ -645,7 +666,7 @@ export function SquadSection() {
                   </span>
                 </div>
 
-                {/* Col 3: Scope & Group (quiet muted text) */}
+                {/* Col 3: Scope & Group */}
                 <div className="col-span-2 min-w-0 pl-12 md:col-span-1 md:pl-0">
                   <span
                     className="tabular-nums block truncate text-[11px] text-[var(--text-muted)]"
@@ -659,14 +680,14 @@ export function SquadSection() {
                 <div className="flex items-center pl-12 md:pl-0">
                   <span
                     className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px]"
-                    title={statusMeta.label}
+                    title={shortStatusLabel}
                   >
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
                     <span className={statusMeta.textClass}>{shortStatusLabel}</span>
                   </span>
                 </div>
 
-                {/* Col 5: Subtle hover/focus-revealed Edit / Remove (always visible on mobile & while editing) */}
+                {/* Col 5: Subtle hover/focus-revealed Edit / Remove */}
                 <div
                   className={`flex items-center justify-end gap-1 transition-opacity ${
                     isEditing
@@ -678,9 +699,11 @@ export function SquadSection() {
                     type="button"
                     data-testid={`edit-pane-${pane.id}`}
                     onClick={() => (isEditing ? setEditingPaneId(null) : openEdit(pane))}
-                    aria-label={`Edit ${pane.name}`}
+                    aria-label={t('settings.squad.editPaneAria', { name: pane.name })}
                     aria-expanded={isEditing}
-                    title={isEditing ? 'Close editor' : 'Edit pane'}
+                    title={
+                      isEditing ? t('settings.squad.closeEditor') : t('settings.squad.editPane')
+                    }
                     className={`cursor-pointer rounded-md p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
                       isEditing
                         ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-default)]'
@@ -693,8 +716,8 @@ export function SquadSection() {
                     type="button"
                     data-testid={`delete-pane-${pane.id}`}
                     onClick={() => setPendingDeletePane(pane)}
-                    aria-label={`Remove ${pane.name}`}
-                    title="Remove pane"
+                    aria-label={t('settings.squad.removePaneAria', { name: pane.name })}
+                    title={t('settings.squad.removePane')}
                     className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -728,21 +751,25 @@ export function SquadSection() {
 
         {orderedPanes.length === 0 && editingPaneId !== 'new' && (
           <div className="px-4 py-6 text-center text-xs text-[var(--text-muted)]">
-            No panes configured in this workspace yet. Click <strong>Add Pane</strong> to build your
-            squad.
+            {t('settings.squad.emptyPrefix')} <strong>{t('settings.squad.addPane')}</strong>{' '}
+            {t('settings.squad.emptySuffix')}
           </div>
         )}
       </div>
 
       <ConfirmDialog
         open={Boolean(pendingDeletePane)}
-        title="Remove Pane"
+        title={t('settings.squad.deleteDialogTitle')}
         description={
           pendingDeletePane
-            ? `Are you sure you want to remove the "${pendingDeletePane.name}" (${pendingDeletePane.role}) pane from this squad? Its active PTY session will be stopped.`
+            ? t('settings.squad.deleteDialogDesc', {
+                name: pendingDeletePane.name,
+                role: pendingDeletePane.role,
+              })
             : ''
         }
-        confirmLabel="Remove Pane"
+        confirmLabel={t('settings.squad.deleteDialogTitle')}
+        cancelLabel={t('settings.squad.cancel')}
         busy={deletingPane}
         onConfirm={handleConfirmDeletePane}
         onCancel={() => setPendingDeletePane(null)}

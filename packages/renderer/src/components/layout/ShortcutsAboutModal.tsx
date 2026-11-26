@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
+import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 
 export interface ShortcutRow {
@@ -17,33 +18,37 @@ export interface ShortcutSection {
 export function buildShortcutSections(options: {
   isMac: boolean;
   isElectron: boolean;
+  locale?: Locale;
 }): ShortcutSection[] {
-  const { isMac, isElectron } = options;
+  const { isMac, isElectron, locale = 'en' } = options;
   const mod = isMac ? '⌘' : 'Ctrl+';
 
   const sections: ShortcutSection[] = [
     {
       id: 'navigation',
-      title: 'Navigation',
+      title: translate(locale, 'shortcuts.sectionNavigation'),
       rows: [
-        { label: 'Command Palette', keys: [`${mod}K`] },
-        { label: 'Live Panes', keys: [`${mod}1`] },
-        { label: 'Kanban Board', keys: [`${mod}2`] },
-        { label: '24h Patrols', keys: [`${mod}3`] },
-        { label: 'Runtimes & Config', keys: [`${mod}4`, `${mod},`] },
+        { label: translate(locale, 'palette.title'), keys: [`${mod}K`] },
+        { label: translate(locale, 'nav.panes'), keys: [`${mod}1`] },
+        { label: translate(locale, 'shortcuts.kanbanBoard'), keys: [`${mod}2`] },
+        { label: translate(locale, 'nav.patrols'), keys: [`${mod}3`] },
+        { label: translate(locale, 'nav.settings'), keys: [`${mod}4`, `${mod},`] },
       ],
     },
     {
       id: 'terminal',
-      title: 'Terminal Panes',
+      title: translate(locale, 'shortcuts.sectionTerminal'),
       rows: [
-        { label: 'Search scrollback', keys: [`${mod}F`] },
-        { label: 'Terminal font size', keys: [`${mod}=`, `${mod}-`, `${mod}0`] },
+        { label: translate(locale, 'shortcuts.searchScrollback'), keys: [`${mod}F`] },
         {
-          label: 'Copy / Paste',
+          label: translate(locale, 'shortcuts.terminalFontSize'),
+          keys: [`${mod}=`, `${mod}-`, `${mod}0`],
+        },
+        {
+          label: translate(locale, 'shortcuts.copyPaste'),
           keys: isMac ? ['⌘C', '⌘V'] : ['Ctrl+Shift+C', 'Ctrl+Shift+V'],
         },
-        { label: 'Send SIGINT to focused pane', keys: ['Ctrl+C'] },
+        { label: translate(locale, 'shortcuts.sendSigint'), keys: ['Ctrl+C'] },
       ],
     },
   ];
@@ -51,11 +56,17 @@ export function buildShortcutSections(options: {
   if (isElectron) {
     sections.push({
       id: 'desktop',
-      title: 'Desktop Window',
+      title: translate(locale, 'shortcuts.sectionDesktop'),
       rows: [
-        { label: 'Quit (confirms if agent panes are active)', keys: [`${mod}Q`] },
-        { label: 'Toggle Fullscreen', keys: [isMac ? '⌃⌘F' : 'F11'] },
-        { label: 'Toggle DevTools', keys: isMac ? ['⌥⌘I'] : ['F12', 'Ctrl+Shift+I'] },
+        { label: translate(locale, 'shortcuts.quitApp'), keys: [`${mod}Q`] },
+        {
+          label: translate(locale, 'shortcuts.toggleFullscreen'),
+          keys: [isMac ? '⌃⌘F' : 'F11'],
+        },
+        {
+          label: translate(locale, 'shortcuts.toggleDevTools'),
+          keys: isMac ? ['⌥⌘I'] : ['F12', 'Ctrl+Shift+I'],
+        },
       ],
     });
   }
@@ -84,6 +95,7 @@ export function ShortcutsAboutModal({
   open: openProp,
   onClose,
 }: ShortcutsAboutModalProps = {}) {
+  const { locale, t } = useI18n();
   const storeOpen = useAppStore((s) => s.shortcutsModalOpen);
   const setStoreOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const open = openProp ?? storeOpen;
@@ -115,14 +127,14 @@ export function ShortcutsAboutModal({
     .filter(Boolean)
     .join(' · ');
 
-  const sections = buildShortcutSections({ isMac, isElectron });
+  const sections = buildShortcutSections({ isMac, isElectron, locale });
 
   return (
     <div
       data-testid="shortcuts-about-modal"
       role="dialog"
       aria-modal="true"
-      aria-label="Keyboard Shortcuts & About"
+      aria-label={t('palette.shortcutsAbout')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-3 backdrop-blur-xs sm:px-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close();
@@ -132,7 +144,7 @@ export function ShortcutsAboutModal({
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
-            <img src="/favicon.svg" alt="" className="h-7 w-7 shrink-0 rounded-md" />
+            <img src="./favicon.svg" alt="" className="h-7 w-7 shrink-0 rounded-md" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
@@ -145,9 +157,9 @@ export function ShortcutsAboutModal({
               <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
                 {isElectron
                   ? runtimeVersions
-                    ? `Electron Desktop · ${runtimeVersions}`
-                    : 'Electron Desktop'
-                  : 'Web Client'}
+                    ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
+                    : t('shortcuts.electronDesktop')
+                  : t('shortcuts.webClient')}
               </p>
             </div>
           </div>
@@ -156,7 +168,7 @@ export function ShortcutsAboutModal({
             type="button"
             data-testid="shortcuts-about-close"
             onClick={close}
-            aria-label="Close Keyboard Shortcuts & About"
+            aria-label={t('shortcuts.closeAria')}
             className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
           >
             <X className="h-4 w-4" />
@@ -199,15 +211,13 @@ export function ShortcutsAboutModal({
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[11px] text-[var(--text-muted)]">
           <span className="min-w-0 truncate">
-            {isElectron
-              ? 'Closing the window minimizes to system tray to keep agents running 24/7.'
-              : 'Accessible anytime from Command Palette or Runtimes & Config.'}
+            {isElectron ? t('shortcuts.footerElectron') : t('shortcuts.footerWeb')}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1">
             <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
               Esc
             </kbd>
-            <span>Close</span>
+            <span>{t('common.close')}</span>
           </span>
         </div>
       </div>

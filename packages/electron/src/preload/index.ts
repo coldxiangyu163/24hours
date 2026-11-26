@@ -83,7 +83,14 @@ const bridge: TwentyFourHoursBridge = {
   },
 
   setDesktopPreferences(patch: Partial<DesktopPreferences>): Promise<DesktopPreferences> {
-    return ipcRenderer.invoke(IPC_CHANNELS.PREFS_SET, patch);
+    const payload: Partial<DesktopPreferences> = {};
+    if (patch && typeof patch.minimizeToTrayOnClose === 'boolean') {
+      payload.minimizeToTrayOnClose = patch.minimizeToTrayOnClose;
+    }
+    if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
+      payload.locale = patch.locale;
+    }
+    return ipcRenderer.invoke(IPC_CHANNELS.PREFS_SET, payload);
   },
 
   getAppInfo(): Promise<AppInfo> {

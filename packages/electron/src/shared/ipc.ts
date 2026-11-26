@@ -20,8 +20,11 @@ export interface NotificationTarget {
   view?: string;
 }
 
+export type DesktopLocale = 'en' | 'zh-CN';
+
 export interface DesktopPreferences {
   minimizeToTrayOnClose: boolean;
+  locale?: DesktopLocale;
 }
 
 export type DaemonConnectionMode = 'embedded' | 'attached' | 'remote';

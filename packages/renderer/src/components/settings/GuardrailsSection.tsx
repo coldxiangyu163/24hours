@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { AlertTriangle, ChevronRight, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
@@ -8,27 +8,10 @@ import {
   type VerifyCommandConfig,
   type WorkspaceConfig,
 } from '@24hours/shared';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
-
-const REVIEW_MODE_DESCRIPTIONS: Record<ReviewMode, string> = {
-  single:
-    'A single independent Review pane approves or requests changes (default for 2-pane/3-pane squads).',
-  dual_consensus:
-    'Requires every configured Review pane to approve the exact same HEAD SHA before moving a task to Ready to Merge.',
-  advisor_synthesizes:
-    'Collects verdicts from all Review panes and routes to the Advisor pane to synthesize findings and issue the final approval.',
-};
-
-const MERGE_AUTHORITY_DESCRIPTIONS: Record<MergeAuthority, string> = {
-  human:
-    'Only explicit human approval in UI or CLI can execute local merges. All agent panes are blocked from merging. Remote git push is never run.',
-  advisor:
-    'Verified Advisor pane may execute local SHA-bound merges autonomously; human UI merge button is disabled. Dev/Review panes remain blocked, and remote git push is never run.',
-  either:
-    'Both explicit human confirmation and a verified Advisor pane may execute local SHA-bound merges. Dev/Review panes remain blocked, and remote git push is never run.',
-};
 
 const INPUT_CLASS =
   'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20';
@@ -61,23 +44,43 @@ function areVerifyCommandsEqual(
 }
 
 export function GuardrailsSection() {
+  const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateWorkspace = useAppStore((s) => s.updateWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
 
-  const [name, setName] = useState('');
-  const [defaultBranch, setDefaultBranch] = useState('main');
-  const [worktreeEnabled, setWorktreeEnabled] = useState(true);
-  const [worktreeBaseDir, setWorktreeBaseDir] = useState('');
-  const [maxReviewRounds, setMaxReviewRounds] = useState(2);
-  const [reviewMode, setReviewMode] = useState<ReviewMode>(DEFAULT_REVIEW_MODE);
-  const [mergeAuthority, setMergeAuthority] = useState<MergeAuthority>(DEFAULT_MERGE_AUTHORITY);
-  const [draftWaitSeconds, setDraftWaitSeconds] = useState(15);
-  const [stallTimeoutMinutes, setStallTimeoutMinutes] = useState(10);
+  const [name, setName] = useState(() => activeWorkspace?.name ?? '');
+  const [defaultBranch, setDefaultBranch] = useState(() => activeWorkspace?.defaultBranch ?? 'main');
+  const [worktreeEnabled, setWorktreeEnabled] = useState(
+    () => activeWorkspace?.worktreeEnabled ?? true,
+  );
+  const [worktreeBaseDir, setWorktreeBaseDir] = useState(
+    () => activeWorkspace?.worktreeBaseDir ?? '',
+  );
+  const [maxReviewRounds, setMaxReviewRounds] = useState(
+    () => activeWorkspace?.maxReviewRounds ?? 2,
+  );
+  const [reviewMode, setReviewMode] = useState<ReviewMode>(
+    () => activeWorkspace?.reviewMode ?? DEFAULT_REVIEW_MODE,
+  );
+  const [mergeAuthority, setMergeAuthority] = useState<MergeAuthority>(
+    () => activeWorkspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
+  );
+  const [draftWaitSeconds, setDraftWaitSeconds] = useState(() =>
+    activeWorkspace ? Math.round(activeWorkspace.draftWaitMs / 1000) : 15,
+  );
+  const [stallTimeoutMinutes, setStallTimeoutMinutes] = useState(() =>
+    activeWorkspace ? formatInitialStallMinutes(activeWorkspace.stallTimeoutMs) : 10,
+  );
   const [stallTimeoutDirty, setStallTimeoutDirty] = useState(false);
-  const [autoStartPanes, setAutoStartPanes] = useState(true);
-  const [verifyCommands, setVerifyCommands] = useState<VerifyCommandConfig[]>([]);
+  const [autoStartPanes, setAutoStartPanes] = useState(
+    () => activeWorkspace?.autoStartPanes ?? true,
+  );
+  const [verifyCommands, setVerifyCommands] = useState<VerifyCommandConfig[]>(
+    () => activeWorkspace?.verifyCommands.map((v) => ({ ...v })) ?? [],
+  );
   const [saving, setSaving] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
@@ -141,12 +144,39 @@ export function GuardrailsSection() {
 
   if (!activeWorkspace) return null;
 
+  const reviewModeShortMap: Record<ReviewMode, string> = {
+    single: t('settings.policy.reviewModeShort.single'),
+    dual_consensus: t('settings.policy.reviewModeShort.dual_consensus'),
+    advisor_synthesizes: t('settings.policy.reviewModeShort.advisor_synthesizes'),
+  };
+
+  const reviewModeDescMap: Record<ReviewMode, string> = {
+    single: t('settings.policy.reviewModeDesc.single'),
+    dual_consensus: t('settings.policy.reviewModeDesc.dual_consensus'),
+    advisor_synthesizes: t('settings.policy.reviewModeDesc.advisor_synthesizes'),
+  };
+
+  const mergeAuthorityDescMap: Record<MergeAuthority, string> = {
+    human: t('settings.policy.mergeAuthorityDesc.human'),
+    advisor: t('settings.policy.mergeAuthorityDesc.advisor'),
+    either: t('settings.policy.mergeAuthorityDesc.either'),
+  };
+
+  const advancedSummary = [
+    reviewModeShortMap[reviewMode],
+    t('settings.policy.summaryRounds', { count: maxReviewRounds }),
+    t('settings.policy.summaryShield', { seconds: draftWaitSeconds }),
+    stallTimeoutMinutes <= 0
+      ? t('settings.policy.summaryWatchdogOff')
+      : t('settings.policy.summaryWatchdog', { minutes: stallTimeoutMinutes }),
+  ].join(' · ');
+
   const addVerifyCommand = () => {
     setVerifyCommands((prev) => [
       ...prev,
       {
         id: `verify-${Date.now()}-${prev.length + 1}`,
-        name: 'Test Suite',
+        name: t('settings.policy.verifyDefaultName'),
         command: 'pnpm test',
         timeoutMs: 120_000,
         optional: false,
@@ -204,38 +234,26 @@ export function GuardrailsSection() {
   };
 
   return (
-    <section
-      id="settings-guardrails"
-      data-testid="guardrails-section"
-      className="scroll-mt-14 space-y-5 lg:scroll-mt-6"
-    >
+    <section id="settings-guardrails" data-testid="guardrails-section" className="space-y-6">
       <div>
-        <h3 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-          Guardrails &amp; Workspace Policy
+        <h3 className="text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          {t('settings.tab.policy')}
         </h3>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          Safety boundaries for Git worktree isolation, review governance, loop safeguards, and
-          SHA-bound deterministic merge checks.
-        </p>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.policy.subtitle')}</p>
       </div>
 
-      <form onSubmit={handleSubmit}>
-        <div className="divide-y divide-[var(--border-subtle)]">
-          {/* 1. General & Git */}
-          <div className="space-y-4 pb-6">
-            <div>
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">
-                General &amp; Git
-              </h4>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                Workspace identity, merge target branch, and worktree isolation behavior.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {/* Card 1: Workspace & Git */}
+        <div className="space-y-2">
+          <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+            {t('settings.policy.workspaceGit')}
+          </h4>
+          <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            {/* Row 1: Workspace Name + Default Target Branch */}
+            <div className="grid grid-cols-1 gap-3.5 px-4 py-3.5 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  Workspace Name
+                  {t('settings.policy.workspaceName')}
                 </label>
                 <input
                   type="text"
@@ -247,7 +265,7 @@ export function GuardrailsSection() {
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  Default Target Branch
+                  {t('settings.policy.defaultBranch')}
                 </label>
                 <input
                   type="text"
@@ -259,320 +277,357 @@ export function GuardrailsSection() {
               </div>
             </div>
 
-            <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-              <div className="space-y-3 px-3.5 py-3">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-[var(--text-primary)]">
-                      Worktree Isolation
-                    </div>
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      Isolate coding panes in a dedicated Git worktree per task branch.
-                    </p>
-                  </div>
-                  <Switch
-                    checked={worktreeEnabled}
-                    onChange={setWorktreeEnabled}
-                    aria-label="Isolate coding panes in dedicated Git worktree"
-                  />
+            {/* Row 2: Worktree Isolation */}
+            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  {t('settings.policy.worktreeIsolation')}
                 </div>
-
-                {worktreeEnabled && (
-                  <div className="border-t border-[var(--border-subtle)] pt-2.5">
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Worktree Base Directory (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={worktreeBaseDir}
-                      onChange={(e) => setWorktreeBaseDir(e.target.value)}
-                      placeholder=".24hours/worktrees"
-                      className={`font-mono-code ${INPUT_CLASS}`}
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">
-                    Auto-start squad panes
-                  </div>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    Launch configured CLI panes automatically when this workspace boots.
-                  </p>
-                </div>
-                <Switch
-                  checked={autoStartPanes}
-                  onChange={setAutoStartPanes}
-                  aria-label="Auto-start squad panes on workspace boot"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* 2. Review & Merge Governance */}
-          <div className="space-y-4 py-6">
-            <div>
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">
-                Review &amp; Merge Governance
-              </h4>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                Control multi-reviewer consensus and who may execute SHA-bound local merges.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="guardrails-review-mode-select"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Review Mode
-                </label>
-                <select
-                  id="guardrails-review-mode-select"
-                  data-testid="guardrails-review-mode"
-                  value={reviewMode}
-                  onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
-                  className={INPUT_CLASS}
-                >
-                  <option value="single">Single Reviewer (Default)</option>
-                  <option value="dual_consensus">Dual Consensus (All Reviewers Must Approve)</option>
-                  <option value="advisor_synthesizes">Advisor Synthesizes (Multi-Reviewer)</option>
-                </select>
-                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                  {REVIEW_MODE_DESCRIPTIONS[reviewMode]}
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {t('settings.policy.worktreeIsolationHint')}
                 </p>
               </div>
+              <Switch
+                checked={worktreeEnabled}
+                onChange={setWorktreeEnabled}
+                aria-label={t('settings.policy.worktreeIsolation')}
+              />
+            </div>
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="guardrails-merge-authority-select"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Merge Authority
-                </label>
+            {/* Row 3: Auto-start Squad Panes */}
+            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  {t('settings.policy.autoStartPanes')}
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {t('settings.policy.autoStartPanesHint')}
+                </p>
+              </div>
+              <Switch
+                checked={autoStartPanes}
+                onChange={setAutoStartPanes}
+                aria-label={t('settings.policy.autoStartPanes')}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Card 2: Merge Gate & Verification */}
+        <div className="space-y-2">
+          <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+            {t('settings.policy.mergeGate')}
+          </h4>
+          <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            {/* Row 1: Merge Authority */}
+            <div className="space-y-3 px-4 py-3.5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="guardrails-merge-authority-select"
+                    className="block text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    {t('settings.policy.mergeAuthority')}
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    {t('settings.policy.mergeAuthorityHint')}
+                  </p>
+                </div>
+
                 <select
                   id="guardrails-merge-authority-select"
                   data-testid="guardrails-merge-authority"
                   value={mergeAuthority}
                   onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
-                  className={INPUT_CLASS}
+                  className={`shrink-0 sm:w-52 ${INPUT_CLASS}`}
                 >
-                  <option value="human">Human Only (Default · Recommended)</option>
-                  <option value="advisor">Advisor Autonomous (Verified Advisor Pane)</option>
-                  <option value="either">Human or Advisor</option>
+                  <option value="human">{t('settings.policy.mergeAuthority.human')}</option>
+                  <option value="advisor">{t('settings.policy.mergeAuthority.advisor')}</option>
+                  <option value="either">{t('settings.policy.mergeAuthority.either')}</option>
                 </select>
-                {mergeAuthority === 'human' && (
-                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                    {MERGE_AUTHORITY_DESCRIPTIONS.human}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {mergeAuthority !== 'human' && (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span>{MERGE_AUTHORITY_DESCRIPTIONS[mergeAuthority]}</span>
-              </div>
-            )}
-          </div>
-
-          {/* 3. Loop & Stall Safeguards */}
-          <div className="space-y-4 py-6">
-            <div>
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">
-                Loop &amp; Stall Safeguards
-              </h4>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                Bound autonomous review loops, protect active human typing, and detect stalled PTYs.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  Max Review Rounds
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    data-testid="guardrails-max-rounds"
-                    value={maxReviewRounds}
-                    onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
-                    className={`font-mono-code tabular-nums pr-14 ${INPUT_CLASS}`}
-                  />
-                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
-                    rounds
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  Escalates to Advisor after limit
-                </p>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  Human-Typing Shield
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min={0}
-                    max={300}
-                    data-testid="guardrails-draft-wait"
-                    value={draftWaitSeconds}
-                    onChange={(e) => setDraftWaitSeconds(Number(e.target.value))}
-                    className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS}`}
-                  />
-                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
-                    sec
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  Pauses queued handoffs while typing
-                </p>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  Stall Watchdog
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min={0}
-                    max={180}
-                    step="any"
-                    data-testid="guardrails-stall-timeout"
-                    value={stallTimeoutMinutes}
-                    onChange={(e) => {
-                      setStallTimeoutDirty(true);
-                      setStallTimeoutMinutes(Number(e.target.value));
-                    }}
-                    className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS}`}
-                  />
-                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
-                    min
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  {stallTimeoutMinutes <= 0 ? 'Disabled (watchdog off)' : 'Set 0 to disable'}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* 4. Deterministic Verify Commands */}
-          <div id="settings-verify" className="scroll-mt-14 space-y-3 py-6 lg:scroll-mt-6">
-            <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <h4 className="text-xs font-semibold text-[var(--text-primary)]">
-                    Deterministic Verify Commands
-                  </h4>
-                  {verifyCommands.length > 0 && (
-                    <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                      {verifyCommands.length}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  Leave empty to let agents run checks freely, or add deterministic commands for the
-                  SHA-bound merge gate.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                data-testid="add-verify-command"
-                onClick={addVerifyCommand}
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-              >
-                <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <span>Add Command</span>
-              </button>
-            </div>
-
-            <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
-              {verifyCommands.length > 0 ? (
-                <>
-                  <div className="hidden bg-[var(--bg-elevated)]/50 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_84px_32px] sm:gap-2.5">
-                    <span>Step Name</span>
-                    <span>Shell Command</span>
-                    <span className="text-center">Optional</span>
-                    <span className="sr-only">Remove</span>
-                  </div>
-
-                  {verifyCommands.map((cmd, idx) => (
-                    <div
-                      key={cmd.id}
-                      className="grid grid-cols-1 items-center gap-2 px-3 py-2 sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_84px_32px] sm:gap-2.5"
-                    >
-                      <input
-                        type="text"
-                        value={cmd.name}
-                        onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
-                        placeholder="Step Name"
-                        aria-label="Verify step name"
-                        className="w-full rounded-md border border-transparent bg-[var(--bg-app)]/70 px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={cmd.command}
-                        onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
-                        placeholder="e.g. pnpm typecheck && pnpm test"
-                        aria-label="Verify shell command"
-                        className="font-mono-code w-full rounded-md border border-transparent bg-[var(--bg-app)]/70 px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                      />
-                      <div className="flex items-center justify-between sm:justify-center">
-                        <span className="text-[11px] text-[var(--text-muted)] sm:hidden">
-                          Optional
-                        </span>
-                        <Switch
-                          size="sm"
-                          checked={Boolean(cmd.optional)}
-                          onChange={(checked) => updateVerifyRow(idx, { optional: checked })}
-                          aria-label={`Mark ${cmd.name || 'verify step'} as optional`}
-                        />
-                      </div>
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => removeVerifyRow(idx)}
-                          aria-label={`Remove ${cmd.name || 'verify step'}`}
-                          title="Remove command"
-                          className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </>
-              ) : (
-                <div className="px-3.5 py-3 text-xs text-[var(--text-muted)]">
-                  No deterministic verify commands configured — agents will run project checks
-                  freely.
+              {mergeAuthority !== 'human' && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>{mergeAuthorityDescMap[mergeAuthority]}</span>
                 </div>
               )}
             </div>
+
+            {/* Row 2: Verify Commands */}
+            <div id="settings-verify" className="space-y-3 px-4 py-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-[var(--text-primary)]">
+                      {t('settings.policy.verifyCommands')}
+                    </span>
+                    {verifyCommands.length > 0 && (
+                      <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                        {verifyCommands.length}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    {t('settings.policy.verifyCommandsHint')}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="add-verify-command"
+                  onClick={addVerifyCommand}
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                >
+                  <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>{t('settings.policy.addCommand')}</span>
+                </button>
+              </div>
+
+              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
+                {verifyCommands.length > 0 ? (
+                  <>
+                    <div className="hidden bg-[var(--bg-elevated)]/60 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_72px_32px] sm:gap-2.5">
+                      <span>{t('settings.policy.verifyStepName')}</span>
+                      <span>{t('settings.policy.verifyShellCommand')}</span>
+                      <span className="text-center">{t('settings.policy.verifyOptional')}</span>
+                      <span className="sr-only">{t('settings.policy.verifyRemove')}</span>
+                    </div>
+
+                    {verifyCommands.map((cmd, idx) => (
+                      <div
+                        key={cmd.id}
+                        className="grid grid-cols-1 items-center gap-2 px-3 py-2 sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_72px_32px] sm:gap-2.5"
+                      >
+                        <input
+                          type="text"
+                          value={cmd.name}
+                          onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
+                          placeholder={t('settings.policy.verifyStepPlaceholder')}
+                          aria-label={t('settings.policy.verifyStepName')}
+                          className="w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={cmd.command}
+                          onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
+                          placeholder={t('settings.policy.verifyCommandPlaceholder')}
+                          aria-label={t('settings.policy.verifyShellCommand')}
+                          className="font-mono-code w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        <div className="flex items-center justify-between sm:justify-center">
+                          <span className="text-[11px] text-[var(--text-muted)] sm:hidden">
+                            {t('settings.policy.verifyOptional')}
+                          </span>
+                          <Switch
+                            size="sm"
+                            checked={Boolean(cmd.optional)}
+                            onChange={(checked) => updateVerifyRow(idx, { optional: checked })}
+                            aria-label={t('settings.policy.verifyOptionalAria', {
+                              name: cmd.name || t('settings.policy.verifyStepName'),
+                            })}
+                          />
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => removeVerifyRow(idx)}
+                            aria-label={t('settings.policy.verifyRemoveAria', {
+                              name: cmd.name || t('settings.policy.verifyStepName'),
+                            })}
+                            title={t('settings.policy.verifyRemove')}
+                            className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <div className="px-3.5 py-2.5 text-xs text-[var(--text-muted)]">
+                    {t('settings.policy.verifyEmpty')}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
+        </div>
+
+        {/* Collapsible Card 3: Advanced Safeguards (collapsed by default) */}
+        <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <button
+            type="button"
+            data-testid="guardrails-advanced-toggle"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 sm:flex-nowrap"
+          >
+            <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <ChevronRight
+                className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
+                  advancedOpen ? 'rotate-90' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>{t('settings.policy.advancedSafeguards')}</span>
+            </span>
+
+            {!advancedOpen && (
+              <span
+                data-testid="guardrails-advanced-summary"
+                className="font-mono-code tabular-nums max-w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+              >
+                {advancedSummary}
+              </span>
+            )}
+          </button>
+
+          {advancedOpen && (
+            <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+              {/* Worktree Base Directory (when worktreeEnabled) */}
+              {worktreeEnabled && (
+                <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-[var(--text-primary)]">
+                      {t('settings.policy.worktreeBaseDir')}
+                    </label>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      {t('settings.policy.worktreeBaseDirHint')}
+                    </p>
+                  </div>
+                  <input
+                    type="text"
+                    value={worktreeBaseDir}
+                    onChange={(e) => setWorktreeBaseDir(e.target.value)}
+                    placeholder=".24hours/worktrees"
+                    className={`font-mono-code shrink-0 sm:w-56 ${INPUT_CLASS}`}
+                  />
+                </div>
+              )}
+
+              {/* Review Mode */}
+              <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="guardrails-review-mode-select"
+                    className="block text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    {t('settings.policy.reviewMode')}
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    {reviewModeDescMap[reviewMode]}
+                  </p>
+                </div>
+
+                <select
+                  id="guardrails-review-mode-select"
+                  data-testid="guardrails-review-mode"
+                  value={reviewMode}
+                  onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
+                  className={`shrink-0 sm:w-56 ${INPUT_CLASS}`}
+                >
+                  <option value="single">{t('settings.policy.reviewMode.single')}</option>
+                  <option value="dual_consensus">
+                    {t('settings.policy.reviewMode.dual_consensus')}
+                  </option>
+                  <option value="advisor_synthesizes">
+                    {t('settings.policy.reviewMode.advisor_synthesizes')}
+                  </option>
+                </select>
+              </div>
+
+              {/* 3-Column Numeric Safeguards */}
+              <div className="grid grid-cols-1 gap-4 px-4 py-3.5 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                    {t('settings.policy.maxReviewRounds')}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      data-testid="guardrails-max-rounds"
+                      value={maxReviewRounds}
+                      onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
+                      className={`font-mono-code tabular-nums pr-14 ${INPUT_CLASS}`}
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                      {t('settings.policy.maxReviewRoundsUnit')}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    {t('settings.policy.maxReviewRoundsHint')}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                    {t('settings.policy.draftShield')}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={0}
+                      max={300}
+                      data-testid="guardrails-draft-wait"
+                      value={draftWaitSeconds}
+                      onChange={(e) => setDraftWaitSeconds(Number(e.target.value))}
+                      className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS}`}
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                      {t('settings.policy.draftShieldUnit')}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    {t('settings.policy.draftShieldHint')}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                    {t('settings.policy.stallWatchdog')}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={0}
+                      max={180}
+                      step="any"
+                      data-testid="guardrails-stall-timeout"
+                      value={stallTimeoutMinutes}
+                      onChange={(e) => {
+                        setStallTimeoutDirty(true);
+                        setStallTimeoutMinutes(Number(e.target.value));
+                      }}
+                      className={`font-mono-code tabular-nums pr-12 ${INPUT_CLASS}`}
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                      {t('settings.policy.stallWatchdogUnit')}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    {stallTimeoutMinutes <= 0
+                      ? t('settings.policy.stallWatchdogDisabled')
+                      : t('settings.policy.stallWatchdogHint')}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Sticky Dirty-State Save Bar — shown ONLY when policy differs from saved workspace */}
         {isDirty && (
           <div
             data-testid="guardrails-dirty-bar"
-            className="sticky bottom-3 z-20 mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-lg backdrop-blur-xs"
+            className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-lg backdrop-blur-xs"
           >
             <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
               <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-              <span>Unsaved policy changes</span>
+              <span>{t('settings.policy.unsavedChanges')}</span>
             </div>
 
             <div className="flex items-center gap-2">
@@ -583,7 +638,7 @@ export function GuardrailsSection() {
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
-                <span>Reset</span>
+                <span>{t('settings.policy.reset')}</span>
               </button>
               <button
                 type="submit"
@@ -592,20 +647,21 @@ export function GuardrailsSection() {
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5" />
-                <span>{saving ? 'Saving...' : 'Save Policy'}</span>
+                <span>{saving ? t('settings.policy.saving') : t('settings.policy.savePolicy')}</span>
               </button>
             </div>
           </div>
         )}
       </form>
 
-      {/* Calm Danger Zone */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-5 sm:flex-nowrap">
+      {/* Quiet, compact Danger Zone card */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/20 bg-[var(--bg-surface)] px-4 py-3.5 sm:flex-nowrap">
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold text-[var(--text-primary)]">Danger Zone</div>
+          <div className="text-xs font-semibold text-[var(--text-primary)]">
+            {t('settings.policy.dangerZone')}
+          </div>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            Remove <span className="font-medium text-[var(--text-secondary)]">{activeWorkspace.name}</span>{' '}
-            from 24hours and stop its panes. Your local Git repository files remain untouched.
+            {t('settings.policy.dangerZoneHint', { name: activeWorkspace.name })}
           </p>
         </div>
 
@@ -616,15 +672,16 @@ export function GuardrailsSection() {
           className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/35 bg-transparent px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:text-rose-400"
         >
           <Trash2 className="h-3.5 w-3.5" />
-          <span>Delete workspace</span>
+          <span>{t('settings.policy.deleteWorkspace')}</span>
         </button>
       </div>
 
       <ConfirmDialog
         open={deleteDialogOpen}
-        title="Delete Workspace"
-        description={`Remove "${activeWorkspace.name}" from 24hours? Active PTY panes, tasks, and patrol schedules for this workspace will be stopped and removed from the daemon database. Your Git repository on disk will not be deleted.`}
-        confirmLabel="Delete Workspace"
+        title={t('settings.policy.deleteDialogTitle')}
+        description={t('settings.policy.deleteDialogDesc', { name: activeWorkspace.name })}
+        confirmLabel={t('settings.policy.deleteWorkspace')}
+        cancelLabel={t('settings.policy.cancel')}
         destructive
         busy={deletingWorkspace}
         onConfirm={handleConfirmDeleteWorkspace}

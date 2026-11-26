@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { wsClient } from './api/ws';
+import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
 import { useAppStore } from './store/appStore';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
@@ -65,6 +66,7 @@ export function App() {
   const handleWsEvent = useAppStore((s) => s.handleWsEvent);
   const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
   const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
+  const setLocale = useAppStore((s) => s.setLocale);
 
   const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
@@ -90,6 +92,42 @@ export function App() {
         });
     }
 
+    if (bridge.getDesktopPreferences) {
+      void bridge
+        .getDesktopPreferences()
+        .then((prefs) => {
+          let storedRaw: string | null = null;
+          try {
+            storedRaw = window.localStorage?.getItem(LOCALE_STORAGE_KEY) ?? null;
+          } catch {
+            storedRaw = null;
+          }
+          const hasStoredLocale = normalizeLocale(storedRaw) !== null;
+          const desktopLocale = normalizeLocale(prefs?.locale);
+
+          if (!hasStoredLocale && desktopLocale) {
+            setLocale(desktopLocale);
+          } else {
+            const currentLocale = useAppStore.getState().locale;
+            if (desktopLocale !== currentLocale && bridge.setDesktopPreferences) {
+              void Promise.resolve(
+                bridge.setDesktopPreferences({ locale: currentLocale }),
+              ).catch(() => {
+                // ignore IPC errors
+              });
+            }
+          }
+        })
+        .catch(() => {
+          // ignore IPC errors
+        });
+    } else if (bridge.setDesktopPreferences) {
+      const currentLocale = useAppStore.getState().locale;
+      void Promise.resolve(bridge.setDesktopPreferences({ locale: currentLocale })).catch(() => {
+        // ignore IPC errors
+      });
+    }
+
     const unsubNav = bridge.onNavigate?.((view) => {
       if (VALID_VIEWS.has(view)) {
         setActiveView(view as NavViewId);
@@ -104,7 +142,7 @@ export function App() {
       unsubNav?.();
       unsubNotif?.();
     };
-  }, [setActiveView, setDaemonTarget, handleNotificationTarget]);
+  }, [setActiveView, setDaemonTarget, handleNotificationTarget, setLocale]);
 
   // Global Cmd/Ctrl+1..4, Cmd/Ctrl+, navigation shortcuts and Cmd/Ctrl+K Command Palette
   useEffect(() => {

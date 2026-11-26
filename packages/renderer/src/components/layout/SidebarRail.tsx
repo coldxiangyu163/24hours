@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
+import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import type { NavViewId } from '../../vite-env';
 
@@ -26,19 +27,21 @@ interface SidebarRailProps {
 
 const NAV_ITEMS: Array<{
   id: NavViewId;
-  label: string;
+  labelKey: TranslationKey;
   shortcut: string;
   icon: typeof Terminal;
 }> = [
-  { id: 'panes', label: 'Live Panes', shortcut: '1', icon: Terminal },
-  { id: 'board', label: 'Kanban', shortcut: '2', icon: Kanban },
-  { id: 'patrols', label: '24h Patrols', shortcut: '3', icon: Radar },
-  { id: 'settings', label: 'Runtimes & Config', shortcut: '4', icon: Settings },
+  { id: 'panes', labelKey: 'nav.panes', shortcut: '1', icon: Terminal },
+  { id: 'board', labelKey: 'nav.board', shortcut: '2', icon: Kanban },
+  { id: 'patrols', labelKey: 'nav.patrols', shortcut: '3', icon: Radar },
+  { id: 'settings', labelKey: 'nav.settings', shortcut: '4', icon: Settings },
 ];
 
 export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailProps) {
+  const { t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
   const theme = useAppStore((s) => s.theme);
@@ -127,7 +130,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             className="flex min-w-0 items-center gap-2 overflow-hidden text-left"
             title={`${APP_NAME} v${APP_VERSION}`}
           >
-            <img src="/favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
+            <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
             {!effectiveCollapsed && (
               <span className="truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                 {APP_NAME}
@@ -141,8 +144,8 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               type="button"
               onClick={toggleRailCollapsed}
               className="hidden rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:inline-flex"
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
+              title={t('shell.collapseSidebar')}
+              aria-label={t('shell.collapseSidebar')}
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
@@ -154,7 +157,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               type="button"
               data-testid="mobile-nav-close"
               onClick={closeDrawer}
-              aria-label="Close navigation menu"
+              aria-label={t('shell.closeNavMenu')}
               className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
             >
               <X className="h-4 w-4" />
@@ -179,14 +182,14 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             title={
               activeWorkspace
                 ? `${activeWorkspace.name} (${activeWorkspace.repoPath})`
-                : 'Select Workspace'
+                : t('shell.selectWorkspace')
             }
           >
             <div className="flex min-w-0 items-center gap-2">
               <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               {!effectiveCollapsed && (
                 <span className="truncate font-medium text-[var(--text-primary)]">
-                  {activeWorkspace ? activeWorkspace.name : 'No Workspace'}
+                  {activeWorkspace ? activeWorkspace.name : t('shell.noWorkspace')}
                 </span>
               )}
             </div>
@@ -201,7 +204,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               className="absolute left-2 top-full z-40 mt-1 w-60 max-w-[calc(100vw-2rem)] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 shadow-xl sm:w-64"
             >
               <div className="flex items-center justify-between px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                <span>Workspaces</span>
+                <span>{t('shell.workspaces')}</span>
                 <span className="font-mono-code tabular-nums">{workspaces.length}</span>
               </div>
               <div className="max-h-56 space-y-0.5 overflow-y-auto">
@@ -230,7 +233,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           <span className="truncate text-xs font-medium">{ws.name}</span>
                         </div>
                         <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
-                          {ws.panes.length}p
+                          {t('shell.paneCountShort', { count: ws.panes.length })}
                         </span>
                       </div>
                       <span className="font-mono-code truncate text-[10px] text-[var(--text-faint)]">
@@ -241,7 +244,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 })}
                 {workspaces.length === 0 && (
                   <div className="px-2 py-3 text-center text-xs text-[var(--text-muted)]">
-                    No workspaces configured yet.
+                    {t('shell.noWorkspacesYet')}
                   </div>
                 )}
               </div>
@@ -256,7 +259,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span>New Workspace...</span>
+                  <span>{t('shell.newWorkspace')}</span>
                 </button>
               </div>
             </div>
@@ -266,11 +269,12 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         {/* Primary navigation */}
         <nav
           className={`flex-1 space-y-0.5 ${effectiveCollapsed ? 'p-1.5' : 'px-1.5 py-2'}`}
-          aria-label="Primary navigation"
+          aria-label={t('shell.primaryNav')}
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeView === item.id;
+            const label = t(item.labelKey);
             let badge: string | null = null;
             let badgeTitle: string | undefined;
             let badgeTone = 'bg-[var(--bg-hover)] text-[var(--text-muted)]';
@@ -278,15 +282,15 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             if (item.id === 'board' && openBoardCount > 0) {
               if (readyCount > 0) {
                 badge = String(readyCount);
-                badgeTitle = `${readyCount} ready to merge`;
+                badgeTitle = t('shell.readyToMergeCount', { count: readyCount });
                 badgeTone = 'bg-[var(--accent-soft)] text-[var(--accent-fg)]';
               } else {
                 badge = String(openBoardCount);
-                badgeTitle = `${openBoardCount} open tasks`;
+                badgeTitle = t('shell.openTasksCount', { count: openBoardCount });
               }
             } else if (item.id === 'patrols' && enabledPatrolCount > 0) {
               badge = String(enabledPatrolCount);
-              badgeTitle = `${enabledPatrolCount} active patrols`;
+              badgeTitle = t('shell.activePatrolsCount', { count: enabledPatrolCount });
             }
 
             return (
@@ -298,7 +302,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   setActiveView(item.id);
                   closeDrawer();
                 }}
-                title={`${item.label} (${modKey}${item.shortcut})`}
+                title={`${label} (${modKey}${item.shortcut})`}
                 className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
                   effectiveCollapsed ? 'justify-center px-0' : 'justify-between gap-1.5 px-2'
                 } ${
@@ -323,7 +327,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     }`}
                   />
                   {!effectiveCollapsed && (
-                    <span className="truncate whitespace-nowrap">{item.label}</span>
+                    <span className="truncate whitespace-nowrap">{label}</span>
                   )}
                 </div>
 
@@ -360,8 +364,8 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               type="button"
               onClick={toggleRailCollapsed}
               className="hidden w-full items-center justify-center rounded-md py-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:flex"
-              title="Expand sidebar"
-              aria-label="Expand sidebar"
+              title={t('shell.expandSidebar')}
+              aria-label={t('shell.expandSidebar')}
             >
               <PanelLeftOpen className="h-3.5 w-3.5" />
             </button>
@@ -384,7 +388,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
             }`}
-            title="Alerts & Escalations"
+            title={t('shell.alertsAndEscalations')}
           >
             <div className="flex items-center gap-2">
               <Bell
@@ -394,7 +398,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                 }`}
               />
-              {!effectiveCollapsed && <span>Alerts</span>}
+              {!effectiveCollapsed && <span>{t('shell.alerts')}</span>}
             </div>
             {unackedAlertCount > 0 &&
               (effectiveCollapsed ? (
@@ -422,7 +426,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             className={`group flex w-full items-center rounded-md py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
               effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
             }`}
-            title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
+            title={theme === 'dark' ? t('shell.switchToLight') : t('shell.switchToDark')}
           >
             <div className="flex items-center gap-2">
               {theme === 'dark' ? (
@@ -431,7 +435,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 <Moon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]" />
               )}
               {!effectiveCollapsed && (
-                <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+                <span>{theme === 'dark' ? t('shell.lightMode') : t('shell.darkMode')}</span>
               )}
             </div>
           </button>
@@ -441,13 +445,18 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             type="button"
             data-testid="daemon-status"
             onClick={() => {
+              setSettingsTab('daemon');
               setActiveView('settings');
               closeDrawer();
             }}
             className={`flex w-full items-center rounded-md py-1.5 text-left text-[11px] transition hover:bg-[var(--bg-elevated)] ${
               effectiveCollapsed ? 'justify-center px-0' : 'gap-2 px-2'
             }`}
-            title={`Daemon: ${daemonUrl} (HTTP: ${isOnline ? 'online' : 'offline'}, WS: ${wsStatus})`}
+            title={t('shell.daemonTooltip', {
+              url: daemonUrl,
+              httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
+              wsStatus,
+            })}
           >
             <span
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -468,7 +477,11 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {isOnline ? (isWsLive ? 'Daemon live' : 'WS reconnecting') : 'Daemon offline'}
+                {isOnline
+                  ? isWsLive
+                    ? t('shell.daemonLive')
+                    : t('shell.wsReconnecting')
+                  : t('shell.daemonOffline')}
               </span>
             )}
           </button>

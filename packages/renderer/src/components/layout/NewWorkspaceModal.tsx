@@ -19,6 +19,7 @@ import {
   type PaneConfig,
   type SquadTemplate,
 } from '@24hours/shared';
+import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { ROLE_META, type DetectedAdapter } from '../../utils/format';
 import { formatPausedRepoConfigFields } from './SecurityBanners';
@@ -30,6 +31,33 @@ interface WorkspaceCreatorFormProps {
 }
 
 type EditablePaneDraft = Omit<PaneConfig, 'id' | 'workspaceId'>;
+
+const TEMPLATE_COPY_KEYS: Record<
+  string,
+  { nameKey: TranslationKey; descriptionKey: TranslationKey }
+> = {
+  'squad-3pane': {
+    nameKey: 'newWorkspace.template.squad-3pane.name',
+    descriptionKey: 'newWorkspace.template.squad-3pane.description',
+  },
+  'squad-2pane': {
+    nameKey: 'newWorkspace.template.squad-2pane.name',
+    descriptionKey: 'newWorkspace.template.squad-2pane.description',
+  },
+  'squad-solo': {
+    nameKey: 'newWorkspace.template.squad-solo.name',
+    descriptionKey: 'newWorkspace.template.squad-solo.description',
+  },
+  'squad-4pane-dual-review': {
+    nameKey: 'newWorkspace.template.squad-4pane-dual-review.name',
+    descriptionKey: 'newWorkspace.template.squad-4pane-dual-review.description',
+  },
+};
+
+const REVIEW_MODE_KEYS: Record<string, TranslationKey> = {
+  dual_consensus: 'newWorkspace.reviewMode.dual_consensus',
+  advisor_synthesizes: 'newWorkspace.reviewMode.advisor_synthesizes',
+};
 
 /**
  * Strips duplicated product/command names from CLI `--version` strings so dropdown
@@ -83,13 +111,17 @@ export function cleanAdapterVersion(
 
 export function formatAdapterOptionLabel(
   adapter: Pick<DetectedAdapter, 'id' | 'name' | 'version' | 'detected'>,
+  locale: Locale = 'en',
 ): string {
   const statusGlyph = adapter.detected ? '● ' : '○ ';
   const cleanedVersion = cleanAdapterVersion(adapter.name, adapter.id, adapter.version);
   if (cleanedVersion) {
     return `${statusGlyph}${adapter.name} · ${cleanedVersion}`;
   }
-  return `${statusGlyph}${adapter.name} · ${adapter.detected ? 'ready' : 'not found'}`;
+  const statusText = adapter.detected
+    ? translate(locale, 'newWorkspace.adapterReady')
+    : translate(locale, 'newWorkspace.adapterNotFound');
+  return `${statusGlyph}${adapter.name} · ${statusText}`;
 }
 
 export function WorkspaceCreatorForm({
@@ -97,6 +129,7 @@ export function WorkspaceCreatorForm({
   onCancel,
   compact = false,
 }: WorkspaceCreatorFormProps) {
+  const { locale, t } = useI18n();
   const formId = useId();
   const adapters = useAppStore((s) => s.adapters);
   const templates = useAppStore((s) => s.templates);
@@ -201,7 +234,9 @@ export function WorkspaceCreatorForm({
     );
   }, [templateId, availableTemplates, adapters]);
 
-  const canBrowseDirectory = Boolean(window.twentyFourHours?.pickDirectory);
+  const canBrowseDirectory = Boolean(
+    typeof window !== 'undefined' && window.twentyFourHours?.pickDirectory,
+  );
 
   const handleRepoPathChange = (nextPath: string) => {
     setRepoPath(nextPath);
@@ -226,7 +261,7 @@ export function WorkspaceCreatorForm({
         void runInspectRepo(picked);
       }
     } catch {
-      pushToast({ title: 'Directory picker cancelled', tone: 'info' });
+      pushToast({ title: t('newWorkspace.directoryPickerCancelled'), tone: 'info' });
     }
   };
 
@@ -242,10 +277,10 @@ export function WorkspaceCreatorForm({
     currentInspection && !currentInspection.valid
       ? currentInspection.error ||
         (!currentInspection.exists
-          ? 'Directory does not exist.'
+          ? t('newWorkspace.errDirNotFound')
           : !currentInspection.isGitRepo
-            ? 'Directory is not a valid Git repository.'
-            : 'Invalid repository path.')
+            ? t('newWorkspace.errNotGitRepo')
+            : t('newWorkspace.errInvalidRepoPath'))
       : inspectError;
   const hasUntrustedExecConfig = Boolean(
     currentInspection?.valid &&
@@ -257,28 +292,28 @@ export function WorkspaceCreatorForm({
   );
   const useTrustedRepoPanes = hasCustomRepoPanes && trustRepoConfig && !panesManuallyEdited;
   const pausedRepoFields = currentInspection?.repoConfigSummary
-    ? formatPausedRepoConfigFields(currentInspection.repoConfigSummary)
+    ? formatPausedRepoConfigFields(currentInspection.repoConfigSummary, locale)
     : [];
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!name.trim()) {
-      setError('Workspace name is required.');
+      setError(t('newWorkspace.errNameRequired'));
       return;
     }
     if (!trimmedRepoPath) {
-      setError('Repository path is required.');
+      setError(t('newWorkspace.errRepoRequired'));
       return;
     }
     if (currentInspection && !currentInspection.valid) {
-      setError(repoInvalidMessage || 'Repository path must be a valid Git repository.');
+      setError(repoInvalidMessage || t('newWorkspace.errRepoMustBeGit'));
       return;
     }
 
     setSubmitting(true);
     try {
-      const selectedTemplate = availableTemplates.find((t) => t.id === templateId);
+      const selectedTemplate = availableTemplates.find((tmpl) => tmpl.id === templateId);
       await createWorkspace({
         name: name.trim(),
         repoPath: trimmedRepoPath,
@@ -318,7 +353,7 @@ export function WorkspaceCreatorForm({
             htmlFor={`${formId}-name`}
             className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
           >
-            Workspace Name
+            {t('newWorkspace.workspaceName')}
           </label>
           <input
             id={`${formId}-name`}
@@ -327,7 +362,7 @@ export function WorkspaceCreatorForm({
             data-testid="workspace-name-input"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. my-service"
+            placeholder={t('newWorkspace.workspaceNamePlaceholder')}
             className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
@@ -336,12 +371,12 @@ export function WorkspaceCreatorForm({
             htmlFor={`${formId}-branch`}
             className="mb-1 flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]"
           >
-            <span>Default Branch</span>
+            <span>{t('newWorkspace.defaultBranch')}</span>
             {currentInspection?.valid &&
               currentInspection.defaultBranch &&
               !branchManuallyEdited && (
                 <span className="text-[10px] font-normal text-[var(--accent-fg)]">
-                  auto-detected
+                  {t('newWorkspace.autoDetected')}
                 </span>
               )}
           </label>
@@ -368,7 +403,7 @@ export function WorkspaceCreatorForm({
           htmlFor={`${formId}-repo-path`}
           className="block text-xs font-medium text-[var(--text-secondary)]"
         >
-          Git Repository Path
+          {t('newWorkspace.repoPath')}
         </label>
         <div className="flex gap-2">
           <input
@@ -383,7 +418,7 @@ export function WorkspaceCreatorForm({
                 void runInspectRepo(trimmedRepoPath);
               }
             }}
-            placeholder="/path/to/your/git/repo"
+            placeholder={t('newWorkspace.repoPathPlaceholder')}
             className={`font-mono-code flex-1 rounded-md border bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none ${
               repoInvalidMessage
                 ? 'border-rose-500/70 focus:border-rose-500'
@@ -398,14 +433,14 @@ export function WorkspaceCreatorForm({
             disabled={!trimmedRepoPath || inspecting}
             onClick={() => void runInspectRepo(repoPath)}
             className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
-            title="Validate Git repository and detect default branch"
+            title={t('newWorkspace.inspectTitle')}
           >
             {inspecting ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-muted)]" />
             ) : (
               <SearchCheck className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             )}
-            <span>Inspect</span>
+            <span>{t('newWorkspace.inspect')}</span>
           </button>
           {canBrowseDirectory && (
             <button
@@ -415,7 +450,7 @@ export function WorkspaceCreatorForm({
               className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
               <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span>Browse</span>
+              <span>{t('newWorkspace.browse')}</span>
             </button>
           )}
         </div>
@@ -438,10 +473,11 @@ export function WorkspaceCreatorForm({
           >
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             <span>
-              Valid Git repository
               {currentInspection.defaultBranch
-                ? ` · detected branch: ${currentInspection.defaultBranch}`
-                : ''}
+                ? t('newWorkspace.validRepoWithBranch', {
+                    branch: currentInspection.defaultBranch,
+                  })
+                : t('newWorkspace.validRepo')}
             </span>
           </div>
         )}
@@ -456,17 +492,18 @@ export function WorkspaceCreatorForm({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
               <div className="space-y-0.5">
                 <div className="font-semibold">
-                  Repository defines executable or custom pane settings in{' '}
+                  {t('newWorkspace.repoConfigHeaderPrefix')}
                   <code className="font-mono-code text-[11px]">
                     {currentInspection?.repoConfigSummary?.sourcePath || '.24hours/workspace.json'}
                   </code>
                 </div>
                 <p className="text-[11px] text-[var(--text-secondary)]">
                   {pausedRepoFields.length > 0
-                    ? `Contains: ${pausedRepoFields.join(', ')}, plus repo autoStartPanes if configured. `
-                    : 'Custom pane command/args/env/systemPrompt/cwd, verifyCommands, patrols, and autoStartPanes are present. '}
-                  All remain paused until trusted — leave unchecked for untrusted third-party
-                  repositories (you can review and trust later).
+                    ? t('newWorkspace.repoConfigContains', {
+                        fields: pausedRepoFields.join(', '),
+                      })
+                    : t('newWorkspace.repoConfigFallbackFields')}
+                  {t('newWorkspace.repoConfigPausedHint')}
                 </p>
               </div>
             </div>
@@ -484,21 +521,21 @@ export function WorkspaceCreatorForm({
                 className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-amber-600"
               />
               <span>
-                Trust &amp; apply repo-defined pane{' '}
+                {t('newWorkspace.trustCheckboxPrefix')}
                 <code className="font-mono-code">command</code>/
                 <code className="font-mono-code">args</code>/
                 <code className="font-mono-code">env</code>/
                 <code className="font-mono-code">systemPrompt</code>/
-                <code className="font-mono-code">cwd</code>, verify commands, patrols, and
-                auto-start settings on workspace creation
+                <code className="font-mono-code">cwd</code>
+                {t('newWorkspace.trustCheckboxSuffix')}
               </span>
             </label>
             {hasCustomRepoPanes && trustRepoConfig && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 pl-6 text-[11px] text-[var(--text-secondary)]">
                 <span>
                   {useTrustedRepoPanes
-                    ? 'Applying custom panes directly from .24hours/workspace.json (selecting a template or editing roles below overrides the layout while still merging trusted command/args/env/systemPrompt/cwd).'
-                    : 'Custom template/roles selected — trusted repo pane command/args/env/systemPrompt/cwd will still merge onto matching panes.'}
+                    ? t('newWorkspace.usingRepoPanesNote')
+                    : t('newWorkspace.customOverridesNote')}
                 </span>
                 {panesManuallyEdited && (
                   <button
@@ -507,7 +544,7 @@ export function WorkspaceCreatorForm({
                     onClick={() => setPanesManuallyEdited(false)}
                     className="shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
-                    Use repo panes
+                    {t('newWorkspace.useRepoPanes')}
                   </button>
                 )}
               </div>
@@ -519,11 +556,23 @@ export function WorkspaceCreatorForm({
       {/* Squad Template cards (compact 2x2) */}
       <div>
         <div className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">
-          Squad Template
+          {t('newWorkspace.squadTemplate')}
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {availableTemplates.map((tmpl) => {
             const selected = tmpl.id === templateId;
+            const copyKeys = TEMPLATE_COPY_KEYS[tmpl.id];
+            const tmplName = copyKeys ? t(copyKeys.nameKey) : tmpl.name;
+            const tmplDesc = copyKeys ? t(copyKeys.descriptionKey) : tmpl.description;
+            const reviewModeKey = tmpl.defaultReviewMode
+              ? REVIEW_MODE_KEYS[tmpl.defaultReviewMode]
+              : undefined;
+            const reviewModeLabel = tmpl.defaultReviewMode
+              ? reviewModeKey
+                ? t(reviewModeKey)
+                : tmpl.defaultReviewMode.replace(/_/g, ' ')
+              : null;
+
             return (
               <button
                 key={tmpl.id}
@@ -541,11 +590,11 @@ export function WorkspaceCreatorForm({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                    {tmpl.name}
+                    {tmplName}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <span className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
-                      {tmpl.panes.length}p
+                      {t('shell.paneCountShort', { count: tmpl.panes.length })}
                     </span>
                     {selected && (
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -553,12 +602,12 @@ export function WorkspaceCreatorForm({
                   </div>
                 </div>
                 <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <span className="min-w-0 truncate" title={tmpl.description}>
-                    {tmpl.description}
+                  <span className="min-w-0 truncate" title={tmplDesc}>
+                    {tmplDesc}
                   </span>
-                  {tmpl.defaultReviewMode && tmpl.defaultReviewMode !== 'single' && (
+                  {tmpl.defaultReviewMode && tmpl.defaultReviewMode !== 'single' && reviewModeLabel && (
                     <span className="shrink-0 text-[10px] text-[var(--text-faint)]">
-                      · {tmpl.defaultReviewMode.replace(/_/g, ' ')}
+                      · {reviewModeLabel}
                     </span>
                   )}
                 </div>
@@ -572,10 +621,12 @@ export function WorkspaceCreatorForm({
       <div className="border-t border-[var(--border-subtle)] pt-4">
         <div className="mb-2 flex items-center justify-between">
           <div className="text-xs font-medium text-[var(--text-secondary)]">
-            Role → Local CLI Runtime
+            {t('newWorkspace.roleCliMapping')}
           </div>
           <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-            {adapters.filter((a) => a.detected).length} detected locally
+            {t('newWorkspace.detectedLocally', {
+              count: adapters.filter((a) => a.detected).length,
+            })}
           </span>
         </div>
         <div className="space-y-2">
@@ -611,7 +662,7 @@ export function WorkspaceCreatorForm({
 
                 <div className="sm:col-span-5">
                   <label htmlFor={adapterFieldId} className="sr-only">
-                    {pane.name} CLI runtime
+                    {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
                   </label>
                   <select
                     id={adapterFieldId}
@@ -624,7 +675,7 @@ export function WorkspaceCreatorForm({
                     {adapters.length > 0 ? (
                       adapters.map((a) => (
                         <option key={a.id} value={a.id}>
-                          {formatAdapterOptionLabel(a)}
+                          {formatAdapterOptionLabel(a, locale)}
                         </option>
                       ))
                     ) : (
@@ -636,7 +687,7 @@ export function WorkspaceCreatorForm({
                         <option value="opencode">OpenCode</option>
                         <option value="gemini">Gemini CLI</option>
                         <option value="pi">Pi Agent</option>
-                        <option value="shell">Interactive Shell</option>
+                        <option value="shell">{t('newWorkspace.interactiveShell')}</option>
                       </>
                     )}
                   </select>
@@ -644,7 +695,7 @@ export function WorkspaceCreatorForm({
 
                 <div className="sm:col-span-4">
                   <label htmlFor={modelFieldId} className="sr-only">
-                    {pane.name} model override
+                    {t('newWorkspace.modelOverrideSrOnly', { name: pane.name })}
                   </label>
                   <input
                     id={modelFieldId}
@@ -654,7 +705,7 @@ export function WorkspaceCreatorForm({
                     onChange={(e) =>
                       handlePaneField(idx, { model: e.target.value || undefined })
                     }
-                    placeholder="Model (optional)"
+                    placeholder={t('newWorkspace.modelPlaceholder')}
                     className="font-mono-code w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
@@ -681,7 +732,7 @@ export function WorkspaceCreatorForm({
           />
           <span className="flex items-center gap-1.5">
             <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>Worktree Isolation</span>
+            <span>{t('newWorkspace.worktreeIsolation')}</span>
           </span>
         </label>
 
@@ -699,13 +750,13 @@ export function WorkspaceCreatorForm({
           />
           <span className="flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>Launch Panes Immediately</span>
+            <span>{t('newWorkspace.launchPanesImmediately')}</span>
           </span>
         </label>
 
         <div className="flex items-center justify-between gap-2 text-xs">
           <label htmlFor={`${formId}-max-rounds`} className="text-[var(--text-secondary)]">
-            Max Review Rounds
+            {t('newWorkspace.maxReviewRounds')}
           </label>
           <input
             id={`${formId}-max-rounds`}
@@ -729,7 +780,7 @@ export function WorkspaceCreatorForm({
             onClick={onCancel}
             className="rounded-md border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         )}
         <button
@@ -742,11 +793,11 @@ export function WorkspaceCreatorForm({
           <span>
             {autoStartPanes
               ? submitting
-                ? 'Launching Squad...'
-                : 'Create & Launch Squad'
+                ? t('newWorkspace.launchingSquad')
+                : t('newWorkspace.createAndLaunch')
               : submitting
-                ? 'Creating Workspace...'
-                : 'Create Workspace'}
+                ? t('newWorkspace.creatingWorkspace')
+                : t('newWorkspace.createWorkspace')}
           </span>
         </button>
       </div>
@@ -755,6 +806,7 @@ export function WorkspaceCreatorForm({
 }
 
 export function NewWorkspaceModal() {
+  const { t } = useI18n();
   const open = useAppStore((s) => s.newWorkspaceModalOpen);
   const setOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
@@ -777,7 +829,7 @@ export function NewWorkspaceModal() {
       data-testid="new-workspace-modal"
       role="dialog"
       aria-modal="true"
-      aria-label="Create Engineering Workspace"
+      aria-label={t('newWorkspace.modalTitle')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
@@ -787,16 +839,16 @@ export function NewWorkspaceModal() {
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div>
             <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-              Create Engineering Workspace
+              {t('newWorkspace.modalTitle')}
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Configure persistent interactive panes inside an isolated Git worktree.
+              {t('newWorkspace.modalSubtitle')}
             </p>
           </div>
           <button
             type="button"
             onClick={() => setOpen(false)}
-            aria-label="Close modal"
+            aria-label={t('newWorkspace.closeModal')}
             className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />

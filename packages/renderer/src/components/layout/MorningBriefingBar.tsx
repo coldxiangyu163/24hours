@@ -1,9 +1,20 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import type { PaneStatus } from '@24hours/shared';
+import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 
 const BRIEFING_COLLAPSED_STORAGE_KEY = '24hours:briefingCollapsed';
+
+const PANE_STATUS_KEYS: Record<PaneStatus, TranslationKey> = {
+  working: 'shell.paneStatus.working',
+  idle: 'shell.paneStatus.idle',
+  waiting_input: 'shell.paneStatus.waiting_input',
+  blocked: 'shell.paneStatus.blocked',
+  done: 'shell.paneStatus.done',
+  exited: 'shell.paneStatus.exited',
+};
 
 function readCollapsedInitial(): boolean {
   try {
@@ -27,6 +38,7 @@ function writeCollapsed(collapsed: boolean): void {
 }
 
 export function MorningBriefingBar() {
+  const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const tasks = useAppStore((s) => s.tasks);
   const panes = useAppStore((s) => s.panes);
@@ -62,14 +74,25 @@ export function MorningBriefingBar() {
   const patrolReadout =
     stats.patrolTotalRuns > 0
       ? stats.patrolQuietRuns === stats.patrolTotalRuns
-        ? `${stats.patrolQuietRuns}/${stats.patrolTotalRuns} quiet · 0 tok`
-        : `${stats.patrolQuietRuns}/${stats.patrolTotalRuns} quiet · ${stats.patrolQuietRatePct.toFixed(0)}% 0-tok`
-      : '0 patrols';
+        ? t('briefing.patrolAllQuiet', {
+            quiet: stats.patrolQuietRuns,
+            total: stats.patrolTotalRuns,
+          })
+        : t('briefing.patrolRate', {
+            quiet: stats.patrolQuietRuns,
+            total: stats.patrolTotalRuns,
+            pct: stats.patrolQuietRatePct.toFixed(0),
+          })
+      : t('briefing.noPatrols');
 
   const patrolTooltip =
     stats.patrolTotalRuns > 0
-      ? `Open 24h Patrols (${stats.patrolQuietRuns}/${stats.patrolTotalRuns} quiet · ${stats.patrolQuietRatePct.toFixed(1)}% 0-token saved)`
-      : 'Open 24h Patrols & Triggers';
+      ? t('briefing.patrolTooltip', {
+          quiet: stats.patrolQuietRuns,
+          total: stats.patrolTotalRuns,
+          pct: stats.patrolQuietRatePct.toFixed(1),
+        })
+      : t('briefing.patrolTooltipEmpty');
 
   if (collapsed) {
     return (
@@ -81,18 +104,20 @@ export function MorningBriefingBar() {
         <div className="flex min-w-0 items-center gap-2 truncate">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
           <span className="tabular-nums truncate text-[var(--text-secondary)]">
-            {attentionCount} item{attentionCount === 1 ? '' : 's'} need attention
+            {attentionCount === 1
+              ? t('briefing.attentionSummaryOne')
+              : t('briefing.attentionSummaryMany', { count: attentionCount })}
           </span>
         </div>
         <button
           type="button"
           data-testid="briefing-collapse-toggle"
           onClick={toggleCollapsed}
-          title="Expand briefing"
-          aria-label="Expand 24h briefing"
+          title={t('briefing.expandTitle')}
+          aria-label={t('briefing.expandAria')}
           className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
-          <span>Show</span>
+          <span>{t('briefing.show')}</span>
           <ChevronDown className="h-3 w-3" />
         </button>
       </div>
@@ -113,30 +138,41 @@ export function MorningBriefingBar() {
           type="button"
           data-testid="briefing-ready-chip"
           onClick={() => openBoardTask(stats.readyTasks[0].id)}
-          title={`Inspect first ready task: ${stats.readyTasks[0].title}`}
+          title={t('briefing.inspectReadyTitle', { title: stats.readyTasks[0].title })}
           className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-          <span className="tabular-nums">{stats.readyTasks.length} Ready to Merge</span>
+          <span className="tabular-nums">
+            {t('briefing.readyToMerge', { count: stats.readyTasks.length })}
+          </span>
         </button>
       ),
     });
   }
 
   if (stats.needsAttentionPanes.length > 0) {
+    const firstAttentionPane = stats.needsAttentionPanes[0];
+    const firstAttentionStatus = t(
+      PANE_STATUS_KEYS[firstAttentionPane.status] ?? 'shell.paneStatus.waiting_input',
+    );
     actionLinks.push({
       key: 'attention',
       node: (
         <button
           type="button"
           data-testid="briefing-attention-chip"
-          onClick={() => jumpToPane(stats.needsAttentionPanes[0].paneId)}
-          title={`Jump to pane: ${stats.needsAttentionPanes[0].name} (${stats.needsAttentionPanes[0].status})`}
+          onClick={() => jumpToPane(firstAttentionPane.paneId)}
+          title={t('briefing.jumpPaneTitle', {
+            name: firstAttentionPane.name,
+            status: firstAttentionStatus,
+          })}
           className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
           <span className="tabular-nums">
-            {stats.needsAttentionPanes.length} {allBlockedOnly ? 'Blocked' : 'Waiting Input'}
+            {allBlockedOnly
+              ? t('briefing.blockedCount', { count: stats.needsAttentionPanes.length })
+              : t('briefing.waitingInputCount', { count: stats.needsAttentionPanes.length })}
           </span>
         </button>
       ),
@@ -151,11 +187,13 @@ export function MorningBriefingBar() {
           type="button"
           data-testid="briefing-escalated-chip"
           onClick={() => openBoardTask(stats.escalatedTasks[0].id)}
-          title={`Inspect escalated task: ${stats.escalatedTasks[0].title}`}
+          title={t('briefing.inspectEscalatedTitle', { title: stats.escalatedTasks[0].title })}
           className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
-          <span className="tabular-nums">{stats.escalatedTasks.length} Escalated</span>
+          <span className="tabular-nums">
+            {t('briefing.escalatedCount', { count: stats.escalatedTasks.length })}
+          </span>
         </button>
       ),
     });
@@ -194,8 +232,8 @@ export function MorningBriefingBar() {
           type="button"
           data-testid="briefing-collapse-toggle"
           onClick={toggleCollapsed}
-          title="Collapse 24h briefing"
-          aria-label="Collapse 24h briefing"
+          title={t('briefing.collapseAria')}
+          aria-label={t('briefing.collapseAria')}
           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
           <ChevronUp className="h-3 w-3" />

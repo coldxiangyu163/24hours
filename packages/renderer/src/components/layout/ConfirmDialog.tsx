@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -17,13 +18,15 @@ export function ConfirmDialog({
   open,
   title,
   description,
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   destructive = true,
   busy = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const { t } = useI18n();
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -38,6 +41,9 @@ export function ConfirmDialog({
   }, [open, busy, onCancel]);
 
   if (!open) return null;
+
+  const resolvedConfirmLabel = confirmLabel ?? t('common.confirm');
+  const resolvedCancelLabel = cancelLabel ?? t('common.cancel');
 
   return (
     <div
@@ -69,7 +75,7 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            aria-label="Close confirmation dialog"
+            aria-label={t('confirm.closeAria')}
             className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50"
           >
             <X className="h-4 w-4" />
@@ -88,7 +94,7 @@ export function ConfirmDialog({
             onClick={onCancel}
             className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50"
           >
-            {cancelLabel}
+            {resolvedCancelLabel}
           </button>
           <button
             type="button"
@@ -101,7 +107,7 @@ export function ConfirmDialog({
                 : 'bg-emerald-600 hover:bg-emerald-500 focus-visible:ring-emerald-500'
             }`}
           >
-            {busy ? 'Working...' : confirmLabel}
+            {busy ? t('confirm.working') : resolvedConfirmLabel}
           </button>
         </div>
       </div>

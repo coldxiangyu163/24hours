@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { app, screen, type Rectangle } from 'electron';
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@24hours/shared';
-import type { DaemonTargetConfig } from '../shared/ipc.js';
+import type { DaemonTargetConfig, DesktopLocale } from '../shared/ipc.js';
 
 export interface WindowBoundsState {
   x?: number;
@@ -16,6 +16,7 @@ export interface DesktopConfig {
   daemon: DaemonTargetConfig;
   window: WindowBoundsState;
   minimizeToTrayOnClose: boolean;
+  locale?: DesktopLocale;
 }
 
 export const DEFAULT_WINDOW_STATE: WindowBoundsState = {
@@ -92,7 +93,15 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
         ? parsed.minimizeToTrayOnClose
         : DEFAULT_DESKTOP_CONFIG.minimizeToTrayOnClose;
 
-    return { daemon, window, minimizeToTrayOnClose };
+    const locale: DesktopLocale | undefined =
+      parsed.locale === 'en' || parsed.locale === 'zh-CN' ? parsed.locale : undefined;
+
+    return {
+      daemon,
+      window,
+      minimizeToTrayOnClose,
+      ...(locale !== undefined ? { locale } : {}),
+    };
   } catch {
     return structuredClone(DEFAULT_DESKTOP_CONFIG);
   }

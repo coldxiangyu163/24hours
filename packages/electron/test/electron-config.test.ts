@@ -4,8 +4,16 @@ import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { showMessageBoxMock } = vi.hoisted(() => ({
+const { showMessageBoxMock, buildFromTemplateMock, createdTrays } = vi.hoisted(() => ({
   showMessageBoxMock: vi.fn(async () => ({ response: 0, checkboxChecked: false })),
+  buildFromTemplateMock: vi.fn((template: MenuItemConstructorOptions[]) => ({ template })),
+  createdTrays: [] as Array<{
+    setToolTip: ReturnType<typeof vi.fn>;
+    setContextMenu: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    isDestroyed: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  }>,
 }));
 
 vi.mock('electron', () => ({
@@ -14,6 +22,7 @@ vi.mock('electron', () => ({
     isPackaged: false,
     getPath: vi.fn(() => tmpdir()),
     getAppPath: vi.fn(() => process.cwd()),
+    getLocale: vi.fn(() => 'en-US'),
     quit: vi.fn(),
   },
   screen: {
@@ -31,7 +40,7 @@ vi.mock('electron', () => ({
     showMessageBox: showMessageBoxMock,
   },
   Menu: {
-    buildFromTemplate: vi.fn((template: MenuItemConstructorOptions[]) => ({ template })),
+    buildFromTemplate: buildFromTemplateMock,
   },
   nativeImage: {
     createFromPath: vi.fn(() => ({
@@ -44,7 +53,20 @@ vi.mock('electron', () => ({
       setTemplateImage: vi.fn(),
     })),
   },
-  Tray: vi.fn(),
+  Tray: vi.fn(function MockTray() {
+    let destroyed = false;
+    const instance = {
+      setToolTip: vi.fn(),
+      setContextMenu: vi.fn(),
+      on: vi.fn(),
+      isDestroyed: vi.fn(() => destroyed),
+      destroy: vi.fn(() => {
+        destroyed = true;
+      }),
+    };
+    createdTrays.push(instance);
+    return instance;
+  }),
 }));
 
 import {
@@ -55,11 +77,19 @@ import {
 } from '../src/main/config.js';
 import {
   buildApplicationMenuTemplate,
+  getQuitDialogStrings,
   resolveDesktopShortcutAction,
   shouldUseNativeApplicationMenu,
   type DesktopShortcutInput,
 } from '../src/main/menu.js';
-import { resolveAppIconPath, shouldHideToTrayOnClose } from '../src/main/tray.js';
+import {
+  buildTrayMenuTemplate,
+  createAppTray,
+  getTrayStrings,
+  normalizeDesktopLocale,
+  resolveAppIconPath,
+  shouldHideToTrayOnClose,
+} from '../src/main/tray.js';
 
 function collectMenuItems(items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
   const flat: MenuItemConstructorOptions[] = [];
@@ -147,6 +177,53 @@ describe('Electron desktop config security & tray preferences', () => {
 
     saveDesktopConfig(config, configPath);
     expect(statSync(configPath).mode & 0o777).toBe(0o600);
+  });
+
+  it('persists valid locale (zh-CN / en) and ignores invalid locale values cleanly', () => {
+    const configPath = join(tempDir, 'locale-config.json');
+
+    // Absent locale remains undefined
+    expect(loadDesktopConfig(configPath).locale).toBeUndefined();
+
+    // Persist zh-CN
+    saveDesktopConfig(
+      {
+        ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+        locale: 'zh-CN',
+      },
+      configPath,
+    );
+    expect(loadDesktopConfig(configPath).locale).toBe('zh-CN');
+    if (process.platform !== 'win32') {
+      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    }
+
+    // Persist en
+    saveDesktopConfig(
+      {
+        ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+        locale: 'en',
+      },
+      configPath,
+    );
+    expect(loadDesktopConfig(configPath).locale).toBe('en');
+
+    // Invalid locale values on disk are ignored cleanly without affecting other fields
+    for (const invalidLocale of ['fr-FR', 'zh-TW', '', null, 123]) {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          daemon: { mode: 'local', host: '127.0.0.1', port: 24042 },
+          window: { width: 1280, height: 800, isMaximized: false },
+          minimizeToTrayOnClose: false,
+          locale: invalidLocale,
+        }),
+        'utf8',
+      );
+      const loaded = loadDesktopConfig(configPath);
+      expect(loaded.locale).toBeUndefined();
+      expect(loaded.minimizeToTrayOnClose).toBe(false);
+    }
   });
 });
 
@@ -330,5 +407,186 @@ describe('Electron app icon & application menu template', () => {
     showMessageBoxMock.mockClear();
     (aboutItem!.click as () => void)();
     expect(showMessageBoxMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Electron locale normalization, localized tray menu, and quit dialog', () => {
+  beforeEach(() => {
+    createdTrays.length = 0;
+    buildFromTemplateMock.mockClear();
+  });
+
+  it('normalizes OS locales to zh-CN for zh* variants and en otherwise', () => {
+    expect(normalizeDesktopLocale('zh')).toBe('zh-CN');
+    expect(normalizeDesktopLocale('zh-CN')).toBe('zh-CN');
+    expect(normalizeDesktopLocale('zh-Hans')).toBe('zh-CN');
+    expect(normalizeDesktopLocale('zh-TW')).toBe('zh-CN');
+    expect(normalizeDesktopLocale('zh_CN')).toBe('zh-CN');
+    expect(normalizeDesktopLocale('ZH-hk')).toBe('zh-CN');
+
+    expect(normalizeDesktopLocale('en')).toBe('en');
+    expect(normalizeDesktopLocale('en-US')).toBe('en');
+    expect(normalizeDesktopLocale('en-GB')).toBe('en');
+    expect(normalizeDesktopLocale('ja-JP')).toBe('en');
+    expect(normalizeDesktopLocale('')).toBe('en');
+    expect(normalizeDesktopLocale(null)).toBe('en');
+    expect(normalizeDesktopLocale(undefined)).toBe('en');
+  });
+
+  it('provides localized tray strings and menu templates for en and zh-CN', () => {
+    const enStrings = getTrayStrings('en');
+    expect(enStrings.showApp).toBe('Show 24hours');
+    expect(enStrings.hideWindow).toBe('Hide Window');
+    expect(enStrings.livePanes).toBe('Live Panes');
+    expect(enStrings.kanbanBoard).toBe('Kanban Board');
+    expect(enStrings.patrols).toBe('24h Patrols');
+    expect(enStrings.settings).toBe('Settings');
+    expect(enStrings.quitApp).toBe('Quit 24hours');
+
+    const zhStrings = getTrayStrings('zh-CN');
+    expect(zhStrings.showApp).toBe('显示 24hours');
+    expect(zhStrings.hideWindow).toBe('隐藏窗口');
+    expect(zhStrings.livePanes).toBe('实时终端');
+    expect(zhStrings.kanbanBoard).toBe('任务看板');
+    expect(zhStrings.patrols).toBe('24h 巡检');
+    expect(zhStrings.settings).toBe('设置与环境');
+    expect(zhStrings.quitApp).toBe('退出 24hours');
+
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      show: vi.fn(),
+      hide: vi.fn(),
+      restore: vi.fn(),
+      focus: vi.fn(),
+    };
+    const onNavigate = vi.fn();
+    const onQuit = vi.fn();
+    const callbacks = {
+      getMainWindow: () => win as never,
+      ensureMainWindow: () => win as never,
+      onNavigate,
+      onQuit,
+    };
+
+    const enTemplate = buildTrayMenuTemplate(callbacks, 'en');
+    expect(enTemplate.map((item) => item.label).filter(Boolean)).toEqual([
+      'Show 24hours',
+      'Hide Window',
+      'Live Panes',
+      'Kanban Board',
+      '24h Patrols',
+      'Settings',
+      'Quit 24hours',
+    ]);
+
+    const zhTemplate = buildTrayMenuTemplate(callbacks, 'zh-CN');
+    expect(zhTemplate.map((item) => item.label).filter(Boolean)).toEqual([
+      '显示 24hours',
+      '隐藏窗口',
+      '实时终端',
+      '任务看板',
+      '24h 巡检',
+      '设置与环境',
+      '退出 24hours',
+    ]);
+
+    // Verify menu item actions
+    const hideItem = zhTemplate.find((item) => item.label === '隐藏窗口');
+    (hideItem!.click as () => void)();
+    expect(win.hide).toHaveBeenCalledTimes(1);
+
+    const settingsItem = zhTemplate.find((item) => item.label === '设置与环境');
+    (settingsItem!.click as () => void)();
+    expect(onNavigate).toHaveBeenCalledWith('settings');
+
+    const quitItem = zhTemplate.find((item) => item.label === '退出 24hours');
+    (quitItem!.click as () => void)();
+    expect(onQuit).toHaveBeenCalledTimes(1);
+  });
+
+  it('dynamically rebuilds tray context menu and tooltip when locale changes', () => {
+    const prevDisplay = process.env.DISPLAY;
+    process.env.DISPLAY = prevDisplay || ':99';
+    try {
+      const win = {
+        isDestroyed: () => false,
+        isVisible: () => true,
+        isMinimized: () => false,
+        show: vi.fn(),
+        hide: vi.fn(),
+        restore: vi.fn(),
+        focus: vi.fn(),
+      };
+      const handle = createAppTray({
+        locale: 'en',
+        getMainWindow: () => win as never,
+        ensureMainWindow: () => win as never,
+        onNavigate: vi.fn(),
+        onQuit: vi.fn(),
+      });
+
+      expect(handle).not.toBeNull();
+      expect(handle!.getLocale()).toBe('en');
+      expect(createdTrays).toHaveLength(1);
+      const mockTray = createdTrays[0]!;
+      expect(mockTray.setToolTip).toHaveBeenLastCalledWith('24hours — Multi-Agent Workbench');
+      expect(mockTray.setContextMenu).toHaveBeenCalledTimes(1);
+      const initialMenu = mockTray.setContextMenu.mock.calls[0]![0] as {
+        template: MenuItemConstructorOptions[];
+      };
+      expect(initialMenu.template.some((item) => item.label === 'Live Panes')).toBe(true);
+
+      // Switch dynamically to zh-CN
+      handle!.setLocale('zh-CN');
+      expect(handle!.getLocale()).toBe('zh-CN');
+      expect(mockTray.setToolTip).toHaveBeenLastCalledWith('24hours — 多 Agent 常驻工作台');
+      expect(mockTray.setContextMenu).toHaveBeenCalledTimes(2);
+      const zhMenu = mockTray.setContextMenu.mock.calls[1]![0] as {
+        template: MenuItemConstructorOptions[];
+      };
+      expect(zhMenu.template.some((item) => item.label === '实时终端')).toBe(true);
+      expect(zhMenu.template.some((item) => item.label === '设置与环境')).toBe(true);
+
+      // Destroy handle cleanly
+      handle!.destroy();
+      expect(handle!.isDestroyed()).toBe(true);
+    } finally {
+      if (prevDisplay === undefined) {
+        delete process.env.DISPLAY;
+      } else {
+        process.env.DISPLAY = prevDisplay;
+      }
+    }
+  });
+
+  it('returns localized quit confirmation dialog strings in en and zh-CN', () => {
+    const enEmbeddedSingle = getQuitDialogStrings('en', { activePaneCount: 1, embedded: true });
+    expect(enEmbeddedSingle.title).toBe('Quit 24hours?');
+    expect(enEmbeddedSingle.message).toBe('1 active agent pane currently running');
+    expect(enEmbeddedSingle.detail).toContain('stop the embedded daemon');
+    expect(enEmbeddedSingle.detail).toContain('1 active agent pane.');
+    expect(enEmbeddedSingle.cancelLabel).toBe('Cancel');
+    expect(enEmbeddedSingle.quitLabel).toBe('Quit 24hours');
+
+    const enRemotePlural = getQuitDialogStrings('en', { activePaneCount: 3, embedded: false });
+    expect(enRemotePlural.message).toBe('3 active agent panes currently running');
+    expect(enRemotePlural.detail).toContain('There are 3 active agent panes');
+    expect(enRemotePlural.detail).toContain('connected daemon');
+
+    const zhEmbedded = getQuitDialogStrings('zh-CN', { activePaneCount: 2, embedded: true });
+    expect(zhEmbedded.title).toBe('退出 24hours？');
+    expect(zhEmbedded.message).toContain('2');
+    expect(zhEmbedded.detail).toContain('内置 Daemon');
+    expect(zhEmbedded.detail).toContain('2');
+    expect(zhEmbedded.cancelLabel).toBe('取消');
+    expect(zhEmbedded.quitLabel).toBe('退出 24hours');
+
+    const zhRemote = getQuitDialogStrings('zh-CN', { activePaneCount: 1, embedded: false });
+    expect(zhRemote.title).toBe('退出 24hours？');
+    expect(zhRemote.detail).toContain('当前连接的 Daemon');
+    expect(zhRemote.cancelLabel).toBe('取消');
+    expect(zhRemote.quitLabel).toBe('退出 24hours');
   });
 });

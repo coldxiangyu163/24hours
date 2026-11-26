@@ -8,13 +8,13 @@ import {
   Menu,
   Notification,
   shell,
-  type Tray,
 } from 'electron';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
 import {
   IPC_CHANNELS,
   type AppInfo,
   type DaemonTargetConfig,
+  type DesktopLocale,
   type DesktopPreferences,
   type NavigateView,
   type NotificationTarget,
@@ -31,10 +31,17 @@ import {
 import { DaemonBridge } from './daemonBridge.js';
 import {
   buildApplicationMenu,
+  getQuitDialogStrings,
   resolveDesktopShortcutAction,
   shouldUseNativeApplicationMenu,
 } from './menu.js';
-import { createAppTray, loadAppIconImage, shouldHideToTrayOnClose } from './tray.js';
+import {
+  createAppTray,
+  loadAppIconImage,
+  normalizeDesktopLocale,
+  shouldHideToTrayOnClose,
+  type AppTrayHandle,
+} from './tray.js';
 
 // Note: electron-vite injects `__dirname` in ESM main bundles; never redeclare `const __dirname`.
 const mainDir = dirname(fileURLToPath(import.meta.url));
@@ -49,7 +56,7 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let appTray: Tray | null = null;
+let appTray: AppTrayHandle | null = null;
 let desktopConfig: DesktopConfig = structuredClone(DEFAULT_DESKTOP_CONFIG);
 let daemonBridge: DaemonBridge | null = null;
 let isQuitting = false;
@@ -58,6 +65,17 @@ let quitConfirmed = false;
 let isShuttingDown = false;
 let shutdownComplete = false;
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
+
+function getActiveLocale(): DesktopLocale {
+  if (desktopConfig.locale) {
+    return desktopConfig.locale;
+  }
+  try {
+    return normalizeDesktopLocale(app.getLocale());
+  } catch {
+    return 'en';
+  }
+}
 
 function isSafeExternalUrl(raw: string): boolean {
   try {
@@ -249,7 +267,9 @@ function registerIpcHandlers(): void {
     async (_event, options?: PickDirectoryOptions): Promise<string | null> => {
       const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
       const dialogOptions: Electron.OpenDialogOptions = {
-        title: options?.title || 'Select Repository Directory',
+        title:
+          options?.title ||
+          (getActiveLocale() === 'zh-CN' ? '选择代码仓库目录' : 'Select Repository Directory'),
         defaultPath: options?.defaultPath,
         properties: ['openDirectory', 'createDirectory'],
       };
@@ -359,21 +379,48 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.PREFS_GET,
     async (): Promise<DesktopPreferences> => ({
       minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+      locale: desktopConfig.locale,
     }),
   );
 
   ipcMain.handle(
     IPC_CHANNELS.PREFS_SET,
     async (_event, patch?: Partial<DesktopPreferences>): Promise<DesktopPreferences> => {
+      let changed = false;
+      let nextLocale: DesktopLocale | undefined;
+
       if (patch && typeof patch.minimizeToTrayOnClose === 'boolean') {
-        desktopConfig = {
-          ...desktopConfig,
-          minimizeToTrayOnClose: patch.minimizeToTrayOnClose,
-        };
+        if (desktopConfig.minimizeToTrayOnClose !== patch.minimizeToTrayOnClose) {
+          desktopConfig = {
+            ...desktopConfig,
+            minimizeToTrayOnClose: patch.minimizeToTrayOnClose,
+          };
+          changed = true;
+        }
+      }
+
+      if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
+        nextLocale = patch.locale;
+        if (desktopConfig.locale !== patch.locale) {
+          desktopConfig = {
+            ...desktopConfig,
+            locale: patch.locale,
+          };
+          changed = true;
+        }
+      }
+
+      if (changed) {
         saveDesktopConfig(desktopConfig);
       }
+
+      if (nextLocale && appTray && !appTray.isDestroyed()) {
+        appTray.setLocale(nextLocale);
+      }
+
       return {
         minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+        locale: desktopConfig.locale,
       };
     },
   );
@@ -431,21 +478,22 @@ async function handleQuitRequest(options: { force?: boolean } = {}): Promise<voi
       const activePaneCount = await daemonBridge.getActivePaneCount(1200);
       if (activePaneCount > 0) {
         const daemonInfo = daemonBridge.getInfo();
-        const detail = daemonInfo.embedded
-          ? `Quitting ${APP_NAME} will stop the embedded daemon and terminate ${activePaneCount} active agent pane${activePaneCount === 1 ? '' : 's'}.`
-          : `There ${activePaneCount === 1 ? 'is' : 'are'} ${activePaneCount} active agent pane${activePaneCount === 1 ? '' : 's'} running on the connected daemon. Close the desktop app anyway?`;
+        const quitStrings = getQuitDialogStrings(getActiveLocale(), {
+          activePaneCount,
+          embedded: daemonInfo.embedded,
+        });
         const parent =
           mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
             ? mainWindow
             : undefined;
         const dialogOptions: Electron.MessageBoxOptions = {
           type: 'warning',
-          buttons: ['Cancel', `Quit ${APP_NAME}`],
+          buttons: [quitStrings.cancelLabel, quitStrings.quitLabel],
           defaultId: 0,
           cancelId: 0,
-          title: `Quit ${APP_NAME}?`,
-          message: `${activePaneCount} active agent pane${activePaneCount === 1 ? '' : 's'} currently running`,
-          detail,
+          title: quitStrings.title,
+          message: quitStrings.message,
+          detail: quitStrings.detail,
         };
         const result = parent
           ? await dialog.showMessageBox(parent, dialogOptions)
@@ -518,6 +566,7 @@ if (gotSingleInstanceLock) {
 
     appTray = createAppTray({
       mainDir,
+      locale: getActiveLocale(),
       getMainWindow: () => mainWindow,
       ensureMainWindow,
       onNavigate: sendNavigateToRenderer,

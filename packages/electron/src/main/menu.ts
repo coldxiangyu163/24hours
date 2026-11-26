@@ -7,7 +7,50 @@ import {
   type WebContents,
 } from 'electron';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
-import { IPC_CHANNELS, type NavigateView } from '../shared/ipc.js';
+import { IPC_CHANNELS, type DesktopLocale, type NavigateView } from '../shared/ipc.js';
+
+export interface QuitDialogParams {
+  activePaneCount: number;
+  embedded: boolean;
+}
+
+export interface QuitDialogStrings {
+  title: string;
+  message: string;
+  detail: string;
+  cancelLabel: string;
+  quitLabel: string;
+}
+
+export function getQuitDialogStrings(
+  locale: DesktopLocale,
+  params: QuitDialogParams,
+): QuitDialogStrings {
+  const { activePaneCount, embedded } = params;
+
+  if (locale === 'zh-CN') {
+    return {
+      title: `退出 ${APP_NAME}？`,
+      message: `当前有 ${activePaneCount} 个活跃的 Agent 终端正在运行`,
+      detail: embedded
+        ? `退出 ${APP_NAME} 将停止内置 Daemon 并终止这 ${activePaneCount} 个活跃的 Agent 终端。`
+        : `当前连接的 Daemon 上仍有 ${activePaneCount} 个活跃的 Agent 终端正在运行。确认要关闭桌面客户端吗？`,
+      cancelLabel: '取消',
+      quitLabel: `退出 ${APP_NAME}`,
+    };
+  }
+
+  const plural = activePaneCount === 1 ? '' : 's';
+  return {
+    title: `Quit ${APP_NAME}?`,
+    message: `${activePaneCount} active agent pane${plural} currently running`,
+    detail: embedded
+      ? `Quitting ${APP_NAME} will stop the embedded daemon and terminate ${activePaneCount} active agent pane${plural}.`
+      : `There ${activePaneCount === 1 ? 'is' : 'are'} ${activePaneCount} active agent pane${plural} running on the connected daemon. Close the desktop app anyway?`,
+    cancelLabel: 'Cancel',
+    quitLabel: `Quit ${APP_NAME}`,
+  };
+}
 
 export interface AppMenuCallbacks {
   ensureMainWindow: () => BrowserWindow;
