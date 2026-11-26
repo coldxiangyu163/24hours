@@ -274,9 +274,9 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         </nav>
       </aside>
 
-      {/* Right Content Canvas: Independent scroll, centered unified max-w-4xl across all 5 tabs */}
+      {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all 5 tabs */}
       <div ref={contentScrollRef} className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-6 py-6 sm:px-10 sm:py-7">
+        <div className="w-full px-6 py-6 sm:px-8 sm:py-7">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'adapters' && <AdaptersSection />}
           {activeTab === 'daemon' && <DaemonConnectionSection />}

@@ -282,9 +282,9 @@ export function DaemonConnectionSection() {
         </h4>
         <form
           onSubmit={handleConnect}
-          className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:grid-cols-12"
+          className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto]"
         >
-          <div className="sm:col-span-6">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
               {isElectron
                 ? t('settings.daemon.urlLabelElectron')
@@ -300,7 +300,7 @@ export function DaemonConnectionSection() {
             />
           </div>
 
-          <div className="sm:col-span-4">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
               {t('settings.daemon.tokenLabel')}
             </label>
@@ -313,12 +313,12 @@ export function DaemonConnectionSection() {
             />
           </div>
 
-          <div className="flex items-end sm:col-span-2">
+          <div className="flex items-end">
             <button
               type="submit"
               data-testid="daemon-connect-button"
               disabled={switching}
-              className="h-[30px] w-full cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="h-[30px] w-full cursor-pointer whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-4 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:min-w-[96px]"
             >
               {switching ? t('settings.daemon.connecting') : t('settings.daemon.connect')}
             </button>

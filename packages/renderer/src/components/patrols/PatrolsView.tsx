@@ -366,9 +366,9 @@ export function PatrolsView({
   return (
     <div
       data-testid="patrols-view"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 sm:p-5"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
     >
-      <div className="mx-auto w-full min-w-0 max-w-6xl space-y-5">
+      <div className="w-full min-w-0 space-y-5">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -530,7 +530,13 @@ export function PatrolsView({
           ) : (
             <div
               data-testid="patrols-grid"
-              className={`grid gap-2.5 ${patrols.length <= 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}
+              className={`grid gap-2.5 ${
+                patrols.length <= 1
+                  ? 'grid-cols-1'
+                  : patrols.length === 2
+                    ? 'grid-cols-1 md:grid-cols-2'
+                    : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+              }`}
             >
               {patrols.map((patrol) => {
                 const outcomeDisplay = getCardOutcomeDisplay(patrol.lastOutcome, t);

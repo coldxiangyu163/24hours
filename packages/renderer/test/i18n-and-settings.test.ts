@@ -228,14 +228,16 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     });
   });
 
-  it('renders ONLY the active discrete tab in SettingsView with flush-left secondary rail and unified centered max-w-4xl canvas', () => {
+  it('renders ONLY the active discrete tab in SettingsView with flush-left secondary rail and full-width unified canvas', () => {
     const generalHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'general' }),
     );
     expect(generalHtml).toContain('data-testid="settings-view"');
-    // Unified centered max-w-4xl canvas across all 5 tabs (no max-w-3xl width jump)
-    expect(generalHtml).toContain('mx-auto w-full max-w-4xl');
+    // Full-width desktop workbench canvas across all 5 tabs (no centered max-w island)
+    expect(generalHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
+    expect(generalHtml).not.toContain('mx-auto');
     expect(generalHtml).not.toContain('max-w-3xl');
+    expect(generalHtml).not.toContain('max-w-4xl');
     expect(generalHtml).toContain('data-testid="settings-tab-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-adapters"');
     expect(generalHtml).toContain('data-testid="settings-tab-daemon"');
@@ -250,12 +252,14 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).not.toContain('data-testid="squad-section"');
     expect(generalHtml).not.toContain('data-testid="guardrails-section"');
 
-    // Policy tab renders ONLY GuardrailsSection with identical max-w-4xl width
+    // Policy tab renders ONLY GuardrailsSection with identical full-width canvas
     const policyHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'policy' }),
     );
-    expect(policyHtml).toContain('mx-auto w-full max-w-4xl');
+    expect(policyHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
+    expect(policyHtml).not.toContain('mx-auto');
     expect(policyHtml).not.toContain('max-w-3xl');
+    expect(policyHtml).not.toContain('max-w-4xl');
     expect(policyHtml).toContain('data-testid="guardrails-section"');
     expect(policyHtml).not.toContain('data-testid="general-section"');
     expect(policyHtml).not.toContain('data-testid="adapters-section"');
@@ -266,7 +270,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const adaptersHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'adapters' }),
     );
-    expect(adaptersHtml).toContain('mx-auto w-full max-w-4xl');
+    expect(adaptersHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
+    expect(adaptersHtml).not.toContain('mx-auto');
     expect(adaptersHtml).toContain('data-testid="adapters-section"');
     expect(adaptersHtml).not.toContain('data-testid="general-section"');
     expect(adaptersHtml).not.toContain('data-testid="guardrails-section"');
@@ -275,8 +280,10 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const daemonHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'daemon' }),
     );
-    expect(daemonHtml).toContain('mx-auto w-full max-w-4xl');
+    expect(daemonHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
+    expect(daemonHtml).not.toContain('mx-auto');
     expect(daemonHtml).toContain('data-testid="daemon-connection-section"');
+    expect(daemonHtml).toContain('sm:min-w-[96px]');
     expect(daemonHtml).not.toContain('data-testid="general-section"');
     expect(daemonHtml).not.toContain('data-testid="open-shortcuts-button"');
     expect(daemonHtml).not.toContain('data-testid="tray-close-toggle"');
@@ -285,7 +292,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const squadHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'squad' }),
     );
-    expect(squadHtml).toContain('mx-auto w-full max-w-4xl');
+    expect(squadHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
+    expect(squadHtml).not.toContain('mx-auto');
     expect(squadHtml).toContain('data-testid="squad-section"');
     expect(squadHtml).not.toContain('data-testid="general-section"');
     expect(squadHtml).not.toContain('data-testid="guardrails-section"');
@@ -475,7 +483,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enConnected).toContain('Runtime Diagnostics');
   });
 
-  it('uses full-width single column for 1 patrol and 2-column grid for 2+ patrols in PatrolsView', () => {
+  it('uses full-width workbench container and 1/2/3-column responsive patrol grids in PatrolsView', () => {
     const basePatrol = {
       id: 'patrol-1',
       workspaceId: 'ws-demo',
@@ -493,6 +501,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
 
     useAppStore.setState({ locale: 'zh-CN', patrols: [basePatrol], patrolRuns: [] });
     const singleHtml = renderToStaticMarkup(createElement(PatrolsView));
+    expect(singleHtml).toContain('class="w-full min-w-0 space-y-5"');
+    expect(singleHtml).not.toContain('max-w-6xl');
     expect(singleHtml).toContain('data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1"');
     expect(singleHtml).not.toContain('md:grid-cols-2');
 
@@ -501,9 +511,24 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       patrols: [basePatrol, { ...basePatrol, id: 'patrol-2', name: 'Health Probe' }],
       patrolRuns: [],
     });
-    const multiHtml = renderToStaticMarkup(createElement(PatrolsView));
-    expect(multiHtml).toContain(
+    const twoHtml = renderToStaticMarkup(createElement(PatrolsView));
+    expect(twoHtml).toContain(
       'data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1 md:grid-cols-2"',
+    );
+    expect(twoHtml).not.toContain('xl:grid-cols-3');
+
+    useAppStore.setState({
+      locale: 'zh-CN',
+      patrols: [
+        basePatrol,
+        { ...basePatrol, id: 'patrol-2', name: 'Health Probe' },
+        { ...basePatrol, id: 'patrol-3', name: 'Nightly Lint' },
+      ],
+      patrolRuns: [],
+    });
+    const threeHtml = renderToStaticMarkup(createElement(PatrolsView));
+    expect(threeHtml).toContain(
+      'data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1 md:grid-cols-2 xl:grid-cols-3"',
     );
   });
 });

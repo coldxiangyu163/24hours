@@ -250,7 +250,7 @@ export function GuardrailsSection() {
           </h4>
           <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             {/* Row 1: Workspace Name + Default Target Branch */}
-            <div className="grid grid-cols-1 gap-3.5 px-4 py-3.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 px-4 py-3.5 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   {t('settings.policy.workspaceName')}
@@ -339,7 +339,7 @@ export function GuardrailsSection() {
                   data-testid="guardrails-merge-authority"
                   value={mergeAuthority}
                   onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
-                  className={`${INPUT_CLASS} shrink-0 sm:w-64`}
+                  className={`${INPUT_CLASS} shrink-0 sm:w-72`}
                 >
                   <option value="human">{t('settings.policy.mergeAuthority.human')}</option>
                   <option value="advisor">{t('settings.policy.mergeAuthority.advisor')}</option>
@@ -506,7 +506,7 @@ export function GuardrailsSection() {
                     value={worktreeBaseDir}
                     onChange={(e) => setWorktreeBaseDir(e.target.value)}
                     placeholder=".24hours/worktrees"
-                    className={`font-mono-code shrink-0 sm:w-56 ${INPUT_CLASS}`}
+                    className={`font-mono-code ${INPUT_CLASS} shrink-0 sm:w-80`}
                   />
                 </div>
               )}
@@ -530,7 +530,7 @@ export function GuardrailsSection() {
                   data-testid="guardrails-review-mode"
                   value={reviewMode}
                   onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
-                  className={`shrink-0 sm:w-56 ${INPUT_CLASS}`}
+                  className={`${INPUT_CLASS} shrink-0 sm:w-80`}
                 >
                   <option value="single">{t('settings.policy.reviewMode.single')}</option>
                   <option value="dual_consensus">
