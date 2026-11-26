@@ -87,6 +87,9 @@ const bridge: TwentyFourHoursBridge = {
     if (patch && typeof patch.minimizeToTrayOnClose === 'boolean') {
       payload.minimizeToTrayOnClose = patch.minimizeToTrayOnClose;
     }
+    if (patch && typeof patch.suspendWindowInTray === 'boolean') {
+      payload.suspendWindowInTray = patch.suspendWindowInTray;
+    }
     if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
       payload.locale = patch.locale;
     }

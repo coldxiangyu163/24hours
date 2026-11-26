@@ -24,6 +24,7 @@ export function GeneralSection() {
     typeof window !== 'undefined' && window.twentyFourHours?.getDesktopPreferences,
   );
   const [minimizeToTrayOnClose, setMinimizeToTrayOnClose] = useState<boolean>(true);
+  const [suspendWindowInTray, setSuspendWindowInTray] = useState<boolean>(true);
   const [trayPrefLoading, setTrayPrefLoading] = useState<boolean>(hasDesktopPrefsBridge);
   const [trayPrefSaving, setTrayPrefSaving] = useState<boolean>(false);
 
@@ -34,8 +35,12 @@ export function GeneralSection() {
     setTrayPrefLoading(true);
     void getPrefs()
       .then((prefs) => {
-        if (active && typeof prefs?.minimizeToTrayOnClose === 'boolean') {
+        if (!active) return;
+        if (typeof prefs?.minimizeToTrayOnClose === 'boolean') {
           setMinimizeToTrayOnClose(prefs.minimizeToTrayOnClose);
+        }
+        if (typeof prefs?.suspendWindowInTray === 'boolean') {
+          setSuspendWindowInTray(prefs.suspendWindowInTray);
         }
       })
       .catch(() => {
@@ -60,6 +65,9 @@ export function GeneralSection() {
       if (typeof updated?.minimizeToTrayOnClose === 'boolean') {
         setMinimizeToTrayOnClose(updated.minimizeToTrayOnClose);
       }
+      if (typeof updated?.suspendWindowInTray === 'boolean') {
+        setSuspendWindowInTray(updated.suspendWindowInTray);
+      }
       pushToast({
         title: next
           ? t('settings.general.trayEnabledToast')
@@ -70,6 +78,35 @@ export function GeneralSection() {
       setMinimizeToTrayOnClose(prev);
       pushToast({
         title: t('settings.general.trayErrorToast'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error',
+      });
+    } finally {
+      setTrayPrefSaving(false);
+    }
+  };
+
+  const handleToggleTraySuspend = async (next: boolean) => {
+    const setPrefs = window.twentyFourHours?.setDesktopPreferences;
+    if (!setPrefs) return;
+    const prev = suspendWindowInTray;
+    setSuspendWindowInTray(next);
+    setTrayPrefSaving(true);
+    try {
+      const updated = await setPrefs({ suspendWindowInTray: next });
+      if (typeof updated?.suspendWindowInTray === 'boolean') {
+        setSuspendWindowInTray(updated.suspendWindowInTray);
+      }
+      pushToast({
+        title: next
+          ? t('settings.general.suspendEnabledToast')
+          : t('settings.general.suspendDisabledToast'),
+        tone: 'info',
+      });
+    } catch (err) {
+      setSuspendWindowInTray(prev);
+      pushToast({
+        title: t('settings.general.suspendErrorToast'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
@@ -232,28 +269,59 @@ export function GeneralSection() {
         </h4>
         <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           {hasDesktopPrefsBridge && (
-            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-              <div className="min-w-0">
-                <label
-                  htmlFor="tray-close-toggle-input"
-                  className="cursor-pointer text-xs font-medium text-[var(--text-primary)]"
-                >
-                  {t('settings.general.minimizeToTray')}
-                </label>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  {t('settings.general.minimizeToTrayHint')}
-                </p>
+            <>
+              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="tray-close-toggle-input"
+                    className="cursor-pointer text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    {t('settings.general.minimizeToTray')}
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    {t('settings.general.minimizeToTrayHint')}
+                  </p>
+                </div>
+
+                <Switch
+                  id="tray-close-toggle-input"
+                  data-testid="tray-close-toggle"
+                  disabled={trayPrefLoading || trayPrefSaving}
+                  checked={minimizeToTrayOnClose}
+                  onChange={(next) => void handleToggleTrayClose(next)}
+                  aria-label={t('settings.general.minimizeToTray')}
+                />
               </div>
 
-              <Switch
-                id="tray-close-toggle-input"
-                data-testid="tray-close-toggle"
-                disabled={trayPrefLoading || trayPrefSaving}
-                checked={minimizeToTrayOnClose}
-                onChange={(next) => void handleToggleTrayClose(next)}
-                aria-label={t('settings.general.minimizeToTray')}
-              />
-            </div>
+              <div
+                className={`flex items-center justify-between gap-4 px-4 py-3.5 transition-opacity ${
+                  minimizeToTrayOnClose ? '' : 'opacity-55'
+                }`}
+              >
+                <div className="min-w-0">
+                  <label
+                    htmlFor="tray-suspend-toggle-input"
+                    className={`text-xs font-medium text-[var(--text-primary)] ${
+                      minimizeToTrayOnClose ? 'cursor-pointer' : 'cursor-not-allowed'
+                    }`}
+                  >
+                    {t('settings.general.suspendInTray')}
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    {t('settings.general.suspendInTrayHint')}
+                  </p>
+                </div>
+
+                <Switch
+                  id="tray-suspend-toggle-input"
+                  data-testid="tray-suspend-toggle"
+                  disabled={trayPrefLoading || trayPrefSaving || !minimizeToTrayOnClose}
+                  checked={suspendWindowInTray}
+                  onChange={(next) => void handleToggleTraySuspend(next)}
+                  aria-label={t('settings.general.suspendInTray')}
+                />
+              </div>
+            </>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">

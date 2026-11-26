@@ -87,9 +87,24 @@ function getSearchDecorations(theme: ThemeMode): NonNullable<ISearchOptions['dec
   return theme === 'light' ? SEARCH_DECORATIONS_LIGHT : SEARCH_DECORATIONS_DARK;
 }
 
+export const DEFAULT_TERMINAL_SCROLLBACK = 3000;
+
+export function shouldAttachWebgl(ctx: {
+  isPaneVisible: boolean;
+  isDocumentVisible: boolean;
+  webglUnsupported: boolean;
+}): boolean {
+  return ctx.isPaneVisible && ctx.isDocumentVisible && !ctx.webglUnsupported;
+}
+
 function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+function readDocumentVisible(): boolean {
+  if (typeof document === 'undefined') return true;
+  return !document.hidden;
 }
 
 export interface TerminalViewProps {
@@ -113,6 +128,8 @@ export function TerminalView({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
+  const webglAddonRef = useRef<WebglAddon | null>(null);
+  const webglUnsupportedRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
@@ -120,6 +137,22 @@ export function TerminalView({
   const { t } = useI18n();
   const theme = useAppStore((s) => s.theme);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
+
+  const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
+  const effectivelyVisible = isPaneVisible && isDocumentVisible;
+  const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
+  effectivelyVisibleRef.current = effectivelyVisible;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      setIsDocumentVisible(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -196,9 +229,9 @@ export function TerminalView({
       fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace",
       fontSize: initialState.terminalFontSize ?? 13,
       lineHeight: 1.32,
-      cursorBlink: true,
+      cursorBlink: effectivelyVisibleRef.current,
       cursorStyle: 'bar',
-      scrollback: 5000,
+      scrollback: DEFAULT_TERMINAL_SCROLLBACK,
       allowProposedApi: true,
       theme: getXtermTheme(initialState.theme),
     });
@@ -217,23 +250,6 @@ export function TerminalView({
     term.loadAddon(searchAddon);
     term.loadAddon(webLinksAddon);
     term.open(container);
-
-    // Optional WebGL accelerator with silent DOM/Canvas fallback (critical for headless Chromium)
-    let webglAddon: WebglAddon | null = null;
-    try {
-      webglAddon = new WebglAddon();
-      webglAddon.onContextLoss(() => {
-        try {
-          webglAddon?.dispose();
-        } catch {
-          // ignore
-        }
-        webglAddon = null;
-      });
-      term.loadAddon(webglAddon);
-    } catch {
-      webglAddon = null;
-    }
 
     termRef.current = term;
     fitRef.current = fitAddon;
@@ -430,10 +446,11 @@ export function TerminalView({
         // ignore
       }
       try {
-        webglAddon?.dispose();
+        webglAddonRef.current?.dispose();
       } catch {
         // ignore
       }
+      webglAddonRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -441,6 +458,73 @@ export function TerminalView({
       lastSizeRef.current = { cols: 0, rows: 0 };
     };
   }, [paneId, openSearch]);
+
+  // Attach WebGL renderer & cursor blink ONLY while both the pane and window are visible.
+  // Releasing WebGL when hidden frees GPU/renderer memory and prevents hitting Chromium's
+  // per-page WebGL context ceiling across multi-tab / multi-pane workspaces.
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+
+    term.options.cursorBlink = effectivelyVisible;
+
+    const detachWebgl = () => {
+      const active = webglAddonRef.current;
+      if (!active) return;
+      webglAddonRef.current = null;
+      try {
+        active.dispose();
+      } catch {
+        // ignore dispose races
+      }
+    };
+
+    if (
+      !shouldAttachWebgl({
+        isPaneVisible,
+        isDocumentVisible,
+        webglUnsupported: webglUnsupportedRef.current,
+      })
+    ) {
+      detachWebgl();
+      return;
+    }
+
+    if (webglAddonRef.current) {
+      return;
+    }
+
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled || termRef.current !== term || webglAddonRef.current) return;
+      if (webglUnsupportedRef.current) return;
+
+      try {
+        const addon = new WebglAddon();
+        addon.onContextLoss(() => {
+          if (webglAddonRef.current === addon) {
+            webglAddonRef.current = null;
+          }
+          try {
+            addon.dispose();
+          } catch {
+            // ignore
+          }
+        });
+        term.loadAddon(addon);
+        webglAddonRef.current = addon;
+      } catch {
+        // Silent DOM/Canvas fallback (critical for headless Chromium or GPU-less environments)
+        webglUnsupportedRef.current = true;
+        webglAddonRef.current = null;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [paneId, isPaneVisible, isDocumentVisible, effectivelyVisible]);
 
   // Sync dark/light color theme dynamically without recreating PTY terminal
   useEffect(() => {

@@ -24,6 +24,7 @@ export type DesktopLocale = 'en' | 'zh-CN';
 
 export interface DesktopPreferences {
   minimizeToTrayOnClose: boolean;
+  suspendWindowInTray: boolean;
   locale?: DesktopLocale;
 }
 

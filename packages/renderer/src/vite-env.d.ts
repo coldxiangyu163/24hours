@@ -30,6 +30,7 @@ export type DesktopLocale = 'en' | 'zh-CN';
 
 export interface DesktopPreferences {
   minimizeToTrayOnClose: boolean;
+  suspendWindowInTray?: boolean;
   locale?: DesktopLocale;
 }
 
@@ -58,6 +59,7 @@ export interface TwentyFourHoursBridge {
   getDesktopPreferences?: () => Promise<DesktopPreferences>;
   setDesktopPreferences?: (patch: {
     minimizeToTrayOnClose?: boolean;
+    suspendWindowInTray?: boolean;
     locale?: DesktopLocale;
   }) => Promise<DesktopPreferences>;
   onNavigate?: (cb: (view: string) => void) => () => void;

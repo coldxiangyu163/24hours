@@ -70,6 +70,11 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  BACKGROUND_NOTIFY_ALERT_KINDS,
+  BackgroundAlertWatcher,
+  type BackgroundWebSocketLike,
+} from '../src/main/backgroundAlerts.js';
+import {
   DEFAULT_DESKTOP_CONFIG,
   loadDesktopConfig,
   saveDesktopConfig,
@@ -83,12 +88,15 @@ import {
   type DesktopShortcutInput,
 } from '../src/main/menu.js';
 import {
+  TRAY_SUSPEND_GRACE_MS,
   buildTrayMenuTemplate,
   createAppTray,
   getTrayStrings,
   normalizeDesktopLocale,
   resolveAppIconPath,
   shouldHideToTrayOnClose,
+  shouldQuitOnAllWindowsClosed,
+  shouldSuspendWindowInTray,
 } from '../src/main/tray.js';
 
 function collectMenuItems(items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
@@ -225,9 +233,40 @@ describe('Electron desktop config security & tray preferences', () => {
       expect(loaded.minimizeToTrayOnClose).toBe(false);
     }
   });
+  it('defaults suspendWindowInTray to true and persists false/true across save/load cycles', () => {
+    const missingPath = join(tempDir, 'missing-suspend-config.json');
+    expect(DEFAULT_DESKTOP_CONFIG.suspendWindowInTray).toBe(true);
+    expect(loadDesktopConfig(missingPath).suspendWindowInTray).toBe(true);
+
+    // Legacy config without suspendWindowInTray defaults cleanly to true
+    const legacyPath = join(tempDir, 'legacy-suspend.json');
+    writeFileSync(
+      legacyPath,
+      JSON.stringify({
+        daemon: { mode: 'local', host: '127.0.0.1', port: 24042 },
+        window: { width: 1280, height: 800, isMaximized: false },
+        minimizeToTrayOnClose: true,
+      }),
+      'utf8',
+    );
+    expect(loadDesktopConfig(legacyPath).suspendWindowInTray).toBe(true);
+
+    const configPath = join(tempDir, 'suspend-config.json');
+    saveDesktopConfig(
+      { ...structuredClone(DEFAULT_DESKTOP_CONFIG), suspendWindowInTray: false },
+      configPath,
+    );
+    expect(loadDesktopConfig(configPath).suspendWindowInTray).toBe(false);
+
+    saveDesktopConfig(
+      { ...structuredClone(DEFAULT_DESKTOP_CONFIG), suspendWindowInTray: true },
+      configPath,
+    );
+    expect(loadDesktopConfig(configPath).suspendWindowInTray).toBe(true);
+  });
 });
 
-describe('shouldHideToTrayOnClose decision matrix', () => {
+describe('shouldHideToTrayOnClose, shouldSuspendWindowInTray & shouldQuitOnAllWindowsClosed', () => {
   it('hides to tray ONLY when minimizeToTrayOnClose=true, isQuitting=false, and hasTray=true', () => {
     const cases: Array<{
       input: { minimizeToTrayOnClose: boolean; isQuitting: boolean; hasTray: boolean };
@@ -246,6 +285,188 @@ describe('shouldHideToTrayOnClose decision matrix', () => {
     for (const c of cases) {
       expect(shouldHideToTrayOnClose(c.input)).toBe(c.expected);
     }
+  });
+
+  it('suspends window in tray ONLY when hidden, tray active, pref enabled, not quitting, and DevTools closed', () => {
+    expect(TRAY_SUSPEND_GRACE_MS).toBe(30_000);
+    const base = {
+      minimizeToTrayOnClose: true,
+      suspendWindowInTray: true,
+      isQuitting: false,
+      hasTray: true,
+      isWindowVisible: false,
+      isDevToolsOpened: false,
+    };
+
+    expect(shouldSuspendWindowInTray(base)).toBe(true);
+    expect(shouldSuspendWindowInTray({ ...base, minimizeToTrayOnClose: false })).toBe(false);
+    expect(shouldSuspendWindowInTray({ ...base, suspendWindowInTray: false })).toBe(false);
+    expect(shouldSuspendWindowInTray({ ...base, isQuitting: true })).toBe(false);
+    expect(shouldSuspendWindowInTray({ ...base, hasTray: false })).toBe(false);
+    expect(shouldSuspendWindowInTray({ ...base, isWindowVisible: true })).toBe(false);
+    expect(shouldSuspendWindowInTray({ ...base, isDevToolsOpened: true })).toBe(false);
+  });
+
+  it('keeps app alive on window-all-closed when window is suspended in tray on Linux/Windows', () => {
+    expect(
+      shouldQuitOnAllWindowsClosed({
+        platform: 'linux',
+        isQuitting: false,
+        hasTray: true,
+        isWindowSuspendedInTray: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldQuitOnAllWindowsClosed({
+        platform: 'win32',
+        isQuitting: false,
+        hasTray: true,
+        isWindowSuspendedInTray: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldQuitOnAllWindowsClosed({
+        platform: 'linux',
+        isQuitting: false,
+        hasTray: true,
+        isWindowSuspendedInTray: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldQuitOnAllWindowsClosed({
+        platform: 'linux',
+        isQuitting: true,
+        hasTray: true,
+        isWindowSuspendedInTray: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldQuitOnAllWindowsClosed({
+        platform: 'linux',
+        isQuitting: false,
+        hasTray: false,
+        isWindowSuspendedInTray: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldQuitOnAllWindowsClosed({
+        platform: 'darwin',
+        isQuitting: false,
+        hasTray: false,
+        isWindowSuspendedInTray: false,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
+  it('subscribes only to wildcard workspace alerts, filters & deduplicates notifications, and stops cleanly', () => {
+    const sockets: Array<
+      BackgroundWebSocketLike & {
+        url: string;
+        sent: string[];
+        closed: boolean;
+      }
+    > = [];
+    const notifications: Array<{ title: string; body: string; target: unknown }> = [];
+
+    const watcher = new BackgroundAlertWatcher({
+      onNotify: (title, body, target) => {
+        notifications.push({ title, body, target });
+      },
+      createWebSocket: (url) => {
+        const sock = {
+          url,
+          readyState: 1,
+          sent: [] as string[],
+          closed: false,
+          onopen: null as ((ev: unknown) => void) | null,
+          onmessage: null as ((ev: { data: unknown }) => void) | null,
+          onerror: null as ((ev: unknown) => void) | null,
+          onclose: null as ((ev: unknown) => void) | null,
+          send(data: string) {
+            this.sent.push(data);
+          },
+          close() {
+            this.closed = true;
+          },
+        };
+        sockets.push(sock);
+        return sock;
+      },
+    });
+
+    watcher.start('http://127.0.0.1:24042/', 'secret-token');
+    expect(watcher.isRunning()).toBe(true);
+    expect(sockets).toHaveLength(1);
+    const sock = sockets[0]!;
+    expect(sock.url).toBe('ws://127.0.0.1:24042/ws?token=secret-token');
+
+    sock.onopen?.({});
+    expect(sock.sent.map((raw) => JSON.parse(raw))).toEqual([
+      { type: 'workspace:subscribe', workspaceId: '*' },
+    ]);
+
+    // Critical alert fires OS notification with target
+    expect(BACKGROUND_NOTIFY_ALERT_KINDS.has('merge_ready')).toBe(true);
+    const mergeAlert = {
+      type: 'alert:created',
+      workspaceId: 'ws-1',
+      alert: {
+        id: 'alert-merge-1',
+        workspaceId: 'ws-1',
+        kind: 'merge_ready',
+        severity: 'info',
+        title: 'Task #12 Ready to Merge',
+        message: 'Review approved on main',
+        taskId: 'task-12',
+        acknowledged: false,
+        createdAt: '2026-11-26T00:00:00.000Z',
+      },
+    };
+    sock.onmessage?.({ data: JSON.stringify(mergeAlert) });
+    // Duplicate within dedup window is ignored
+    sock.onmessage?.({ data: JSON.stringify(mergeAlert) });
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toEqual({
+      title: 'Task #12 Ready to Merge',
+      body: 'Review approved on main',
+      target: { workspaceId: 'ws-1', taskId: 'task-12', view: 'board' },
+    });
+
+    // Non-critical alert kind (patrol_triggered) and non-alert WS events are ignored
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'alert:created',
+        workspaceId: 'ws-1',
+        alert: {
+          id: 'alert-patrol-1',
+          workspaceId: 'ws-1',
+          kind: 'patrol_triggered',
+          severity: 'info',
+          title: 'Patrol ran',
+          message: 'All clear',
+          acknowledged: false,
+          createdAt: '2026-11-26T00:00:01.000Z',
+        },
+      }),
+    });
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'pty:data',
+        workspaceId: 'ws-1',
+        paneId: 'pane-1',
+        data: 'ignored',
+        seq: 1,
+        ts: '2026-11-26T00:00:01.000Z',
+      }),
+    });
+    expect(notifications).toHaveLength(1);
+
+    // Stopping tears down the socket cleanly
+    watcher.stop();
+    expect(watcher.isRunning()).toBe(false);
+    expect(sock.closed).toBe(true);
   });
 });
 

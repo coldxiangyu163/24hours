@@ -16,6 +16,7 @@ export interface DesktopConfig {
   daemon: DaemonTargetConfig;
   window: WindowBoundsState;
   minimizeToTrayOnClose: boolean;
+  suspendWindowInTray: boolean;
   locale?: DesktopLocale;
 }
 
@@ -33,6 +34,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   },
   window: { ...DEFAULT_WINDOW_STATE },
   minimizeToTrayOnClose: true,
+  suspendWindowInTray: true,
 };
 
 export function getDesktopConfigPath(): string {
@@ -93,6 +95,11 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
         ? parsed.minimizeToTrayOnClose
         : DEFAULT_DESKTOP_CONFIG.minimizeToTrayOnClose;
 
+    const suspendWindowInTray =
+      typeof parsed.suspendWindowInTray === 'boolean'
+        ? parsed.suspendWindowInTray
+        : DEFAULT_DESKTOP_CONFIG.suspendWindowInTray;
+
     const locale: DesktopLocale | undefined =
       parsed.locale === 'en' || parsed.locale === 'zh-CN' ? parsed.locale : undefined;
 
@@ -100,6 +107,7 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
       daemon,
       window,
       minimizeToTrayOnClose,
+      suspendWindowInTray,
       ...(locale !== undefined ? { locale } : {}),
     };
   } catch {

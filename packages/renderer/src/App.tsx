@@ -27,6 +27,7 @@ import { SettingsView } from './components/settings/SettingsView';
 import type { NavViewId } from './vite-env';
 
 export const XTERM_PLUGINS_READY = Boolean(Terminal && FitAddon && WebLinksAddon);
+export const HIDDEN_PTY_PAUSE_DELAY_MS = 5_000;
 
 const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
@@ -175,10 +176,50 @@ export function App() {
     void Promise.all([fetchHealth(), fetchAdapters(), fetchWorkspaces()]);
 
     const healthInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void fetchHealth();
     }, 15_000);
 
+    let hiddenPauseTimer: number | null = null;
+    const clearHiddenPauseTimer = () => {
+      if (hiddenPauseTimer !== null) {
+        window.clearTimeout(hiddenPauseTimer);
+        hiddenPauseTimer = null;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.hidden) {
+        clearHiddenPauseTimer();
+        hiddenPauseTimer = window.setTimeout(() => {
+          hiddenPauseTimer = null;
+          if (document.hidden) {
+            wsClient.setPtyStreamingPaused(true);
+          }
+        }, HIDDEN_PTY_PAUSE_DELAY_MS);
+      } else {
+        clearHiddenPauseTimer();
+        const wasPaused = wsClient.isPtyStreamingPaused();
+        if (wasPaused) {
+          wsClient.setPtyStreamingPaused(false);
+        }
+        void fetchHealth();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      if (document.hidden) {
+        handleVisibilityChange();
+      }
+    }
+
     return () => {
+      clearHiddenPauseTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       window.clearInterval(healthInterval);
       unsubStatus();
       unsubEvents();

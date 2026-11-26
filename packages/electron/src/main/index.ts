@@ -20,6 +20,7 @@ import {
   type NotificationTarget,
   type PickDirectoryOptions,
 } from '../shared/ipc.js';
+import { BackgroundAlertWatcher } from './backgroundAlerts.js';
 import {
   DEFAULT_DESKTOP_CONFIG,
   getDesktopConfigPath,
@@ -36,10 +37,13 @@ import {
   shouldUseNativeApplicationMenu,
 } from './menu.js';
 import {
+  TRAY_SUSPEND_GRACE_MS,
   createAppTray,
   loadAppIconImage,
   normalizeDesktopLocale,
   shouldHideToTrayOnClose,
+  shouldQuitOnAllWindowsClosed,
+  shouldSuspendWindowInTray,
   type AppTrayHandle,
 } from './tray.js';
 
@@ -65,6 +69,9 @@ let quitConfirmed = false;
 let isShuttingDown = false;
 let shutdownComplete = false;
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
+let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
+let isWindowSuspendedInTray = false;
+let backgroundAlertWatcher: BackgroundAlertWatcher | null = null;
 
 function getActiveLocale(): DesktopLocale {
   if (desktopConfig.locale) {
@@ -132,12 +139,115 @@ function flushSaveWindowState(win: BrowserWindow): void {
 }
 
 function sendNavigateToRenderer(view: NavigateView): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', () => {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+      }
+    });
+  } else {
+    win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
   }
 }
 
+function showDesktopNotification(
+  title: string,
+  body: string,
+  target?: NotificationTarget,
+): void {
+  if (!Notification.isSupported()) {
+    return;
+  }
+  const icon = loadAppIconImage(mainDir);
+  const notification = new Notification({
+    title: String(title || APP_NAME),
+    body: String(body || ''),
+    ...(icon.isEmpty() ? {} : { icon }),
+  });
+  notification.on('click', () => {
+    const win = ensureMainWindow();
+    if (!win.isVisible()) win.show();
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    if (target && !win.isDestroyed()) {
+      if (win.webContents.isLoading()) {
+        win.webContents.once('did-finish-load', () => {
+          if (!win.isDestroyed()) {
+            win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
+          }
+        });
+      } else {
+        win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
+      }
+    }
+  });
+  notification.show();
+}
+
+function cancelTrayWindowSuspend(): void {
+  if (traySuspendTimer !== null) {
+    clearTimeout(traySuspendTimer);
+    traySuspendTimer = null;
+  }
+}
+
+function stopBackgroundAlertWatcher(): void {
+  backgroundAlertWatcher?.stop();
+}
+
+function startBackgroundAlertWatcher(): void {
+  if (!daemonBridge) return;
+  const info = daemonBridge.getInfo();
+  if (!info.url) return;
+  if (!backgroundAlertWatcher) {
+    backgroundAlertWatcher = new BackgroundAlertWatcher({
+      onNotify: (title, body, target) => {
+        showDesktopNotification(title, body, target);
+      },
+    });
+  }
+  backgroundAlertWatcher.start(info.url, info.authToken);
+}
+
+function scheduleTrayWindowSuspend(win: BrowserWindow): void {
+  cancelTrayWindowSuspend();
+  const hasTray = Boolean(appTray && !appTray.isDestroyed());
+  const canSuspend = shouldSuspendWindowInTray({
+    minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+    suspendWindowInTray: desktopConfig.suspendWindowInTray,
+    isQuitting,
+    hasTray,
+    isWindowVisible: !win.isDestroyed() && win.isVisible(),
+    isDevToolsOpened: !win.isDestroyed() && win.webContents.isDevToolsOpened(),
+  });
+  if (!canSuspend) return;
+
+  traySuspendTimer = setTimeout(() => {
+    traySuspendTimer = null;
+    if (mainWindow !== win || win.isDestroyed()) return;
+    const stillCanSuspend = shouldSuspendWindowInTray({
+      minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+      suspendWindowInTray: desktopConfig.suspendWindowInTray,
+      isQuitting,
+      hasTray: Boolean(appTray && !appTray.isDestroyed()),
+      isWindowVisible: win.isVisible(),
+      isDevToolsOpened: win.webContents.isDevToolsOpened(),
+    });
+    if (!stillCanSuspend) return;
+
+    flushSaveWindowState(win);
+    isWindowSuspendedInTray = true;
+    win.destroy();
+    startBackgroundAlertWatcher();
+  }, TRAY_SUSPEND_GRACE_MS);
+}
+
 function createMainWindow(): BrowserWindow {
+  cancelTrayWindowSuspend();
+  isWindowSuspendedInTray = false;
+  stopBackgroundAlertWatcher();
   const restored = resolveVisibleWindowBounds(desktopConfig.window);
   const windowIcon = loadAppIconImage(mainDir);
   const useNativeMenu = shouldUseNativeApplicationMenu();
@@ -205,6 +315,12 @@ function createMainWindow(): BrowserWindow {
   win.on('move', () => scheduleSaveWindowState(win));
   win.on('maximize', () => scheduleSaveWindowState(win));
   win.on('unmaximize', () => scheduleSaveWindowState(win));
+  win.on('hide', () => scheduleTrayWindowSuspend(win));
+  win.on('show', () => {
+    cancelTrayWindowSuspend();
+    isWindowSuspendedInTray = false;
+    stopBackgroundAlertWatcher();
+  });
   win.on('close', (event) => {
     flushSaveWindowState(win);
     const hasTray = Boolean(appTray && !appTray.isDestroyed());
@@ -220,6 +336,7 @@ function createMainWindow(): BrowserWindow {
     }
   });
   win.on('closed', () => {
+    cancelTrayWindowSuspend();
     if (mainWindow === win) {
       mainWindow = null;
     }
@@ -345,33 +462,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.NOTIFY_SHOW,
     async (_event, title: string, body: string, target?: NotificationTarget): Promise<void> => {
-      if (!Notification.isSupported()) {
-        return;
-      }
-      const icon = loadAppIconImage(mainDir);
-      const notification = new Notification({
-        title: String(title || APP_NAME),
-        body: String(body || ''),
-        ...(icon.isEmpty() ? {} : { icon }),
-      });
-      notification.on('click', () => {
-        const win = ensureMainWindow();
-        if (!win.isVisible()) win.show();
-        if (win.isMinimized()) win.restore();
-        win.focus();
-        if (target && !win.isDestroyed()) {
-          if (win.webContents.isLoading()) {
-            win.webContents.once('did-finish-load', () => {
-              if (!win.isDestroyed()) {
-                win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
-              }
-            });
-          } else {
-            win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
-          }
-        }
-      });
-      notification.show();
+      showDesktopNotification(title, body, target);
     },
   );
 
@@ -379,6 +470,7 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.PREFS_GET,
     async (): Promise<DesktopPreferences> => ({
       minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+      suspendWindowInTray: desktopConfig.suspendWindowInTray,
       locale: desktopConfig.locale,
     }),
   );
@@ -399,6 +491,16 @@ function registerIpcHandlers(): void {
         }
       }
 
+      if (patch && typeof patch.suspendWindowInTray === 'boolean') {
+        if (desktopConfig.suspendWindowInTray !== patch.suspendWindowInTray) {
+          desktopConfig = {
+            ...desktopConfig,
+            suspendWindowInTray: patch.suspendWindowInTray,
+          };
+          changed = true;
+        }
+      }
+
       if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
         nextLocale = patch.locale;
         if (desktopConfig.locale !== patch.locale) {
@@ -412,6 +514,11 @@ function registerIpcHandlers(): void {
 
       if (changed) {
         saveDesktopConfig(desktopConfig);
+        if (!desktopConfig.minimizeToTrayOnClose || !desktopConfig.suspendWindowInTray) {
+          cancelTrayWindowSuspend();
+        } else if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+          scheduleTrayWindowSuspend(mainWindow);
+        }
       }
 
       if (nextLocale && appTray && !appTray.isDestroyed()) {
@@ -420,6 +527,7 @@ function registerIpcHandlers(): void {
 
       return {
         minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
+        suspendWindowInTray: desktopConfig.suspendWindowInTray,
         locale: desktopConfig.locale,
       };
     },
@@ -444,6 +552,9 @@ function registerIpcHandlers(): void {
 async function performShutdown(): Promise<void> {
   if (shutdownComplete || isShuttingDown) return;
   isShuttingDown = true;
+  cancelTrayWindowSuspend();
+  isWindowSuspendedInTray = false;
+  stopBackgroundAlertWatcher();
   try {
     // Destroy all renderer windows first so WebSocket clients disconnect cleanly
     // before the embedded daemon shuts down (avoiding ERR_CONNECTION_REFUSED logs).
@@ -531,7 +642,15 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    const hasTray = Boolean(appTray && !appTray.isDestroyed());
+    if (
+      shouldQuitOnAllWindowsClosed({
+        platform: process.platform,
+        isQuitting,
+        hasTray,
+        isWindowSuspendedInTray,
+      })
+    ) {
       app.quit();
     }
   });

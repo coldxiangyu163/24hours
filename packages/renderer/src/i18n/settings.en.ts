@@ -85,6 +85,12 @@ export const SETTINGS_EN = {
   'settings.general.trayEnabledToast': 'Minimize to tray enabled (24/7 mode)',
   'settings.general.trayDisabledToast': 'Window close will quit app',
   'settings.general.trayErrorToast': 'Failed to update tray preference',
+  'settings.general.suspendInTray': 'Low-memory tray mode',
+  'settings.general.suspendInTrayHint':
+    'Release the renderer window after 30s hidden in tray to save ~250 MB RAM while keeping daemon, panes, patrols, and notifications running.',
+  'settings.general.suspendEnabledToast': 'Low-memory tray mode enabled (suspends UI after 30s hidden)',
+  'settings.general.suspendDisabledToast': 'Low-memory tray mode disabled (keeps UI warm in background)',
+  'settings.general.suspendErrorToast': 'Failed to update low-memory tray mode',
   'settings.general.shortcutsAndVersion': 'Keyboard Shortcuts & Version',
   'settings.general.shortcutsHint':
     'View global hotkeys, terminal bindings, and runtime build info.',

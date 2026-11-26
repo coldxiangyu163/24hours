@@ -13,6 +13,82 @@ type ConnectionStatusListener = (status: WsConnectionStatus) => void;
 
 const MAX_PANE_CACHE_BYTES = 256 * 1024;
 
+/**
+ * Bounded O(1)-amortized chunk ring buffer replacing repeated `prev + chunk`
+ * string concatenation on the high-frequency PTY streaming hot path.
+ * Only joins chunks lazily when a secondary listener attaches to an active pane.
+ */
+export class BoundedChunkBuffer {
+  private chunks: string[] = [];
+  private headIdx = 0;
+  private totalChars = 0;
+
+  constructor(private readonly maxChars: number = MAX_PANE_CACHE_BYTES) {}
+
+  get length(): number {
+    return this.totalChars;
+  }
+
+  reset(data: string): void {
+    this.chunks = [];
+    this.headIdx = 0;
+    this.totalChars = 0;
+    if (data.length > 0) {
+      this.push(data);
+    }
+  }
+
+  push(data: string): void {
+    if (!data) return;
+    if (data.length >= this.maxChars) {
+      const sliced = data.slice(data.length - this.maxChars);
+      this.chunks = [sliced];
+      this.headIdx = 0;
+      this.totalChars = sliced.length;
+      return;
+    }
+
+    this.chunks.push(data);
+    this.totalChars += data.length;
+
+    while (this.totalChars > this.maxChars && this.headIdx < this.chunks.length) {
+      const overflow = this.totalChars - this.maxChars;
+      const head = this.chunks[this.headIdx]!;
+      if (head.length <= overflow) {
+        this.chunks[this.headIdx] = '';
+        this.headIdx += 1;
+        this.totalChars -= head.length;
+      } else {
+        this.chunks[this.headIdx] = head.slice(overflow);
+        this.totalChars -= overflow;
+        break;
+      }
+    }
+
+    if (this.headIdx > 64 && this.headIdx * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.headIdx);
+      this.headIdx = 0;
+    }
+  }
+
+  toString(): string {
+    const activeCount = this.chunks.length - this.headIdx;
+    if (activeCount <= 0) return '';
+    if (activeCount === 1) return this.chunks[this.headIdx]!;
+    const joined =
+      this.headIdx === 0 ? this.chunks.join('') : this.chunks.slice(this.headIdx).join('');
+    this.chunks = [joined];
+    this.headIdx = 0;
+    return joined;
+  }
+
+  clear(): void {
+    this.chunks = [];
+    this.headIdx = 0;
+    this.totalChars = 0;
+  }
+}
+
 function buildWsUrl(daemonUrl: string, authToken: string): string {
   const normalized = daemonUrl.replace(/\/+$/, '');
   const wsBase = normalized.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
@@ -34,13 +110,55 @@ export class DaemonWsClient {
 
   private subscribedWorkspaceId: string | null = null;
   private ptyListeners = new Map<string, Set<PtyDataListener>>();
-  private paneCache = new Map<string, string>();
+  private paneCache = new Map<string, BoundedChunkBuffer>();
   private lastSeqByPane = new Map<string, number>();
+  private ptyStreamingPaused = false;
   private eventListeners = new Set<ServerEventListener>();
   private statusListeners = new Set<ConnectionStatusListener>();
 
   getStatus(): WsConnectionStatus {
     return this.status;
+  }
+
+  isPtyStreamingPaused(): boolean {
+    return this.ptyStreamingPaused;
+  }
+
+  getCachedPaneCount(): number {
+    return this.paneCache.size;
+  }
+
+  getCachedPaneChars(paneId: string): number {
+    return this.paneCache.get(paneId)?.length ?? 0;
+  }
+
+  /**
+   * Pauses or resumes high-frequency PTY output streaming (e.g. while the desktop
+   * window or browser tab is hidden) while keeping the WebSocket and workspace-level
+   * alert/status subscriptions alive.
+   */
+  setPtyStreamingPaused(paused: boolean): void {
+    if (this.ptyStreamingPaused === paused) return;
+    this.ptyStreamingPaused = paused;
+
+    if (paused) {
+      for (const paneId of this.ptyListeners.keys()) {
+        this.paneCache.delete(paneId);
+        this.lastSeqByPane.delete(paneId);
+        if (this.ws?.readyState === WebSocket.OPEN) {
+          this.send({ type: 'pty:unsubscribe', paneId });
+        }
+      }
+      return;
+    }
+
+    for (const paneId of this.ptyListeners.keys()) {
+      this.paneCache.delete(paneId);
+      this.lastSeqByPane.delete(paneId);
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+      }
+    }
   }
 
   onStatus(listener: ConnectionStatusListener): () => void {
@@ -82,6 +200,8 @@ export class DaemonWsClient {
     this.manuallyClosed = true;
     this.clearTimers();
     this.closeSocketOnly();
+    this.paneCache.clear();
+    this.lastSeqByPane.clear();
     this.setStatus('disconnected');
   }
 
@@ -106,11 +226,11 @@ export class DaemonWsClient {
     if (isFirst) {
       this.paneCache.delete(paneId);
       this.lastSeqByPane.delete(paneId);
-      if (this.ws?.readyState === WebSocket.OPEN) {
+      if (!this.ptyStreamingPaused && this.ws?.readyState === WebSocket.OPEN) {
         this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
       }
-    } else {
-      const existing = this.paneCache.get(paneId);
+    } else if (!this.ptyStreamingPaused) {
+      const existing = this.paneCache.get(paneId)?.toString();
       if (existing) {
         listener(existing, this.lastSeqByPane.get(paneId) ?? 0, true);
       }
@@ -122,7 +242,9 @@ export class DaemonWsClient {
       current.delete(listener);
       if (current.size === 0) {
         this.ptyListeners.delete(paneId);
-        if (this.ws?.readyState === WebSocket.OPEN) {
+        this.paneCache.delete(paneId);
+        this.lastSeqByPane.delete(paneId);
+        if (!this.ptyStreamingPaused && this.ws?.readyState === WebSocket.OPEN) {
           this.send({ type: 'pty:unsubscribe', paneId });
         }
       }
@@ -204,9 +326,13 @@ export class DaemonWsClient {
       if (this.subscribedWorkspaceId) {
         this.send({ type: 'workspace:subscribe', workspaceId: this.subscribedWorkspaceId });
       }
-      // Re-subscribe all active terminals
-      for (const paneId of this.ptyListeners.keys()) {
-        this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+      // Re-subscribe all active terminals unless PTY streaming is paused while hidden
+      if (!this.ptyStreamingPaused) {
+        for (const paneId of this.ptyListeners.keys()) {
+          this.paneCache.delete(paneId);
+          this.lastSeqByPane.delete(paneId);
+          this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+        }
       }
 
       if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
@@ -225,35 +351,35 @@ export class DaemonWsClient {
 
       const event = parsed.data;
       if (event.type === 'pty:data') {
+        if (this.ptyStreamingPaused) {
+          return;
+        }
+        const listeners = this.ptyListeners.get(event.paneId);
+        if (!listeners || listeners.size === 0) {
+          return;
+        }
+
         const isReplay = event.seq === 0;
+        let buf = this.paneCache.get(event.paneId);
+        if (!buf) {
+          buf = new BoundedChunkBuffer(MAX_PANE_CACHE_BYTES);
+          this.paneCache.set(event.paneId, buf);
+        }
+
         if (isReplay) {
           this.lastSeqByPane.delete(event.paneId);
-          const trimmed =
-            event.data.length > MAX_PANE_CACHE_BYTES
-              ? event.data.slice(event.data.length - MAX_PANE_CACHE_BYTES)
-              : event.data;
-          this.paneCache.set(event.paneId, trimmed);
+          buf.reset(event.data);
         } else {
           const lastSeq = this.lastSeqByPane.get(event.paneId);
           if (lastSeq !== undefined && event.seq <= lastSeq) {
             return;
           }
           this.lastSeqByPane.set(event.paneId, event.seq);
-
-          const prev = this.paneCache.get(event.paneId) ?? '';
-          const combined = prev + event.data;
-          const trimmed =
-            combined.length > MAX_PANE_CACHE_BYTES
-              ? combined.slice(combined.length - MAX_PANE_CACHE_BYTES)
-              : combined;
-          this.paneCache.set(event.paneId, trimmed);
+          buf.push(event.data);
         }
 
-        const listeners = this.ptyListeners.get(event.paneId);
-        if (listeners) {
-          for (const listener of listeners) {
-            listener(event.data, event.seq, isReplay);
-          }
+        for (const listener of listeners) {
+          listener(event.data, event.seq, isReplay);
         }
         return;
       }

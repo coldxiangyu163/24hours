@@ -81,6 +81,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.general.trayEnabledToast': '已开启托盘后台运行（24/7 模式）',
   'settings.general.trayDisabledToast': '关闭窗口时将直接退出应用',
   'settings.general.trayErrorToast': '更新托盘偏好设置失败',
+  'settings.general.suspendInTray': '托盘低内存休眠',
+  'settings.general.suspendInTrayHint':
+    '隐藏到托盘 30 秒后自动释放渲染窗口以节省约 250 MB 内存；Daemon、Agent 终端、巡检与桌面通知保持运行。',
+  'settings.general.suspendEnabledToast': '已开启托盘低内存休眠（隐藏 30 秒后释放 UI 内存）',
+  'settings.general.suspendDisabledToast': '已关闭托盘低内存休眠（后台保持窗口常驻）',
+  'settings.general.suspendErrorToast': '更新托盘低内存休眠设置失败',
   'settings.general.shortcutsAndVersion': '快捷键与版本',
   'settings.general.shortcutsHint': '查看全局快捷键、终端按键绑定与运行环境版本。',
   'settings.general.keyboardShortcuts': '快捷键',

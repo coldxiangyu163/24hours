@@ -57,6 +57,24 @@ export interface CloseBehaviorContext {
   hasTray: boolean;
 }
 
+export const TRAY_SUSPEND_GRACE_MS = 30_000;
+
+export interface TraySuspendContext {
+  minimizeToTrayOnClose: boolean;
+  suspendWindowInTray: boolean;
+  isQuitting: boolean;
+  hasTray: boolean;
+  isWindowVisible: boolean;
+  isDevToolsOpened: boolean;
+}
+
+export interface WindowAllClosedContext {
+  platform: NodeJS.Platform;
+  isQuitting: boolean;
+  hasTray: boolean;
+  isWindowSuspendedInTray: boolean;
+}
+
 /**
  * Pure decision helper determining whether closing the main window should hide it
  * to the system tray (keeping the embedded daemon & agent panes alive 24/7) instead
@@ -66,6 +84,31 @@ export function shouldHideToTrayOnClose(ctx: CloseBehaviorContext): boolean {
   if (ctx.isQuitting) return false;
   if (!ctx.minimizeToTrayOnClose) return false;
   if (!ctx.hasTray) return false;
+  return true;
+}
+
+/**
+ * Pure decision helper determining whether a hidden main window should be destroyed
+ * after the tray grace period to reclaim Chromium Renderer + GPU memory (~250+ MB)
+ * while keeping the daemon, agent panes, patrols, and background alert watcher alive.
+ */
+export function shouldSuspendWindowInTray(ctx: TraySuspendContext): boolean {
+  if (ctx.isQuitting) return false;
+  if (!ctx.minimizeToTrayOnClose) return false;
+  if (!ctx.suspendWindowInTray) return false;
+  if (!ctx.hasTray) return false;
+  if (ctx.isWindowVisible) return false;
+  if (ctx.isDevToolsOpened) return false;
+  return true;
+}
+
+/**
+ * Pure decision helper for Electron's `window-all-closed` event so destroying the
+ * hidden main window in low-memory tray mode never terminates the desktop app.
+ */
+export function shouldQuitOnAllWindowsClosed(ctx: WindowAllClosedContext): boolean {
+  if (ctx.platform === 'darwin') return false;
+  if (!ctx.isQuitting && ctx.hasTray && ctx.isWindowSuspendedInTray) return false;
   return true;
 }
 

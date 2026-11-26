@@ -346,16 +346,21 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain(`24hours v${APP_VERSION}`);
     expect(enHtml).toContain('data-testid="open-shortcuts-button"');
     expect(enHtml).toContain('Keyboard Shortcuts');
-    // Web mode omits tray toggle
+    // Web mode omits tray toggles
     expect(enHtml).not.toContain('data-testid="tray-close-toggle"');
+    expect(enHtml).not.toContain('data-testid="tray-suspend-toggle"');
 
     // Chinese + Electron tray bridge
     Object.defineProperty(globalThis, 'window', {
       value: {
         twentyFourHours: {
           isElectron: true,
-          getDesktopPreferences: vi.fn().mockResolvedValue({ minimizeToTrayOnClose: true }),
-          setDesktopPreferences: vi.fn().mockResolvedValue({ minimizeToTrayOnClose: true }),
+          getDesktopPreferences: vi
+            .fn()
+            .mockResolvedValue({ minimizeToTrayOnClose: true, suspendWindowInTray: true }),
+          setDesktopPreferences: vi
+            .fn()
+            .mockResolvedValue({ minimizeToTrayOnClose: true, suspendWindowInTray: true }),
         },
       },
       configurable: true,
@@ -381,6 +386,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(zhSettingsHtml).toContain('桌面端与快捷键');
     expect(zhSettingsHtml).toContain('关闭窗口时最小化到托盘');
     expect(zhSettingsHtml).toContain('data-testid="tray-close-toggle"');
+    expect(zhSettingsHtml).toContain('托盘低内存休眠');
+    expect(zhSettingsHtml).toContain('data-testid="tray-suspend-toggle"');
     expect(zhSettingsHtml).toContain('data-testid="open-shortcuts-button"');
     expect(zhSettingsHtml).toContain('快捷键');
     expect(zhSettingsHtml).not.toContain('data-testid="font-size-reset"');
@@ -389,6 +396,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const daemonHtml = renderToStaticMarkup(createElement(DaemonConnectionSection));
     expect(daemonHtml).toContain('服务与远程');
     expect(daemonHtml).not.toContain('data-testid="tray-close-toggle"');
+    expect(daemonHtml).not.toContain('data-testid="tray-suspend-toggle"');
     expect(daemonHtml).not.toContain('data-testid="open-shortcuts-button"');
   });
 
