@@ -92,7 +92,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h workspaces create <name> <repoPath>` | Register repo (`--branch`, `--template`, `--no-worktree`, `--auto-start`) |
 | `24h workspaces rename <id-or-name> <newName...>` | Rename any workspace without switching |
 | `24h workspaces delete <id-or-name> --yes` | Remove workspace from daemon DB (keeps Git files) |
-| `24h status` / `24h panes [list]` | Live status table for all panes in workspace |
+| `24h status` / `24h panes [list]` | Live pane status. When any pane has a nonblank session ID, `SESSION` shows the first 12 characters of each trimmed ID and `-` for unbound panes. |
 | `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
 | `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
 | `24h read <pane> [--lines 80] [--ansi]` | Read clean ANSI-stripped (or `--ansi` raw) scrollback |
