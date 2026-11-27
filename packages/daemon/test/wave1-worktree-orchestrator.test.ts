@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -439,6 +439,74 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
       worktreePath: null,
     });
   });
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
+    'protects a shell that cd’d into the worktree and leaves a shell that cd’d out running through merge cleanup', async () => {
+      const repoDir = initTempGitRepo();
+      const dataDir = makeTempDir('24h-wt-shell-cwd-');
+      const worktreeAlias = join(dataDir, 'linked worktree');
+      const daemon = await startDaemonServer({
+        host: '127.0.0.1', port: 0, dataDir, dbPath: ':memory:',
+        enablePatrolScheduler: false, enableAutoStartPanes: false,
+      });
+      handles.push(daemon);
+      const ws = daemon.store.createWorkspace({
+        name: 'Shell cwd', repoPath: repoDir, worktreeEnabled: true, verifyCommands: [], draftWaitMs: 20_000,
+        panes: (['review', 'advisor'] as const).map((role, order) => ({
+          name: role, role, order, adapterId: 'shell', command: '/bin/sh', permissionScope: 'read-only',
+          autoRestart: false, persistent: false, env: { TEST_CD_TARGET: role === 'review' ? worktreeAlias : repoDir },
+        })),
+      });
+      const task = daemon.store.createTask(ws.id, { title: 'Interactive cd' })!;
+      const worktree = await daemon.gitManager.ensureTaskWorktree(ws, task);
+      const { worktreePath, branchName } = worktree;
+      symlinkSync(worktreePath, worktreeAlias, 'dir');
+      git(worktreePath, ['commit', '--allow-empty', '-m', 'Ready to merge']);
+
+      const [review, advisor] = ws.panes;
+      const { ptyManager } = daemon;
+      const reviewer = ptyManager.startPane(ws.id, review.id);
+      ptyManager.setActiveTask(review.id, task.id, { worktreePath, branchName });
+      ptyManager.setActiveTask(advisor.id, task.id, { worktreePath, branchName });
+      const adviser = ptyManager.startPane(ws.id, advisor.id);
+      expect(reviewer.cwd).toBe(repoDir);
+      expect(adviser.cwd).toBe(worktreePath);
+
+      for (const [pane, target] of [[review, worktreePath], [advisor, repoDir]] as const) {
+        // Only shell output contains the physical path; echoed input cannot satisfy the wait.
+        const marker = `CWD=${realpathSync(target)}`;
+        expect(ptyManager.writeInput(pane.id, 'cd "$TEST_CD_TARGET" && printf "CWD=%s\\n" "$(pwd -P)"\r')).toBe(true);
+        const reached = await waitFor(
+          () => ptyManager.getPaneBuffer(pane.id, 20).lines.some((line) => line.endsWith(marker)),
+          (seen) => seen,
+        );
+        expect(reached).toBe(true);
+        ptyManager.reportStatus(ws.id, pane.id, 'working', 'hook');
+      }
+
+      const blocked = await ptyManager.releaseWorktreeSessions(ws.id, worktreeAlias, repoDir);
+      expect(blocked.safeToRemove).toBe(false);
+      expect(blocked.warning).toContain(review.id);
+      expect(blocked.warning).not.toContain(advisor.id);
+      ptyManager.reportStatus(ws.id, review.id, 'idle', 'hook');
+      const protectedDraft = await ptyManager.releaseWorktreeSessions(ws.id, worktreeAlias, repoDir);
+      expect(protectedDraft.safeToRemove).toBe(false);
+      expect(protectedDraft.warning).toContain('draft shield');
+      expect(ptyManager.getPaneState(review)).toMatchObject({ pid: reviewer.pid, cwd: repoDir, worktreePath, activeTaskId: task.id });
+      expect(ptyManager.getPaneState(advisor)).toMatchObject({ pid: adviser.pid, cwd: worktreePath, worktreePath, status: 'working' });
+      expect(existsSync(worktreePath)).toBe(true);
+
+      daemon.store.updateWorkspace(ws.id, { draftWaitMs: 0 });
+      const { result } = await daemon.gitManager.mergeTask(ws, worktree.task, {
+        expectedHeadSha: git(worktreePath, ['rev-parse', 'HEAD']), strategy: 'ff-only',
+        confirmHumanApproval: true, cleanupWorktree: true,
+      });
+      expect(result.worktreeCleaned).toBe(true);
+      expect(existsSync(worktreePath)).toBe(false);
+      expect(ptyManager.getPaneState(review)).toMatchObject({ status: 'exited', cwd: repoDir, worktreePath: null });
+      expect(ptyManager.getPaneState(advisor)).toMatchObject({ status: 'working', pid: adviser.pid, cwd: worktreePath, worktreePath: null });
+    },
+  );
 
   it('defers worktree cleanup without killing occupying working/waiting_input/Draft-Shield sessions, and safely releases once idle & unprotected', async () => {
     const dataDir = makeTempDir('24h-wt-safe-data-');
