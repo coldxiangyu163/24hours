@@ -60,12 +60,75 @@ find_daemon_pids() {
   '
 }
 
+find_electron_main_pids() {
+  ps -eo pid=,args= | awk -v root="$ROOT_DIR" -v self="$$" -v parent="$PPID" '
+    $1 != self && $1 != parent && index($0, " --type=") == 0 && (index($0, root "/packages/electron") > 0 || (index($0, root "/node_modules/") > 0 && index($0, "electron/dist/electron") > 0)) {
+      print $1
+    }
+  '
+}
+
 find_electron_pids() {
   ps -eo pid=,args= | awk -v root="$ROOT_DIR" -v self="$$" -v parent="$PPID" '
     $1 != self && $1 != parent && (index($0, root "/packages/electron") > 0 || (index($0, root "/node_modules/") > 0 && index($0, "electron/dist/electron") > 0)) {
       print $1
     }
   '
+}
+
+wait_pids_exit() {
+  local timeout_s="$1"
+  shift
+  local pids=("$@")
+  local deadline=$((SECONDS + timeout_s))
+  while (( SECONDS < deadline )); do
+    local alive=0
+    for pid in "${pids[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done
+    if [[ "$alive" -eq 0 ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+stop_electron_tree() {
+  local main_pids=()
+  local all_pids=()
+  mapfile -t main_pids < <(find_electron_main_pids)
+  mapfile -t all_pids < <(find_electron_pids)
+
+  if [[ "${#all_pids[@]}" -eq 0 ]]; then
+    echo "[24hours] Electron UI: not running"
+    return 0
+  fi
+
+  # Signal only main Electron process(es) first so Chromium tears down GPU/zygote/renderers cleanly
+  if [[ "${#main_pids[@]}" -gt 0 ]]; then
+    echo "[24hours] Stopping Electron UI (main PIDs: ${main_pids[*]})..."
+    kill -TERM "${main_pids[@]}" 2>/dev/null || true
+  else
+    echo "[24hours] Stopping Electron UI (PIDs: ${all_pids[*]})..."
+    kill -TERM "${all_pids[@]}" 2>/dev/null || true
+  fi
+
+  if wait_pids_exit 5 "${all_pids[@]}"; then
+    echo "[24hours] Electron UI: stopped cleanly"
+    return 0
+  fi
+
+  local stubborn=()
+  mapfile -t stubborn < <(find_electron_pids)
+  if [[ "${#stubborn[@]}" -gt 0 ]]; then
+    echo "[24hours] Electron UI: forcing exit for remaining PIDs: ${stubborn[*]}"
+    kill -KILL "${stubborn[@]}" 2>/dev/null || true
+    sleep 0.2
+  fi
 }
 
 stop_pid_group() {
@@ -80,20 +143,10 @@ stop_pid_group() {
   echo "[24hours] Stopping ${label} (PIDs: ${pids[*]})..."
   kill -TERM "${pids[@]}" 2>/dev/null || true
 
-  local deadline=$((SECONDS + 5))
-  while (( SECONDS < deadline )); do
-    local alive=()
-    for pid in "${pids[@]}"; do
-      if kill -0 "$pid" 2>/dev/null; then
-        alive+=("$pid")
-      fi
-    done
-    if [[ "${#alive[@]}" -eq 0 ]]; then
-      echo "[24hours] ${label}: stopped cleanly"
-      return 0
-    fi
-    sleep 0.2
-  done
+  if wait_pids_exit 5 "${pids[@]}"; then
+    echo "[24hours] ${label}: stopped cleanly"
+    return 0
+  fi
 
   local stubborn=()
   for pid in "${pids[@]}"; do
@@ -110,12 +163,10 @@ stop_pid_group() {
 
 do_stop() {
   local scope="$1" # all | ui | daemon
-  local e_pids=()
   local d_pids=()
 
   if [[ "$scope" == "all" || "$scope" == "ui" ]]; then
-    mapfile -t e_pids < <(find_electron_pids)
-    stop_pid_group "Electron UI" "${e_pids[@]}"
+    stop_electron_tree
   fi
 
   if [[ "$scope" == "all" || "$scope" == "daemon" ]]; then

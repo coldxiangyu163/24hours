@@ -78,6 +78,8 @@ let isConfirmingQuit = false;
 let quitConfirmed = false;
 let isShuttingDown = false;
 let shutdownComplete = false;
+let isAppInitialized = false;
+let pendingSecondInstanceFocus = false;
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
 let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowSuspendedInTray = false;
@@ -255,6 +257,9 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
 }
 
 function createMainWindow(): BrowserWindow {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return mainWindow;
+  }
   cancelTrayWindowSuspend();
   isWindowSuspendedInTray = false;
   stopBackgroundAlertWatcher();
@@ -688,6 +693,11 @@ async function handleQuitRequest(options: { force?: boolean } = {}): Promise<voi
 
 if (gotSingleInstanceLock) {
   app.on('second-instance', () => {
+    // Never create a BrowserWindow before app.whenReady() finishes daemonBridge & IPC setup
+    if (!isAppInitialized) {
+      pendingSecondInstanceFocus = true;
+      return;
+    }
     const win = ensureMainWindow();
     if (!win.isVisible()) win.show();
     if (win.isMinimized()) win.restore();
@@ -743,7 +753,14 @@ if (gotSingleInstanceLock) {
       Menu.setApplicationMenu(null);
     }
 
-    createMainWindow();
+    const win = ensureMainWindow();
+    isAppInitialized = true;
+    if (pendingSecondInstanceFocus) {
+      pendingSecondInstanceFocus = false;
+      if (!win.isVisible()) win.show();
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
 
     appTray = createAppTray({
       mainDir,
