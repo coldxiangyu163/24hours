@@ -1501,17 +1501,12 @@ export class PtyManager {
   }
 
   /**
-   * Checks for any PTY sessions whose cwd/worktree resides inside `worktreePath` before
-   * `git worktree remove`.
-   *
-   * Safety invariants:
-   * - NEVER kills/stops a running session that is actively `working` / `waiting_input` (or `blocked`)
-   *   OR currently protected by the Human-Typing Draft Shield. When any occupying running session is
-   *   active or protected, leaves all sessions untouched and returns `{ safeToRemove: false, warning }`
-   *   so `GitManager` defers removal cleanly.
-   * - Only when all occupying sessions are `idle` / `done` / `exited` AND not in Draft Shield:
-   *   safely stops running ones, resets `worktreePath = null` & `cwd = repoPath`, and returns
-   *   `{ safeToRemove: true }`.
+   * Prepares sessions for `git worktree remove`. A running pane whose cwd is inside the
+   * worktree defers cleanup for all sessions if it is busy or protected by Draft Shield.
+   * Once safe, stop running cwd occupants and relocate them to the repository root.
+   * For panes with an external cwd that reference this worktree, clear only the worktree
+   * and branch bindings and broadcast their status.
+   * `relocatedPaneIds` contains only panes whose cwd was inside the worktree.
    */
   async releaseWorktreeSessions(
     workspaceId: string,
@@ -1524,24 +1519,23 @@ export class PtyManager {
     const draftWaitMs = ws?.draftWaitMs ?? 15_000;
     const nowMs = Date.now();
 
-    const occupying: PaneSession[] = [];
+    const cwdOccupying: PaneSession[] = [];
+    const metadataOnly: PaneSession[] = [];
     for (const session of this.sessions.values()) {
       if (session.workspaceId !== workspaceId) continue;
-      const cwdInside = isPathInsideOrEqual(session.state.cwd, resolvedWt);
-      const wtInside =
-        Boolean(session.worktreePath) && isPathInsideOrEqual(session.worktreePath!, resolvedWt);
-      const stateWtInside =
-        Boolean(session.state.worktreePath) &&
-        isPathInsideOrEqual(session.state.worktreePath!, resolvedWt);
-
-      if (cwdInside || wtInside || stateWtInside) {
-        occupying.push(session);
+      if (isPathInsideOrEqual(session.state.cwd, resolvedWt)) {
+        cwdOccupying.push(session);
+      } else if (
+        (session.worktreePath && isPathInsideOrEqual(session.worktreePath, resolvedWt)) ||
+        (session.state.worktreePath && isPathInsideOrEqual(session.state.worktreePath, resolvedWt))
+      ) {
+        metadataOnly.push(session);
       }
     }
 
-    // Phase 1: Check ALL occupying running sessions before stopping any of them
+    // Check all running cwd occupants before changing any session.
     const blockedReasons: string[] = [];
-    for (const session of occupying) {
+    for (const session of cwdOccupying) {
       const isRunning = Boolean(session.ptyProcess && session.state.status !== 'exited');
       if (!isRunning) continue;
 
@@ -1575,11 +1569,10 @@ export class PtyManager {
       };
     }
 
-    // Phase 2: All occupying sessions are idle/done/exited and not draft-protected -> safely release
     const relocatedPaneIds: string[] = [];
     let stoppedAnyProcess = false;
 
-    for (const session of occupying) {
+    for (const session of cwdOccupying) {
       if (session.ptyProcess && session.state.status !== 'exited') {
         stoppedAnyProcess = true;
         this.stopPane(workspaceId, session.paneId);
@@ -1592,6 +1585,13 @@ export class PtyManager {
       session.state.activeTaskId = undefined;
       this.emitStatus(session);
       relocatedPaneIds.push(session.paneId);
+    }
+
+    for (const session of metadataOnly) {
+      session.worktreePath = null;
+      session.state.worktreePath = null;
+      session.activeBranchName = undefined;
+      this.emitStatus(session);
     }
 
     if (stoppedAnyProcess) {
