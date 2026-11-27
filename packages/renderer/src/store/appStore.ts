@@ -324,6 +324,7 @@ export interface AppState {
   adjustTerminalFontSize: (delta: number) => void;
   resetTerminalFontSize: () => void;
   jumpToPane: (paneId: string) => void;
+  navigateToWorkspace: (workspaceId: string | undefined, navigate: () => void) => Promise<void>;
   jumpToWorkspacePane: (workspaceId: string, paneId: string) => Promise<void>;
   focusPane: (paneId: string, switchView?: boolean) => void;
   toggleMaximizePane: (paneId: string) => void;
@@ -334,7 +335,7 @@ export interface AppState {
   setQuickSendTargetPaneId: (paneId: string | null) => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
-  handleNotificationTarget: (target: NotificationTarget) => void;
+  handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
 
   // Actions: Connection & Sync
   setDaemonTarget: (daemonUrl: string, authToken?: string) => Promise<void>;
@@ -473,20 +474,57 @@ function buildHandoffDeliveryToast(
   }
 }
 
-// A background refresh can take over a selection, so both use the same request counter.
+let selectionSeq = 0;
 let snapshotRequestSeq = 0;
+// Only a successful snapshot can supersede an earlier request for the same selection.
+let committedSeqForSelection = 0;
+let navigationSeq = 0;
 
-function isCurrentSnapshot(state: AppState, workspaceId: string, seq: number): boolean {
-  return seq === snapshotRequestSeq && state.activeWorkspaceId === workspaceId;
+function beginWorkspaceSelection(): number {
+  committedSeqForSelection = 0;
+  return ++selectionSeq;
+}
+
+function setWorkspaceTarget(workspaceId: string | null): void {
+  writeStorage(STORAGE_KEYS.activeWorkspaceId, workspaceId ?? '');
+  wsClient.subscribeWorkspace(workspaceId);
+}
+
+function savedChangesDrawerOpen(workspaceId: string | null): boolean {
+  return workspaceId !== null && readStorage(`24hours:changesDrawerOpen:${workspaceId}`) === '1';
+}
+
+function workspacePaneSelection(state: AppState, workspace: WorkspaceConfig | null, isWorkspaceSwitch: boolean) {
+  const panes = workspace?.panes ?? [];
+  const order = workspace ? state.workspaceTabOrder[workspace.id] ?? loadWorkspaceTabOrder(workspace.id) : [];
+  const tabs = buildWorkspaceTabs(panes, order);
+  const validPaneIds = new Set(panes.map((pane) => pane.id));
+  const validTabIds = new Set(tabs.map((tab) => tab.id));
+  const keepPane = (id: string | null) => !isWorkspaceSwitch && id !== null && validPaneIds.has(id) ? id : null;
+  const focusedPaneId = keepPane(state.focusedPaneId);
+  const tabId = !isWorkspaceSwitch && state.activeWorkspaceTabId && validTabIds.has(state.activeWorkspaceTabId)
+    ? state.activeWorkspaceTabId : null;
+  const tab = resolveActiveWorkspaceTab(tabs, tabId, focusedPaneId);
+  return {
+    focusedPaneId: focusedPaneId ?? tab?.paneIds[0] ?? null,
+    activeWorkspaceTabId: tab?.id ?? null,
+    activePaneTab: tabId && focusedPaneId
+      ? resolveActiveTabAfterWorkspaceSync(workspace, state.activePaneTab)
+      : tab?.groupName ?? null,
+    maximizedPaneId: keepPane(state.maximizedPaneId),
+    splitComparePaneId: keepPane(state.splitComparePaneId),
+  };
 }
 
 function applyWorkspaceSnapshot(
   state: AppState,
   workspaceId: string,
-  seq: number,
+  sel: number,
+  reqSeq: number,
   snap: WorkspaceSnapshotResponse,
 ): Partial<AppState> {
-  if (!isCurrentSnapshot(state, workspaceId, seq)) return state;
+  if (sel !== selectionSeq || reqSeq < committedSeqForSelection || state.activeWorkspaceId !== workspaceId) return state;
+  const isWorkspaceSwitch = state.activeWorkspace?.id !== workspaceId;
 
   const now = Date.now();
   const paneStatusSince = { ...state.paneStatusSince };
@@ -498,14 +536,8 @@ function applyWorkspaceSnapshot(
     }
   }
 
-  let { focusedPaneId, activeWorkspaceTabId } = state;
-  if (focusedPaneId === null || activeWorkspaceTabId === null) {
-    const order = state.workspaceTabOrder[workspaceId] ?? loadWorkspaceTabOrder(workspaceId);
-    const tabs = buildWorkspaceTabs(snap.workspace.panes, order);
-    const tab = resolveActiveWorkspaceTab(tabs, activeWorkspaceTabId, focusedPaneId);
-    focusedPaneId ??= tab?.paneIds[0] ?? snap.panes[0]?.paneId ?? snap.workspace.panes[0]?.id ?? null;
-    activeWorkspaceTabId ??= tab?.id ?? null;
-  }
+  const paneSelection = workspacePaneSelection(state, snap.workspace, isWorkspaceSwitch);
+  committedSeqForSelection = reqSeq;
 
   return {
     activeWorkspace: snap.workspace,
@@ -529,9 +561,9 @@ function applyWorkspaceSnapshot(
     patrols: snap.patrols,
     recentPatrolRuns: snap.recentPatrolRuns,
     alerts: snap.alerts,
-    focusedPaneId,
-    activeWorkspaceTabId,
-    activePaneTab: resolveActiveTabAfterWorkspaceSync(snap.workspace, state.activePaneTab),
+    ...paneSelection,
+    selectedTaskId: isWorkspaceSwitch ? null : state.selectedTaskId,
+    changesDrawerOpen: isWorkspaceSwitch ? savedChangesDrawerOpen(workspaceId) : state.changesDrawerOpen,
     loadingSnapshot: false,
   };
 }
@@ -605,9 +637,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setActiveView: (activeView) => set({ activeView }),
+  setActiveView: (activeView) => {
+    ++navigationSeq;
+    set({ activeView });
+  },
 
-  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  setSettingsTab: (settingsTab) => {
+    ++navigationSeq;
+    set({ settingsTab });
+  },
 
   toggleRailCollapsed: () => {
     const next = !get().railCollapsed;
@@ -623,6 +661,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setActivePaneTab: (activePaneTab) => set({ activePaneTab }),
 
   selectWorkspaceTab: (tabId) => {
+    ++navigationSeq;
     set((state) => {
       const ws = state.activeWorkspace;
       if (!ws) return { activeView: 'panes', activeWorkspaceTabId: tabId };
@@ -724,7 +763,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setChangesDrawerOpen: (open) => {
-    const wid = get().activeWorkspaceId;
+    const { activeWorkspace, activeWorkspaceId } = get();
+    const wid = activeWorkspace?.id ?? activeWorkspaceId;
     if (wid) {
       writeStorage(`24hours:changesDrawerOpen:${wid}`, open ? '1' : '0');
     }
@@ -751,6 +791,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   jumpToPane: (paneId) => {
+    ++navigationSeq;
     set((state) => {
       const ws = state.activeWorkspace;
       const tabOrder = ws ? (state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id)) : [];
@@ -781,12 +822,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  jumpToWorkspacePane: async (workspaceId, paneId) => {
-    if (workspaceId && workspaceId !== get().activeWorkspaceId) {
-      await get().selectWorkspace(workspaceId);
+  navigateToWorkspace: async (workspaceId, navigate) => {
+    const expectedNav = ++navigationSeq;
+    const state = get();
+    if (workspaceId && (state.activeWorkspaceId !== workspaceId || state.activeWorkspace?.id !== workspaceId)) {
+      const selection = state.selectWorkspace(workspaceId);
+      const expectedSel = selectionSeq;
+      await selection;
+      const current = get();
+      if (expectedNav !== navigationSeq || expectedSel !== selectionSeq ||
+          current.activeWorkspaceId !== workspaceId || current.activeWorkspace?.id !== workspaceId) return;
     }
-    get().jumpToPane(paneId);
+    navigate();
   },
+
+  jumpToWorkspacePane: (workspaceId, paneId) =>
+    get().navigateToWorkspace(workspaceId, () => get().jumpToPane(paneId)),
 
   focusPane: (paneId, switchView = true) => {
     if (switchView) {
@@ -851,8 +902,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
   },
 
-  handleNotificationTarget: (target) => {
-    const applyNavigation = () => {
+  handleNotificationTarget: (target) =>
+    get().navigateToWorkspace(target.workspaceId, () => {
       if (target.taskId) {
         set({ activeView: 'board', selectedTaskId: target.taskId });
         return;
@@ -864,19 +915,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (target.view && VALID_NAV_VIEWS.has(target.view)) {
         set({ activeView: target.view as NavViewId });
       }
-    };
-
-    if (target.workspaceId && target.workspaceId !== get().activeWorkspaceId) {
-      void get()
-        .selectWorkspace(target.workspaceId)
-        .then(() => {
-          applyNavigation();
-        });
-      return;
-    }
-
-    applyNavigation();
-  },
+    }),
 
   setDaemonTarget: async (rawUrl, rawToken = '') => {
     const daemonUrl = rawUrl.trim().replace(/\/+$/, '');
@@ -1034,7 +1073,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         workspaces,
         workspaceSummaries: summaries,
-        activeWorkspace: state.activeWorkspaceId
+        activeWorkspace: state.activeWorkspaceId && state.activeWorkspace?.id === state.activeWorkspaceId
           ? (workspaces.find((w) => w.id === state.activeWorkspaceId) ?? state.activeWorkspace)
           : state.activeWorkspace,
       }));
@@ -1044,10 +1083,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   selectWorkspace: async (workspaceId) => {
-    const seq = ++snapshotRequestSeq;
+    const sel = beginWorkspaceSelection();
+    const reqSeq = ++snapshotRequestSeq;
+    setWorkspaceTarget(workspaceId);
     if (!workspaceId) {
-      writeStorage(STORAGE_KEYS.activeWorkspaceId, '');
-      wsClient.subscribeWorkspace(null);
       set((state) => ({
         activeWorkspaceId: null,
         loadingSnapshot: false,
@@ -1064,6 +1103,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activePaneTab: null,
         activeWorkspaceTabId: null,
         splitComparePaneId: null,
+        changesDrawerOpen: false,
         settingsTab:
           state.settingsTab === 'squad' || state.settingsTab === 'policy'
             ? 'general'
@@ -1072,35 +1112,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    writeStorage(STORAGE_KEYS.activeWorkspaceId, workspaceId);
-    const savedTabOrder = loadWorkspaceTabOrder(workspaceId);
-    const savedChangesOpen = readStorage(`24hours:changesDrawerOpen:${workspaceId}`) === '1';
-    set((state) => ({
-      activeWorkspaceId: workspaceId,
-      loadingSnapshot: true,
-      selectedTaskId: null,
-      focusedPaneId: null,
-      maximizedPaneId: null,
-      activePaneTab: null,
-      activeWorkspaceTabId: null,
-      splitComparePaneId: null,
-      changesDrawerOpen: savedChangesOpen,
-      workspaceTabOrder: {
-        ...state.workspaceTabOrder,
-        [workspaceId]: savedTabOrder,
-      },
-    }));
-    wsClient.subscribeWorkspace(workspaceId);
+    // Keep the displayed workspace's navigation until a complete snapshot replaces it.
+    set({ activeWorkspaceId: workspaceId, loadingSnapshot: true });
 
     try {
       const snap = await apiClient.getWorkspaceSnapshot(workspaceId);
-      if (!isCurrentSnapshot(get(), workspaceId, seq)) return;
-      set((state) => applyWorkspaceSnapshot(state, workspaceId, seq, snap));
+      set((state) => applyWorkspaceSnapshot(state, workspaceId, sel, reqSeq, snap));
     } catch (err) {
-      if (!isCurrentSnapshot(get(), workspaceId, seq)) return;
-      set({ loadingSnapshot: false });
-      // Clearing the loading flag can synchronously notify a subscriber that selects another workspace.
-      if (!isCurrentSnapshot(get(), workspaceId, seq)) return;
+      const state = get();
+      if (sel !== selectionSeq || committedSeqForSelection !== 0 || state.activeWorkspaceId !== workspaceId) return;
+      const fallbackId = state.activeWorkspace?.id ?? null;
+      const rolledBack = fallbackId !== workspaceId;
+      const settledSel = rolledBack ? beginWorkspaceSelection() : sel;
+      if (rolledBack) setWorkspaceTarget(fallbackId);
+      set({
+        activeWorkspaceId: fallbackId,
+        loadingSnapshot: false,
+        ...workspacePaneSelection(state, state.activeWorkspace, false),
+        selectedTaskId: fallbackId ? state.selectedTaskId : null,
+        changesDrawerOpen: rolledBack ? savedChangesDrawerOpen(fallbackId) : state.changesDrawerOpen,
+      });
+      // A subscriber can start another selection while the failure is being published.
+      if (settledSel !== selectionSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.loadFailed'),
         description: getErrorMessage(err),
@@ -1111,25 +1144,30 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshActiveWorkspace: async () => {
     const wid = get().activeWorkspaceId;
-    const seq = ++snapshotRequestSeq;
+    const sel = selectionSeq;
+    const reqSeq = ++snapshotRequestSeq;
     if (!wid) return;
     try {
       const snap = await apiClient.getWorkspaceSnapshot(wid);
-      if (!isCurrentSnapshot(get(), wid, seq)) return;
-      set((state) => applyWorkspaceSnapshot(state, wid, seq, snap));
+      set((state) => applyWorkspaceSnapshot(state, wid, sel, reqSeq, snap));
     } catch {
-      set((state) => isCurrentSnapshot(state, wid, seq) && state.loadingSnapshot
-        ? { loadingSnapshot: false }
-        : state);
+      // A failed background request leaves any in-flight selection responsible for loading.
     }
   },
 
   handleWsEvent: (event) => {
-    const activeId = get().activeWorkspaceId;
+    const { activeWorkspaceId: activeId, activeWorkspace, loadingSnapshot } = get();
+    const switching = loadingSnapshot && activeWorkspace?.id !== activeId;
+    if (switching && 'workspaceId' in event && event.workspaceId === activeId &&
+        event.type !== 'pty:status' && event.type !== 'pty:data') {
+      // Applying a delta for the destination to the displayed snapshot would corrupt rollback.
+      void get().refreshActiveWorkspace();
+      return;
+    }
 
     switch (event.type) {
       case 'pty:status': {
-        const isForActive = !activeId || event.workspaceId === activeId;
+        const isForActive = !switching && (!activeId || event.workspaceId === activeId);
         const prevActivePane = isForActive
           ? get().panes.find((p) => p.paneId === event.paneId)
           : undefined;

@@ -91,7 +91,7 @@ export function WorkspacesSection() {
   const activeTasks = useAppStore((s) => s.tasks);
   const activePatrols = useAppStore((s) => s.patrols);
 
-  const selectWorkspace = useAppStore((s) => s.selectWorkspace);
+  const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
@@ -174,26 +174,16 @@ export function WorkspacesSection() {
     }
   };
 
-  const handleSwitchAndOpen = async (wsId: string) => {
+  const openWorkspace = async (wsId: string, destination: 'panes' | 'squad') => {
     setSwitchingId(wsId);
     try {
-      await selectWorkspace(wsId);
-      setActiveView('panes');
+      await navigateToWorkspace(wsId, () => {
+        if (destination === 'panes') setActiveView('panes');
+        else setSettingsTab('squad');
+      });
     } finally {
-      setSwitchingId(null);
+      setSwitchingId((current) => current === wsId ? null : current);
     }
-  };
-
-  const handleConfigure = async (wsId: string) => {
-    if (activeWorkspace?.id !== wsId) {
-      setSwitchingId(wsId);
-      try {
-        await selectWorkspace(wsId);
-      } finally {
-        setSwitchingId(null);
-      }
-    }
-    setSettingsTab('squad');
   };
 
   const handleConfirmDelete = async () => {
@@ -508,7 +498,7 @@ export function WorkspacesSection() {
                     <button
                       type="button"
                       data-testid={`workspace-open-${ws.id}`}
-                      onClick={() => setActiveView('panes')}
+                      onClick={() => void openWorkspace(ws.id, 'panes')}
                       className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-xs font-medium text-[var(--accent-fg)] transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 dark:hover:brightness-110"
                     >
                       <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -519,7 +509,7 @@ export function WorkspacesSection() {
                       type="button"
                       data-testid={`workspace-switch-${ws.id}`}
                       disabled={isBusy}
-                      onClick={() => void handleSwitchAndOpen(ws.id)}
+                      onClick={() => void openWorkspace(ws.id, 'panes')}
                       className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <span>{t('settings.workspaces.switch')}</span>
@@ -531,7 +521,7 @@ export function WorkspacesSection() {
                     type="button"
                     data-testid={`workspace-config-${ws.id}`}
                     disabled={isBusy}
-                    onClick={() => void handleConfigure(ws.id)}
+                    onClick={() => void openWorkspace(ws.id, 'squad')}
                     aria-label={t('settings.workspaces.configureAria', { name: ws.name })}
                     title={t('settings.workspaces.configureTitle')}
                     className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:opacity-50"
