@@ -1623,6 +1623,17 @@ export class DaemonStore {
     return this.getHandoff(id)!;
   }
 
+  getLatestReviewRequestRound(taskId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(round) AS round FROM handoffs
+         WHERE task_id = ? AND to_role = 'review' AND (kind = 'review_request' OR from_role = 'dev')
+           AND delivery_status NOT IN ('failed', 'cancelled')`,
+      )
+      .get(taskId) as Row;
+    return Number(row.round ?? 0);
+  }
+
   listHandoffs(
     workspaceId: string,
     opts: { taskId?: string; limit?: number } = {},

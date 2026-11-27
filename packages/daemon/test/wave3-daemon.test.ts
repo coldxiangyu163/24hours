@@ -662,7 +662,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(c4.task.reviewVerdicts).toHaveLength(4);
   });
 
-  async function createSynthesisReview() {
+  async function createSynthesisReview(maxReviewRounds = 2) {
     const repoDir = initTempGitRepo('main');
     const daemon = await startDaemonServer({
       port: 0,
@@ -688,8 +688,18 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     const task = daemon.store.createTask(ws.id, {
       title: 'Synthesized review task',
       status: 'review',
-      maxReviewRounds: 2,
+      maxReviewRounds,
     })!;
+    function startLocalPane(paneId: string): void {
+      daemon.store.updatePane(ws.id, paneId, {
+        adapterId: 'shell',
+        command: process.execPath,
+        args: ['-e', 'process.stdin.resume()'],
+        autoRestart: false,
+      });
+      daemon.ptyManager.startPane(ws.id, paneId);
+    }
+
     async function record(
       reviewerPaneId: string,
       decision: RecordReviewRequest['decision'],
@@ -704,7 +714,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       expect(res.status).toBe(200);
       return (await res.json()) as RecordReviewResponse;
     }
-    return { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record };
+    return { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane };
   }
 
   it('persists the first approval, wakes Advisor once for both approvals, and waits for the Advisor decision', async () => {
@@ -809,6 +819,122 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(second).toMatchObject({
       escalated: true, task: { status: 'review' }, handoff: { kind: 'advisor_escalation', toPaneId: advisorPane.id },
     });
+  });
+
+  it('collects fresh votes for a reopened round on the same SHA and preserves the earlier ruling', async () => {
+    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane } =
+      await createSynthesisReview(4);
+    const dev = ws.panes.find((p) => p.role === 'dev')!;
+    const head = { headSha: sha };
+    startLocalPane(dev.id);
+    startLocalPane(reviewA.id);
+    startLocalPane(reviewB.id);
+
+    async function dispatch(round: number) {
+      for (const reviewer of [reviewA, reviewB]) {
+        const { handoff } = await daemon.orchestrator.handoffTask(ws.id, task.id, {
+          fromPaneId: dev.id,
+          toPaneId: reviewer.id,
+          kind: 'review_request',
+          message: `Review ${sha}`,
+        });
+        expect(handoff).toMatchObject({ round, deliveryStatus: 'delivered' });
+      }
+    }
+
+    const a1 = await record(reviewA.id, 'approved', 'Initial A', head);
+    const b1 = await record(reviewB.id, 'approved', 'Initial B', head);
+    const ruling = await record(advisorPane.id, 'changes_requested', 'Verify rollback', head);
+    const firstRound = [a1.verdict, b1.verdict, ruling.verdict];
+    expect(ruling.task).toMatchObject({ status: 'active', reviewRound: 1, reviewVerdicts: firstRound });
+
+    await dispatch(2);
+    const a2 = await record(reviewA.id, 'approved', 'Verified rollback', head);
+    expect(a2.verdict.round).toBe(2);
+    expect(a2.roundVerdicts).toEqual([a2.verdict]);
+    expect(a2.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    expect(a2.handoff).toBeUndefined();
+    const b2 = await record(reviewB.id, 'approved', 'Verified tests', head);
+    expect(b2.roundVerdicts).toEqual([a2.verdict, b2.verdict]);
+    expect(b2.handoff).toMatchObject({ round: 2, toPaneId: advisorPane.id });
+    expect(b2.handoff?.message).toContain('Collected verdicts (2/2)');
+    expect(b2.handoff?.message).toContain(`${reviewA.name}=approved (Verified rollback)`);
+    expect(b2.handoff?.message).toContain(`${reviewB.name}=approved (Verified tests)`);
+    expect(daemon.store.getTask(task.id)?.reviewVerdicts).toEqual([...firstRound, a2.verdict, b2.verdict]);
+
+    // A direct return to Dev also permits a new dispatch without an intervening Advisor verdict.
+    await record(reviewB.id, 'changes_requested', 'Check teardown', { ...head, notifyPaneId: dev.id });
+    await dispatch(3);
+    const a3 = await record(reviewA.id, 'approved', 'Verified teardown', head);
+    expect(a3.verdict.round).toBe(3);
+    expect(a3.roundVerdicts).toEqual([a3.verdict]);
+    expect(a3.handoff).toBeUndefined();
+
+    // An Advisor ruling closes its round even before the next explicit dispatch.
+    await record(advisorPane.id, 'changes_requested', 'Repeat the teardown check', head);
+    const a4 = await record(reviewA.id, 'approved', 'Repeated teardown', head);
+    expect(a4.verdict.round).toBe(4);
+    expect(a4.roundVerdicts).toEqual([a4.verdict]);
+    expect(a4.handoff).toBeUndefined();
+  });
+
+  it('counts only review panes and records late approvals without reopening ready or done', async () => {
+    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane } =
+      await createSynthesisReview();
+    const dev = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewC = daemon.store.createPane(ws.id, { name: 'Review C', role: 'review', adapterId: 'shell' })!;
+    const head = { headSha: sha };
+    startLocalPane(advisorPane.id);
+    await record(dev.id, 'approved', 'Dev verification', head);
+    const objection = await record(reviewA.id, 'changes_requested', 'Check cleanup', head);
+    expect(objection.handoff).toMatchObject({ toPaneId: advisorPane.id, deliveryStatus: 'delivered' });
+    expect(objection.handoff?.message).toContain('Collected verdicts (1/3)');
+    expect(objection.handoff?.message).not.toContain('Dev verification');
+    expect(objection.pendingReviewerPaneIds).toEqual([reviewB.id, reviewC.id]);
+
+    const ruling = await record(advisorPane.id, 'approved', 'Cleanup verified', head);
+    expect(ruling.task.status).toBe('ready');
+    const late = await record(reviewC.id, 'approved', 'C verification', { ...head, notifyPaneId: advisorPane.id });
+    expect(late.handoff).toBeUndefined();
+    expect(late.verdict.round).toBe(ruling.verdict.round);
+    expect(late.task).toMatchObject({ status: 'ready', reviewedSha: sha, lastReviewVerdict: ruling.verdict });
+    expect(late.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    expect(daemon.store.getTask(task.id)?.reviewVerdicts).toContainEqual(late.verdict);
+    expect(daemon.store.listTaskEvents(task.id)).toContainEqual(expect.objectContaining({
+      type: 'review_recorded', actor: reviewC.name,
+      payload: expect.objectContaining({ round: ruling.verdict.round, headSha: sha, pendingReviewerPaneIds: [reviewB.id] }),
+    }));
+
+    daemon.store.updateTask(ws.id, task.id, { status: 'done' });
+    const last = await record(reviewB.id, 'approved', 'B verification', head);
+    expect(last.task).toMatchObject({ status: 'done', reviewedSha: sha, lastReviewVerdict: ruling.verdict });
+    expect(last.pendingReviewerPaneIds).toEqual([]);
+    expect(last.handoff).toBeUndefined();
+    expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toEqual([objection.handoff]);
+  });
+
+  it('delivers a complete round once on an exact approval retry and reports a changed verdict', async () => {
+    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane } =
+      await createSynthesisReview();
+    const head = { headSha: sha };
+    startLocalPane(advisorPane.id);
+    await record(reviewA.id, 'approved', 'Logic verified', head);
+    const complete = await record(reviewB.id, 'approved', 'Tests verified', head);
+    expect(complete.handoff).toMatchObject({ toPaneId: advisorPane.id, deliveryStatus: 'delivered' });
+
+    const retry = await record(reviewB.id, 'approved', 'Tests verified', head);
+    expect(retry.verdict).toEqual(complete.verdict);
+    expect(retry.handoff).toBeUndefined();
+    expect(daemon.store.getTask(task.id)?.reviewVerdicts).toEqual(complete.task.reviewVerdicts);
+    expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toEqual([complete.handoff]);
+    const events = daemon.store.listTaskEvents(task.id).filter((e) => e.type === 'review_recorded');
+    expect(events.map((e) => e.actor)).toEqual([reviewA.name, reviewB.name]);
+
+    await record(reviewB.id, 'changes_requested', 'Missing teardown case', head);
+    const amended = await record(reviewB.id, 'approved', 'Teardown verified', head);
+    expect(amended.handoff).toMatchObject({ toPaneId: advisorPane.id, deliveryStatus: 'delivered' });
+    expect(amended.handoff?.message).toContain(`${reviewB.name}=approved (Teardown verified)`);
+    expect(amended.roundVerdicts).toHaveLength(2);
   });
 
   it('clears stale metadata.escalatedToAdvisor and needsHumanReview when consensus approval moves an escalated task to ready', async () => {
