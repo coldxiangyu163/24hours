@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  API_ROUTES,
   KANBAN_COLUMNS,
   type Alert,
   type HandoffEvent,
@@ -97,6 +98,8 @@ function resetStore() {
   useAppStore.setState({
     activeView: 'board',
     activePaneTab: null,
+    activeWorkspaceTabId: null,
+    workspaceTabOrder: {},
     terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
     focusedPaneId: null,
     maximizedPaneId: null,
@@ -104,6 +107,9 @@ function resetStore() {
     _wsNeedsResync: false,
     activeWorkspaceId: null,
     activeWorkspace: null,
+    loadingSnapshot: false,
+    workspaceSummaries: {},
+    paneStatusSince: {},
     workspaces: [],
     panes: [],
     tasks: [],
@@ -243,6 +249,169 @@ describe('format.ts English copy & adapter capability badges', () => {
 
     const codexLabels = getAdapterBadges(adapters[1]).map((b) => b.label);
     expect(codexLabels).toEqual(['osc-7501']);
+  });
+});
+
+describe('workspace snapshot request ordering', () => {
+  beforeEach(() => {
+    resetStore();
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(new Error('Unexpected GET')));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function snapshot(workspaceId: string, revision = 1): WorkspaceSnapshotResponse {
+    const name = `${workspaceId}-v${revision}`;
+    const dev = makePane({ workspaceId, id: `${workspaceId}-dev`, name: 'Dev' });
+    const review = makePane({ workspaceId, id: `${workspaceId}-review`, name: 'Review', role: 'review', order: 1, tab: 'Reviews' });
+    const workspace = { ...makeWorkspace([dev, review]), id: workspaceId, name };
+    const patrol = makePatrol({ workspaceId, id: `patrol-${name}`, name });
+    const { createdAt, updatedAt } = workspace;
+    return {
+      workspace,
+      panes: workspace.panes.map((p) => ({
+        workspaceId, paneId: p.id, role: p.role, adapterId: p.adapterId, name: `${p.name}-${name}`,
+        status: 'idle', statusSource: 'hook', cwd: workspace.repoPath, cols: 80, rows: 24, restartCount: 0, stalled: false,
+      })),
+      tasks: [{
+        workspaceId, id: `task-${name}`, title: name, description: '', status: 'inbox', priority: 'medium',
+        source: 'manual', labels: [], archived: false, reviewRound: 0, maxReviewRounds: 2, createdAt, updatedAt,
+      }],
+      handoffs: [{
+        workspaceId, id: `handoff-${name}`, toPaneId: dev.id, toRole: 'dev', kind: 'human_note', message: name,
+        escalatedToAdvisor: false, deliveryStatus: 'delivered', respectDraftShield: true, createdAt,
+      }],
+      patrols: [patrol],
+      recentPatrolRuns: [{
+        workspaceId, id: `run-${name}`, patrolId: patrol.id, outcome: 'quiet', durationMs: 1,
+        startedAt: createdAt, finishedAt: updatedAt,
+      }],
+      alerts: [makeAlert({ workspaceId, id: `alert-${name}` })],
+    };
+  }
+
+  function pendingGet(workspaceId: string, action: () => Promise<void>) {
+    const response = Promise.withResolvers<Response>();
+    const get = vi.mocked(fetch).mockReturnValueOnce(response.promise);
+    const finished = action();
+    const [url, options] = get.mock.lastCall!;
+    expect(new URL(String(url)).pathname).toBe(API_ROUTES.workspace(workspaceId));
+    expect(options?.method ?? 'GET').toBe('GET');
+    return {
+      async deliver(snap: WorkspaceSnapshotResponse) {
+        response.resolve(Response.json(snap));
+        await finished;
+      },
+      async fail(message: string) {
+        response.reject(new Error(message));
+        await finished;
+      },
+    };
+  }
+
+  const select = (id: string) => pendingGet(id, () => useAppStore.getState().selectWorkspace(id));
+  const refresh = (id: string) => pendingGet(id, () => useAppStore.getState().refreshActiveWorkspace());
+
+  function expectSnapshot({ workspace, ...slices }: WorkspaceSnapshotResponse): void {
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspaceId: workspace.id, activeWorkspace: workspace, loadingSnapshot: false, ...slices,
+    });
+  }
+
+  it('keeps every A slice and the selected pane after a slow B snapshot arrives', async () => {
+    await select('A').deliver(snapshot('A'));
+    const slowB = select('B');
+    const current = snapshot('A', 2);
+    await select('A').deliver(current);
+    useAppStore.getState().selectWorkspaceTab('group:Reviews');
+    const before = useAppStore.getState();
+    await slowB.deliver(snapshot('B'));
+    expectSnapshot(current);
+    expect(useAppStore.getState()).toMatchObject({ focusedPaneId: 'A-review', activeWorkspaceTabId: 'group:Reviews' });
+    expect(useAppStore.getState()).toBe(before);
+  });
+
+  it('keeps A loading and emits no toast when the superseded B selection fails', async () => {
+    await select('A').deliver(snapshot('A'));
+    const slowB = select('B');
+    const currentA = select('A');
+    await slowB.fail('Obsolete B');
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspaceId: 'A', loadingSnapshot: true, toasts: [] });
+    const current = snapshot('A', 2);
+    await currentA.deliver(current);
+    expectSnapshot(current);
+  });
+
+  it('keeps the newer of two refreshes of A and preserves the user’s active tab', async () => {
+    await select('A').deliver(snapshot('A'));
+    useAppStore.getState().selectWorkspaceTab('group:Reviews');
+    const slow = refresh('A');
+    const current = snapshot('A', 3);
+    await refresh('A').deliver(current);
+    await slow.deliver(snapshot('A', 2));
+    expectSnapshot(current);
+    expect(useAppStore.getState()).toMatchObject({ focusedPaneId: 'A-review', activeWorkspaceTabId: 'group:Reviews' });
+  });
+
+  it.each(['B', 'clear', 'empty list'])('discards pending A requests after switching to %s', async (target) => {
+    const pendingSelection = select('A');
+    const pendingRefresh = refresh('A');
+    expect(useAppStore.getState().loadingSnapshot).toBe(true);
+    if (target === 'B') {
+      await select('B').deliver(snapshot('B'));
+      expectSnapshot(snapshot('B'));
+    } else {
+      if (target === 'clear') {
+        await useAppStore.getState().selectWorkspace(null);
+      } else {
+        vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workspaces: [] }));
+        await useAppStore.getState().fetchWorkspaces();
+      }
+      expect(useAppStore.getState()).toMatchObject({
+        activeWorkspaceId: null, activeWorkspace: null, loadingSnapshot: false, focusedPaneId: null,
+        activeWorkspaceTabId: null, panes: [], tasks: [], handoffs: [], patrols: [], recentPatrolRuns: [], alerts: [],
+      });
+    }
+    const before = useAppStore.getState();
+    await pendingRefresh.deliver(snapshot('A', 2));
+    await pendingSelection.deliver(snapshot('A'));
+    expect(useAppStore.getState()).toBe(before);
+  });
+
+  it('finishes selection using a faster refresh, including the first pane in the workspace tab order', async () => {
+    await select('B').deliver(snapshot('B'));
+    const slow = select('A');
+    useAppStore.setState({ workspaceTabOrder: { A: ['group:Reviews'] } });
+    const current = snapshot('A', 2);
+    await refresh('A').deliver(current);
+    expectSnapshot(current);
+    expect(useAppStore.getState()).toMatchObject({ focusedPaneId: 'A-review', activeWorkspaceTabId: 'group:Reviews' });
+    const before = useAppStore.getState();
+    await slow.deliver(snapshot('A'));
+    expect(useAppStore.getState()).toBe(before);
+  });
+
+  it('settles loading silently if the refresh that took over selection fails', async () => {
+    const slow = select('A');
+    await refresh('A').fail('Latest refresh failed');
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspaceId: 'A', loadingSnapshot: false, toasts: [] });
+    const before = useAppStore.getState();
+    await slow.deliver(snapshot('A'));
+    expect(useAppStore.getState()).toBe(before);
+  });
+
+  it('only reports the current selection failure when an older refresh rejects', async () => {
+    await select('A').deliver(snapshot('A'));
+    const obsolete = refresh('A');
+    const current = select('A');
+    await obsolete.fail('Stale refresh failed');
+    expect(useAppStore.getState()).toMatchObject({ loadingSnapshot: true, toasts: [] });
+    await current.fail('Current selection failed');
+    expect(useAppStore.getState()).toMatchObject({
+      loadingSnapshot: false, toasts: [{ tone: 'error', description: 'Current selection failed' }],
+    });
   });
 });
 

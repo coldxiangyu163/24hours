@@ -389,7 +389,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   data-testid={`workspace-option-${ws.id}`}
                   onClick={() => {
                     closeDrawer();
-                    if (isSelected) {
+                    if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
                       if (activeView === 'settings' || activeView === 'patrols') {
                         setActiveView('panes');
                       }

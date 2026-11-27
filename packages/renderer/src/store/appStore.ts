@@ -24,6 +24,7 @@ import {
   type UpdateWorkspaceRequest,
   type WorkspaceConfig,
   type WorkspaceRuntimeSummary,
+  type WorkspaceSnapshotResponse,
   type WsServerEvent,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../api/client';
@@ -470,6 +471,69 @@ function buildHandoffDeliveryToast(
         tone: 'warning',
       };
   }
+}
+
+// A background refresh can take over a selection, so both use the same request counter.
+let snapshotRequestSeq = 0;
+
+function isCurrentSnapshot(state: AppState, workspaceId: string, seq: number): boolean {
+  return seq === snapshotRequestSeq && state.activeWorkspaceId === workspaceId;
+}
+
+function applyWorkspaceSnapshot(
+  state: AppState,
+  workspaceId: string,
+  seq: number,
+  snap: WorkspaceSnapshotResponse,
+): Partial<AppState> {
+  if (!isCurrentSnapshot(state, workspaceId, seq)) return state;
+
+  const now = Date.now();
+  const paneStatusSince = { ...state.paneStatusSince };
+  const previousStatuses = new Map(state.panes.map((p) => [p.paneId, p.status]));
+  for (const pane of snap.panes) {
+    const previous = previousStatuses.get(pane.paneId);
+    if (paneStatusSince[pane.paneId] === undefined || (previous !== undefined && previous !== pane.status)) {
+      paneStatusSince[pane.paneId] = now;
+    }
+  }
+
+  let { focusedPaneId, activeWorkspaceTabId } = state;
+  if (focusedPaneId === null || activeWorkspaceTabId === null) {
+    const order = state.workspaceTabOrder[workspaceId] ?? loadWorkspaceTabOrder(workspaceId);
+    const tabs = buildWorkspaceTabs(snap.workspace.panes, order);
+    const tab = resolveActiveWorkspaceTab(tabs, activeWorkspaceTabId, focusedPaneId);
+    focusedPaneId ??= tab?.paneIds[0] ?? snap.panes[0]?.paneId ?? snap.workspace.panes[0]?.id ?? null;
+    activeWorkspaceTabId ??= tab?.id ?? null;
+  }
+
+  return {
+    activeWorkspace: snap.workspace,
+    workspaces: state.loadingSnapshot && !state.workspaces.some((w) => w.id === workspaceId)
+      ? [...state.workspaces, snap.workspace]
+      : state.workspaces.map((w) => (w.id === workspaceId ? snap.workspace : w)),
+    workspaceSummaries: {
+      ...state.workspaceSummaries,
+      [workspaceId]: {
+        runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
+        openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
+        readyTaskCount: snap.tasks.filter((t) => !t.archived && t.status === 'ready').length,
+        enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
+        panes: snap.panes,
+      },
+    },
+    paneStatusSince,
+    panes: snap.panes,
+    tasks: snap.tasks,
+    handoffs: snap.handoffs,
+    patrols: snap.patrols,
+    recentPatrolRuns: snap.recentPatrolRuns,
+    alerts: snap.alerts,
+    focusedPaneId,
+    activeWorkspaceTabId,
+    activePaneTab: resolveActiveTabAfterWorkspaceSync(snap.workspace, state.activePaneTab),
+    loadingSnapshot: false,
+  };
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -956,21 +1020,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
 
-      if (nextId) {
-        await get().selectWorkspace(nextId);
-      } else {
-        set({
-          activeWorkspaceId: null,
-          activeWorkspace: null,
-          panes: [],
-          tasks: [],
-          handoffs: [],
-          patrols: [],
-          recentPatrolRuns: [],
-          alerts: [],
-        });
-        wsClient.subscribeWorkspace(null);
-      }
+      await get().selectWorkspace(nextId);
     } catch {
       set({ loadingWorkspaces: false });
     }
@@ -994,11 +1044,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   selectWorkspace: async (workspaceId) => {
+    const seq = ++snapshotRequestSeq;
     if (!workspaceId) {
       writeStorage(STORAGE_KEYS.activeWorkspaceId, '');
       wsClient.subscribeWorkspace(null);
       set((state) => ({
         activeWorkspaceId: null,
+        loadingSnapshot: false,
         activeWorkspace: null,
         panes: [],
         tasks: [],
@@ -1027,6 +1079,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeWorkspaceId: workspaceId,
       loadingSnapshot: true,
       selectedTaskId: null,
+      focusedPaneId: null,
       maximizedPaneId: null,
       activePaneTab: null,
       activeWorkspaceTabId: null,
@@ -1041,46 +1094,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     try {
       const snap = await apiClient.getWorkspaceSnapshot(workspaceId);
-      const initialTabs = buildWorkspaceTabs(snap.workspace.panes, savedTabOrder);
-      const initialFocusId =
-        initialTabs[0]?.paneIds[0] ?? snap.panes[0]?.paneId ?? snap.workspace.panes[0]?.id ?? null;
-      const now = Date.now();
-      set((state) => {
-        const nextSince = { ...state.paneStatusSince };
-        for (const p of snap.panes) {
-          if (nextSince[p.paneId] === undefined) {
-            nextSince[p.paneId] = now;
-          }
-        }
-        return {
-          activeWorkspace: snap.workspace,
-          workspaces: state.workspaces.some((w) => w.id === snap.workspace.id)
-            ? state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w))
-            : [...state.workspaces, snap.workspace],
-          workspaceSummaries: {
-            ...state.workspaceSummaries,
-            [snap.workspace.id]: {
-              runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
-              openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
-              readyTaskCount: snap.tasks.filter((t) => !t.archived && t.status === 'ready').length,
-              enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
-              panes: snap.panes,
-            },
-          },
-          paneStatusSince: nextSince,
-          panes: snap.panes,
-          tasks: snap.tasks,
-          handoffs: snap.handoffs,
-          patrols: snap.patrols,
-          recentPatrolRuns: snap.recentPatrolRuns,
-          alerts: snap.alerts,
-          focusedPaneId: initialFocusId,
-          activeWorkspaceTabId: initialTabs[0]?.id ?? null,
-          loadingSnapshot: false,
-        };
-      });
+      if (!isCurrentSnapshot(get(), workspaceId, seq)) return;
+      set((state) => applyWorkspaceSnapshot(state, workspaceId, seq, snap));
     } catch (err) {
+      if (!isCurrentSnapshot(get(), workspaceId, seq)) return;
       set({ loadingSnapshot: false });
+      // Clearing the loading flag can synchronously notify a subscriber that selects another workspace.
+      if (!isCurrentSnapshot(get(), workspaceId, seq)) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.loadFailed'),
         description: getErrorMessage(err),
@@ -1091,43 +1111,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshActiveWorkspace: async () => {
     const wid = get().activeWorkspaceId;
+    const seq = ++snapshotRequestSeq;
     if (!wid) return;
     try {
       const snap = await apiClient.getWorkspaceSnapshot(wid);
-      const now = Date.now();
-      set((state) => {
-        const nextSince = { ...state.paneStatusSince };
-        for (const p of snap.panes) {
-          const prev = state.panes.find((item) => item.paneId === p.paneId);
-          if (nextSince[p.paneId] === undefined || (prev && prev.status !== p.status)) {
-            nextSince[p.paneId] = now;
-          }
-        }
-        return {
-          activeWorkspace: snap.workspace,
-          workspaces: state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w)),
-          workspaceSummaries: {
-            ...state.workspaceSummaries,
-            [snap.workspace.id]: {
-              runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
-              openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
-              readyTaskCount: snap.tasks.filter((t) => !t.archived && t.status === 'ready').length,
-              enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
-              panes: snap.panes,
-            },
-          },
-          paneStatusSince: nextSince,
-          panes: snap.panes,
-          tasks: snap.tasks,
-          handoffs: snap.handoffs,
-          patrols: snap.patrols,
-          recentPatrolRuns: snap.recentPatrolRuns,
-          alerts: snap.alerts,
-          activePaneTab: resolveActiveTabAfterWorkspaceSync(snap.workspace, state.activePaneTab),
-        };
-      });
+      if (!isCurrentSnapshot(get(), wid, seq)) return;
+      set((state) => applyWorkspaceSnapshot(state, wid, seq, snap));
     } catch {
-      // silent background refresh error
+      set((state) => isCurrentSnapshot(state, wid, seq) && state.loadingSnapshot
+        ? { loadingSnapshot: false }
+        : state);
     }
   },
 
