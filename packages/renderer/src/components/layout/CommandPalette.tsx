@@ -27,6 +27,7 @@ import {
 import type { PaneRole, PaneStatus } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { PANE_STATUS_META } from '../../utils/format';
 
 interface CommandPaletteProps {
@@ -42,6 +43,7 @@ export interface PaletteItem {
   title: string;
   subtitle?: string;
   keywords?: string;
+  aliases?: readonly string[];
   shortcut?: string;
   icon: typeof Terminal;
   statusDotClass?: string;
@@ -64,12 +66,22 @@ const PANE_ROLE_KEYS: Record<PaneRole, TranslationKey> = {
   custom: 'shell.role.custom',
 };
 
+const PRESET_SEARCH_ALIASES: Partial<Record<ThemePresetId, readonly string[]>> = {
+  'everforest-dark': ['Ghostty', '常青森林深色', '常绿森林深色'],
+  'tokyo-night': ['东京之夜', '东京夜色'],
+  'catppuccin-mocha': ['摩卡', '猫布奇诺', '卡布奇诺'],
+  nord: ['北欧', '极光'],
+  'gruvbox-dark': ['复古深色', '复古暖色', '格鲁夫'],
+  'everforest-light': ['常青森林浅色', '常绿森林浅色'],
+};
+
 export function buildSystemPaletteItems(params: {
   activeWorkspaceName?: string;
   theme: 'dark' | 'light';
   locale?: Locale;
   onRefreshWorkspace: () => void;
   onToggleTheme: () => void;
+  onSetThemePreset?: (id: ThemePresetId) => void;
   onSwitchLanguage?: () => void;
   onOpenShortcutsAbout: () => void;
 }): PaletteItem[] {
@@ -126,6 +138,24 @@ export function buildSystemPaletteItems(params: {
       run: params.onOpenShortcutsAbout,
     },
   );
+
+  const { onSetThemePreset } = params;
+  if (onSetThemePreset) {
+    const category = t('settings.general.theme');
+    const otherLocale = locale === 'en' ? 'zh-CN' : 'en';
+    for (const { id, appearance } of THEME_PRESETS) {
+      const nameKey = `theme.preset.${id}` as const;
+      result.push({
+        id: `action-theme-${id}`,
+        category,
+        title: t(nameKey),
+        aliases: [id, translate(otherLocale, nameKey), ...(PRESET_SEARCH_ALIASES[id] ?? [])],
+        keywords: 'theme preset appearance 主题 预设 外观 配色',
+        icon: appearance === 'dark' ? Moon : Sun,
+        run: () => onSetThemePreset(id),
+      });
+    }
+  }
   return result;
 }
 
@@ -134,13 +164,12 @@ export function scoreMatch(query: string, item: PaletteItem): number {
   if (!q) return 1;
 
   const title = item.title.toLowerCase();
-  const haystack = `${item.title} ${item.subtitle ?? ''} ${item.category} ${item.keywords ?? ''}`.toLowerCase();
-
-  if (title === q) return 1000;
+  if (title === q || item.aliases?.some((alias) => alias.toLowerCase() === q)) return 1000;
   if (title.startsWith(q)) return 800;
   const titleIdx = title.indexOf(q);
   if (titleIdx !== -1) return 600 - titleIdx;
 
+  const haystack = `${item.title} ${item.subtitle ?? ''} ${item.category} ${item.keywords ?? ''} ${item.aliases?.join(' ') ?? ''}`.toLowerCase();
   const hayIdx = haystack.indexOf(q);
   if (hayIdx !== -1) return 400 - hayIdx;
 
@@ -203,6 +232,7 @@ export function CommandPalette({
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
   const paneAction = useAppStore((s) => s.paneAction);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const setThemePreset = useAppStore((s) => s.setThemePreset);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
   const toggleChangesDrawer = useAppStore((s) => s.toggleChangesDrawer);
   const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
@@ -546,6 +576,7 @@ export function CommandPalette({
         locale,
         onRefreshWorkspace: () => void refreshActiveWorkspace(),
         onToggleTheme: () => toggleTheme(),
+        onSetThemePreset: setThemePreset,
         onSwitchLanguage: () => setLocale(locale === 'zh-CN' ? 'en' : 'zh-CN'),
         onOpenShortcutsAbout: () => setShortcutsModalOpen(true),
       }),
@@ -575,6 +606,7 @@ export function CommandPalette({
     jumpToWorkspacePane,
     paneAction,
     toggleTheme,
+    setThemePreset,
     toggleRailCollapsed,
     toggleChangesDrawer,
     setChangesDrawerOpen,

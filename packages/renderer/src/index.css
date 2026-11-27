@@ -4,60 +4,154 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg-app: #f5f5f7;
-  --bg-rail: #ececef;
-  --bg-surface: #ffffff;
-  --bg-elevated: #f1f1f4;
-  --bg-hover: #e4e4ea;
-  --bg-terminal: #fafafa;
-  --border-subtle: rgba(9, 9, 11, 0.09);
-  --border-default: rgba(9, 9, 11, 0.14);
-  --border-strong: rgba(9, 9, 11, 0.24);
-  --text-primary: #09090b;
-  --text-secondary: #52525b;
-  --text-muted: #686871;
-  --text-faint: #9898a1;
-  --accent: #059669;
-  --accent-fg: #047857;
-  --accent-soft: rgba(5, 150, 105, 0.10);
-  --accent-border: rgba(5, 150, 105, 0.30);
   --z-sticky: 20;
   --z-nav: 30;
   --z-drawer-bottom: 40;
   --z-sheet-docked: 46;
   --z-overlay: 50;
   --z-toast: 60;
+}
+
+/* Resolve derived tokens at each theme boundary, including a settings preview. */
+:root, [data-theme] {
+  --border-subtle: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  --border-default: color-mix(in srgb, var(--text-primary) 16%, transparent);
+  --border-strong: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent-fg) 12%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent-fg) 35%, transparent);
+}
+
+:where(:root), [data-theme='light'] {
+  --bg-app: #f5f5f7;
+  --bg-rail: #ececef;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f1f4;
+  --bg-hover: #e4e4ea;
+  --bg-terminal: #fafafa;
+  --text-primary: #09090b;
+  --text-secondary: #52525b;
+  --text-muted: #686871;
+  --text-faint: #71717a;
+  --accent: #047857;
+  --accent-fg: #047857;
   color-scheme: light;
 }
 
-.dark {
+:where(.dark), [data-theme='dark'] {
   --bg-app: #09090b;
   --bg-rail: #0e0e12;
   --bg-surface: #141418;
   --bg-elevated: #1b1b22;
   --bg-hover: #24242d;
   --bg-terminal: #0a0a0c;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-default: rgba(255, 255, 255, 0.13);
-  --border-strong: rgba(255, 255, 255, 0.22);
   --text-primary: #ececef;
   --text-secondary: #a1a1aa;
   --text-muted: #8a8a94;
-  --text-faint: #5c5c66;
-  --accent: #10b981;
+  --text-faint: #80808c;
+  --accent: #047857;
   --accent-fg: #34d399;
-  --accent-soft: rgba(16, 185, 129, 0.12);
-  --accent-border: rgba(16, 185, 129, 0.32);
   color-scheme: dark;
 }
 
-::selection {
-  background-color: rgba(5, 150, 105, 0.20);
-  color: var(--text-primary);
+[data-theme='everforest-dark'] {
+  --bg-app: #232a2e;
+  --bg-rail: #272e33;
+  --bg-surface: #2d353b;
+  --bg-elevated: #343f44;
+  --bg-hover: #3d484d;
+  --bg-terminal: #2d353b;
+  --border-default: #475258;
+  --text-primary: #d3c6aa;
+  --text-secondary: #bdc3b0;
+  --text-muted: #a3afa4;
+  --text-faint: #919f95;
+  --accent: #52633d;
+  --accent-fg: #a7c080;
+  color-scheme: dark;
 }
 
-.dark ::selection {
-  background-color: rgba(16, 185, 129, 0.28);
+[data-theme='tokyo-night'] {
+  --bg-app: #16161e;
+  --bg-rail: #181922;
+  --bg-surface: #202232;
+  --bg-elevated: #292d41;
+  --bg-hover: #343a50;
+  --bg-terminal: #1a1b26;
+  --text-primary: #c0caf5;
+  --text-secondary: #a9b1d6;
+  --text-muted: #98a4c6;
+  --text-faint: #8a97b8;
+  --accent: #425d98;
+  --accent-fg: #7aa2f7;
+  color-scheme: dark;
+}
+
+[data-theme='catppuccin-mocha'] {
+  --bg-app: #11111b;
+  --bg-rail: #181825;
+  --bg-surface: #1e1e2e;
+  --bg-elevated: #29293b;
+  --bg-hover: #313244;
+  --bg-terminal: #1e1e2e;
+  --text-primary: #cdd6f4;
+  --text-secondary: #bac2de;
+  --text-muted: #a6adc8;
+  --text-faint: #9399b2;
+  --accent: #70528c;
+  --accent-fg: #cba6f7;
+  color-scheme: dark;
+}
+
+[data-theme='nord'] {
+  --bg-app: #242933;
+  --bg-rail: #292e39;
+  --bg-surface: #323946;
+  --bg-elevated: #3b4252;
+  --bg-hover: #434c5e;
+  --bg-terminal: #2e3440;
+  --text-primary: #eceff4;
+  --text-secondary: #d8dee9;
+  --text-muted: #b1becf;
+  --text-faint: #9faec2;
+  --accent: #455f73;
+  --accent-fg: #88c0d0;
+  color-scheme: dark;
+}
+
+[data-theme='gruvbox-dark'] {
+  --bg-app: #1d2021;
+  --bg-rail: #242322;
+  --bg-surface: #282828;
+  --bg-elevated: #32302f;
+  --bg-hover: #3c3836;
+  --bg-terminal: #282828;
+  --text-primary: #ebdbb2;
+  --text-secondary: #d5c4a1;
+  --text-muted: #bdae93;
+  --text-faint: #a89984;
+  --accent: #85501d;
+  --accent-fg: #fabd2f;
+  color-scheme: dark;
+}
+
+[data-theme='everforest-light'] {
+  --bg-app: #f1edd8;
+  --bg-rail: #e8e5d0;
+  --bg-surface: #fffbee;
+  --bg-elevated: #f6f1df;
+  --bg-hover: #e5e4cf;
+  --bg-terminal: #fdf6e3;
+  --text-primary: #44534f;
+  --text-secondary: #546257;
+  --text-muted: #626f5e;
+  --text-faint: #68735f;
+  --accent: #506335;
+  --accent-fg: #486127;
+  color-scheme: light;
+}
+
+::selection {
+  background-color: var(--accent-border);
   color: var(--text-primary);
 }
 
@@ -116,7 +210,7 @@ body,
   background: transparent;
 }
 
-/* xterm refinements — enforce theme terminal background in both Paper Light & Carbon Dark */
+/* The terminal canvas and its surrounding padding share the preset background. */
 .xterm {
   height: 100%;
   padding: 6px 10px;

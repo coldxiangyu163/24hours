@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Keyboard, Minus, Moon, Plus, Sun } from 'lucide-react';
+import { Check, Keyboard, Minus, Moon, Plus, Sun } from 'lucide-react';
 import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
@@ -9,11 +9,12 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { Switch } from '../common/Switch';
+import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 
 export function GeneralSection() {
   const { locale, setLocale, t } = useI18n();
-  const theme = useAppStore((s) => s.theme);
-  const setTheme = useAppStore((s) => s.setTheme);
+  const themePreset = useAppStore((s) => s.themePreset);
+  const setThemePreset = useAppStore((s) => s.setThemePreset);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
   const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
@@ -173,36 +174,47 @@ export function GeneralSection() {
           </div>
 
           {/* Theme */}
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.general.theme')}
-              </div>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                {t('settings.general.themeHint')}
-              </p>
+          <div className="@container px-4 py-3.5">
+            <div className="text-xs font-medium text-[var(--text-primary)]">
+              {t('settings.general.theme')}
             </div>
-            <div className={segmentedTrackClass} role="group" aria-label={t('settings.general.theme')}>
-              <button
-                type="button"
-                data-testid="theme-switch-dark"
-                aria-pressed={theme === 'dark'}
-                onClick={() => setTheme('dark')}
-                className={getSegmentClass(theme === 'dark')}
-              >
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t('settings.general.themeDark')}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="theme-switch-light"
-                aria-pressed={theme === 'light'}
-                onClick={() => setTheme('light')}
-                className={getSegmentClass(theme === 'light')}
-              >
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t('settings.general.themeLight')}</span>
-              </button>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              {t('settings.general.themeHint')}
+            </p>
+            <div role="group" aria-label={t('settings.general.theme')} className="mt-3 grid gap-4 @2xl:grid-cols-4">
+              {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
+                <fieldset key={appearance} className={appearance === 'dark' ? 'min-w-0 @2xl:col-span-3' : 'min-w-0'}>
+                  <legend className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                    {appearance === 'dark' ? <Moon className="size-3" aria-hidden="true" /> : <Sun className="size-3" aria-hidden="true" />}
+                    {t(labelKey)}
+                  </legend>
+                  <div className={`grid grid-cols-2 gap-2 @md:grid-cols-3 ${appearance === 'light' ? '@2xl:grid-cols-1' : ''}`}>
+                    {presets.map((preset) => {
+                      const active = preset.id === themePreset;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`theme-switch-${preset.id}`}
+                          aria-pressed={active}
+                          onClick={() => setThemePreset(preset.id)}
+                          className={`flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border p-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                          }`}
+                        >
+                          <ThemePreview preset={preset} />
+                          <span className="grid w-full grid-cols-[1fr_0.875rem] items-center gap-1 px-1.5 pb-1 text-xs leading-4 font-medium text-[var(--text-primary)]">
+                            <span className="min-w-0">{t(`theme.preset.${preset.id}`)}</span>
+                            {active && <Check aria-hidden="true" className="size-3.5 text-[var(--accent-fg)]" strokeWidth={2.5} />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              ))}
             </div>
           </div>
 

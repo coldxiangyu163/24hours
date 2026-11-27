@@ -1,91 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronUp, X } from 'lucide-react';
-import { Terminal, type ITheme } from '@xterm/xterm';
+import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { wsClient } from '../../api/ws';
 import { useI18n } from '../../i18n';
-import { useAppStore, type ThemeMode } from '../../store/appStore';
+import { useAppStore } from '../../store/appStore';
+import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
-
-// Byte-identical to --bg-terminal in packages/renderer/src/index.css (.dark)
-const DARK_XTERM_THEME: ITheme = {
-  background: '#0a0a0c',
-  foreground: '#e4e4e7',
-  cursor: '#34d399',
-  cursorAccent: '#0a0a0c',
-  selectionBackground: 'rgba(16, 185, 129, 0.28)',
-  black: '#18181b',
-  red: '#f87171',
-  green: '#34d399',
-  yellow: '#fbbf24',
-  blue: '#60a5fa',
-  magenta: '#c084fc',
-  cyan: '#22d3ee',
-  white: '#d4d4d8',
-  brightBlack: '#71717a',
-  brightRed: '#fca5a5',
-  brightGreen: '#6ee7b7',
-  brightYellow: '#fcd34d',
-  brightBlue: '#93c5fd',
-  brightMagenta: '#d8b4fe',
-  brightCyan: '#67e8f9',
-  brightWhite: '#f4f4f6',
-};
-
-// Byte-identical to --bg-terminal in packages/renderer/src/index.css (:root)
-// Deepened ANSI palette for WCAG AA contrast on #fafafa paper light canvas
-const LIGHT_XTERM_THEME: ITheme = {
-  background: '#fafafa',
-  foreground: '#18181b',
-  cursor: '#059669',
-  cursorAccent: '#fafafa',
-  selectionBackground: 'rgba(5, 150, 105, 0.20)',
-  black: '#18181b',
-  red: '#b91c1c',
-  green: '#047857',
-  yellow: '#b45309',
-  blue: '#1d4ed8',
-  magenta: '#7e22ce',
-  cyan: '#0e7490',
-  white: '#52525b',
-  brightBlack: '#52525b',
-  brightRed: '#dc2626',
-  brightGreen: '#057a55',
-  brightYellow: '#a16207',
-  brightBlue: '#2563eb',
-  brightMagenta: '#9333ea',
-  brightCyan: '#0c7792',
-  brightWhite: '#09090b',
-};
-
-const SEARCH_DECORATIONS_DARK: NonNullable<ISearchOptions['decorations']> = {
-  matchBackground: '#27272a',
-  matchBorder: '#52525b',
-  matchOverviewRuler: '#52525b',
-  activeMatchBackground: '#10b981',
-  activeMatchBorder: '#34d399',
-  activeMatchColorOverviewRuler: '#34d399',
-};
-
-const SEARCH_DECORATIONS_LIGHT: NonNullable<ISearchOptions['decorations']> = {
-  matchBackground: '#e4e4e7',
-  matchBorder: '#a1a1aa',
-  matchOverviewRuler: '#a1a1aa',
-  activeMatchBackground: '#059669',
-  activeMatchBorder: '#047857',
-  activeMatchColorOverviewRuler: '#047857',
-};
-
-function getXtermTheme(theme: ThemeMode): ITheme {
-  return theme === 'light' ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
-}
-
-function getSearchDecorations(theme: ThemeMode): NonNullable<ISearchOptions['decorations']> {
-  return theme === 'light' ? SEARCH_DECORATIONS_LIGHT : SEARCH_DECORATIONS_DARK;
-}
 
 export const DEFAULT_TERMINAL_SCROLLBACK = 3000;
 
@@ -135,7 +59,7 @@ export function TerminalView({
   const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
 
   const { t } = useI18n();
-  const theme = useAppStore((s) => s.theme);
+  const themePreset = useAppStore((s) => s.themePreset);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
 
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
@@ -201,7 +125,7 @@ export function TerminalView({
       const options: ISearchOptions = {
         caseSensitive: cs,
         incremental,
-        decorations: getSearchDecorations(useAppStore.getState().theme),
+        decorations: getSearchDecorations(useAppStore.getState().themePreset),
       };
       const found =
         direction === 'prev' ? addon.findPrevious(q, options) : addon.findNext(q, options);
@@ -233,7 +157,7 @@ export function TerminalView({
       cursorStyle: 'bar',
       scrollback: DEFAULT_TERMINAL_SCROLLBACK,
       allowProposedApi: true,
-      theme: getXtermTheme(initialState.theme),
+      theme: getThemePreset(initialState.themePreset).xtermTheme,
     });
 
     const fitAddon = new FitAddon();
@@ -526,12 +450,23 @@ export function TerminalView({
     };
   }, [paneId, isPaneVisible, isDocumentVisible, effectivelyVisible]);
 
-  // Sync dark/light color theme dynamically without recreating PTY terminal
+  const refreshSearchDecorations = useEffectEvent((term: Terminal) => {
+    const addon = searchAddonRef.current;
+    if (!searchOpen || !searchQuery || !addon) return;
+    const viewportY = term.buffer.active.viewportY;
+    // The addon caches highlights by query. Clearing them makes the next search
+    // repaint every match and start at the current selection instead of advancing.
+    addon.clearDecorations();
+    runSearch('next', searchQuery, caseSensitive, true);
+    if (term.buffer.active.viewportY !== viewportY) term.scrollToLine(viewportY);
+  });
+
   useEffect(() => {
-    if (termRef.current) {
-      termRef.current.options.theme = getXtermTheme(theme);
-    }
-  }, [theme]);
+    const term = termRef.current;
+    if (!term) return;
+    term.options.theme = getThemePreset(themePreset).xtermTheme;
+    refreshSearchDecorations(term);
+  }, [themePreset]);
 
   // Reactively apply terminalFontSize zoom without recreating PTY terminal
   useEffect(() => {

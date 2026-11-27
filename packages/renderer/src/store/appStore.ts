@@ -42,9 +42,10 @@ import {
   resolveInitialLocale,
   type Locale,
 } from '../i18n/types';
+import { getThemePreset, isThemePresetId, type ThemeAppearance, type ThemePresetId } from '../theme/presets';
 import type { NavViewId, NotificationTarget } from '../vite-env';
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
 export type SettingsTabId =
   | 'general'
@@ -80,6 +81,7 @@ const VALID_NAV_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols
 
 const STORAGE_KEYS = {
   theme: '24hours:theme',
+  alternateTheme: '24hours:alternateTheme',
   locale: LOCALE_STORAGE_KEY,
   daemonUrl: '24hours:daemonUrl',
   authToken: '24hours:authToken',
@@ -231,9 +233,15 @@ function emitDesktopNotification(
   }
 }
 
-function resolveInitialTheme(): ThemeMode {
+function resolveInitialThemePreset(): ThemePresetId {
   const saved = readStorage(STORAGE_KEYS.theme);
-  return saved === 'light' ? 'light' : 'dark';
+  return isThemePresetId(saved) ? saved : 'dark';
+}
+
+function resolveAlternateTheme(appearance: ThemeMode): ThemePresetId {
+  const saved = readStorage(STORAGE_KEYS.alternateTheme);
+  if (isThemePresetId(saved) && getThemePreset(saved).appearance !== appearance) return saved;
+  return appearance === 'dark' ? 'light' : 'dark';
 }
 
 function resolveInitialTerminalFontSize(): number {
@@ -242,9 +250,15 @@ function resolveInitialTerminalFontSize(): number {
   return clampTerminalFontSize(Number(saved));
 }
 
-function applyThemeToDocument(theme: ThemeMode): void {
-  if (typeof document === 'undefined') return;
-  document.documentElement.classList.toggle('dark', theme === 'dark');
+function applyThemeToDocument(presetId: ThemePresetId): ThemeMode {
+  const { appearance } = getThemePreset(presetId);
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.dataset.theme = presetId;
+    root.classList.toggle('dark', appearance === 'dark');
+    root.style.colorScheme = appearance;
+  }
+  return appearance;
 }
 
 function applyLocaleToDocument(locale: Locale): void {
@@ -255,6 +269,7 @@ function applyLocaleToDocument(locale: Locale): void {
 export interface AppState {
   // UI Shell
   theme: ThemeMode;
+  themePreset: ThemePresetId;
   locale: Locale;
   activeView: NavViewId;
   settingsTab: SettingsTabId;
@@ -304,7 +319,8 @@ export interface AppState {
   alerts: Alert[];
 
   // Actions: UI
-  setTheme: (theme: ThemeMode) => void;
+  setTheme: (presetId: ThemePresetId) => void;
+  setThemePreset: (presetId: ThemePresetId) => void;
   toggleTheme: () => void;
   setLocale: (locale: Locale) => void;
   setActiveView: (view: NavViewId) => void;
@@ -381,11 +397,12 @@ export interface AppState {
 
 const initialDaemonUrl = resolveInitialDaemonUrl();
 const initialAuthToken = resolveInitialAuthToken();
-const initialTheme = resolveInitialTheme();
+const initialThemePreset = resolveInitialThemePreset();
+const initialTheme = applyThemeToDocument(initialThemePreset);
+let alternateThemePreset = resolveAlternateTheme(initialTheme);
 const initialLocale = resolveInitialLocale();
 
 apiClient.setConfig(initialDaemonUrl, initialAuthToken);
-applyThemeToDocument(initialTheme);
 applyLocaleToDocument(initialLocale);
 
 function getErrorMessage(err: unknown): string {
@@ -474,6 +491,7 @@ function buildHandoffDeliveryToast(
 
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
+  themePreset: initialThemePreset,
   locale: initialLocale,
   activeView: 'panes',
   settingsTab: 'general',
@@ -519,16 +537,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   recentPatrolRuns: [],
   alerts: [],
 
-  setTheme: (theme) => {
-    writeStorage(STORAGE_KEYS.theme, theme);
-    applyThemeToDocument(theme);
-    set({ theme });
+  setTheme: (presetId) => get().setThemePreset(presetId),
+
+  setThemePreset: (value) => {
+    const presetId = isThemePresetId(value) ? value : 'dark';
+    const theme = applyThemeToDocument(presetId);
+    const current = get();
+    writeStorage(STORAGE_KEYS.theme, presetId);
+    if (theme !== current.theme) {
+      alternateThemePreset = current.themePreset;
+      writeStorage(STORAGE_KEYS.alternateTheme, alternateThemePreset);
+    }
+    set({ theme, themePreset: presetId });
   },
 
-  toggleTheme: () => {
-    const next: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
-    get().setTheme(next);
-  },
+  toggleTheme: () => get().setThemePreset(alternateThemePreset),
 
   setLocale: (locale) => {
     writeStorage(STORAGE_KEYS.locale, locale);
