@@ -196,6 +196,7 @@ export function formatPaneStatus(panes: readonly PaneRuntimeState[]): string {
   if (panes.length === 0) {
     return 'No panes configured in this workspace.';
   }
+  const hasSession = panes.some((p) => Boolean(p.sessionId?.trim()));
   const hasWorktree = panes.some((p) => Boolean(p.worktreePath?.trim()));
   const rows = panes.map((p) => {
     const lastTs = p.lastOutputAt ?? p.lastHumanInputAt ?? p.startedAt;
@@ -210,6 +211,9 @@ export function formatPaneStatus(panes: readonly PaneRuntimeState[]): string {
       p.pid !== undefined ? String(p.pid) : '-',
       formatRelativeTime(lastTs),
     ];
+    if (hasSession) {
+      baseRow.push(p.sessionId?.trim().slice(0, 12) || '-');
+    }
     if (hasWorktree) {
       baseRow.push(p.worktreePath?.trim() || '-');
     }
@@ -224,6 +228,7 @@ export function formatPaneStatus(panes: readonly PaneRuntimeState[]): string {
     'TASK',
     'PID',
     'LAST ACTIVITY',
+    ...(hasSession ? ['SESSION'] : []),
     ...(hasWorktree ? ['WORKTREE'] : []),
   ];
   return renderTable(headers, rows);

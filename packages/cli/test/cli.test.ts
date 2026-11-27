@@ -1546,6 +1546,33 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(wtStatus.stdout).toContain('/repo/.24hours/worktrees/task-1');
   });
 
+  it('omits SESSION from `24h status` when all session IDs are missing or blank', async () => {
+    mockPanes = [makePane(), makePane({ paneId: 'p-rev', sessionId: ' \t ' })];
+
+    const result = await execCli(['status', '--url', baseUrl, '-w', 'ws-1']);
+    expect(result.code).toBe(0);
+    expect(result.stdout).not.toContain('SESSION');
+  });
+
+  it('shows trimmed session ID prefixes and placeholders before WORKTREE in `24h status`', async () => {
+    const worktreePath = '/repo/.24hours/worktrees/task-1';
+    mockPanes = [
+      makePane({ worktreePath }),
+      makePane({ paneId: 'p-rev', name: 'Review', role: 'review', sessionId: '  0123456789abcdef  ' }),
+      makePane({ paneId: 'p-adv', name: 'Advisor', role: 'advisor', sessionId: '  ' }),
+    ];
+
+    const result = await execCli(['status', '--url', baseUrl, '-w', 'ws-1']);
+    expect(result.code).toBe(0);
+    const [header, , ...rows] = result.stdout.split('\n').map((line) => line.split(/ {2,}/));
+    expect(header?.slice(-3)).toEqual(['LAST ACTIVITY', 'SESSION', 'WORKTREE']);
+    expect(rows.map((row) => row.slice(-2))).toEqual([
+      ['-', worktreePath],
+      ['0123456789ab', '-'],
+      ['-', '-'],
+    ]);
+  });
+
   it('forwards X-Pane-Id and X-Hook-Token headers on tasks merge (pane vs human caller)', async () => {
     // 1. Agent Advisor pane env: forwards X-Pane-Id + X-Hook-Token and sends callerPaneId (no confirmHumanApproval)
     const advisorMerge = await execCli(
