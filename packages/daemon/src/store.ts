@@ -359,7 +359,7 @@ export interface CreateHandoffRecordInput {
   message: string;
   attachments?: TaskAttachment[];
   round?: number;
-  synthesisHeadSha?: string;
+  synthesisKey?: string;
   maxRounds?: number;
   escalatedToAdvisor?: boolean;
   deliveryStatus?: HandoffDeliveryStatus;
@@ -1553,7 +1553,7 @@ export class DaemonStore {
       .prepare(
         `INSERT INTO handoffs (
           id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
-          kind, message, attachments_json, round, synthesis_head_sha, max_rounds, escalated_to_advisor, delivery_status,
+          kind, message, attachments_json, round, synthesis_key, max_rounds, escalated_to_advisor, delivery_status,
           respect_draft_shield, wait_for_idle, delivered_at, error, delivery_error, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -1569,7 +1569,7 @@ export class DaemonStore {
         input.message,
         JSON.stringify(attachments),
         input.round ?? null,
-        input.synthesisHeadSha ?? null,
+        input.synthesisKey ?? null,
         input.maxRounds ?? null,
         input.escalatedToAdvisor ? 1 : 0,
         deliveryStatus,
@@ -1636,21 +1636,19 @@ export class DaemonStore {
     return Number(row.round ?? 0);
   }
 
-  hasApprovalSynthesisReceipt(
+  getSynthesisDeliveryState(
     taskId: string,
     advisorPaneId: string,
-    round: number,
-    headSha: string | undefined,
-    latestVoteAt: string,
-  ): boolean {
-    const receipt = this.db
+    synthesisKey: string,
+  ): 'active_or_delivered' | 'failed_only' | 'none' {
+    const row = this.db
       .prepare(
-        `SELECT 1 FROM handoffs WHERE task_id = ? AND to_pane_id = ? AND round = ?
-           AND kind = 'review_approved' AND synthesis_head_sha = ? AND created_at >= ?
-           AND delivery_status NOT IN ('failed', 'cancelled') LIMIT 1`,
+        `SELECT MAX(delivery_status NOT IN ('failed', 'cancelled')) AS active
+         FROM handoffs WHERE task_id = ? AND to_pane_id = ? AND synthesis_key = ?`,
       )
-      .get(taskId, advisorPaneId, round, headSha ?? '', latestVoteAt);
-    return receipt !== undefined;
+      .get(taskId, advisorPaneId, synthesisKey) as { active: number | null };
+    if (row.active === null) return 'none';
+    return row.active === 1 ? 'active_or_delivered' : 'failed_only';
   }
 
   listHandoffs(

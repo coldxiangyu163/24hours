@@ -1,6 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
+import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 
 export const LATEST_SCHEMA_VERSION = 7 as const;
 
@@ -130,6 +132,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   kind TEXT NOT NULL,
   message TEXT NOT NULL,
   round INTEGER,
+  synthesis_key TEXT,
   max_rounds INTEGER,
   escalated_to_advisor INTEGER NOT NULL DEFAULT 0,
   delivery_status TEXT NOT NULL DEFAULT 'queued',
@@ -228,6 +231,63 @@ function addColumnIfMissing(
   }
 }
 
+function migrateSynthesisKeys(db: DatabaseSync): void {
+  if (!hasTable(db, 'handoffs')) return;
+  addColumnIfMissing(db, 'handoffs', 'synthesis_key', 'TEXT');
+  if (!hasColumn(db, 'tasks', 'review_verdicts_json') || !hasTable(db, 'panes')) return;
+
+  const loadReceipts = db.prepare(`SELECT id, round, message, attachments_json FROM handoffs
+    WHERE task_id = ? AND to_role = 'advisor' AND instr(message, '[Advisor Synthesis R' || round || '] ') > 0`);
+  const loadPanes = db.prepare(`SELECT id, name FROM panes WHERE workspace_id = ? AND role = 'review'
+    ORDER BY sort_order, created_at`);
+  const bind = db.prepare('UPDATE handoffs SET synthesis_key = ? WHERE id = ?');
+  const tasks = db.prepare(`SELECT id, workspace_id, review_verdicts_json FROM tasks
+    WHERE json_valid(review_verdicts_json)`);
+
+  for (const task of tasks.iterate()) {
+    const receipts = loadReceipts.all(task.id) as Array<{
+      id: string;
+      round: number;
+      message: string;
+      attachments_json: string;
+    }>;
+    if (!receipts.length) continue;
+    const verdicts: ReviewVerdict[] = JSON.parse(String(task.review_verdicts_json));
+    if (!Array.isArray(verdicts)) continue;
+    const panes = loadPanes.all(task.workspace_id) as Array<Pick<PaneConfig, 'id' | 'name'>>;
+    for (const round of new Set(receipts.map((r) => r.round))) {
+      const bySha = new Map<string, Map<string, ReviewVerdict>>();
+      for (const vote of verdicts) {
+        if (vote?.round !== round) continue;
+        const sha = vote.headSha ?? '';
+        let votes = bySha.get(sha);
+        if (!votes) {
+          votes = new Map();
+          bySha.set(sha, votes);
+        }
+        votes.set(vote.reviewerPaneId, vote);
+      }
+      const candidates = Array.from(bySha, ([sha, votes]) => ({
+        text: formatCollectedReviews(panes, votes),
+        key: computeSynthesisKey(round, sha, panes, votes),
+      }));
+      for (const receipt of receipts) {
+        if (receipt.round !== round) continue;
+        let body = receipt.message;
+        const attachmentOffset = body.lastIndexOf('\n\n[Attachments (');
+        if (attachmentOffset >= 0) {
+          const text = body.slice(0, attachmentOffset);
+          const attachments: TaskAttachment[] = JSON.parse(receipt.attachments_json);
+          if (appendMissingAttachments(text, attachments) === body) body = text;
+        }
+        // Legacy messages used a space or a newline before the complete collected-verdicts section.
+        const matches = candidates.filter(({ text }) => body.endsWith(` ${text}`) || body.endsWith(`\n${text}`));
+        if (matches.length === 1) bind.run(matches[0].key, receipt.id);
+      }
+    }
+  }
+}
+
 const MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 1,
@@ -320,25 +380,8 @@ const MIGRATIONS: readonly SchemaMigration[] = [
   },
   {
     version: 7,
-    name: 'synthesis_receipt_head_sha',
-    up: (db) => {
-      if (!hasTable(db, 'handoffs')) return;
-      addColumnIfMissing(db, 'handoffs', 'synthesis_head_sha', 'TEXT');
-      if (!hasTable(db, 'task_events')) return;
-      // Older daemons recorded the vote immediately before creating its summary handoff.
-      // Leave ambiguous timestamps unbound so another SHA's receipt cannot suppress a retry.
-      db.exec(`UPDATE handoffs AS h SET synthesis_head_sha = (
-        SELECT CASE WHEN COUNT(DISTINCT COALESCE(e.payload_json ->> 'headSha', '')) = 1
-                    THEN MIN(COALESCE(e.payload_json ->> 'headSha', '')) END
-        FROM task_events AS e
-        WHERE e.task_id = h.task_id AND e.type = 'review_recorded' AND e.created_at <= h.created_at
-          AND e.payload_json ->> 'round' = h.round AND e.payload_json ->> 'decision' = 'approved'
-          AND e.payload_json ->> 'reviewMode' = 'advisor_synthesizes'
-        GROUP BY e.created_at ORDER BY e.created_at DESC LIMIT 1
-      ) WHERE h.kind = 'review_approved' AND h.from_role = 'review' AND h.to_role = 'advisor'
-          AND instr(h.message, '[Advisor Synthesis R' || h.round || '] ') > 0
-          AND h.delivery_status NOT IN ('failed', 'cancelled')`);
-    },
+    name: 'review_synthesis_vote_set',
+    up: migrateSynthesisKeys,
   },
 ];
 
@@ -353,7 +396,7 @@ export function listSchemaMigrations(db: DatabaseSync): SchemaMigrationRecord[] 
   }));
 }
 
-function runMigrations(db: DatabaseSync): number {
+export function runMigrations(db: DatabaseSync): number {
   db.exec(BOOTSTRAP_SQL);
 
   const appliedRows = db

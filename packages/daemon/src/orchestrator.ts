@@ -20,6 +20,7 @@ import {
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
 import type { GitManager } from './gitManager.js';
+import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 import type { PtyManager } from './ptyManager.js';
 import type { DaemonStore } from './store.js';
 
@@ -52,12 +53,6 @@ function formatTaskContextHeader(
   return header;
 }
 
-export function formatAttachmentsBlock(attachments: readonly TaskAttachment[]): string {
-  if (!attachments || attachments.length === 0) return '';
-  const lines = attachments.map((att) => `- [${att.kind}] ${att.name} -> ${att.path}`);
-  return `[Attachments (${attachments.length})]\n${lines.join('\n')}`;
-}
-
 function mergeUniqueAttachments(
   ...groups: Array<readonly TaskAttachment[] | undefined>
 ): TaskAttachment[] {
@@ -73,17 +68,6 @@ function mergeUniqueAttachments(
     }
   }
   return merged;
-}
-
-function appendMissingAttachments(
-  text: string,
-  attachments: readonly TaskAttachment[],
-): string {
-  if (!attachments || attachments.length === 0) return text;
-  const missing = attachments.filter((att) => !text.includes(att.path));
-  if (missing.length === 0) return text;
-  const block = formatAttachmentsBlock(missing);
-  return text.trim().length > 0 ? `${text}\n\n${block}` : block;
 }
 
 function attachTaskContext(
@@ -103,26 +87,6 @@ function attachTaskContext(
       : header;
   const mergedAttachments = mergeUniqueAttachments(task.attachments, options?.extraAttachments);
   return appendMissingAttachments(withHeader, mergedAttachments);
-}
-
-function formatCollectedReviews(
-  reviewPanes: readonly PaneConfig[],
-  votes: ReadonlyMap<string, ReviewVerdict>,
-): string {
-  const reported: string[] = [];
-  const pending: string[] = [];
-  for (const pane of reviewPanes) {
-    const vote = votes.get(pane.id);
-    if (vote) {
-      reported.push(`${pane.name}=${vote.decision} (${vote.summary})`);
-    } else {
-      pending.push(pane.name);
-    }
-  }
-  const progress = pending.length > 0
-    ? `Pending reviewers: ${pending.join(', ')}.`
-    : 'All reviewers reported — please synthesize findings and decide.';
-  return `\nCollected verdicts (${reported.length}/${reviewPanes.length}): ${reported.join('; ')}. ${progress}`;
 }
 
 export class Orchestrator {
@@ -155,7 +119,7 @@ export class Orchestrator {
     extra: {
       fromRole?: HandoffEvent['fromRole'];
       round?: number;
-      synthesisHeadSha?: string;
+      synthesisKey?: string;
       maxRounds?: number;
       escalatedToAdvisor?: boolean;
       skipTaskContextPrefix?: boolean;
@@ -243,7 +207,7 @@ export class Orchestrator {
       message: effectiveText,
       attachments: effectiveAttachments,
       round: extra.round,
-      synthesisHeadSha: extra.synthesisHeadSha,
+      synthesisKey: extra.synthesisKey,
       maxRounds: extra.maxRounds,
       escalatedToAdvisor: extra.escalatedToAdvisor ?? false,
       deliveryStatus: 'queued',
@@ -593,15 +557,51 @@ export class Orchestrator {
     };
   }
 
+  private resolveSynthesisRound(
+    task: Task,
+    reviewer: PaneConfig,
+    shaVerdicts: readonly ReviewVerdict[],
+    panes: ReadonlyMap<string, PaneConfig>,
+    isLateApproval: boolean,
+  ): number {
+    const latestRound = shaVerdicts.reduce((latest, vote) => Math.max(latest, vote.round), 0);
+    const currentRound = Math.max(1, shaVerdicts.length ? latestRound : task.reviewRound + 1);
+    const taskRequestRound = this.store.getLatestReviewRequestRound(task.id);
+    if (reviewer.role === 'advisor') return Math.max(currentRound, taskRequestRound);
+
+    // Without evidence tying this SHA to an older dispatch, collect the vote in its active round.
+    let minimumRound = task.reviewRound;
+    if (reviewer.role === 'review') {
+      const paneRequestRound = this.store.getLatestReviewRequestRound(task.id, reviewer.id);
+      if (taskRequestRound > paneRequestRound) {
+        const priorPaneRound = shaVerdicts.reduce(
+          (latest, vote) => vote.reviewerPaneId === reviewer.id ? Math.max(latest, vote.round) : latest,
+          0,
+        );
+        if (priorPaneRound > 0) return Math.max(paneRequestRound, priorPaneRound);
+        if (paneRequestRound > 0 && shaVerdicts.some((vote) => vote.round === paneRequestRound)) {
+          return paneRequestRound;
+        }
+        minimumRound = currentRound;
+      }
+    }
+    if (isLateApproval) return currentRound;
+    const advisorDecided = shaVerdicts.some(
+      (vote) => vote.round === latestRound && panes.get(vote.reviewerPaneId)?.role === 'advisor',
+    );
+    return Math.max(1, minimumRound, taskRequestRound, advisorDecided ? latestRound + 1 : currentRound);
+  }
+
   private sendAdvisorSynthesis(
     task: Task,
     reviewer: PaneConfig,
     advisor: PaneConfig,
     verdict: ReviewVerdict,
     maxRounds: number,
+    synthesisKey: string,
     collectedReviews: string,
   ): Promise<HandoffEvent> {
-    const message = `[Advisor Synthesis R${verdict.round}] Task "${task.title}" (${task.id}) received ${verdict.decision} from ${reviewer.name}: ${verdict.summary}.${collectedReviews}`;
+    const message = `[Advisor Synthesis R${verdict.round}] Task "${task.title}" (${task.id}) received ${verdict.decision} from ${reviewer.name}: ${verdict.summary}.\n${collectedReviews}`;
     return this.sendToPane(
       task.workspaceId,
       advisor.id,
@@ -611,7 +611,7 @@ export class Orchestrator {
         kind: verdict.decision === 'approved' ? 'review_approved' : 'review_feedback',
         taskId: task.id,
       },
-      { round: verdict.round, maxRounds, synthesisHeadSha: verdict.headSha ?? '' },
+      { round: verdict.round, maxRounds, synthesisKey },
     );
   }
 
@@ -727,7 +727,7 @@ export class Orchestrator {
     let consensusReached = false;
     let updatedVerdicts: ReviewVerdict[] = existingVerdicts;
     let roundVerdicts: ReviewVerdict[] = [];
-    let collectedReviews = '';
+    const votesByPane = new Map<string, ReviewVerdict>();
     let pendingReviewerPaneIds: string[] = [];
     let shouldRouteToAdvisorSynthesis = false;
     let verdict: ReviewVerdict;
@@ -768,50 +768,27 @@ export class Orchestrator {
       roundVerdicts = updatedVerdicts.filter(
         (v) => v.round === verdictRound && sameSha(v.headSha, resolvedHeadSha),
       );
+      for (const vote of roundVerdicts) votesByPane.set(vote.reviewerPaneId, vote);
       if (consensusReached) {
         pendingReviewerPaneIds = [];
       } else {
-        const approvedIds = new Set(
-          roundVerdicts.filter((v) => v.decision === 'approved').map((v) => v.reviewerPaneId),
-        );
         pendingReviewerPaneIds = reviewPanes
-          .map((p) => p.id)
-          .filter((id) => !approvedIds.has(id));
+          .filter((p) => votesByPane.get(p.id)?.decision !== 'approved')
+          .map((p) => p.id);
       }
     } else {
       // Multi-review aggregation (`dual_consensus` | `advisor_synthesizes`) with >= 2 review panes
       const shaVerdicts = existingVerdicts.filter((v) => sameSha(v.headSha, resolvedHeadSha));
-      const latestRound = shaVerdicts.reduce((max, v) => Math.max(max, v.round), 0);
-      if (shaVerdicts.length > 0) verdictRound = latestRound;
-      if (resolvedHeadSha === undefined) {
-        if (shaVerdicts.some((v) => v.round === latestRound && v.reviewerPaneId === reviewerPane.id)) {
-          verdictRound = task.reviewRound + 1;
-        }
-      } else if (reviewMode === 'advisor_synthesizes') {
-        const taskRequestRound = this.store.getLatestReviewRequestRound(task.id);
-        if (reviewerPane.role === 'advisor') {
-          verdictRound = Math.max(verdictRound, taskRequestRound);
-        } else {
-          const paneRequestRound = this.store.getLatestReviewRequestRound(task.id, reviewerPane.id);
-          if (taskRequestRound > paneRequestRound) {
-            // A dispatch to another pane cannot advance this pane's vote or its retries.
-            verdictRound = paneRequestRound || shaVerdicts.reduce((latest, v) => {
-              return v.reviewerPaneId === reviewerPane.id ? Math.max(latest, v.round) : latest;
-            }, 0);
-          } else if (!isLateApproval) {
-            const advisorDecided = shaVerdicts.some(
-              (v) => v.round === latestRound && paneById.get(v.reviewerPaneId)?.role === 'advisor',
-            );
-            verdictRound = Math.max(
-              task.reviewRound,
-              paneRequestRound,
-              advisorDecided ? latestRound + 1 : verdictRound,
-            );
-          }
-        }
+      if (reviewMode === 'advisor_synthesizes' && resolvedHeadSha !== undefined) {
+        verdictRound = this.resolveSynthesisRound(task, reviewerPane, shaVerdicts, paneById, isLateApproval);
+      } else if (shaVerdicts.length > 0) {
+        const latestRound = shaVerdicts.reduce((latest, vote) => Math.max(latest, vote.round), 0);
+        const resubmittedWithoutSha = resolvedHeadSha === undefined && shaVerdicts.some(
+          (vote) => vote.round === latestRound && vote.reviewerPaneId === reviewerPane.id,
+        );
+        verdictRound = resubmittedWithoutSha ? task.reviewRound + 1 : latestRound;
       }
 
-      const votesByPane = new Map<string, ReviewVerdict>();
       for (const prior of shaVerdicts) {
         if (prior.round === verdictRound) votesByPane.set(prior.reviewerPaneId, prior);
       }
@@ -831,17 +808,14 @@ export class Orchestrator {
           consensusReached: false,
           pendingReviewerPaneIds: [],
         };
-        if (synthesisAdvisor && reviewerPane.role === 'review' && !isLateApproval) {
-          const latestVoteAt = reviewPanes.reduce((latest, p) => {
-            const createdAt = votesByPane.get(p.id)!.createdAt;
-            return createdAt > latest ? createdAt : latest;
-          }, '');
-          const hasReceipt = this.store.hasApprovalSynthesisReceipt(
-            task.id, synthesisAdvisor.id, verdictRound, resolvedHeadSha, latestVoteAt,
-          );
-          if (!hasReceipt) {
+        if (synthesisAdvisor && reviewerPane.role === 'review' && !isLateApproval && task.status === 'review') {
+          const key = computeSynthesisKey(verdictRound, resolvedHeadSha, reviewPanes, votesByPane);
+          const delivery = this.store.getSynthesisDeliveryState(task.id, synthesisAdvisor.id, key);
+          const unboundApproval = delivery === 'none' &&
+            reviewPanes.every((p) => votesByPane.get(p.id)?.decision === 'approved');
+          if (delivery === 'failed_only' || unboundApproval) {
             response.handoff = await this.sendAdvisorSynthesis(
-              task, reviewerPane, synthesisAdvisor, priorVote, maxRounds,
+              task, reviewerPane, synthesisAdvisor, priorVote, maxRounds, key,
               formatCollectedReviews(reviewPanes, votesByPane),
             );
           }
@@ -894,9 +868,6 @@ export class Orchestrator {
             );
             shouldRouteToAdvisorSynthesis = allReviewersReported || hasRejectionOrEscalation;
           }
-        }
-        if (shouldRouteToAdvisorSynthesis || (escalated && synthesisAdvisor)) {
-          collectedReviews = formatCollectedReviews(reviewPanes, votesByPane);
         }
       } else {
         pendingReviewerPaneIds = reviewPanes
@@ -977,7 +948,9 @@ export class Orchestrator {
           workspaceId,
           advisorPane.id,
           {
-            text: attachTaskContext(escalationMsg + collectedReviews, task),
+            text: attachTaskContext(synthesisAdvisor
+              ? `${escalationMsg}\n${formatCollectedReviews(reviewPanes, votesByPane)}`
+              : escalationMsg, task),
             submit: true,
             respectDraftShield: true,
             fromPaneId: reviewerPane.id,
@@ -987,6 +960,7 @@ export class Orchestrator {
           {
             fromRole: reviewerPane.role,
             round: nextRound,
+            synthesisKey: computeSynthesisKey(verdictRound, resolvedHeadSha, reviewPanes, votesByPane),
             maxRounds,
             escalatedToAdvisor: true,
             skipTaskContextPrefix: true,
@@ -1047,7 +1021,11 @@ export class Orchestrator {
         this.callbacks.onAlertCreated?.(workspaceId, alert);
       }
     } else if (shouldRouteToAdvisorSynthesis && advisorPane) {
-      handoff = await this.sendAdvisorSynthesis(task, reviewerPane, advisorPane, verdict, maxRounds, collectedReviews);
+      handoff = await this.sendAdvisorSynthesis(
+        task, reviewerPane, advisorPane, verdict, maxRounds,
+        computeSynthesisKey(verdictRound, resolvedHeadSha, reviewPanes, votesByPane),
+        formatCollectedReviews(reviewPanes, votesByPane),
+      );
     } else if (req.decision === 'approved' && consensusReached) {
       const alert = this.store.createAlert({
         workspaceId,
