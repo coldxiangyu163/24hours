@@ -255,7 +255,8 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).toContain('终端窗格');
     expect(zhElectronHtml).toContain('桌面窗口');
     expect(zhElectronHtml).toContain('命令面板');
-    expect(zhElectronHtml).toContain('实时终端');
+    expect(zhElectronHtml).toContain('切换顶栏标签页（终端与看板）');
+    expect(zhElectronHtml).toContain('切换工作区');
     expect(zhElectronHtml).toContain('设置与环境');
     expect(zhElectronHtml).toContain('向当前终端发送 SIGINT');
     expect(zhElectronHtml).toContain('系统托盘');
@@ -279,10 +280,10 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     // macOS vs Web shortcut grouping helper
     const macSections = buildShortcutSections({ isMac: true, isElectron: true, locale: 'en' });
     expect(macSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
-    expect(macSections[0].rows.find((r) => r.label === 'Runtimes & Config')?.keys).toEqual([
-      '⌘4',
-      '⌘,',
-    ]);
+    expect(macSections[0].rows.find((r) => r.label === 'Runtimes & Config')?.keys).toEqual(['⌘,']);
+    expect(
+      macSections[0].rows.find((r) => r.label === 'Switch top tab (Panes & Board)')?.keys,
+    ).toEqual(['⌘1–9']);
     expect(macSections[1].rows.find((r) => r.label === 'Copy / Paste')?.keys).toEqual(['⌘C', '⌘V']);
     expect(macSections[2].rows.find((r) => r.label === 'Toggle Fullscreen')?.keys).toEqual(['⌃⌘F']);
     expect(macSections[2].rows.find((r) => r.label === 'Toggle DevTools')?.keys).toEqual(['⌥⌘I']);
@@ -293,7 +294,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       locale: 'zh-CN',
     });
     expect(zhMacSections[0].title).toBe('全局导航');
-    expect(zhMacSections[0].rows.find((r) => r.label === '设置与环境')?.keys).toEqual(['⌘4', '⌘,']);
+    expect(zhMacSections[0].rows.find((r) => r.label === '设置与环境')?.keys).toEqual(['⌘,']);
 
     const webSections = buildShortcutSections({ isMac: false, isElectron: false });
     expect(webSections.map((s) => s.id)).toEqual(['navigation', 'terminal']);
@@ -392,6 +393,8 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
         onOpenMobileNav: vi.fn(),
       }),
     );
+    expect(topbarHtml).toContain('data-testid="topbar-tab-board"');
+    expect(topbarHtml).toContain('任务看板');
     expect(topbarHtml).toContain('命令');
     expect(topbarHtml).toContain('任务');
 
@@ -469,11 +472,72 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
         altKey: false,
         shiftKey: false,
       }),
-    ).toBe('panes');
+    ).toEqual({ type: 'select-tab', index: 0 });
 
-    // Never intercepts terminal keys or Alt/Shift combos
+    expect(
+      resolveGlobalAppShortcut({
+        key: '2',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: true,
+        shiftKey: false,
+      }),
+    ).toEqual({ type: 'select-workspace', index: 1 });
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: '[',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: true,
+        shiftKey: false,
+      }),
+    ).toBe('prev-tab');
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: ']',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: true,
+        shiftKey: false,
+      }),
+    ).toBe('next-tab');
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: 'B',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe('toggle-sidebar');
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: 'Z',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe('toggle-zoom');
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: 'J',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe('toggle-handoff');
+
+    // Never intercepts terminal keys (e.g. Ctrl+C, Ctrl+J newline, Ctrl+R) or invalid modifier combos
     for (const evt of [
       { key: 'c', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+      { key: 'j', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
       { key: 'r', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
       { key: ',', ctrlKey: true, metaKey: false, altKey: true, shiftKey: false },
       { key: ',', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true },

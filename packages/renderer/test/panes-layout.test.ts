@@ -5,16 +5,24 @@ import {
   MAX_SPLIT_RATIO,
   MIN_SPLIT_RATIO,
   SPLIT_RATIOS_STORAGE_KEY,
+  WORKSPACE_TAB_ORDER_STORAGE_KEY,
+  buildWorkspaceTabs,
   clampRatio,
   cloneDefaultSplitRatios,
   computePaneLayout,
+  computeVisibleTabPaneIds,
+  findWorkspaceTabForPane,
   groupPanesByTab,
   loadWorkspaceSplitRatios,
+  loadWorkspaceTabOrder,
   normalizePaneTab,
   resetDividerRatio,
   resolveActivePaneTab,
+  resolveActiveWorkspaceTab,
+  resolveEffectiveTabLayout,
   sanitizeSplitRatios,
   saveWorkspaceSplitRatios,
+  saveWorkspaceTabOrder,
   shouldShowTabBar,
   updateDividerRatio,
 } from '../src/components/panes/splitLayout';
@@ -330,5 +338,101 @@ describe('split ratios storage helpers', () => {
     expect(sanitized.split3Cols[1]).toBeCloseTo(0.4, 6);
     expect(sanitized.gridRow).toBe(0.2);
     expect(sanitizeSplitRatios(null)).toEqual(cloneDefaultSplitRatios());
+
+    // Workspace tab order persistence
+    saveWorkspaceTabOrder('ws-alpha', ['pane:p2', 'pane:p1']);
+    expect(store.has(WORKSPACE_TAB_ORDER_STORAGE_KEY)).toBe(true);
+    expect(loadWorkspaceTabOrder('ws-alpha')).toEqual(['pane:p2', 'pane:p1']);
+    expect(loadWorkspaceTabOrder('ws-missing')).toEqual([]);
+  });
+});
+
+describe('Role-Native Focus Tabs & on-demand side-by-side compare helpers', () => {
+  it('builds one full-width Focus Tab per ungrouped pane while preserving explicit group tabs & custom order', () => {
+    const ungroupedPanes = [
+      { id: 'p-dev', name: 'Dev', order: 0 },
+      { id: 'p-rev', name: 'Review', order: 1, tab: '' },
+      { id: 'p-adv', name: 'Advisor', order: 2, tab: 'Default' },
+      { id: 'p-rev2', name: 'Review2', order: 3 },
+    ];
+
+    const tabs = buildWorkspaceTabs(ungroupedPanes);
+    expect(tabs).toEqual([
+      { id: 'pane:p-dev', label: 'Dev', kind: 'pane', paneIds: ['p-dev'] },
+      { id: 'pane:p-rev', label: 'Review', kind: 'pane', paneIds: ['p-rev'] },
+      { id: 'pane:p-adv', label: 'Advisor', kind: 'pane', paneIds: ['p-adv'] },
+      { id: 'pane:p-rev2', label: 'Review2', kind: 'pane', paneIds: ['p-rev2'] },
+    ]);
+
+    // Custom order reorders tabs while keeping newly added tabs appended
+    const reordered = buildWorkspaceTabs(ungroupedPanes, ['pane:p-rev2', 'pane:p-dev']);
+    expect(reordered.map((t) => t.id)).toEqual([
+      'pane:p-rev2',
+      'pane:p-dev',
+      'pane:p-rev',
+      'pane:p-adv',
+    ]);
+
+    // Explicit non-Default group tabs stay grouped for side-by-side splits
+    const grouped = buildWorkspaceTabs([
+      { id: 'p-dev', name: 'Dev', tab: 'Main', order: 0 },
+      { id: 'p-rev1', name: 'Review 1', tab: 'Review', order: 1 },
+      { id: 'p-adv', name: 'Advisor', tab: 'Main', order: 2 },
+      { id: 'p-rev2', name: 'Review 2', tab: 'Review', order: 3 },
+      { id: 'p-shell', name: 'Shell', order: 4 },
+    ]);
+    expect(grouped).toEqual([
+      { id: 'group:Main', label: 'Main', kind: 'group', groupName: 'Main', paneIds: ['p-dev', 'p-adv'] },
+      { id: 'group:Review', label: 'Review', kind: 'group', groupName: 'Review', paneIds: ['p-rev1', 'p-rev2'] },
+      { id: 'pane:p-shell', label: 'Shell', kind: 'pane', paneIds: ['p-shell'] },
+    ]);
+
+    expect(findWorkspaceTabForPane(grouped, 'p-rev2')?.id).toBe('group:Review');
+    expect(resolveActiveWorkspaceTab(grouped, 'group:Review', null)?.id).toBe('group:Review');
+    expect(resolveActiveWorkspaceTab(grouped, 'Review', null)?.id).toBe('group:Review');
+    expect(resolveActiveWorkspaceTab(grouped, null, 'p-shell')?.id).toBe('pane:p-shell');
+    expect(resolveActiveWorkspaceTab(grouped, 'missing', null)?.id).toBe('group:Main');
+  });
+
+  it('computes visible panes for single-pane focus, 50/50 split compare, zoom, and never squashes 4 panes vertically', () => {
+    const devTab = { id: 'pane:p-dev', label: 'Dev', kind: 'pane' as const, paneIds: ['p-dev'] };
+    const allPaneIds = ['p-dev', 'p-rev', 'p-adv', 'p-rev2'];
+
+    // Default single-pane focus tab renders 1 full-width pane
+    expect(
+      computeVisibleTabPaneIds({
+        activeTab: devTab,
+        splitComparePaneId: null,
+        maximizedPaneId: null,
+        allPaneIds,
+      }),
+    ).toEqual(['p-dev']);
+
+    // Side-by-side compare pairs second pane cleanly in 50/50 split
+    expect(
+      computeVisibleTabPaneIds({
+        activeTab: devTab,
+        splitComparePaneId: 'p-rev',
+        maximizedPaneId: null,
+        allPaneIds,
+      }),
+    ).toEqual(['p-dev', 'p-rev']);
+
+    // Zooming a pane in a split/compare isolates just that pane
+    expect(
+      computeVisibleTabPaneIds({
+        activeTab: devTab,
+        splitComparePaneId: 'p-rev',
+        maximizedPaneId: 'p-rev',
+        allPaneIds,
+      }),
+    ).toEqual(['p-rev']);
+
+    // Effective layout chooses 2-col for pairs, autopilot for 3, and 2x2 grid for 4+
+    expect(resolveEffectiveTabLayout(1, 'autopilot')).toBe('split2');
+    expect(resolveEffectiveTabLayout(2, 'autopilot')).toBe('split2');
+    expect(resolveEffectiveTabLayout(3, 'autopilot')).toBe('autopilot');
+    expect(resolveEffectiveTabLayout(3, 'split3')).toBe('split3');
+    expect(resolveEffectiveTabLayout(4, 'autopilot')).toBe('grid');
   });
 });

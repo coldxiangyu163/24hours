@@ -3,8 +3,13 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   Clock,
+  GitBranch,
   ListPlus,
+  MessageSquare,
+  Pin,
+  PinOff,
   Send,
   Shield,
   SlidersHorizontal,
@@ -14,6 +19,7 @@ import {
 import type { HandoffKind } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
   formatRelativeTime,
   getHandoffDeliveryLabel,
@@ -34,20 +40,33 @@ function isMacPlatform(): boolean {
 export function QuickHandoffBar() {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const paneRuntimes = useAppStore((s) => s.panes);
   const handoffs = useAppStore((s) => s.handoffs);
   const tasks = useAppStore((s) => s.tasks);
+  const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
+  const focusedPaneId = useAppStore((s) => s.focusedPaneId);
+  const handoffDockOpen = useAppStore((s) => s.handoffDockOpen);
+  const handoffDockPinned = useAppStore((s) => s.handoffDockPinned);
+  const setHandoffDockOpen = useAppStore((s) => s.setHandoffDockOpen);
+  const toggleHandoffDockPinned = useAppStore((s) => s.toggleHandoffDockPinned);
   const sendPaneMessage = useAppStore((s) => s.sendPaneMessage);
   const handoffTask = useAppStore((s) => s.handoffTask);
   const quickSendTargetPaneId = useAppStore((s) => s.quickSendTargetPaneId);
   const setQuickSendTargetPaneId = useAppStore((s) => s.setQuickSendTargetPaneId);
+  const jumpToPane = useAppStore((s) => s.jumpToPane);
+  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+  const setActiveView = useAppStore((s) => s.setActiveView);
 
   const panes = activeWorkspace?.panes ?? [];
   const advisorPane = panes.find((p) => p.role === 'advisor');
-  const linkableTasks = tasks.filter((t) => !t.archived && t.status !== 'done');
+  const linkableTasks = tasks.filter((item) => !item.archived && item.status !== 'done');
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [timelineExpanded, setTimelineExpanded] = useState(false);
-  const [targetPaneId, setTargetPaneId] = useState<string>(panes[0]?.id ?? '');
+  const [targetPaneId, setTargetPaneId] = useState<string>(
+    () => (focusedPaneId && panes.some((p) => p.id === focusedPaneId) ? focusedPaneId : panes[0]?.id ?? ''),
+  );
+  const [manualOverride, setManualOverride] = useState(false);
   const [linkedTaskId, setLinkedTaskId] = useState<string>('');
   const [kind, setKind] = useState<HandoffKind>('human_note');
   const [message, setMessage] = useState('');
@@ -59,18 +78,43 @@ export function QuickHandoffBar() {
   const barRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // Explicit quick-send click from a PaneCard takes top priority and opens + focuses composer
   useEffect(() => {
     if (quickSendTargetPaneId) {
       setTargetPaneId(quickSendTargetPaneId);
+      setManualOverride(true);
       setQuickSendTargetPaneId(null);
       window.requestAnimationFrame(() => textareaRef.current?.focus());
-    } else if (!panes.some((p) => p.id === targetPaneId) && panes[0]) {
-      setTargetPaneId(panes[0].id);
     }
-  }, [quickSendTargetPaneId, panes, targetPaneId, setQuickSendTargetPaneId]);
+  }, [quickSendTargetPaneId, setQuickSendTargetPaneId]);
+
+  // Automatically sync target pane with focusedPaneId whenever switching tabs or focusing panes
+  // (unless the user explicitly selected another target while actively drafting a message)
+  useEffect(() => {
+    if (focusedPaneId && panes.some((p) => p.id === focusedPaneId)) {
+      if (!manualOverride || message.length === 0) {
+        setTargetPaneId(focusedPaneId);
+        if (message.length === 0) {
+          setManualOverride(false);
+        }
+      }
+      return;
+    }
+    if (!panes.some((p) => p.id === targetPaneId) && panes[0]) {
+      setTargetPaneId(panes[0].id);
+      setManualOverride(false);
+    }
+  }, [focusedPaneId, panes, targetPaneId, manualOverride, message.length]);
+
+  // Focus textarea smoothly when dock expands
+  useEffect(() => {
+    if (handoffDockOpen) {
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [handoffDockOpen]);
 
   useEffect(() => {
-    if (linkedTaskId && !linkableTasks.some((t) => t.id === linkedTaskId)) {
+    if (linkedTaskId && !linkableTasks.some((item) => item.id === linkedTaskId)) {
       setLinkedTaskId('');
     }
   }, [linkedTaskId, linkableTasks]);
@@ -112,7 +156,7 @@ export function QuickHandoffBar() {
         MAX_TEXTAREA_HEIGHT_PX,
       )}px`;
     }
-  }, [message]);
+  }, [message, handoffDockOpen]);
 
   const handleSend = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -125,8 +169,9 @@ export function QuickHandoffBar() {
 
     setSending(true);
     try {
+      let sentOk = false;
       if (linkedTaskId) {
-        const ok = await handoffTask(linkedTaskId, {
+        sentOk = await handoffTask(linkedTaskId, {
           toPaneId: targetPaneId,
           kind,
           message: trimmed,
@@ -134,9 +179,6 @@ export function QuickHandoffBar() {
           waitForIdle,
           ...stoppedDeliveryOptions,
         });
-        if (ok) {
-          setMessage('');
-        }
       } else {
         const res = await sendPaneMessage(targetPaneId, {
           text: trimmed,
@@ -146,9 +188,11 @@ export function QuickHandoffBar() {
           waitForIdle,
           ...stoppedDeliveryOptions,
         });
-        if (res && res.deliveryStatus !== 'failed') {
-          setMessage('');
-        }
+        sentOk = Boolean(res && res.deliveryStatus !== 'failed');
+      }
+      if (sentOk) {
+        setMessage('');
+        setManualOverride(false);
       }
     } finally {
       setSending(false);
@@ -175,9 +219,21 @@ export function QuickHandoffBar() {
   if (!activeWorkspace || panes.length === 0) return null;
 
   const targetPane = panes.find((p) => p.id === targetPaneId) ?? panes[0];
-  const shortcutHint = isMacPlatform() ? '⌘↵' : 'Ctrl+↵';
+  const isMac = isMacPlatform();
+  const shortcutHint = isMac ? '⌘↵' : 'Ctrl+↵';
+  const dockShortcutHint = isMac ? '⇧⌘J' : 'Ctrl+Shift+J';
   const hasCustomOptions =
     Boolean(linkedTaskId) || kind !== 'human_note' || waitForIdle || queueIfStopped;
+
+  // Single pure-function rollup shared with MorningBriefingBar (zero state divergence)
+  const runningCount = paneRuntimes.filter((p) => p.status !== 'exited').length;
+  const briefingStats = computeMorningBriefingStats(tasks, paneRuntimes, recentPatrolRuns);
+  const readyTasks = briefingStats.readyTasks;
+  const blockedPanes = briefingStats.needsAttentionPanes.filter((p) => p.status === 'blocked');
+  const waitingPanes = briefingStats.needsAttentionPanes.filter(
+    (p) => p.status === 'waiting_input',
+  );
+  const escalatedTasks = briefingStats.escalatedTasks;
 
   const formatFromRole = (fromRole?: (typeof handoffs)[number]['fromRole']): string => {
     if (!fromRole || fromRole === 'human') return t('panes.handoff.fromHuman');
@@ -190,13 +246,13 @@ export function QuickHandoffBar() {
     <div
       ref={barRef}
       data-testid="quick-handoff-bar"
-      className="relative min-h-[44px] shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1.5 sm:px-2.5"
+      className="relative z-40 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]"
     >
       {/* Floating Delivery & Task Options Popover (anchored upward, zero terminal reflow) */}
       {optionsOpen && (
         <div
           data-testid="quick-handoff-options-popover"
-          className="absolute right-3 bottom-full z-40 mb-2 w-[310px] max-w-[calc(100vw-24px)] space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-2xl"
+          className="absolute right-3 bottom-full z-50 mb-2 w-[310px] max-w-[calc(100vw-24px)] space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-2xl"
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
@@ -314,11 +370,11 @@ export function QuickHandoffBar() {
         </div>
       )}
 
-      {/* Floating Live Handoff / Activity Timeline Popover (anchored upward, zero terminal reflow) */}
+      {/* Floating Live Handoff / Activity Timeline Popover */}
       {timelineExpanded && (
         <div
           data-testid="handoff-timeline"
-          className="absolute right-3 bottom-full z-40 mb-2 flex max-h-72 w-[540px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
+          className="absolute right-3 bottom-full z-50 mb-2 flex max-h-72 w-[540px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 px-3 py-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
@@ -401,141 +457,307 @@ export function QuickHandoffBar() {
         </div>
       )}
 
-      {/* Single-Row Unified Composer Dock */}
-      <form onSubmit={handleSend} className="flex items-end gap-1 sm:gap-1.5">
-        <label
-          htmlFor="handoff-target-select"
-          className="hidden shrink-0 self-center whitespace-nowrap text-[11px] font-medium text-[var(--text-muted)] lg:inline"
+      {/* Expandable Composer Row (shown when expanded or pinned) */}
+      {handoffDockOpen && (
+        <form
+          onSubmit={handleSend}
+          data-testid="quick-handoff-composer"
+          className="flex items-end gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 sm:px-2.5"
         >
-          {t('panes.handoff.toLabel')}
-        </label>
-        {/* Target selector pill */}
-        <select
-          id="handoff-target-select"
-          data-testid="handoff-target-select"
-          aria-label={t('panes.handoff.targetPaneTitle')}
-          value={targetPaneId}
-          onChange={(e) => setTargetPaneId(e.target.value)}
-          title={t('panes.handoff.targetPaneTitle')}
-          className="h-7 max-w-[88px] shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:max-w-[150px] sm:px-2"
-        >
-          {panes.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+          <label
+            htmlFor="handoff-target-select"
+            className="hidden shrink-0 self-center whitespace-nowrap text-[11px] font-medium text-[var(--text-muted)] lg:inline"
+          >
+            {t('panes.handoff.toLabel')}
+          </label>
+          <select
+            id="handoff-target-select"
+            data-testid="handoff-target-select"
+            aria-label={t('panes.handoff.targetPaneTitle')}
+            value={targetPaneId}
+            onChange={(e) => {
+              setTargetPaneId(e.target.value);
+              setManualOverride(true);
+            }}
+            title={t('panes.handoff.targetPaneTitle')}
+            className="h-7 max-w-[96px] shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:max-w-[150px] sm:px-2"
+          >
+            {panes.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
 
-        {/* Auto-growing single-line composer textarea */}
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          data-testid="quick-handoff-input"
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-              e.preventDefault();
-              void handleSend();
-            }
-          }}
-          placeholder={t('panes.handoff.placeholder', {
-            target: targetPane?.name ?? t('panes.handoff.paneFallback'),
-            shortcut: shortcutHint,
-          })}
-          className={`h-7 min-h-[28px] min-w-0 flex-1 resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-xs leading-[18px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:px-2.5 ${
-            message.length === 0
-              ? 'overflow-hidden whitespace-nowrap'
-              : 'overflow-y-auto whitespace-normal'
-          }`}
-        />
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            data-testid="quick-handoff-input"
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void handleSend();
+              } else if (e.key === 'Escape' && !message.trim() && !handoffDockPinned) {
+                e.preventDefault();
+                setHandoffDockOpen(false);
+              }
+            }}
+            placeholder={t('panes.handoff.placeholder', {
+              target: targetPane?.name ?? t('panes.handoff.paneFallback'),
+              shortcut: shortcutHint,
+            })}
+            className={`h-7 min-h-[28px] min-w-0 flex-1 resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-xs leading-[18px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:px-2.5 ${
+              message.length === 0
+                ? 'overflow-hidden whitespace-nowrap'
+                : 'overflow-y-auto whitespace-normal'
+            }`}
+          />
 
-        {/* Delivery & Task Options popover toggle */}
-        <button
-          type="button"
-          data-testid="quick-handoff-options-toggle"
-          aria-expanded={optionsOpen}
-          onClick={() => {
-            setTimelineExpanded(false);
-            setOptionsOpen((v) => !v);
-          }}
-          title={
-            respectDraftShield
-              ? t('panes.handoff.optionsToggleWithShieldTitle')
-              : t('panes.handoff.optionsToggleTitle')
-          }
-          className={`relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition sm:px-2 ${
-            optionsOpen
-              ? 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          {respectDraftShield && (
-            <span
-              className="h-1.5 w-1.5 rounded-full bg-amber-500"
-              title={t('panes.handoff.draftShieldActiveDot')}
-            />
-          )}
-          {hasCustomOptions && (
-            <span
-              className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-              title={t('panes.handoff.customOptionsActiveDot')}
-            />
-          )}
-        </button>
-
-        {/* Activity (N) floating timeline popover toggle */}
-        <button
-          type="button"
-          data-testid="toggle-handoff-timeline"
-          aria-expanded={timelineExpanded}
-          onClick={() => {
-            setOptionsOpen(false);
-            setTimelineExpanded((v) => !v);
-          }}
-          title={t('panes.handoff.activityToggleTitle')}
-          className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs font-medium transition sm:px-2 ${
-            timelineExpanded
-              ? 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <Activity className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
-          <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
-            ({handoffs.length})
-          </span>
-        </button>
-
-        {/* Ghost Nudge Advisor button (monochrome hover) */}
-        {advisorPane && (
           <button
             type="button"
-            data-testid="nudge-advisor-button"
-            disabled={sending}
-            onClick={() => void handleNudgeAdvisor()}
-            title={t('panes.handoff.nudgeAdvisorTitle')}
-            className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45 sm:px-2"
+            data-testid="quick-handoff-options-toggle"
+            aria-expanded={optionsOpen}
+            onClick={() => {
+              setTimelineExpanded(false);
+              setOptionsOpen((v) => !v);
+            }}
+            title={
+              respectDraftShield
+                ? t('panes.handoff.optionsToggleWithShieldTitle')
+                : t('panes.handoff.optionsToggleTitle')
+            }
+            className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium transition sm:px-2 ${
+              optionsOpen
+                ? 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
           >
-            <Sparkles className="h-3 w-3 text-[var(--text-muted)]" />
-            <span className="hidden md:inline">{t('panes.handoff.nudgeAdvisor')}</span>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            {respectDraftShield && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                title={t('panes.handoff.draftShieldActiveDot')}
+              />
+            )}
+            {hasCustomOptions && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                title={t('panes.handoff.customOptionsActiveDot')}
+              />
+            )}
           </button>
-        )}
 
-        {/* Primary Send button */}
-        <button
-          type="submit"
-          data-testid="handoff-send-button"
-          aria-label={t('panes.handoff.send')}
-          disabled={sending || !message.trim()}
-          className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--accent)] px-2 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45 sm:px-2.5"
-          title={t('panes.handoff.sendTitle', { shortcut: shortcutHint })}
-        >
-          <Send className="h-3 w-3" />
-          <span className="hidden sm:inline">{t('panes.handoff.send')}</span>
-        </button>
-      </form>
+          <button
+            type="submit"
+            data-testid="handoff-send-button"
+            aria-label={t('panes.handoff.send')}
+            disabled={sending || !message.trim()}
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+            title={t('panes.handoff.sendTitle', { shortcut: shortcutHint })}
+          >
+            <Send className="h-3 w-3" />
+            <span className="hidden sm:inline">{t('panes.handoff.send')}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="pin-handoff-dock"
+            aria-pressed={handoffDockPinned}
+            onClick={() => toggleHandoffDockPinned()}
+            title={
+              handoffDockPinned
+                ? t('panes.handoff.unpinDockTitle')
+                : t('panes.handoff.pinDockTitle')
+            }
+            className={`inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition ${
+              handoffDockPinned
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {handoffDockPinned ? (
+              <PinOff className="h-3.5 w-3.5" />
+            ) : (
+              <Pin className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="collapse-handoff-dock"
+            onClick={() => setHandoffDockOpen(false)}
+            title={t('panes.handoff.collapseDockTitle')}
+            aria-label={t('panes.handoff.collapseDockTitle')}
+            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </form>
+      )}
+
+      {/* Slim 28px Context Status Bar */}
+      <div
+        data-testid="panes-status-bar"
+        className="flex h-7 items-center justify-between gap-2 px-2.5 text-[11px] text-[var(--text-muted)]"
+      >
+        {/* Left: Branch + Worktree + Live Running Ratio */}
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+          <span
+            className="inline-flex min-w-0 items-center gap-1"
+            title={
+              activeWorkspace.worktreeEnabled
+                ? t('topbar.branchWorktreeTooltip', { branch: activeWorkspace.defaultBranch })
+                : t('topbar.branchTooltip', { branch: activeWorkspace.defaultBranch })
+            }
+          >
+            <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
+            <span className="font-mono-code max-w-[120px] truncate text-[var(--text-secondary)]">
+              {activeWorkspace.defaultBranch}
+            </span>
+            {activeWorkspace.worktreeEnabled && (
+              <span className="hidden text-[10.5px] text-[var(--text-muted)] sm:inline">
+                · {t('topbar.worktreeTag')}
+              </span>
+            )}
+          </span>
+
+          <span aria-hidden="true" className="hidden h-3 w-px bg-[var(--border-subtle)] sm:inline" />
+
+          <span className="font-mono-code tabular-nums hidden shrink-0 text-[10.5px] text-[var(--text-muted)] sm:inline">
+            {t('settings.workspaces.runningRatio', {
+              running: runningCount,
+              total: panes.length,
+            })}
+          </span>
+
+          {/* Exception-only Attention Badges (folded from MorningBriefingBar) */}
+          {readyTasks.length > 0 && (
+            <button
+              type="button"
+              data-testid="status-ready-merge"
+              onClick={() => {
+                setSelectedTaskId(readyTasks[0]!.id);
+                setActiveView('board');
+              }}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
+            >
+              <CheckCircle2 className="h-3 w-3 shrink-0" />
+              <span className="tabular-nums">
+                {t('briefing.readyToMerge', { count: readyTasks.length })}
+              </span>
+            </button>
+          )}
+
+          {blockedPanes.length > 0 && (
+            <button
+              type="button"
+              data-testid="status-blocked-panes"
+              onClick={() => jumpToPane(blockedPanes[0]!.paneId)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span className="tabular-nums">
+                {t('briefing.blockedCount', { count: blockedPanes.length })}
+              </span>
+            </button>
+          )}
+
+          {waitingPanes.length > 0 && (
+            <button
+              type="button"
+              data-testid="status-waiting-panes"
+              onClick={() => jumpToPane(waitingPanes[0]!.paneId)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+            >
+              <Clock className="h-3 w-3 shrink-0" />
+              <span className="tabular-nums">
+                {t('briefing.waitingInputCount', { count: waitingPanes.length })}
+              </span>
+            </button>
+          )}
+
+          {escalatedTasks.length > 0 && (
+            <button
+              type="button"
+              data-testid="status-escalated-tasks"
+              onClick={() => {
+                setSelectedTaskId(escalatedTasks[0]!.id);
+                setActiveView('board');
+              }}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span className="tabular-nums">
+                {t('briefing.escalatedCount', { count: escalatedTasks.length })}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Right: Focus-Synced Command Trigger + Activity + Nudge Advisor */}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="expand-handoff-dock"
+            aria-expanded={handoffDockOpen}
+            onClick={() => setHandoffDockOpen(!handoffDockOpen)}
+            title={t('panes.handoff.toggleDockTitle', {
+              target: targetPane?.name ?? t('panes.handoff.paneFallback'),
+              shortcut: dockShortcutHint,
+            })}
+            className={`inline-flex h-5 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium transition-colors ${
+              handoffDockOpen
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <MessageSquare className="h-3 w-3 shrink-0" />
+            <span>
+              {t('panes.handoff.sendToTarget', {
+                target: targetPane?.name ?? t('panes.handoff.paneFallback'),
+              })}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-handoff-timeline"
+            aria-expanded={timelineExpanded}
+            onClick={() => {
+              setOptionsOpen(false);
+              setTimelineExpanded((v) => !v);
+            }}
+            title={t('panes.handoff.activityToggleTitle')}
+            className={`inline-flex h-5 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium transition-colors ${
+              timelineExpanded
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Activity className="h-3 w-3 text-[var(--text-muted)]" />
+            <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
+            <span className="font-mono-code tabular-nums text-[10.5px] text-[var(--text-muted)]">
+              ({handoffs.length})
+            </span>
+          </button>
+
+          {advisorPane && (
+            <button
+              type="button"
+              data-testid="nudge-advisor-button"
+              disabled={sending}
+              onClick={() => void handleNudgeAdvisor()}
+              title={t('panes.handoff.nudgeAdvisorTitle')}
+              className="inline-flex h-5 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            >
+              <Sparkles className="h-3 w-3 text-[var(--text-muted)]" />
+              <span className="hidden md:inline">{t('panes.handoff.nudgeAdvisor')}</span>
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

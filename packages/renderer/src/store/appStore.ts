@@ -28,6 +28,13 @@ import {
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../api/client';
 import { wsClient, type WsConnectionStatus } from '../api/ws';
+import {
+  buildWorkspaceTabs,
+  findWorkspaceTabForPane,
+  loadWorkspaceTabOrder,
+  resolveActiveWorkspaceTab,
+  saveWorkspaceTabOrder,
+} from '../components/panes/splitLayout';
 import type { DetectedAdapter } from '../utils/format';
 import { extractAndStripUrlToken } from '../utils/urlToken';
 import { translate } from '../i18n/translate';
@@ -81,6 +88,7 @@ const STORAGE_KEYS = {
   paneLayout: '24hours:paneLayout',
   railCollapsed: '24hours:railCollapsed',
   terminalFontSize: '24hours:terminalFontSize',
+  handoffDockPinned: '24hours:handoffDockPinned',
 } as const;
 
 export const DEFAULT_TERMINAL_FONT_SIZE = 13;
@@ -291,6 +299,11 @@ export interface AppState {
   railCollapsed: boolean;
   paneLayout: PaneLayoutMode;
   activePaneTab: string | null;
+  activeWorkspaceTabId: string | null;
+  splitComparePaneId: string | null;
+  workspaceTabOrder: Record<string, string[]>;
+  handoffDockOpen: boolean;
+  handoffDockPinned: boolean;
   terminalFontSize: number;
   focusedPaneId: string | null;
   maximizedPaneId: string | null;
@@ -335,6 +348,11 @@ export interface AppState {
   toggleRailCollapsed: () => void;
   setPaneLayout: (layout: PaneLayoutMode) => void;
   setActivePaneTab: (tab: string | null) => void;
+  selectWorkspaceTab: (tabId: string) => void;
+  setSplitComparePaneId: (paneId: string | null) => void;
+  reorderWorkspaceTabs: (fromTabId: string, toTabId: string) => void;
+  setHandoffDockOpen: (open: boolean) => void;
+  toggleHandoffDockPinned: () => void;
   setTerminalFontSize: (size: number) => void;
   adjustTerminalFontSize: (delta: number) => void;
   resetTerminalFontSize: () => void;
@@ -371,6 +389,10 @@ export interface AppState {
 
   createPane: (payload: CreatePaneRequest) => Promise<void>;
   updatePane: (paneId: string, payload: UpdatePaneRequest) => Promise<void>;
+  batchUpdatePaneTabs: (
+    updates: Array<{ paneId: string; tab?: string }>,
+    toastTitle?: string,
+  ) => Promise<void>;
   deletePane: (paneId: string) => Promise<void>;
   paneAction: (paneId: string, action: 'start' | 'stop' | 'restart' | 'interrupt') => Promise<void>;
   sendPaneMessage: (paneId: string, payload: SendPaneMessageRequest) => Promise<HandoffEvent | null>;
@@ -491,6 +513,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   railCollapsed: readStorage(STORAGE_KEYS.railCollapsed) === '1',
   paneLayout: (readStorage(STORAGE_KEYS.paneLayout) as PaneLayoutMode) || 'autopilot',
   activePaneTab: null,
+  activeWorkspaceTabId: null,
+  splitComparePaneId: null,
+  workspaceTabOrder: {},
+  handoffDockPinned: readStorage(STORAGE_KEYS.handoffDockPinned) === '1',
+  handoffDockOpen: readStorage(STORAGE_KEYS.handoffDockPinned) === '1',
   terminalFontSize: resolveInitialTerminalFontSize(),
   focusedPaneId: null,
   maximizedPaneId: null,
@@ -562,6 +589,107 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setActivePaneTab: (activePaneTab) => set({ activePaneTab }),
 
+  selectWorkspaceTab: (tabId) => {
+    set((state) => {
+      const ws = state.activeWorkspace;
+      if (!ws) return { activeView: 'panes', activeWorkspaceTabId: tabId };
+      const tabOrder = state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
+      const tabs = buildWorkspaceTabs(ws.panes, tabOrder);
+      const targetTab = resolveActiveWorkspaceTab(tabs, tabId, state.focusedPaneId);
+      if (!targetTab) return { activeView: 'panes', activeWorkspaceTabId: null };
+
+      const keepFocus =
+        state.focusedPaneId && targetTab.paneIds.includes(state.focusedPaneId)
+          ? state.focusedPaneId
+          : (targetTab.paneIds[0] ?? null);
+
+      const nextCompare =
+        targetTab.paneIds.length === 1 &&
+        state.splitComparePaneId &&
+        state.splitComparePaneId !== targetTab.paneIds[0]
+          ? state.splitComparePaneId
+          : null;
+
+      return {
+        activeView: 'panes',
+        activeWorkspaceTabId: targetTab.id,
+        activePaneTab: targetTab.kind === 'group' ? (targetTab.groupName ?? null) : null,
+        focusedPaneId: keepFocus,
+        maximizedPaneId: null,
+        splitComparePaneId: nextCompare,
+      };
+    });
+  },
+
+  setSplitComparePaneId: (paneId) => {
+    set((state) => {
+      if (!paneId) return { splitComparePaneId: null };
+      const ws = state.activeWorkspace;
+      if (!ws) return { splitComparePaneId: null };
+      const tabOrder = state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
+      const tabs = buildWorkspaceTabs(ws.panes, tabOrder);
+      const activeTab = resolveActiveWorkspaceTab(
+        tabs,
+        state.activeWorkspaceTabId,
+        state.focusedPaneId,
+      );
+      if (!activeTab || activeTab.paneIds.length !== 1 || activeTab.paneIds[0] === paneId) {
+        return { splitComparePaneId: null };
+      }
+      const next = state.splitComparePaneId === paneId ? null : paneId;
+      return {
+        activeView: 'panes',
+        splitComparePaneId: next,
+        maximizedPaneId: null,
+      };
+    });
+  },
+
+  reorderWorkspaceTabs: (fromTabId, toTabId) => {
+    if (!fromTabId || !toTabId || fromTabId === toTabId) return;
+    set((state) => {
+      const ws = state.activeWorkspace;
+      if (!ws) return state;
+      const existingOrder = state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
+      const tabs = buildWorkspaceTabs(ws.panes, existingOrder);
+      const ids = tabs.map((t) => t.id);
+      const fromIdx = ids.indexOf(fromTabId);
+      const toIdx = ids.indexOf(toTabId);
+      if (fromIdx < 0 || toIdx < 0) return state;
+      const nextIds = ids.slice();
+      const [moved] = nextIds.splice(fromIdx, 1);
+      nextIds.splice(toIdx, 0, moved);
+      saveWorkspaceTabOrder(ws.id, nextIds);
+      return {
+        workspaceTabOrder: {
+          ...state.workspaceTabOrder,
+          [ws.id]: nextIds,
+        },
+      };
+    });
+  },
+
+  setHandoffDockOpen: (open) => {
+    set((state) => ({
+      handoffDockOpen: open,
+      handoffDockPinned: open ? state.handoffDockPinned : false,
+    }));
+    if (!open) {
+      writeStorage(STORAGE_KEYS.handoffDockPinned, '0');
+    }
+  },
+
+  toggleHandoffDockPinned: () => {
+    set((state) => {
+      const nextPinned = !state.handoffDockPinned;
+      writeStorage(STORAGE_KEYS.handoffDockPinned, nextPinned ? '1' : '0');
+      return {
+        handoffDockPinned: nextPinned,
+        handoffDockOpen: nextPinned ? true : state.handoffDockOpen,
+      };
+    });
+  },
+
   setTerminalFontSize: (size) => {
     const clamped = clampTerminalFontSize(size);
     writeStorage(STORAGE_KEYS.terminalFontSize, String(clamped));
@@ -577,19 +705,34 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   jumpToPane: (paneId) => {
-    set((state) => ({
-      activeView: 'panes',
-      focusedPaneId: paneId,
-      activePaneTab: resolveTabForPaneJump(
-        state.activeWorkspace,
-        paneId,
-        state.activePaneTab,
-      ),
-      maximizedPaneId:
-        state.maximizedPaneId && state.maximizedPaneId !== paneId
+    set((state) => {
+      const ws = state.activeWorkspace;
+      const tabOrder = ws ? (state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id)) : [];
+      const tabs = ws ? buildWorkspaceTabs(ws.panes, tabOrder) : [];
+      const targetTab = findWorkspaceTabForPane(tabs, paneId);
+      const nextCompare =
+        targetTab && targetTab.paneIds.includes(state.splitComparePaneId ?? '')
           ? null
-          : state.maximizedPaneId,
-    }));
+          : targetTab && targetTab.paneIds.length > 1
+            ? null
+            : state.splitComparePaneId;
+
+      return {
+        activeView: 'panes',
+        focusedPaneId: paneId,
+        activeWorkspaceTabId: targetTab?.id ?? state.activeWorkspaceTabId,
+        activePaneTab: resolveTabForPaneJump(
+          state.activeWorkspace,
+          paneId,
+          state.activePaneTab,
+        ),
+        maximizedPaneId:
+          state.maximizedPaneId && state.maximizedPaneId !== paneId
+            ? null
+            : state.maximizedPaneId,
+        splitComparePaneId: nextCompare,
+      };
+    });
   },
 
   focusPane: (paneId, switchView = true) => {
@@ -617,7 +760,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
   setAlertsPopoverOpen: (alertsPopoverOpen) => set({ alertsPopoverOpen }),
   setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
-  setQuickSendTargetPaneId: (quickSendTargetPaneId) => set({ quickSendTargetPaneId }),
+  setQuickSendTargetPaneId: (quickSendTargetPaneId) =>
+    set((state) => ({
+      quickSendTargetPaneId,
+      handoffDockOpen: quickSendTargetPaneId ? true : state.handoffDockOpen,
+    })),
 
   pushToast: (toast) => {
     const now = Date.now();
@@ -858,6 +1005,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         focusedPaneId: null,
         maximizedPaneId: null,
         activePaneTab: null,
+        activeWorkspaceTabId: null,
+        splitComparePaneId: null,
         settingsTab:
           state.settingsTab === 'squad' || state.settingsTab === 'policy'
             ? 'general'
@@ -867,17 +1016,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     writeStorage(STORAGE_KEYS.activeWorkspaceId, workspaceId);
-    set({
+    const savedTabOrder = loadWorkspaceTabOrder(workspaceId);
+    set((state) => ({
       activeWorkspaceId: workspaceId,
       loadingSnapshot: true,
       selectedTaskId: null,
       maximizedPaneId: null,
       activePaneTab: null,
-    });
+      activeWorkspaceTabId: null,
+      splitComparePaneId: null,
+      workspaceTabOrder: {
+        ...state.workspaceTabOrder,
+        [workspaceId]: savedTabOrder,
+      },
+    }));
     wsClient.subscribeWorkspace(workspaceId);
 
     try {
       const snap = await apiClient.getWorkspaceSnapshot(workspaceId);
+      const initialTabs = buildWorkspaceTabs(snap.workspace.panes, savedTabOrder);
+      const initialFocusId =
+        initialTabs[0]?.paneIds[0] ?? snap.panes[0]?.paneId ?? snap.workspace.panes[0]?.id ?? null;
       set((state) => ({
         activeWorkspace: snap.workspace,
         workspaces: state.workspaces.some((w) => w.id === snap.workspace.id)
@@ -897,7 +1056,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         patrols: snap.patrols,
         recentPatrolRuns: snap.recentPatrolRuns,
         alerts: snap.alerts,
-        focusedPaneId: snap.panes[0]?.paneId ?? snap.workspace.panes[0]?.id ?? null,
+        focusedPaneId: initialFocusId,
+        activeWorkspaceTabId: initialTabs[0]?.id ?? null,
         loadingSnapshot: false,
       }));
     } catch (err) {
@@ -1319,6 +1479,28 @@ export const useAppStore = create<AppState>((set, get) => ({
         title: translate(get().locale, 'toast.pane.savedTitle'),
         tone: 'success',
       });
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.pane.updateFailed'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      throw err;
+    }
+  },
+
+  batchUpdatePaneTabs: async (updates, toastTitle) => {
+    const wid = get().activeWorkspaceId;
+    if (!wid || updates.length === 0) return;
+    try {
+      await Promise.all(
+        updates.map((u) => apiClient.updatePane(wid, u.paneId, { tab: u.tab ?? '' })),
+      );
+      await get().refreshActiveWorkspace();
+      set({ splitComparePaneId: null, maximizedPaneId: null });
+      if (toastTitle) {
+        get().pushToast({ title: toastTitle, tone: 'success' });
+      }
     } catch (err) {
       get().pushToast({
         title: translate(get().locale, 'toast.pane.updateFailed'),

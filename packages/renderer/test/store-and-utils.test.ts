@@ -414,7 +414,35 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     expect(useAppStore.getState()).toMatchObject({
       focusedPaneId: 'p-2',
       activePaneTab: null,
+      activeWorkspaceTabId: 'pane:p-2',
       maximizedPaneId: null,
+    });
+
+    // Role-Native Focus Tab switching & 50/50 split compare state
+    useAppStore.getState().selectWorkspaceTab('pane:p-1');
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'panes',
+      activeWorkspaceTabId: 'pane:p-1',
+      focusedPaneId: 'p-1',
+    });
+
+    useAppStore.getState().setSplitComparePaneId('p-2');
+    expect(useAppStore.getState().splitComparePaneId).toBe('p-2');
+
+    // Selecting the companion pane's own tab clears redundant self-compare cleanly
+    useAppStore.getState().selectWorkspaceTab('pane:p-2');
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspaceTabId: 'pane:p-2',
+      focusedPaneId: 'p-2',
+      splitComparePaneId: null,
+    });
+
+    // Quick-send automatically opens the bottom handoff dock
+    useAppStore.setState({ handoffDockOpen: false, quickSendTargetPaneId: null });
+    useAppStore.getState().setQuickSendTargetPaneId('p-2');
+    expect(useAppStore.getState()).toMatchObject({
+      quickSendTargetPaneId: 'p-2',
+      handoffDockOpen: true,
     });
   });
 

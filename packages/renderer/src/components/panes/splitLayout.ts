@@ -5,6 +5,7 @@ export const MIN_SPLIT_RATIO = 0.2;
 export const MAX_SPLIT_RATIO = 0.8;
 export const MIN_TRIPLE_COL_GAP = 0.2;
 export const SPLIT_RATIOS_STORAGE_KEY = '24hours:splitRatios';
+export const WORKSPACE_TAB_ORDER_STORAGE_KEY = '24hours:workspaceTabOrder';
 
 export type SplitDividerId =
   | 'autopilot-col'
@@ -80,6 +81,15 @@ export interface ComputedPaneLayout {
 export interface PaneTabGroup<T extends { id: string; tab?: string } = { id: string; tab?: string }> {
   name: string;
   panes: T[];
+  paneIds: string[];
+}
+
+export interface WorkspaceTabSpec {
+  /** Stable identifier: `pane:<paneId>` for single-pane focus tabs, `group:<name>` for grouped split tabs. */
+  id: string;
+  label: string;
+  kind: 'pane' | 'group';
+  groupName?: string;
   paneIds: string[];
 }
 
@@ -250,6 +260,133 @@ export function resolveActivePaneTab(
     return activeTab;
   }
   return groups[0].name;
+}
+
+/**
+ * Builds first-class Role-Native Focus Tabs for the unified top tab bar:
+ * - Panes with an explicit custom `tab` name (non-empty and not `'Default'`) are grouped
+ *   into a composite split tab (`group:<name>`).
+ * - Panes without an explicit custom group each become their own full-width Focus Tab (`pane:<id>`),
+ *   so clicking a role in the top bar genuinely switches the terminal canvas rather than merely
+ *   highlighting a tiny border on a cramped split grid.
+ */
+export function buildWorkspaceTabs<
+  T extends { id: string; name: string; tab?: string; order?: number },
+>(panes: readonly T[], customOrder?: readonly string[]): WorkspaceTabSpec[] {
+  const ordered = panes.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const tabs: WorkspaceTabSpec[] = [];
+  const groupIndex = new Map<string, WorkspaceTabSpec>();
+
+  for (const pane of ordered) {
+    const trimmedTab = typeof pane.tab === 'string' ? pane.tab.trim() : '';
+    if (trimmedTab.length > 0 && trimmedTab !== DEFAULT_PANE_TAB) {
+      let existing = groupIndex.get(trimmedTab);
+      if (!existing) {
+        existing = {
+          id: `group:${trimmedTab}`,
+          label: trimmedTab,
+          kind: 'group',
+          groupName: trimmedTab,
+          paneIds: [],
+        };
+        groupIndex.set(trimmedTab, existing);
+        tabs.push(existing);
+      }
+      existing.paneIds.push(pane.id);
+    } else {
+      tabs.push({
+        id: `pane:${pane.id}`,
+        label: pane.name,
+        kind: 'pane',
+        paneIds: [pane.id],
+      });
+    }
+  }
+
+  if (!customOrder || customOrder.length === 0) {
+    return tabs;
+  }
+
+  const orderMap = new Map<string, number>();
+  customOrder.forEach((id, idx) => {
+    if (!orderMap.has(id)) orderMap.set(id, idx);
+  });
+
+  return tabs.slice().sort((a, b) => {
+    const idxA = orderMap.get(a.id);
+    const idxB = orderMap.get(b.id);
+    if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+    if (idxA !== undefined) return -1;
+    if (idxB !== undefined) return 1;
+    return 0;
+  });
+}
+
+export function findWorkspaceTabForPane(
+  tabs: readonly WorkspaceTabSpec[],
+  paneId: string | null | undefined,
+): WorkspaceTabSpec | null {
+  if (!paneId) return null;
+  return tabs.find((t) => t.paneIds.includes(paneId)) ?? null;
+}
+
+export function resolveActiveWorkspaceTab(
+  tabs: readonly WorkspaceTabSpec[],
+  activeTabId: string | null,
+  focusedPaneId?: string | null,
+): WorkspaceTabSpec | null {
+  if (tabs.length === 0) return null;
+  if (activeTabId) {
+    const exact = tabs.find(
+      (t) => t.id === activeTabId || (t.kind === 'group' && t.groupName === activeTabId),
+    );
+    if (exact) return exact;
+  }
+  const byFocused = findWorkspaceTabForPane(tabs, focusedPaneId);
+  if (byFocused) return byFocused;
+  return tabs[0];
+}
+
+export function computeVisibleTabPaneIds(params: {
+  activeTab: WorkspaceTabSpec | null;
+  splitComparePaneId?: string | null;
+  maximizedPaneId?: string | null;
+  allPaneIds: readonly string[];
+}): string[] {
+  const { activeTab, splitComparePaneId, maximizedPaneId, allPaneIds } = params;
+  if (!activeTab || activeTab.paneIds.length === 0) return [];
+
+  const base = activeTab.paneIds.slice();
+  if (
+    base.length === 1 &&
+    splitComparePaneId &&
+    splitComparePaneId !== base[0] &&
+    allPaneIds.includes(splitComparePaneId)
+  ) {
+    base.push(splitComparePaneId);
+  }
+
+  if (maximizedPaneId && base.includes(maximizedPaneId)) {
+    return [maximizedPaneId];
+  }
+  return base;
+}
+
+/**
+ * Selects optimal split geometry for the number of panes visible in the active tab.
+ * Prevents squashing 4+ panes into unreadable 10-line vertical slits.
+ */
+export function resolveEffectiveTabLayout(
+  visiblePaneCount: number,
+  preferredLayout: PaneLayoutMode,
+): PaneLayoutMode {
+  if (visiblePaneCount <= 2) return 'split2';
+  if (visiblePaneCount === 3) {
+    return preferredLayout === 'split3' || preferredLayout === 'grid'
+      ? preferredLayout
+      : 'autopilot';
+  }
+  return 'grid';
 }
 
 function pct(fraction: number): number {
@@ -593,5 +730,37 @@ export function saveWorkspaceSplitRatios(
     window.localStorage.setItem(SPLIT_RATIOS_STORAGE_KEY, JSON.stringify(all));
   } catch {
     // ignore storage quota / private mode errors
+  }
+}
+
+function readAllStoredTabOrders(): Record<string, string[]> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(WORKSPACE_TAB_ORDER_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, string[]>;
+  } catch {
+    return {};
+  }
+}
+
+export function loadWorkspaceTabOrder(workspaceId: string): string[] {
+  if (!workspaceId) return [];
+  const all = readAllStoredTabOrders();
+  const list = all[workspaceId];
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+}
+
+export function saveWorkspaceTabOrder(workspaceId: string, order: readonly string[]): void {
+  if (!workspaceId) return;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const all = readAllStoredTabOrders();
+    all[workspaceId] = [...order];
+    window.localStorage.setItem(WORKSPACE_TAB_ORDER_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage errors
   }
 }

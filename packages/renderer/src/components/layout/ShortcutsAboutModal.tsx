@@ -29,16 +29,28 @@ export function buildShortcutSections(options: {
       title: translate(locale, 'shortcuts.sectionNavigation'),
       rows: [
         { label: translate(locale, 'palette.title'), keys: [`${mod}K`] },
-        { label: translate(locale, 'nav.panes'), keys: [`${mod}1`] },
-        { label: translate(locale, 'shortcuts.kanbanBoard'), keys: [`${mod}2`] },
-        { label: translate(locale, 'nav.patrols'), keys: [`${mod}3`] },
-        { label: translate(locale, 'nav.settings'), keys: [`${mod}4`, `${mod},`] },
+        { label: translate(locale, 'shortcuts.switchTopTab'), keys: [`${mod}1–9`] },
+        { label: translate(locale, 'shortcuts.prevNextTab'), keys: ['Alt+[', 'Alt+]'] },
+        { label: translate(locale, 'shortcuts.switchWorkspace'), keys: ['Alt+1–9'] },
+        {
+          label: translate(locale, 'shortcuts.toggleSidebar'),
+          keys: [isMac ? '⇧⌘B' : 'Ctrl+Shift+B'],
+        },
+        { label: translate(locale, 'nav.settings'), keys: [`${mod},`] },
       ],
     },
     {
       id: 'terminal',
       title: translate(locale, 'shortcuts.sectionTerminal'),
       rows: [
+        {
+          label: translate(locale, 'shortcuts.toggleHandoffDock'),
+          keys: [isMac ? '⇧⌘J' : 'Ctrl+Shift+J'],
+        },
+        {
+          label: translate(locale, 'shortcuts.togglePaneZoom'),
+          keys: [isMac ? '⇧⌘Z' : 'Ctrl+Shift+Z'],
+        },
         { label: translate(locale, 'shortcuts.searchScrollback'), keys: [`${mod}F`] },
         {
           label: translate(locale, 'shortcuts.terminalFontSize'),

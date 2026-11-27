@@ -607,26 +607,21 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     });
   });
 
-  it('renders PanesView in zh-CN with Chinese layout/toolbar/handoff chrome and no leftover English controls', () => {
+  it('renders PanesView in zh-CN with streamlined zero-subtoolbar chrome, 28px status strip, and focus-synced composer dock', () => {
+    // Collapsed default 28px status strip
+    useAppStore.setState({ handoffDockOpen: false, focusedPaneId: 'p-dev' });
     const html = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
 
     expect(html).toContain('data-testid="panes-view"');
-    expect(html).toContain('自动聚焦');
-    expect(html).toContain('三栏');
-    expect(html).toContain('双栏');
-    expect(html).toContain('网格');
-    expect(html).toContain('全部启动');
-    expect(html).toContain('全部停止');
-    expect(html).toContain('团队');
+    expect(html).toContain('data-testid="panes-status-bar"');
+    expect(html).toContain('发给 Dev');
     expect(html).toContain('运行中');
     expect(html).toContain('空闲');
     expect(html).toContain('终端已停止');
-    expect(html).toContain('发送给');
-    expect(html).toContain('>发送<');
     expect(html).toContain('提醒 Advisor');
     expect(html).toContain('动态');
 
-    // No leftover English layout/toolbar chrome
+    // No secondary layout toolbar clutter and no leftover English chrome
     expect(html).not.toContain('>Autopilot<');
     expect(html).not.toContain('>3-Col<');
     expect(html).not.toContain('>2-Col<');
@@ -636,10 +631,19 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('>Squad<');
     expect(html).not.toContain('>Pane stopped<');
 
+    // Expanded composer dock shows Chinese Send / To controls synced to focused pane
+    useAppStore.setState({ handoffDockOpen: true, focusedPaneId: 'p-rev' });
+    const expandedHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
+    expect(expandedHtml).toContain('data-testid="quick-handoff-composer"');
+    expect(expandedHtml).toContain('发送给');
+    expect(expandedHtml).toContain('>发送<');
+    expect(expandedHtml).toContain('发给 Review A');
+
     // Empty panes state in zh-CN
     useAppStore.setState({
       activeWorkspace: makeWorkspace({ panes: [] }),
       panes: [],
+      handoffDockOpen: false,
     });
     const emptyHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
     expect(emptyHtml).toContain('当前工作区暂无终端窗格');

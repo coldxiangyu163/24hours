@@ -110,4 +110,9 @@ export const PANES_EN = {
   'panes.handoff.nudgeAdvisorTitle': 'Nudge Advisor to check active panes',
   'panes.handoff.send': 'Send',
   'panes.handoff.sendTitle': 'Send ({shortcut})',
+  'panes.handoff.sendToTarget': 'Send to {target}',
+  'panes.handoff.toggleDockTitle': 'Toggle command dock for {target} ({shortcut})',
+  'panes.handoff.pinDockTitle': 'Pin command dock open',
+  'panes.handoff.unpinDockTitle': 'Unpin command dock',
+  'panes.handoff.collapseDockTitle': 'Collapse command dock (Esc)',
 } as const;

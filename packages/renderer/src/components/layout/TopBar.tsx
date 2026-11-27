@@ -1,9 +1,29 @@
-import { useEffect, useState } from 'react';
-import { GitBranch, Menu, Plus, RefreshCw, Search, Shield } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Columns2,
+  Kanban,
+  Layers,
+  Menu,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  Shield,
+  Square,
+  Ungroup,
+  X,
+} from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS, type PaneRole, type PaneStatus } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { PANE_STATUS_META } from '../../utils/format';
+import {
+  buildWorkspaceTabs,
+  loadWorkspaceTabOrder,
+  resolveActiveWorkspaceTab,
+  type WorkspaceTabSpec,
+} from '../panes/splitLayout';
 
 interface TopBarProps {
   onQuickNewTask: () => void;
@@ -41,6 +61,15 @@ function resolveDraftShieldUntilMs(
     if (!Number.isNaN(lastMs)) return lastMs + draftWaitMs;
   }
   return null;
+}
+
+function resolveAggregateStatus(statuses: readonly PaneStatus[]): PaneStatus {
+  if (statuses.includes('blocked')) return 'blocked';
+  if (statuses.includes('waiting_input')) return 'waiting_input';
+  if (statuses.includes('working')) return 'working';
+  if (statuses.includes('done')) return 'done';
+  if (statuses.includes('idle')) return 'idle';
+  return 'exited';
 }
 
 interface DraftShieldTimerProps {
@@ -101,34 +130,193 @@ export function TopBar({
   const workspaces = useAppStore((s) => s.workspaces);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const panes = useAppStore((s) => s.panes);
+  const tasks = useAppStore((s) => s.tasks);
   const activeView = useAppStore((s) => s.activeView);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
-  const jumpToPane = useAppStore((s) => s.jumpToPane);
+  const activeWorkspaceTabId = useAppStore((s) => s.activeWorkspaceTabId);
+  const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
+  const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
+  const selectWorkspaceTab = useAppStore((s) => s.selectWorkspaceTab);
+  const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
+  const reorderWorkspaceTabs = useAppStore((s) => s.reorderWorkspaceTabs);
+  const paneAction = useAppStore((s) => s.paneAction);
+  const batchUpdatePaneTabs = useAppStore((s) => s.batchUpdatePaneTabs);
   const loadingSnapshot = useAppStore((s) => s.loadingSnapshot);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
-  const draftWaitMs = activeWorkspace?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
+  const [squadMenuOpen, setSquadMenuOpen] = useState(false);
+  const [compareMenuOpen, setCompareMenuOpen] = useState(false);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [renamingGroupName, setRenamingGroupName] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
 
-  // Merge declarative pane configs with live runtime states so pills always render in configured order
-  const orderedPanes = (activeWorkspace?.panes ?? [])
-    .slice()
-    .sort((a, b) => a.order - b.order)
-    .map((cfg) => ({
-      config: cfg,
-      runtime: panes.find((p) => p.paneId === cfg.id),
-    }));
+  const squadMenuRef = useRef<HTMLDivElement>(null);
+  const compareMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!squadMenuOpen && !compareMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (squadMenuRef.current && !squadMenuRef.current.contains(e.target as Node)) {
+        setSquadMenuOpen(false);
+      }
+      if (compareMenuRef.current && !compareMenuRef.current.contains(e.target as Node)) {
+        setCompareMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSquadMenuOpen(false);
+        setCompareMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [squadMenuOpen, compareMenuOpen]);
+
+  const draftWaitMs = activeWorkspace?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
+  const workspaceId = activeWorkspace?.id ?? '';
+
+  const orderedConfigs = useMemo(() => {
+    if (!activeWorkspace) return [];
+    return activeWorkspace.panes.slice().sort((a, b) => a.order - b.order);
+  }, [activeWorkspace]);
+
+  const tabOrder = useMemo(() => {
+    if (!workspaceId) return [];
+    return workspaceTabOrder[workspaceId] ?? loadWorkspaceTabOrder(workspaceId);
+  }, [workspaceId, workspaceTabOrder]);
+
+  const workspaceTabs = useMemo(
+    () => buildWorkspaceTabs(orderedConfigs, tabOrder),
+    [orderedConfigs, tabOrder],
+  );
+
+  const resolvedTab = useMemo(
+    () => resolveActiveWorkspaceTab(workspaceTabs, activeWorkspaceTabId, focusedPaneId),
+    [workspaceTabs, activeWorkspaceTabId, focusedPaneId],
+  );
+
+  const runtimeMap = useMemo(() => new Map(panes.map((p) => [p.paneId, p])), [panes]);
+  const configMap = useMemo(() => new Map(orderedConfigs.map((c) => [c.id, c])), [orderedConfigs]);
+
+  const openTaskCount = useMemo(
+    () => tasks.filter((item) => !item.archived && item.status !== 'done').length,
+    [tasks],
+  );
+  const readyTaskCount = useMemo(
+    () => tasks.filter((item) => !item.archived && item.status === 'ready').length,
+    [tasks],
+  );
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const modKey = isMac ? '⌘K' : 'Ctrl+K';
 
+  const canSplitCompare =
+    activeView === 'panes' &&
+    Boolean(resolvedTab && resolvedTab.paneIds.length === 1) &&
+    orderedConfigs.length >= 2;
+
+  const activeSinglePaneId =
+    resolvedTab && resolvedTab.paneIds.length === 1 ? resolvedTab.paneIds[0] : null;
+  const compareCandidates = useMemo(
+    () => orderedConfigs.filter((c) => c.id !== activeSinglePaneId),
+    [orderedConfigs, activeSinglePaneId],
+  );
+  const activeComparePane = splitComparePaneId ? configMap.get(splitComparePaneId) : undefined;
+  const hasAnyGroupedTabs = workspaceTabs.some((tab) => tab.kind === 'group');
+
+  const handleStartAll = async () => {
+    setSquadMenuOpen(false);
+    await Promise.all(
+      orderedConfigs.map((c) => {
+        const rt = runtimeMap.get(c.id);
+        if (!rt || rt.status === 'exited') {
+          return paneAction(c.id, 'start');
+        }
+        return Promise.resolve();
+      }),
+    );
+  };
+
+  const handleStopAll = async () => {
+    setSquadMenuOpen(false);
+    await Promise.all(
+      orderedConfigs.map((c) => {
+        const rt = runtimeMap.get(c.id);
+        if (rt && rt.status !== 'exited') {
+          return paneAction(c.id, 'stop');
+        }
+        return Promise.resolve();
+      }),
+    );
+  };
+
+  const handleSplitAllToIndividualTabs = async () => {
+    setSquadMenuOpen(false);
+    const updates = orderedConfigs
+      .filter((c) => Boolean(c.tab && c.tab.trim().length > 0))
+      .map((c) => ({ paneId: c.id, tab: '' }));
+    if (updates.length > 0) {
+      await batchUpdatePaneTabs(updates, t('topbar.tabsUngroupedToast'));
+    }
+  };
+
+  const handleGroupByRole = async () => {
+    setSquadMenuOpen(false);
+    const updates = orderedConfigs.map((c) => ({
+      paneId: c.id,
+      tab: c.role === 'review' ? 'Review' : 'Main',
+    }));
+    await batchUpdatePaneTabs(updates, t('topbar.tabsGroupedToast'));
+  };
+
+  const handleCommitGroupRename = async (oldGroupName: string) => {
+    const nextName = renameDraft.trim();
+    setRenamingGroupName(null);
+    if (!nextName || nextName === oldGroupName) return;
+    const members = orderedConfigs.filter((c) => (c.tab ?? '').trim() === oldGroupName);
+    if (members.length === 0) return;
+    await batchUpdatePaneTabs(
+      members.map((c) => ({ paneId: c.id, tab: nextName })),
+      t('topbar.tabRenamedToast', { name: nextName }),
+    );
+  };
+
+  const renderTabTooltip = (tab: WorkspaceTabSpec, status: PaneStatus): string => {
+    const statusLabel = t(PANE_STATUS_KEYS[status] ?? 'shell.paneStatus.exited');
+    if (tab.kind === 'pane') {
+      const cfg = configMap.get(tab.paneIds[0]!);
+      if (cfg) {
+        const roleLabel = t(PANE_ROLE_KEYS[cfg.role] ?? 'shell.role.custom');
+        return t('topbar.jumpToPaneTitle', {
+          name: cfg.name,
+          role: roleLabel,
+          adapter: cfg.adapterId,
+          status: statusLabel,
+        });
+      }
+    }
+    const memberNames = tab.paneIds
+      .map((id) => configMap.get(id)?.name)
+      .filter(Boolean)
+      .join(' + ');
+    return `${tab.label} (${memberNames}) — ${statusLabel}`;
+  };
+
   return (
     <header
       data-testid="top-bar"
-      className="flex h-11 w-full max-w-full shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 sm:gap-3 sm:px-3.5"
+      className="relative z-30 flex h-10 w-full max-w-full shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 sm:px-2.5"
     >
-      {/* Left: Mobile drawer trigger + quiet workspace/branch breadcrumb */}
-      <div className="flex min-w-0 shrink-0 items-center gap-2">
+      {/* Left: Mobile drawer trigger + Workspace breadcrumb (only when rail is collapsed or mobile) */}
+      <div className="flex min-w-0 shrink-0 items-center gap-1.5">
         <button
           type="button"
           data-testid="mobile-nav-toggle"
@@ -140,98 +328,282 @@ export function TopBar({
         </button>
 
         {activeWorkspace ? (
-          <div className="flex min-w-0 items-center gap-1.5">
-            {/* Show workspace name ONLY when desktop rail is collapsed or on mobile (< md) */}
-            <h1
-              className={`max-w-[110px] truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] sm:max-w-[180px] ${
-                railCollapsed ? '' : 'md:hidden'
-              }`}
-            >
-              {activeWorkspace.name}
-            </h1>
-            <span
-              aria-hidden="true"
-              className={`hidden text-[var(--text-faint)] sm:inline ${
-                railCollapsed ? '' : 'md:hidden'
-              }`}
-            >
-              /
-            </span>
-            <div
-              className="hidden min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)] sm:flex"
-              title={
-                activeWorkspace.worktreeEnabled
-                  ? t('topbar.branchWorktreeTooltip', { branch: activeWorkspace.defaultBranch })
-                  : t('topbar.branchTooltip', { branch: activeWorkspace.defaultBranch })
-              }
-            >
-              <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
-              <span className="font-mono-code max-w-[140px] truncate text-[12px] text-[var(--text-secondary)]">
-                {activeWorkspace.defaultBranch}
-              </span>
-              {activeWorkspace.worktreeEnabled && (
-                <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] lg:inline-flex">
-                  <span aria-hidden="true" className="text-[var(--text-faint)]">
-                    ·
-                  </span>
-                  <span>{t('topbar.worktreeTag')}</span>
-                </span>
-              )}
-            </div>
-          </div>
+          <h1
+            className={`max-w-[116px] truncate pl-1 text-[13px] font-medium text-[var(--text-primary)] sm:max-w-[160px] ${
+              railCollapsed ? '' : 'md:hidden'
+            }`}
+          >
+            {activeWorkspace.name}
+          </h1>
         ) : (
-          <span className="truncate text-xs font-medium text-[var(--text-muted)]">
+          <span className="truncate pl-1 text-xs font-medium text-[var(--text-muted)]">
             {t('topbar.welcome')}
           </span>
         )}
       </div>
 
-      {/* Center: Clickable Live Pane Status Chips */}
-      <div
-        data-testid="top-pane-pills"
-        className="flex min-w-0 flex-1 items-center justify-start gap-1 overflow-x-auto py-1 sm:justify-center"
-      >
-        {orderedPanes.map(({ config, runtime }) => {
-          const status = runtime?.status ?? 'exited';
-          const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
-          const statusLabel = t(PANE_STATUS_KEYS[status] ?? 'shell.paneStatus.exited');
-          const roleLabel = t(PANE_ROLE_KEYS[config.role] ?? 'shell.role.custom');
-          const isCurrentFocus = activeView === 'panes' && focusedPaneId === config.id;
-          const draftShieldUntil = resolveDraftShieldUntilMs(
-            runtime?.draftProtectedUntil,
-            runtime?.lastHumanInputAt,
-            draftWaitMs,
-          );
+      {/* Center / Main: Unified Role-Native Canvas Tab Strip (Terminal Tabs + Board Tab + Squad Menu) */}
+      {activeWorkspace && (
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <div
+            data-testid="top-pane-pills"
+            role="tablist"
+            aria-label={t('panes.tabs.ariaLabel')}
+            className="flex min-w-0 items-center gap-1 overflow-x-auto py-1"
+          >
+            {workspaceTabs.map((tab) => {
+              const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
+              const aggStatus = resolveAggregateStatus(statuses);
+              const statusMeta = PANE_STATUS_META[aggStatus] ?? PANE_STATUS_META.exited;
+              const isTabActive = activeView === 'panes' && resolvedTab?.id === tab.id;
+              const isPairedRight =
+                activeView === 'panes' &&
+                tab.kind === 'pane' &&
+                Boolean(splitComparePaneId && tab.paneIds[0] === splitComparePaneId);
 
-          return (
+              // Earliest active Draft Shield across panes in this tab
+              let shieldUntil: number | null = null;
+              for (const pid of tab.paneIds) {
+                const rt = runtimeMap.get(pid);
+                const ts = resolveDraftShieldUntilMs(
+                  rt?.draftProtectedUntil,
+                  rt?.lastHumanInputAt,
+                  draftWaitMs,
+                );
+                if (ts !== null && (shieldUntil === null || ts > shieldUntil)) {
+                  shieldUntil = ts;
+                }
+              }
+
+              const singleConfig = tab.kind === 'pane' ? configMap.get(tab.paneIds[0]!) : undefined;
+              const isRenamingThis =
+                tab.kind === 'group' &&
+                tab.groupName !== undefined &&
+                renamingGroupName === tab.groupName;
+
+              if (isRenamingThis && tab.groupName) {
+                const groupName = tab.groupName;
+                return (
+                  <input
+                    key={tab.id}
+                    type="text"
+                    autoFocus
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => void handleCommitGroupRename(groupName)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleCommitGroupRename(groupName);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setRenamingGroupName(null);
+                      }
+                    }}
+                    className="h-7 w-28 shrink-0 rounded-md border border-[var(--accent)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                  />
+                );
+              }
+
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isTabActive}
+                  draggable
+                  onDragStart={() => setDraggingTabId(tab.id)}
+                  onDragOver={(e) => {
+                    if (draggingTabId && draggingTabId !== tab.id) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (draggingTabId && draggingTabId !== tab.id) {
+                      reorderWorkspaceTabs(draggingTabId, tab.id);
+                    }
+                    setDraggingTabId(null);
+                  }}
+                  onDragEnd={() => setDraggingTabId(null)}
+                  data-testid={
+                    singleConfig ? `pane-pill-${singleConfig.id}` : `workspace-tab-${tab.id}`
+                  }
+                  data-tab-id={tab.id}
+                  data-pane-role={singleConfig?.role ?? 'group'}
+                  data-pane-status={aggStatus}
+                  onClick={() => selectWorkspaceTab(tab.id)}
+                  onDoubleClick={() => {
+                    if (tab.kind === 'group' && tab.groupName) {
+                      setRenamingGroupName(tab.groupName);
+                      setRenameDraft(tab.groupName);
+                    }
+                  }}
+                  title={renderTabTooltip(tab, aggStatus)}
+                  className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+                    isTabActive
+                      ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
+                      : isPairedRight
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                        : 'border-transparent bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
+                  <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
+                  {tab.paneIds.length > 1 && (
+                    <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[10px] leading-4 text-[var(--text-muted)]">
+                      {tab.paneIds.length}
+                    </span>
+                  )}
+                  <DraftShieldTimer draftShieldUntil={shieldUntil} />
+                  {isTabActive && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+
+            {/* Separator between Terminal Tabs and First-Class Kanban Board Tab */}
+            {workspaceTabs.length > 0 && (
+              <span
+                aria-hidden="true"
+                className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-default)]"
+              />
+            )}
+
+            {/* First-Class Board Tab */}
             <button
-              key={config.id}
               type="button"
-              data-testid={`pane-pill-${config.id}`}
-              data-pane-role={config.role}
-              data-pane-status={status}
-              onClick={() => jumpToPane(config.id)}
-              title={t('topbar.jumpToPaneTitle', {
-                name: config.name,
-                role: roleLabel,
-                adapter: config.adapterId,
-                status: statusLabel,
-              })}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition ${
-                isCurrentFocus
-                  ? 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                  : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+              role="tab"
+              aria-selected={activeView === 'board'}
+              data-testid="topbar-tab-board"
+              onClick={() => setActiveView('board')}
+              title={t('palette.viewBoardSubtitle')}
+              className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+                activeView === 'board'
+                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
+                  : 'border-transparent bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
-              <span className="max-w-20 truncate sm:max-w-28">{config.name}</span>
-              <DraftShieldTimer draftShieldUntil={draftShieldUntil} />
+              <Kanban className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              <span>{t('nav.board')}</span>
+              {openTaskCount > 0 && (
+                <span
+                  className={`font-mono-code tabular-nums rounded px-1 text-[10px] leading-4 ${
+                    readyTaskCount > 0
+                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  {openTaskCount}
+                </span>
+              )}
+              {activeView === 'board' && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-[var(--accent)]"
+                />
+              )}
             </button>
-          );
-        })}
-      </div>
+          </div>
 
-      {/* Right: Sync indicator (loading only), Command Palette & Quick contextual actions */}
+          {/* Compact '+' Squad & Tab Organization Menu */}
+          <div ref={squadMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              data-testid="topbar-squad-menu-trigger"
+              aria-expanded={squadMenuOpen}
+              onClick={() => {
+                setCompareMenuOpen(false);
+                setSquadMenuOpen((v) => !v);
+              }}
+              title={t('topbar.squadMenuTitle')}
+              className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border transition-colors ${
+                squadMenuOpen
+                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                  : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+
+            {squadMenuOpen && (
+              <div
+                data-testid="topbar-squad-menu"
+                className="absolute left-0 top-full z-50 mt-1.5 w-56 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
+              >
+                <button
+                  type="button"
+                  data-testid="start-all-panes"
+                  onClick={() => void handleStartAll()}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <Play className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
+                  <span>{t('panes.startAll')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="stop-all-panes"
+                  onClick={() => void handleStopAll()}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                >
+                  <Square className="h-3.5 w-3.5 text-rose-500" />
+                  <span>{t('panes.stopAll')}</span>
+                </button>
+
+                {orderedConfigs.length >= 2 && (
+                  <>
+                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                    {hasAnyGroupedTabs ? (
+                      <button
+                        type="button"
+                        data-testid="topbar-ungroup-tabs"
+                        onClick={() => void handleSplitAllToIndividualTabs()}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <Ungroup className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        <span>{t('topbar.splitAllTabs')}</span>
+                      </button>
+                    ) : (
+                      orderedConfigs.length >= 3 && (
+                        <button
+                          type="button"
+                          data-testid="topbar-group-by-role"
+                          onClick={() => void handleGroupByRole()}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          <span>{t('topbar.groupByRole')}</span>
+                        </button>
+                      )
+                    )}
+                  </>
+                )}
+
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  data-testid="topbar-manage-squad"
+                  onClick={() => {
+                    setSquadMenuOpen(false);
+                    setSettingsTab('squad');
+                    setActiveView('settings');
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Settings2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>{t('panes.manageSquadTitle')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Right Utility Cluster: Split Compare (on panes) + Command Palette + Quick New Task */}
       <div className="flex shrink-0 items-center gap-1.5">
         {loadingSnapshot && (
           <RefreshCw
@@ -240,13 +612,124 @@ export function TopBar({
           />
         )}
 
+        {/* On-Demand 50/50 Side-by-Side Split Compare Picker */}
+        {canSplitCompare && (
+          <div ref={compareMenuRef} className="relative">
+            {activeComparePane ? (
+              <div className="inline-flex h-7 items-center overflow-hidden rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs font-medium text-[var(--accent-fg)]">
+                <button
+                  type="button"
+                  data-testid="topbar-split-compare-trigger"
+                  onClick={() => {
+                    setSquadMenuOpen(false);
+                    setCompareMenuOpen((v) => !v);
+                  }}
+                  title={t('topbar.compareChangeTitle')}
+                  className="inline-flex h-full cursor-pointer items-center gap-1 px-2 transition-colors hover:brightness-95"
+                >
+                  <Columns2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden max-w-20 truncate sm:inline">
+                    {activeComparePane.name}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="topbar-split-compare-clear"
+                  onClick={() => setSplitComparePaneId(null)}
+                  title={t('topbar.compareExitTitle')}
+                  aria-label={t('topbar.compareExitTitle')}
+                  className="inline-flex h-full cursor-pointer items-center border-l border-[var(--accent-border)] px-1.5 transition-colors hover:bg-[var(--accent)]/15"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="topbar-split-compare-trigger"
+                aria-expanded={compareMenuOpen}
+                onClick={() => {
+                  setSquadMenuOpen(false);
+                  setCompareMenuOpen((v) => !v);
+                }}
+                title={t('topbar.compareTitle')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${
+                  compareMenuOpen
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span className="hidden lg:inline">{t('topbar.compare')}</span>
+              </button>
+            )}
+
+            {compareMenuOpen && (
+              <div
+                data-testid="topbar-split-compare-menu"
+                className="absolute right-0 top-full z-50 mt-1.5 w-52 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
+              >
+                <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  {t('topbar.compareMenuHeading')}
+                </div>
+                {compareCandidates.map((candidate) => {
+                  const rt = runtimeMap.get(candidate.id);
+                  const st = rt?.status ?? 'exited';
+                  const meta = PANE_STATUS_META[st] ?? PANE_STATUS_META.exited;
+                  const selected = splitComparePaneId === candidate.id;
+                  return (
+                    <button
+                      key={candidate.id}
+                      type="button"
+                      data-testid={`compare-option-${candidate.id}`}
+                      onClick={() => {
+                        setSplitComparePaneId(candidate.id);
+                        setCompareMenuOpen(false);
+                      }}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                        selected
+                          ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
+                        <span className="truncate">{candidate.name}</span>
+                      </span>
+                      <span className="font-mono-code shrink-0 text-[10px] text-[var(--text-muted)]">
+                        {candidate.adapterId}
+                      </span>
+                    </button>
+                  );
+                })}
+                {activeComparePane && (
+                  <>
+                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSplitComparePaneId(null);
+                        setCompareMenuOpen(false);
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>{t('topbar.compareExitTitle')}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           data-testid="command-palette-trigger"
           onClick={onOpenCommandPalette}
           title={t('topbar.commandPaletteTitle', { shortcut: modKey })}
           aria-label={t('topbar.openCommandPalette')}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="hidden lg:inline">{t('topbar.commands')}</span>
@@ -261,7 +744,7 @@ export function TopBar({
             data-testid="topbar-new-task"
             onClick={onQuickNewTask}
             title={t('topbar.newTaskTitle')}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] sm:px-2.5"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] sm:px-2.5"
           >
             <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             <span className="hidden sm:inline">{t('topbar.task')}</span>
@@ -271,7 +754,7 @@ export function TopBar({
             <button
               type="button"
               onClick={() => setNewWorkspaceModalOpen(true)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
             >
               <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span className="hidden sm:inline">{t('topbar.newWorkspace')}</span>

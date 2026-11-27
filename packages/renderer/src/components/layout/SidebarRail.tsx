@@ -29,13 +29,13 @@ interface SidebarRailProps {
 const NAV_ITEMS: Array<{
   id: NavViewId;
   labelKey: TranslationKey;
-  shortcut: string;
+  shortcut?: string;
   icon: typeof Terminal;
 }> = [
-  { id: 'panes', labelKey: 'nav.panes', shortcut: '1', icon: Terminal },
-  { id: 'board', labelKey: 'nav.board', shortcut: '2', icon: Kanban },
-  { id: 'patrols', labelKey: 'nav.patrols', shortcut: '3', icon: Radar },
-  { id: 'settings', labelKey: 'nav.settings', shortcut: '4', icon: Settings },
+  { id: 'panes', labelKey: 'nav.panes', icon: Terminal },
+  { id: 'board', labelKey: 'nav.board', icon: Kanban },
+  { id: 'patrols', labelKey: 'nav.patrols', icon: Radar },
+  { id: 'settings', labelKey: 'nav.settings', shortcut: ',', icon: Settings },
 ];
 
 export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailProps) {
@@ -116,9 +116,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           railCollapsed ? 'md:w-12' : 'md:w-52'
         }`}
       >
-        {/* Brand header (h-11 = 44px aligned with TopBar) */}
+        {/* Brand header (h-10 = 40px aligned flush with TopBar) */}
         <div
-          className={`flex h-11 shrink-0 items-center border-b border-[var(--border-subtle)] ${
+          className={`flex h-10 shrink-0 items-center border-b border-[var(--border-subtle)] ${
             effectiveCollapsed ? 'justify-center px-1' : 'justify-between px-2'
           }`}
         >
@@ -318,7 +318,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   setActiveView(item.id);
                   closeDrawer();
                 }}
-                title={`${label} (${modKey}${item.shortcut})`}
+                title={item.shortcut ? `${label} (${modKey}${item.shortcut})` : label}
                 className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
                   effectiveCollapsed ? 'justify-center px-0' : 'justify-between gap-1.5 px-2.5'
                 } ${
@@ -357,10 +357,12 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                         {badge}
                       </span>
                     )}
-                    <span className="font-mono-code tabular-nums shrink-0 text-right text-[10px] text-[var(--text-faint)]">
-                      {modKey}
-                      {item.shortcut}
-                    </span>
+                    {item.shortcut && (
+                      <span className="font-mono-code tabular-nums shrink-0 text-right text-[10px] text-[var(--text-faint)]">
+                        {modKey}
+                        {item.shortcut}
+                      </span>
+                    )}
                   </div>
                 )}
               </button>

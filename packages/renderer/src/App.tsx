@@ -19,6 +19,11 @@ import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
 import { AlertsPopover } from './components/layout/AlertsPopover';
 import { ToastContainer } from './components/layout/ToastContainer';
 import { PanesView } from './components/panes/PanesView';
+import {
+  buildWorkspaceTabs,
+  loadWorkspaceTabOrder,
+  resolveActiveWorkspaceTab,
+} from './components/panes/splitLayout';
 import { BoardView } from './components/board/BoardView';
 import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
@@ -31,7 +36,16 @@ export const HIDDEN_PTY_PAUSE_DELAY_MS = 5_000;
 
 const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
-export type GlobalAppShortcutAction = 'toggle-palette' | NavViewId;
+export type GlobalAppShortcutAction =
+  | 'toggle-palette'
+  | 'toggle-sidebar'
+  | 'toggle-zoom'
+  | 'toggle-handoff'
+  | 'prev-tab'
+  | 'next-tab'
+  | { type: 'select-tab'; index: number }
+  | { type: 'select-workspace'; index: number }
+  | NavViewId;
 
 export function resolveGlobalAppShortcut(e: {
   key: string;
@@ -40,13 +54,33 @@ export function resolveGlobalAppShortcut(e: {
   altKey: boolean;
   shiftKey: boolean;
 }): GlobalAppShortcutAction | null {
-  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return null;
+  const mod = e.metaKey || e.ctrlKey;
   const lower = e.key.toLowerCase();
+
+  // Alt+1..9 -> switch workspace; Alt+[ / Alt+] -> previous / next top tab
+  if (e.altKey && !mod && !e.shiftKey) {
+    if (e.key >= '1' && e.key <= '9') {
+      return { type: 'select-workspace', index: Number(e.key) - 1 };
+    }
+    if (e.key === '[') return 'prev-tab';
+    if (e.key === ']') return 'next-tab';
+    return null;
+  }
+
+  // Cmd/Ctrl+Shift+B/Z/J -> toggle sidebar / zoom-or-exit-compare / toggle handoff dock
+  if (mod && e.shiftKey && !e.altKey) {
+    if (lower === 'b') return 'toggle-sidebar';
+    if (lower === 'z') return 'toggle-zoom';
+    if (lower === 'j') return 'toggle-handoff';
+    return null;
+  }
+
+  if (!mod || e.altKey || e.shiftKey) return null;
   if (lower === 'k') return 'toggle-palette';
-  if (e.key === '1') return 'panes';
-  if (e.key === '2') return 'board';
-  if (e.key === '3') return 'patrols';
-  if (e.key === '4' || e.key === ',') return 'settings';
+  if (e.key === ',') return 'settings';
+  if (e.key >= '1' && e.key <= '9') {
+    return { type: 'select-tab', index: Number(e.key) - 1 };
+  }
   return null;
 }
 
@@ -159,9 +193,85 @@ export function App() {
       e.preventDefault();
       if (action === 'toggle-palette') {
         setCommandPaletteOpen((open) => !open);
-      } else {
-        setActiveView(action);
+        return;
       }
+      if (action === 'toggle-sidebar') {
+        useAppStore.getState().toggleRailCollapsed();
+        return;
+      }
+      if (action === 'toggle-handoff') {
+        const st = useAppStore.getState();
+        st.setHandoffDockOpen(!st.handoffDockOpen);
+        return;
+      }
+      if (action === 'toggle-zoom') {
+        const st = useAppStore.getState();
+        if (st.splitComparePaneId) {
+          st.setSplitComparePaneId(null);
+        } else if (st.maximizedPaneId) {
+          st.toggleMaximizePane(st.maximizedPaneId);
+        } else if (st.focusedPaneId) {
+          st.toggleMaximizePane(st.focusedPaneId);
+        }
+        return;
+      }
+      if (typeof action === 'object' && action.type === 'select-workspace') {
+        const st = useAppStore.getState();
+        const targetWs = st.workspaces[action.index];
+        if (targetWs && targetWs.id !== st.activeWorkspaceId) {
+          void st.selectWorkspace(targetWs.id);
+        }
+        return;
+      }
+      if (
+        action === 'prev-tab' ||
+        action === 'next-tab' ||
+        (typeof action === 'object' && action.type === 'select-tab')
+      ) {
+        const st = useAppStore.getState();
+        const ws = st.activeWorkspace;
+        if (!ws) {
+          if (typeof action === 'object') {
+            const fallbackViews: NavViewId[] = ['panes', 'board', 'patrols', 'settings'];
+            const v = fallbackViews[action.index];
+            if (v) setActiveView(v);
+          }
+          return;
+        }
+        const tabOrder = st.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
+        const paneTabs = buildWorkspaceTabs(ws.panes, tabOrder);
+        // Unified top strip sequence: [...terminalTabs, 'board']
+        const totalTabs = paneTabs.length + 1;
+        if (typeof action === 'object') {
+          if (action.index < paneTabs.length) {
+            st.selectWorkspaceTab(paneTabs[action.index]!.id);
+          } else if (action.index === paneTabs.length) {
+            setActiveView('board');
+          }
+          return;
+        }
+        const activePaneTab = resolveActiveWorkspaceTab(
+          paneTabs,
+          st.activeWorkspaceTabId,
+          st.focusedPaneId,
+        );
+        const currentIdx =
+          st.activeView === 'board'
+            ? paneTabs.length
+            : Math.max(
+                0,
+                paneTabs.findIndex((item) => item.id === activePaneTab?.id),
+              );
+        const delta = action === 'next-tab' ? 1 : -1;
+        const nextIdx = (currentIdx + delta + totalTabs) % totalTabs;
+        if (nextIdx < paneTabs.length) {
+          st.selectWorkspaceTab(paneTabs[nextIdx]!.id);
+        } else {
+          setActiveView('board');
+        }
+        return;
+      }
+      setActiveView(action);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -260,9 +370,7 @@ export function App() {
           onOpenMobileNav={() => setMobileNavOpen(true)}
         />
         <UntrustedRepoConfigBanner />
-        {!showOnboarding &&
-          activeWorkspace &&
-          (activeView === 'panes' || activeView === 'board') && <MorningBriefingBar />}
+        {!showOnboarding && activeWorkspace && activeView === 'board' && <MorningBriefingBar />}
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {showOnboarding ? (

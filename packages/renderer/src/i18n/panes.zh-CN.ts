@@ -106,4 +106,9 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.handoff.nudgeAdvisorTitle': '提醒 Advisor 检查当前活跃终端',
   'panes.handoff.send': '发送',
   'panes.handoff.sendTitle': '发送（{shortcut}）',
+  'panes.handoff.sendToTarget': '发给 {target}',
+  'panes.handoff.toggleDockTitle': '展开 / 收起发往 {target} 的指令坞（{shortcut}）',
+  'panes.handoff.pinDockTitle': '钉住指令坞常开',
+  'panes.handoff.unpinDockTitle': '取消钉住指令坞',
+  'panes.handoff.collapseDockTitle': '收起指令坞（Esc）',
 };

@@ -4,44 +4,50 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg-app: #f6f6f7;
-  --bg-rail: #efeff2;
+  --bg-app: #f5f5f7;
+  --bg-rail: #ececef;
   --bg-surface: #ffffff;
-  --bg-elevated: #f2f2f5;
-  --bg-hover: #e8e8ee;
+  --bg-elevated: #f1f1f4;
+  --bg-hover: #e4e4ea;
   --bg-terminal: #fafafa;
-  --border-subtle: rgba(9, 9, 11, 0.08);
-  --border-default: rgba(9, 9, 11, 0.12);
-  --border-strong: rgba(9, 9, 11, 0.20);
+  --border-subtle: rgba(9, 9, 11, 0.09);
+  --border-default: rgba(9, 9, 11, 0.14);
+  --border-strong: rgba(9, 9, 11, 0.24);
   --text-primary: #09090b;
   --text-secondary: #52525b;
-  --text-muted: #71717a;
-  --text-faint: #a1a1aa;
+  --text-muted: #686871;
+  --text-faint: #9898a1;
   --accent: #059669;
   --accent-fg: #047857;
   --accent-soft: rgba(5, 150, 105, 0.10);
-  --accent-border: rgba(5, 150, 105, 0.28);
+  --accent-border: rgba(5, 150, 105, 0.30);
+  --z-sticky: 20;
+  --z-nav: 30;
+  --z-drawer-bottom: 40;
+  --z-sheet-docked: 46;
+  --z-overlay: 50;
+  --z-toast: 60;
   color-scheme: light;
 }
 
 .dark {
   --bg-app: #09090b;
-  --bg-rail: #0d0d10;
-  --bg-surface: #121216;
-  --bg-elevated: #19191f;
-  --bg-hover: #22222a;
+  --bg-rail: #0e0e12;
+  --bg-surface: #141418;
+  --bg-elevated: #1b1b22;
+  --bg-hover: #24242d;
   --bg-terminal: #0a0a0c;
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-default: rgba(255, 255, 255, 0.11);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --text-primary: #f4f4f6;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --text-primary: #ececef;
   --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --text-faint: #52525b;
+  --text-muted: #8a8a94;
+  --text-faint: #5c5c66;
   --accent: #10b981;
   --accent-fg: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.12);
-  --accent-border: rgba(16, 185, 129, 0.30);
+  --accent-border: rgba(16, 185, 129, 0.32);
   color-scheme: dark;
 }
 
@@ -64,7 +70,9 @@ body,
   overflow: hidden;
   background-color: var(--bg-app);
   color: var(--text-primary);
-  font-family: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family:
+    'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Hiragino Sans GB', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
@@ -111,7 +119,7 @@ body,
 /* xterm refinements — enforce theme terminal background in both Paper Light & Carbon Dark */
 .xterm {
   height: 100%;
-  padding: 8px 10px;
+  padding: 6px 10px;
   background-color: var(--bg-terminal);
 }
 
@@ -138,4 +146,15 @@ body,
 
 .status-pulse-working {
   animation: pulse-ring 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

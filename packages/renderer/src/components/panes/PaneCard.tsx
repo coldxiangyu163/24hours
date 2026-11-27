@@ -12,6 +12,7 @@ import {
   Send,
   Shield,
   Square,
+  X,
   Zap,
 } from 'lucide-react';
 import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
@@ -106,6 +107,10 @@ export interface PaneCardProps {
   draftWaitMs: number;
   isFocused: boolean;
   isMaximized: boolean;
+  showFocusAccent?: boolean;
+  canZoom?: boolean;
+  isCompareCompanion?: boolean;
+  onCloseCompare?: () => void;
   isPaneVisible?: boolean;
   layoutKey?: string;
   onFocus: () => void;
@@ -119,6 +124,10 @@ export function PaneCard({
   draftWaitMs,
   isFocused,
   isMaximized,
+  showFocusAccent = false,
+  canZoom = true,
+  isCompareCompanion = false,
+  onCloseCompare,
   isPaneVisible = true,
   layoutKey,
   onFocus,
@@ -183,15 +192,15 @@ export function PaneCard({
       data-pane-status={status}
       onMouseDown={onFocus}
       className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-[var(--bg-surface)] transition-colors ${
-        isFocused
-          ? 'border border-[var(--border-strong)] border-t-2 border-t-[var(--accent)]'
-          : 'border border-[var(--border-subtle)]'
+        isFocused && showFocusAccent
+          ? 'border border-[var(--accent)]'
+          : 'border border-[var(--border-default)]'
       }`}
     >
-      {/* Slim h-8 (32px) Pane Header */}
+      {/* Slim 30px Pane Header */}
       <div
         title={headerTooltip}
-        className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5"
+        className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5"
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
@@ -387,22 +396,41 @@ export function PaneCard({
                 <Search className="h-3 w-3" />
               </button>
 
-              <button
-                type="button"
-                data-testid={`pane-maximize-${config.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleMaximizePane(config.id);
-                }}
-                className="rounded p-1 text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
-                title={isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')}
-              >
-                {isMaximized ? (
-                  <Minimize2 className="h-3 w-3" />
-                ) : (
-                  <Maximize2 className="h-3 w-3" />
-                )}
-              </button>
+              {isCompareCompanion && onCloseCompare ? (
+                <button
+                  type="button"
+                  data-testid={`pane-close-compare-${config.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseCompare();
+                  }}
+                  className="rounded p-1 text-[var(--text-muted)] opacity-70 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                  title={t('topbar.compareExitTitle')}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              ) : (
+                canZoom && (
+                  <button
+                    type="button"
+                    data-testid={`pane-maximize-${config.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleMaximizePane(config.id);
+                    }}
+                    className="rounded p-1 text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                    title={
+                      isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')
+                    }
+                  >
+                    {isMaximized ? (
+                      <Minimize2 className="h-3 w-3" />
+                    ) : (
+                      <Maximize2 className="h-3 w-3" />
+                    )}
+                  </button>
+                )
+              )}
             </div>
           </div>
         </div>
