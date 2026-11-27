@@ -1,5 +1,7 @@
 import {
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -135,7 +137,23 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
   const [quickDragOver, setQuickDragOver] = useState(false);
   const [quickCreating, setQuickCreating] = useState(false);
-  const quickCreatingRef = useRef(false);
+  const quickWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
+  // Each visit owns its callbacks, including a return to the same workspace.
+  const quickDraft = useMemo(
+    () => ({ workspaceId: quickWorkspaceId, active: false, creating: false }),
+    [quickWorkspaceId],
+  );
+
+  useLayoutEffect(() => {
+    quickDraft.active = true;
+    setQuickTitle('');
+    setQuickAttachments([]);
+    setQuickDragOver(false);
+    setQuickCreating(false);
+    return () => {
+      quickDraft.active = false;
+    };
+  }, [quickDraft]);
 
   const [filterOpen, setFilterOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -206,6 +224,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
   const quickCreateDisabled = quickCreating || activeWorkspace.id !== activeWorkspaceId;
+  const ownsQuickDraft = () =>
+    quickDraft.active && useAppStore.getState().activeWorkspaceId === quickDraft.workspaceId;
 
   const roleQuickPanes = [devPane, reviewPane, advisorPane].filter(
     (p): p is NonNullable<typeof p> => Boolean(p),
@@ -249,9 +269,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
 
   const handleQuickCreate = async (dispatchImmediately: boolean) => {
     const trimmed = quickTitle.trim();
-    if (!trimmed || quickCreatingRef.current) return;
-    if (useAppStore.getState().activeWorkspaceId !== activeWorkspace.id) return;
-    quickCreatingRef.current = true;
+    if (!trimmed || quickDraft.creating || !quickDraft.workspaceId || !ownsQuickDraft()) return;
+    quickDraft.creating = true;
     setQuickCreating(true);
     const targetPane = dispatchImmediately ? intakePane : undefined;
     let created: Task | null = null;
@@ -262,20 +281,14 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
         priority: 'medium',
         source: 'manual',
         ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
-      });
+      }, quickDraft.workspaceId);
       if (!created) return;
 
-      setQuickTitle('');
-      setQuickAttachments([]);
-      if (!targetPane) return;
-      if (useAppStore.getState().activeWorkspaceId !== activeWorkspace.id) {
-        pushToast({
-          title: t('toast.task.handoffFailed'),
-          description: created.title,
-          tone: 'error',
-        });
-        return;
+      if (ownsQuickDraft()) {
+        setQuickTitle('');
+        setQuickAttachments([]);
       }
+      if (!targetPane) return;
 
       await handoffTask(created.id, {
         toPaneId: targetPane.id,
@@ -285,7 +298,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           : `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
         ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
         respectDraftShield: true,
-      });
+      }, created.workspaceId);
     } catch (error) {
       pushToast({
         title: t(created ? 'toast.task.handoffFailed' : 'toast.task.createFailed'),
@@ -293,22 +306,22 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
         tone: 'error',
       });
     } finally {
-      quickCreatingRef.current = false;
-      setQuickCreating(false);
+      quickDraft.creating = false;
+      if (ownsQuickDraft()) setQuickCreating(false);
     }
   };
 
   const handleQuickPaste = async (e: ClipboardEvent<HTMLInputElement>) => {
     if (quickCreateDisabled) return;
     const pasted = await readNativeAttachmentsOnPaste(e);
-    if (pasted.length > 0) {
+    if (pasted.length > 0 && ownsQuickDraft()) {
       setQuickAttachments((prev) => mergeAttachments(prev, pasted));
     }
   };
 
   const handleQuickAttachClick = async () => {
     const picked = await pickNativeAttachments(activeWorkspace.repoPath);
-    if (picked.length > 0) {
+    if (picked.length > 0 && ownsQuickDraft()) {
       setQuickAttachments((prev) => mergeAttachments(prev, picked));
     }
   };
@@ -320,7 +333,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     setQuickDragOver(false);
     if (quickCreateDisabled) return;
     const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
-    if (dropped.length > 0) {
+    if (dropped.length > 0 && ownsQuickDraft()) {
       setQuickAttachments((prev) => mergeAttachments(prev, dropped));
     }
   };
@@ -704,7 +717,9 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           >
             <NativeAttachmentStrip
               attachments={quickAttachments}
-              onChange={setQuickAttachments}
+              onChange={(next) => {
+                if (ownsQuickDraft()) setQuickAttachments(next);
+              }}
               readOnly={quickCreateDisabled}
               defaultPath={activeWorkspace.repoPath}
               compact

@@ -364,10 +364,10 @@ export interface AppState {
   paneAction: (paneId: string, action: 'start' | 'stop' | 'restart' | 'interrupt') => Promise<void>;
   sendPaneMessage: (paneId: string, payload: SendPaneMessageRequest) => Promise<HandoffEvent | null>;
 
-  createTask: (payload: CreateTaskRequest) => Promise<Task | null>;
+  createTask: (payload: CreateTaskRequest, workspaceId?: string) => Promise<Task | null>;
   updateTask: (taskId: string, payload: UpdateTaskRequest) => Promise<Task | null>;
   deleteTask: (taskId: string) => Promise<void>;
-  handoffTask: (taskId: string, payload: CreateHandoffRequest) => Promise<boolean>;
+  handoffTask: (taskId: string, payload: CreateHandoffRequest, workspaceId?: string) => Promise<boolean>;
   recordReview: (taskId: string, payload: RecordReviewRequest) => Promise<boolean>;
 
   createPatrol: (payload: CreatePatrolRequest) => Promise<void>;
@@ -1672,8 +1672,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  createTask: async (payload) => {
-    const wid = get().activeWorkspaceId;
+  createTask: async (payload, workspaceId) => {
+    const wid = workspaceId ?? get().activeWorkspaceId;
     if (!wid) return null;
     try {
       const { task } = await apiClient.createTask(wid, payload);
@@ -1737,8 +1737,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  handoffTask: async (taskId, payload) => {
-    const wid = get().activeWorkspaceId;
+  handoffTask: async (taskId, payload, workspaceId) => {
+    const wid = workspaceId ?? get().activeWorkspaceId;
     if (!wid) return false;
     try {
       const res = await apiClient.handoffTask(wid, taskId, payload);

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ClipboardEvent,
@@ -68,6 +69,16 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [error, setError] = useState<'empty' | 'create' | null>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const submitInFlight = useRef(false);
+  const modalSessionRef = useRef(0);
+
+  useLayoutEffect(() => {
+    submitInFlight.current = false;
+    setSubmitting(false);
+    return () => {
+      // Invalidate callbacks even when React unmounts and later recreates this workspace's modal.
+      modalSessionRef.current += 1;
+    };
+  }, [open, workspaceId]);
 
   useEffect(() => {
     if (!open || !workspaceId) return;
@@ -133,8 +144,9 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const missingContent = error === 'empty' && !hasContent;
 
   const submitTask = async () => {
-    if (useAppStore.getState().activeWorkspaceId !== workspaceId) return;
-    if (submitInFlight.current) return;
+    const submitWorkspaceId = activeWorkspace.id;
+    const submitSession = modalSessionRef.current;
+    if (submitInFlight.current || useAppStore.getState().activeWorkspaceId !== submitWorkspaceId) return;
     if (!hasContent) {
       setError('empty');
       titleInput.current?.focus();
@@ -159,30 +171,33 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         labels,
         ...(attachments.length > 0 ? { attachments } : {}),
         branchName: branchName.trim() || undefined,
-      });
+      }, submitWorkspaceId);
     } catch {
       created = null;
-    } finally {
+    }
+
+    if (
+      modalSessionRef.current === submitSession &&
+      useAppStore.getState().activeWorkspaceId === submitWorkspaceId
+    ) {
       submitInFlight.current = false;
       setSubmitting(false);
-    }
-    if (useAppStore.getState().activeWorkspaceId !== workspaceId) return;
-    if (!created) {
-      setError('create');
-      return;
+      if (!created) {
+        setError('create');
+        return;
+      }
+      setTitle('');
+      setDescription('');
+      setPriority('medium');
+      setStatus('inbox');
+      setLabelsInput('');
+      setBranchName('');
+      setAttachments([]);
+      onClose();
     }
 
-    // Creation is durable even if the subsequent handoff fails.
-    setTitle('');
-    setDescription('');
-    setPriority('medium');
-    setStatus('inbox');
-    setLabelsInput('');
-    setBranchName('');
-    setAttachments([]);
-    onClose();
-
-    if (!target) return;
+    // The handoff belongs to the saved task, even after its originating dialog has closed.
+    if (!created || !target) return;
     const message = effectiveDispatchTarget === 'advisor'
       ? `New incoming task [${created.title}]: ${created.description || 'Please inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
       : `Task [${created.title}]: ${created.description || 'Please inspect and implement according to repo conventions.'}`;
@@ -193,7 +208,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         message,
         ...(attachments.length > 0 ? { attachments } : {}),
         respectDraftShield: true,
-      });
+      }, created.workspaceId);
     } catch (err) {
       useAppStore.getState().pushToast({
         title: t('toast.task.handoffFailed'),

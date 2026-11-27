@@ -251,7 +251,7 @@ describe('NewTaskModal', () => {
     } else {
       expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
         toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true,
-      }));
+      }), workspace.id);
     }
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
@@ -309,7 +309,7 @@ describe('NewTaskModal', () => {
     }));
     expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
       toPaneId: `${workspace.id}-dev`, attachments: [attachment],
-    }));
+    }), workspace.id);
     expect(useAppStore.getState().tasks).toHaveLength(1);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     await openModal();
@@ -347,6 +347,42 @@ describe('NewTaskModal', () => {
     expect(route('advisor').checked).toBe(true);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it.each(['switch workspace', 'close and reopen'] as const)(
+    'keeps a newer draft and submission lock when an older creation finishes after %s', async (transition) => {
+      const original = Promise.withResolvers<TaskResponse>();
+      const current = Promise.withResolvers<TaskResponse>();
+      vi.mocked(apiClient.createTask).mockReturnValueOnce(original.promise).mockReturnValueOnce(current.promise);
+      const onClose = vi.fn();
+      const show = (ws: WorkspaceConfig, open: boolean) => act(() => {
+        activate(ws);
+        root.render(createElement(NewTaskModal, { key: ws.id, open, onClose }));
+      });
+
+      await show(workspace, true);
+      await fill(title(), 'Original submission');
+      await click(submit());
+      await show(transition === 'switch workspace' ? makeWorkspace('workspace-b') : workspace, false);
+      await show(workspace, true);
+      expect(submit().disabled).toBe(false);
+      await fill(title(), 'New draft');
+      await click(route('none'));
+      await click(submit());
+
+      await act(() => original.resolve({ task: makeTask(workspace.id, { title: 'Original submission' }, 'first') }));
+      expect(handoffTask).toHaveBeenCalledExactlyOnceWith('first', expect.objectContaining({
+        toPaneId: `${workspace.id}-advisor`,
+      }), workspace.id);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(title().value).toBe('New draft');
+      expect(submit().disabled).toBe(true);
+
+      await act(() => current.reject(new Error('Retry this draft')));
+      expect(submit().disabled).toBe(false);
+      expect(title().value).toBe('New draft');
+      expect(get('[role="alert"]').textContent).toBeTruthy();
+    },
+  );
 
   it('ignores IME Enter including Ctrl/Cmd and legacy 229, then submits the committed text', async () => {
     await openModal();
@@ -402,7 +438,7 @@ describe('BoardView quick create', () => {
     }));
     expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
       toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true,
-    }));
+    }), workspace.id);
     expect(quick().value).toBe('');
   });
 
@@ -427,10 +463,49 @@ describe('BoardView quick create', () => {
     }));
     expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
       toPaneId: `${workspace.id}-advisor`, attachments: [attachment],
-    }));
+    }), workspace.id);
     expect(quick().value).toBe('');
     expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
     expect(useAppStore.getState().tasks).toHaveLength(1);
+  });
+
+  it('resets the quick draft on a workspace switch and dispatches the old task to its original pane', async () => {
+    const original = Promise.withResolvers<TaskResponse>();
+    const current = Promise.withResolvers<TaskResponse>();
+    vi.mocked(apiClient.createTask).mockReturnValueOnce(original.promise).mockReturnValueOnce(current.promise);
+    await fill(quick(), 'Queue for Advisor');
+    await click(byId('board-quick-create-attach'));
+    expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
+    await enter(quick(), { ctrlKey: true });
+
+    const next = makeWorkspace('workspace-b');
+    await act(() => activate(next));
+    expect(quick().value).toBe('');
+    expect(quick().readOnly).toBe(false);
+    expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
+    await fill(quick(), 'Draft on B');
+    await enter(quick());
+
+    await act(() => original.resolve({ task: makeTask(workspace.id, { title: 'Queue for Advisor' }, 'quick-a') }));
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('quick-a', expect.objectContaining({
+      toPaneId: `${workspace.id}-advisor`, attachments: [attachment],
+    }), workspace.id);
+    expect(quick().value).toBe('Draft on B');
+    expect(quick().readOnly).toBe(true);
+    await act(() => current.reject(new Error('Keep draft B')));
+    expect(quick().readOnly).toBe(false);
+    expect(quick().value).toBe('Draft on B');
+  });
+
+  it('ignores a pending attachment picker after switching away and back', async () => {
+    await click(byId('board-quick-create-attach'));
+    const picked = Promise.withResolvers<TaskAttachment[]>();
+    vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(picked.promise);
+    await click(byId('board-quick-attachments-add-button'));
+    await act(() => activate(makeWorkspace('workspace-b')));
+    await act(() => activate(workspace));
+    await act(() => picked.resolve([{ ...attachment, id: 'late', path: '/tmp/late.log', name: 'late.log' }]));
+    expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
   });
 
   it('ignores composing and 229 Enter for both queue and dispatch, then accepts normal Enter', async () => {
@@ -447,31 +522,38 @@ describe('BoardView quick create', () => {
   });
 });
 
-it('keeps the new workspace board intact when create and handoff responses arrive from the previous workspace', async () => {
+it.each(['advisor', 'dev'] as const)('finishes the delayed %s dispatch in A after switching to B', async (role) => {
   const next = makeWorkspace('workspace-b');
-  const taskA = makeTask(workspace.id, { title: 'Send to Dev' }, 'existing-a');
+  const taskA = makeTask(workspace.id, { title: 'Created on A' }, 'created-a');
   const taskB = makeTask(next.id, { title: 'Already on B' }, 'existing-b');
   const createResponse = Promise.withResolvers<TaskResponse>();
   const handoffResponse = Promise.withResolvers<CreateHandoffResponse>();
   vi.mocked(apiClient.createTask).mockReturnValueOnce(createResponse.promise);
   vi.spyOn(apiClient, 'handoffTask').mockReturnValueOnce(handoffResponse.promise);
-  await act(() => useAppStore.setState({ tasks: [taskA], handoffTask: initialState.handoffTask }));
+  await act(() => useAppStore.setState({ handoffTask: initialState.handoffTask }));
 
-  const draft: CreateTaskRequest = { title: 'Created on A', source: 'manual' };
   const assignment: CreateHandoffRequest = {
-    toPaneId: `${workspace.id}-dev`, kind: 'assign', message: 'Handle task A', respectDraftShield: true,
+    toPaneId: `${workspace.id}-${role}`, kind: 'assign', message: 'Handle task A', respectDraftShield: true,
   };
-  const creating = useAppStore.getState().createTask(draft);
-  const sending = useAppStore.getState().handoffTask(taskA.id, assignment);
-  expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, draft);
-  expect(apiClient.handoffTask).toHaveBeenCalledExactlyOnceWith(workspace.id, taskA.id, assignment);
+  await openModal();
+  await click(route(role));
+  await fill(title(), taskA.title);
+  await click(submit());
+  expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({ title: taskA.title }));
+  expect(apiClient.handoffTask).not.toHaveBeenCalled();
 
   await act(() => {
     activate(next);
     useAppStore.setState({ tasks: [taskB], handoffs: [] });
   });
   await act(async () => {
-    createResponse.resolve({ task: makeTask(workspace.id, draft) });
+    createResponse.resolve({ task: taskA });
+    await createResponse.promise;
+  });
+  expect(apiClient.handoffTask).toHaveBeenCalledExactlyOnceWith(workspace.id, taskA.id, expect.objectContaining({
+    toPaneId: assignment.toPaneId, kind: 'assign',
+  }));
+  await act(async () => {
     handoffResponse.resolve({
       task: { ...taskA, assignedPaneId: assignment.toPaneId },
       escalated: false,
@@ -480,14 +562,14 @@ it('keeps the new workspace board intact when create and handoff responses arriv
         id: 'handoff-a',
         workspaceId: workspace.id,
         taskId: taskA.id,
-        toRole: 'dev',
+        toRole: role,
         escalatedToAdvisor: false,
         deliveryStatus: 'delivered',
         respectDraftShield: true,
         createdAt: timestamp,
       },
     });
-    await Promise.all([creating, sending]);
+    await handoffResponse.promise;
   });
   expect(useAppStore.getState().tasks).toEqual([taskB]);
   expect(useAppStore.getState().handoffs).toEqual([]);
