@@ -330,6 +330,7 @@ export interface AppState {
   loadingSnapshot: boolean;
   workspaces: WorkspaceConfig[];
   workspaceSummaries: Record<string, WorkspaceRuntimeSummary>;
+  paneStatusSince: Record<string, number>;
   activeWorkspaceId: string | null;
   activeWorkspace: WorkspaceConfig | null;
   panes: PaneRuntimeState[];
@@ -357,6 +358,7 @@ export interface AppState {
   adjustTerminalFontSize: (delta: number) => void;
   resetTerminalFontSize: () => void;
   jumpToPane: (paneId: string) => void;
+  jumpToWorkspacePane: (workspaceId: string, paneId: string) => Promise<void>;
   focusPane: (paneId: string, switchView?: boolean) => void;
   toggleMaximizePane: (paneId: string) => void;
   setSelectedTaskId: (taskId: string | null) => void;
@@ -541,6 +543,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadingSnapshot: false,
   workspaces: [],
   workspaceSummaries: {},
+  paneStatusSince: {},
   activeWorkspaceId: readStorage(STORAGE_KEYS.activeWorkspaceId),
   activeWorkspace: null,
   panes: [],
@@ -733,6 +736,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         splitComparePaneId: nextCompare,
       };
     });
+  },
+
+  jumpToWorkspacePane: async (workspaceId, paneId) => {
+    if (workspaceId && workspaceId !== get().activeWorkspaceId) {
+      await get().selectWorkspace(workspaceId);
+    }
+    get().jumpToPane(paneId);
   },
 
   focusPane: (paneId, switchView = true) => {
@@ -949,7 +959,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       const validCurrent = workspaces.find((w) => w.id === currentId);
       const nextId = validCurrent ? validCurrent.id : (workspaces[0]?.id ?? null);
 
-      set({ workspaces, workspaceSummaries, loadingWorkspaces: false });
+      const now = Date.now();
+      set((state) => {
+        const nextSince = { ...state.paneStatusSince };
+        for (const summary of Object.values(workspaceSummaries)) {
+          for (const p of summary.panes ?? []) {
+            if (nextSince[p.paneId] === undefined) {
+              nextSince[p.paneId] = now;
+            }
+          }
+        }
+        return {
+          workspaces,
+          workspaceSummaries,
+          paneStatusSince: nextSince,
+          loadingWorkspaces: false,
+        };
+      });
 
       if (nextId) {
         await get().selectWorkspace(nextId);
@@ -1037,29 +1063,41 @@ export const useAppStore = create<AppState>((set, get) => ({
       const initialTabs = buildWorkspaceTabs(snap.workspace.panes, savedTabOrder);
       const initialFocusId =
         initialTabs[0]?.paneIds[0] ?? snap.panes[0]?.paneId ?? snap.workspace.panes[0]?.id ?? null;
-      set((state) => ({
-        activeWorkspace: snap.workspace,
-        workspaces: state.workspaces.some((w) => w.id === snap.workspace.id)
-          ? state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w))
-          : [...state.workspaces, snap.workspace],
-        workspaceSummaries: {
-          ...state.workspaceSummaries,
-          [snap.workspace.id]: {
-            runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
-            openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
-            enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
+      const now = Date.now();
+      set((state) => {
+        const nextSince = { ...state.paneStatusSince };
+        for (const p of snap.panes) {
+          if (nextSince[p.paneId] === undefined) {
+            nextSince[p.paneId] = now;
+          }
+        }
+        return {
+          activeWorkspace: snap.workspace,
+          workspaces: state.workspaces.some((w) => w.id === snap.workspace.id)
+            ? state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w))
+            : [...state.workspaces, snap.workspace],
+          workspaceSummaries: {
+            ...state.workspaceSummaries,
+            [snap.workspace.id]: {
+              runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
+              openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
+              readyTaskCount: snap.tasks.filter((t) => !t.archived && t.status === 'ready').length,
+              enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
+              panes: snap.panes,
+            },
           },
-        },
-        panes: snap.panes,
-        tasks: snap.tasks,
-        handoffs: snap.handoffs,
-        patrols: snap.patrols,
-        recentPatrolRuns: snap.recentPatrolRuns,
-        alerts: snap.alerts,
-        focusedPaneId: initialFocusId,
-        activeWorkspaceTabId: initialTabs[0]?.id ?? null,
-        loadingSnapshot: false,
-      }));
+          paneStatusSince: nextSince,
+          panes: snap.panes,
+          tasks: snap.tasks,
+          handoffs: snap.handoffs,
+          patrols: snap.patrols,
+          recentPatrolRuns: snap.recentPatrolRuns,
+          alerts: snap.alerts,
+          focusedPaneId: initialFocusId,
+          activeWorkspaceTabId: initialTabs[0]?.id ?? null,
+          loadingSnapshot: false,
+        };
+      });
     } catch (err) {
       set({ loadingSnapshot: false });
       get().pushToast({
@@ -1075,25 +1113,38 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!wid) return;
     try {
       const snap = await apiClient.getWorkspaceSnapshot(wid);
-      set((state) => ({
-        activeWorkspace: snap.workspace,
-        workspaces: state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w)),
-        workspaceSummaries: {
-          ...state.workspaceSummaries,
-          [snap.workspace.id]: {
-            runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
-            openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
-            enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
+      const now = Date.now();
+      set((state) => {
+        const nextSince = { ...state.paneStatusSince };
+        for (const p of snap.panes) {
+          const prev = state.panes.find((item) => item.paneId === p.paneId);
+          if (nextSince[p.paneId] === undefined || (prev && prev.status !== p.status)) {
+            nextSince[p.paneId] = now;
+          }
+        }
+        return {
+          activeWorkspace: snap.workspace,
+          workspaces: state.workspaces.map((w) => (w.id === snap.workspace.id ? snap.workspace : w)),
+          workspaceSummaries: {
+            ...state.workspaceSummaries,
+            [snap.workspace.id]: {
+              runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
+              openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
+              readyTaskCount: snap.tasks.filter((t) => !t.archived && t.status === 'ready').length,
+              enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
+              panes: snap.panes,
+            },
           },
-        },
-        panes: snap.panes,
-        tasks: snap.tasks,
-        handoffs: snap.handoffs,
-        patrols: snap.patrols,
-        recentPatrolRuns: snap.recentPatrolRuns,
-        alerts: snap.alerts,
-        activePaneTab: resolveActiveTabAfterWorkspaceSync(snap.workspace, state.activePaneTab),
-      }));
+          paneStatusSince: nextSince,
+          panes: snap.panes,
+          tasks: snap.tasks,
+          handoffs: snap.handoffs,
+          patrols: snap.patrols,
+          recentPatrolRuns: snap.recentPatrolRuns,
+          alerts: snap.alerts,
+          activePaneTab: resolveActiveTabAfterWorkspaceSync(snap.workspace, state.activePaneTab),
+        };
+      });
     } catch {
       // silent background refresh error
     }
@@ -1104,18 +1155,63 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     switch (event.type) {
       case 'pty:status': {
-        if (activeId && event.workspaceId !== activeId) return;
-        const prevPane = get().panes.find((p) => p.paneId === event.paneId);
+        const isForActive = !activeId || event.workspaceId === activeId;
+        const prevActivePane = isForActive
+          ? get().panes.find((p) => p.paneId === event.paneId)
+          : undefined;
+        const prevSummaryPane = get()
+          .workspaceSummaries[event.workspaceId]?.panes?.find((p) => p.paneId === event.paneId);
+        const prevStatus = prevActivePane?.status ?? prevSummaryPane?.status;
+        const now = Date.now();
+
         set((state) => {
+          const existingSummary = state.workspaceSummaries[event.workspaceId];
+          const prevSummaryPanes = existingSummary?.panes ?? [];
+          const nextSummaryPanes = prevSummaryPanes.some((p) => p.paneId === event.paneId)
+            ? prevSummaryPanes.map((p) => (p.paneId === event.paneId ? event.state : p))
+            : [...prevSummaryPanes, event.state];
+
+          const nextSummaries: Record<string, WorkspaceRuntimeSummary> = {
+            ...state.workspaceSummaries,
+            [event.workspaceId]: {
+              runningPaneCount: nextSummaryPanes.filter((p) => p.status !== 'exited').length,
+              openTaskCount: existingSummary?.openTaskCount ?? 0,
+              enabledPatrolCount: existingSummary?.enabledPatrolCount ?? 0,
+              ...(existingSummary?.readyTaskCount !== undefined
+                ? { readyTaskCount: existingSummary.readyTaskCount }
+                : {}),
+              panes: nextSummaryPanes,
+            },
+          };
+
+          const statusChanged =
+            prevStatus !== event.state.status || state.paneStatusSince[event.paneId] === undefined;
+          const nextSince = statusChanged
+            ? { ...state.paneStatusSince, [event.paneId]: now }
+            : state.paneStatusSince;
+
+          if (!isForActive) {
+            return {
+              workspaceSummaries: nextSummaries,
+              paneStatusSince: nextSince,
+            };
+          }
+
           const exists = state.panes.some((p) => p.paneId === event.paneId);
           const panes = exists
             ? state.panes.map((p) => (p.paneId === event.paneId ? event.state : p))
             : [...state.panes, event.state];
-          return { panes };
+          return {
+            panes,
+            workspaceSummaries: nextSummaries,
+            paneStatusSince: nextSince,
+          };
         });
+
         if (
+          isForActive &&
           event.state.status === 'waiting_input' &&
-          prevPane?.status !== 'waiting_input'
+          prevActivePane?.status !== 'waiting_input'
         ) {
           const locale = get().locale;
           emitDesktopNotification(

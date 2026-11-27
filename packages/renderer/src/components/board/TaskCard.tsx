@@ -1,22 +1,37 @@
-import type { DragEvent } from 'react';
+import { useState, type DragEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   Archive,
   ArrowRight,
+  ArrowUpRight,
+  Check,
   CheckCircle2,
   GitMerge,
+  Loader2,
+  Radar,
   Send,
   ShieldCheck,
+  X,
   XCircle,
 } from 'lucide-react';
-import type { PaneConfig, PaneRole, ReviewVerdict, Task, TaskPriority } from '@24hours/shared';
+import type {
+  MergePreview,
+  PaneConfig,
+  PaneRole,
+  ReviewVerdict,
+  Task,
+  TaskPriority,
+} from '@24hours/shared';
+import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { isTaskEscalated } from '../../utils/briefing';
 import { formatRelativeTime, getPriorityLabel, shortSha } from '../../utils/format';
 
 interface TaskCardProps {
   task: Task;
+  workspaceId?: string;
+  defaultBranch?: string;
   panes: PaneConfig[];
   isSelected: boolean;
   isDragging?: boolean;
@@ -28,9 +43,46 @@ interface TaskCardProps {
   onQuickDispatch?: (task: Task) => void;
   onQuickReview?: (task: Task) => void;
   onOpenMergeGate?: (task: Task) => void;
+  onJumpToPane?: (paneId: string) => void;
+  onInlineMerged?: (task: Task, mergedSha?: string) => void;
 }
 
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
+
+type InlineMergePhase =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'confirming'; preview: MergePreview }
+  | { kind: 'merging'; preview: MergePreview };
+
+/**
+ * Resolves the most relevant terminal pane for a task:
+ * explicit `assignedPaneId` first, then a role-appropriate fallback by task stage.
+ */
+export function resolveTaskTargetPane(
+  task: Pick<Task, 'assignedPaneId' | 'status'>,
+  panes: readonly PaneConfig[],
+): PaneConfig | null {
+  if (panes.length === 0) return null;
+  if (task.assignedPaneId) {
+    const direct = panes.find((p) => p.id === task.assignedPaneId);
+    if (direct) return direct;
+  }
+
+  const findRole = (role: PaneRole) => panes.find((p) => p.role === role) ?? null;
+
+  switch (task.status) {
+    case 'review':
+      return findRole('review') ?? findRole('dev') ?? panes[0] ?? null;
+    case 'ready':
+      return findRole('advisor') ?? findRole('review') ?? findRole('dev') ?? panes[0] ?? null;
+    case 'inbox':
+    case 'active':
+    case 'done':
+    default:
+      return findRole('dev') ?? panes[0] ?? null;
+  }
+}
 
 function getRoleShortLabel(role: PaneRole, t: TranslateFn): string {
   switch (role) {
@@ -57,6 +109,18 @@ function getVerdictDecisionLabel(
     case 'escalated':
       return t('board.verdict.decision.escalated');
   }
+}
+
+function isPreviewEligibleForInlineMerge(preview: MergePreview): boolean {
+  return Boolean(
+    preview.canMerge &&
+      preview.headSha &&
+      preview.mergeAuthority !== 'advisor' &&
+      !preview.conflictCheckIndeterminate &&
+      preview.conflictFiles.length === 0 &&
+      !preview.hasMainRepoChanges &&
+      !preview.hasWorktreeChanges,
+  );
 }
 
 function PriorityIndicator({
@@ -157,6 +221,8 @@ function summarizeLatestRoundVerdicts(
 
 export function TaskCard({
   task,
+  workspaceId,
+  defaultBranch = 'main',
   panes,
   isSelected,
   isDragging = false,
@@ -168,13 +234,17 @@ export function TaskCard({
   onQuickDispatch,
   onQuickReview,
   onOpenMergeGate,
+  onJumpToPane,
+  onInlineMerged,
 }: TaskCardProps) {
   const { locale, t } = useI18n();
-  const assignedPane = panes.find((p) => p.id === task.assignedPaneId);
+  const [mergePhase, setMergePhase] = useState<InlineMergePhase>({ kind: 'idle' });
+
+  const targetPane = resolveTaskTargetPane(task, panes);
   const escalated = isTaskEscalated(task);
   const isReady = task.status === 'ready';
   const isReview = task.status === 'review';
-  const isDone = task.status === 'done';
+  const isDone = task.status === 'done' || task.archived;
   const trimmedConclusion = task.conclusion?.trim() || '';
   const trimmedDescription = task.description?.trim() || '';
   const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
@@ -188,7 +258,7 @@ export function TaskCard({
     onDragStart?.(task.id);
   };
 
-  // Compact 2-row resolved variant for Done column
+  // Compact 2-row resolved variant for Done & Archived section
   if (isDone) {
     return (
       <div
@@ -206,11 +276,11 @@ export function TaskCard({
         }}
         onDragStart={handleDragStart}
         onDragEnd={() => onDragEnd?.()}
-        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-md border px-2.5 py-2 text-left transition select-none active:cursor-grabbing ${
+        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-md border px-2.5 py-1.5 text-left transition select-none active:cursor-grabbing ${
           isSelected
             ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/35'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
-        } ${task.archived ? 'opacity-60' : ''} ${
+            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
+        } ${task.archived ? 'opacity-70' : ''} ${
           isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''
         }`}
       >
@@ -219,7 +289,7 @@ export function TaskCard({
             {typeof task.seq === 'number' && (
               <span
                 data-testid={`task-seq-${task.id}`}
-                className="font-mono-code tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums shrink-0 text-[10.5px] text-[var(--text-muted)]"
               >
                 #{task.seq}
               </span>
@@ -227,49 +297,100 @@ export function TaskCard({
             {task.mergedSha && (
               <span
                 title={t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })}
-                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[10.5px] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]"
               >
                 <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-500/80" />
                 <span>{shortSha(task.mergedSha)}</span>
               </span>
             )}
+            {task.source === 'patrol' && (
+              <Radar
+                aria-label={t('board.doneSection.source.patrol')}
+                className="h-2.5 w-2.5 shrink-0 text-[var(--text-faint)]"
+              />
+            )}
             {task.archived && (
               <Archive
                 aria-label={t('board.archived')}
-                className="h-3 w-3 shrink-0 text-[var(--text-faint)]"
+                className="h-2.5 w-2.5 shrink-0 text-[var(--text-faint)]"
               />
             )}
           </div>
-          <span className="tabular-nums shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
+          <span className="tabular-nums shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
             {formatRelativeTime(task.updatedAt, locale)}
           </span>
         </div>
 
-        <h4 className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[12.5px] font-medium leading-[1.35] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+        <h4 className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[12px] font-medium leading-[1.35] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
           {task.title}
         </h4>
       </div>
     );
   }
 
+  const handleStartInlineMerge = async () => {
+    if (!workspaceId) {
+      onOpenMergeGate?.(task);
+      return;
+    }
+    setMergePhase({ kind: 'checking' });
+    try {
+      const { preview } = await apiClient.getMergePreview(workspaceId, task.id);
+      if (isPreviewEligibleForInlineMerge(preview)) {
+        setMergePhase({ kind: 'confirming', preview });
+      } else {
+        setMergePhase({ kind: 'idle' });
+        onOpenMergeGate?.(task);
+      }
+    } catch {
+      setMergePhase({ kind: 'idle' });
+      onOpenMergeGate?.(task);
+    }
+  };
+
+  const handleConfirmInlineMerge = async (preview: MergePreview) => {
+    if (!workspaceId) return;
+    setMergePhase({ kind: 'merging', preview });
+    try {
+      const res = await apiClient.mergeTask(workspaceId, task.id, {
+        expectedHeadSha: preview.headSha,
+        confirmHumanApproval: true,
+        cleanupWorktree: true,
+      });
+      if (res.result.ok) {
+        setMergePhase({ kind: 'idle' });
+        onInlineMerged?.(res.task, res.result.mergedSha);
+      } else {
+        setMergePhase({ kind: 'idle' });
+        onOpenMergeGate?.(task);
+      }
+    } catch {
+      setMergePhase({ kind: 'idle' });
+      onOpenMergeGate?.(task);
+    }
+  };
+
   const showQuickDispatch = task.status === 'inbox' && Boolean(onQuickDispatch);
   const showQuickReview = task.status === 'active' && Boolean(onQuickReview);
-  const showOpenMergeGate = isReady && Boolean(onOpenMergeGate);
+  const showQuickMerge = isReady && Boolean(onOpenMergeGate);
 
-  const showVerdictChip = !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
+  const showVerdictChip =
+    !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
   const showReviewRoundFallback = !escalated && !showVerdictChip && task.reviewRound > 0;
   const verifyFailed = Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed);
   const showVerifiedIcon = !verifyFailed && Boolean(task.verifiedSha);
 
-  const hasReviewOrVerdictChips =
-    escalated || showVerdictChip || showReviewRoundFallback;
+  const hasReviewOrVerdictChips = escalated || showVerdictChip || showReviewRoundFallback;
   const hasStatusSignals = hasReviewOrVerdictChips || verifyFailed || showVerifiedIcon;
   const visibleLabels = hasReviewOrVerdictChips ? [] : task.labels.slice(0, 2);
-  const showFooter = hasStatusSignals || visibleLabels.length > 0 || Boolean(assignedPane);
+  const showMetaRow = hasStatusSignals || visibleLabels.length > 0;
 
-  const roleInitials = assignedPane
-    ? getRoleShortLabel(assignedPane.role, t) || assignedPane.name.slice(0, 3)
+  const targetRoleShort = targetPane
+    ? getRoleShortLabel(targetPane.role, t) || targetPane.name.slice(0, 3)
     : null;
+
+  const showActionFooter =
+    showQuickDispatch || showQuickReview || showQuickMerge || Boolean(targetPane && onJumpToPane);
 
   const conclusionAccentClass = escalated
     ? 'border-l-rose-500 text-rose-700 dark:text-rose-300'
@@ -301,11 +422,9 @@ export function TaskCard({
           : isReady
             ? 'border-[var(--border-subtle)] border-l-2 border-l-emerald-500 bg-[var(--bg-surface)] hover:border-[var(--border-default)] hover:border-l-emerald-500'
             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]'
-      } ${task.archived ? 'opacity-65' : ''} ${
-        isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''
-      }`}
+      } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''}`}
     >
-      {/* Row 1: Header (flex-nowrap — eliminates timestamp orphan wrapping) */}
+      {/* Row 1: Header */}
       <div className="flex flex-nowrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           {typeof task.seq === 'number' && (
@@ -317,12 +436,6 @@ export function TaskCard({
             </span>
           )}
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
-          {task.archived && (
-            <Archive
-              aria-label={t('board.archived')}
-              className="h-3 w-3 shrink-0 text-[var(--text-faint)]"
-            />
-          )}
         </div>
 
         <span className="tabular-nums shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
@@ -330,12 +443,12 @@ export function TaskCard({
         </span>
       </div>
 
-      {/* Row 2: Title (Hero element — always above conclusion) */}
+      {/* Row 2: Title (Hero element) */}
       <h4 className="break-words [overflow-wrap:anywhere] text-[13px] font-medium leading-[1.35] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
         {task.title}
       </h4>
 
-      {/* Row 3: Smart Summary — ONE slot only (Conclusion OR 1-line description, never both) */}
+      {/* Row 3: Smart Summary — ONE slot only */}
       {trimmedConclusion ? (
         <p
           data-testid="task-card-conclusion"
@@ -351,125 +464,186 @@ export function TaskCard({
         )
       )}
 
-      {/* Row 4: Quiet Metadata Footer (max 2 compact status signals + assigned initials) */}
-      {showFooter && (
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-            {escalated ? (
-              <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
-                <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                <span>
-                  {t('board.card.escalatedRound', {
-                    round: task.reviewRound,
-                    max: task.maxReviewRounds,
-                  })}
-                </span>
+      {/* Row 4: Quiet Metadata Signals */}
+      {showMetaRow && (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden pt-0.5">
+          {escalated ? (
+            <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+              <span>
+                {t('board.card.escalatedRound', {
+                  round: task.reviewRound,
+                  max: task.maxReviewRounds,
+                })}
               </span>
-            ) : showVerdictChip && verdictSummary ? (
-              <span
-                data-testid="task-card-verdicts"
-                title={verdictSummary.tooltip}
-                className={`font-mono-code tabular-nums inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium ${verdictSummary.toneClass}`}
-              >
-                {verdictSummary.label}
-              </span>
-            ) : (
-              showReviewRoundFallback && (
-                <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-amber-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-                  R{task.reviewRound}/{task.maxReviewRounds}
-                </span>
-              )
-            )}
-
-            {verifyFailed && (
-              <span
-                title={t('board.card.verifyFailedTitle')}
-                aria-label={t('board.card.verifyFailedAria')}
-                className="inline-flex shrink-0 items-center text-rose-500"
-              >
-                <XCircle className="h-3.5 w-3.5" />
-              </span>
-            )}
-
-            {showVerifiedIcon && (
-              <span
-                title={t('board.card.verifiedAtTitle', { sha: shortSha(task.verifiedSha) })}
-                aria-label={t('board.card.verifiedAria')}
-                className="inline-flex shrink-0 items-center text-emerald-500"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-              </span>
-            )}
-
-            {visibleLabels.map((label) => (
-              <span
-                key={label}
-                className="truncate text-[10.5px] text-[var(--text-muted)]"
-              >
-                #{label}
-              </span>
-            ))}
-          </div>
-
-          {assignedPane && roleInitials && (
+            </span>
+          ) : showVerdictChip && verdictSummary ? (
             <span
-              title={t('board.card.assignedToTitle', { name: assignedPane.name })}
-              className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
+              data-testid="task-card-verdicts"
+              title={verdictSummary.tooltip}
+              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium ${verdictSummary.toneClass}`}
             >
-              {roleInitials}
+              {verdictSummary.label}
+            </span>
+          ) : (
+            showReviewRoundFallback && (
+              <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-amber-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                R{task.reviewRound}/{task.maxReviewRounds}
+              </span>
+            )
+          )}
+
+          {verifyFailed && (
+            <span
+              title={t('board.card.verifyFailedTitle')}
+              aria-label={t('board.card.verifyFailedAria')}
+              className="inline-flex shrink-0 items-center text-rose-500"
+            >
+              <XCircle className="h-3.5 w-3.5" />
             </span>
           )}
+
+          {showVerifiedIcon && (
+            <span
+              title={t('board.card.verifiedAtTitle', { sha: shortSha(task.verifiedSha) })}
+              aria-label={t('board.card.verifiedAria')}
+              className="inline-flex shrink-0 items-center text-emerald-500"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+            </span>
+          )}
+
+          {visibleLabels.map((label) => (
+            <span key={label} className="truncate text-[10.5px] text-[var(--text-muted)]">
+              #{label}
+            </span>
+          ))}
         </div>
       )}
 
-      {/* Floating Bottom-Right Quick Action Chip (Zero layout shift / zero hover void) */}
-      {showQuickDispatch && (
-        <button
-          type="button"
-          data-testid={`task-quick-dispatch-${task.id}`}
-          disabled={!hasDevPane}
-          title={hasDevPane ? t('board.card.dispatchTitle') : t('board.card.noDevPane')}
-          onClick={(e) => {
-            e.stopPropagation();
-            onQuickDispatch?.(task);
-          }}
-          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <Send className="h-2.5 w-2.5 text-emerald-500" />
-          <span>{t('board.card.dispatch')}</span>
-        </button>
-      )}
+      {/* Row 5: Persistent Non-Overlapping Action Footer (Primary CTA + Terminal Jump) */}
+      {showActionFooter && (
+        <div className="mt-0.5 flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/75 pt-1.5">
+          <div className="flex min-w-0 items-center gap-1">
+            {showQuickDispatch && (
+              <button
+                type="button"
+                data-testid={`task-quick-dispatch-${task.id}`}
+                disabled={!hasDevPane}
+                title={hasDevPane ? t('board.card.dispatchTitle') : t('board.card.noDevPane')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickDispatch?.(task);
+                }}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Send className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
+                <span className="truncate">{t('board.card.dispatch')}</span>
+              </button>
+            )}
 
-      {showQuickReview && (
-        <button
-          type="button"
-          data-testid={`task-quick-review-${task.id}`}
-          disabled={!hasReviewPane}
-          title={hasReviewPane ? t('board.card.reviewTitle') : t('board.card.noReviewPane')}
-          onClick={(e) => {
-            e.stopPropagation();
-            onQuickReview?.(task);
-          }}
-          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <ArrowRight className="h-2.5 w-2.5 text-amber-500" />
-          <span>{t('board.card.sendToReview')}</span>
-        </button>
-      )}
+            {showQuickReview && (
+              <button
+                type="button"
+                data-testid={`task-quick-review-${task.id}`}
+                disabled={!hasReviewPane}
+                title={
+                  hasReviewPane ? t('board.card.reviewTitle') : t('board.card.noReviewPane')
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickReview?.(task);
+                }}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <ArrowRight className="h-2.5 w-2.5 shrink-0 text-amber-500" />
+                <span className="truncate">{t('board.card.sendToReview')}</span>
+              </button>
+            )}
 
-      {showOpenMergeGate && (
-        <button
-          type="button"
-          data-testid={`task-quick-merge-${task.id}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenMergeGate?.(task);
-          }}
-          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] opacity-0 shadow-sm transition-opacity hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
-        >
-          <GitMerge className="h-2.5 w-2.5 text-emerald-500" />
-          <span>{t('board.card.mergeGate')}</span>
-        </button>
+            {showQuickMerge &&
+              (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging' ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid={`task-confirm-merge-${task.id}`}
+                    disabled={mergePhase.kind === 'merging'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleConfirmInlineMerge(mergePhase.preview);
+                    }}
+                    className="inline-flex h-6 items-center gap-1 rounded-md bg-[var(--accent)] px-2 text-[11px] font-medium text-white shadow-2xs transition hover:brightness-110 disabled:opacity-60"
+                  >
+                    {mergePhase.kind === 'merging' ? (
+                      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                    ) : (
+                      <Check className="h-2.5 w-2.5 shrink-0" />
+                    )}
+                    <span className="font-mono-code tabular-nums">
+                      {mergePhase.kind === 'merging'
+                        ? t('board.card.mergeMerging')
+                        : t('board.card.mergeConfirm', {
+                            sha: shortSha(mergePhase.preview.headSha),
+                          })}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`task-cancel-merge-${task.id}`}
+                    disabled={mergePhase.kind === 'merging'}
+                    title={t('common.cancel')}
+                    aria-label={t('common.cancel')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMergePhase({ kind: 'idle' });
+                    }}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid={`task-quick-merge-${task.id}`}
+                  disabled={mergePhase.kind === 'checking'}
+                  title={t('board.card.mergeGate')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleStartInlineMerge();
+                  }}
+                  className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[11px] font-medium text-[var(--accent-fg)] transition hover:brightness-95 dark:hover:brightness-110 disabled:opacity-60"
+                >
+                  {mergePhase.kind === 'checking' ? (
+                    <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                  ) : (
+                    <GitMerge className="h-2.5 w-2.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {mergePhase.kind === 'checking'
+                      ? t('board.card.mergeChecking')
+                      : t('board.card.mergeMain', { branch: defaultBranch })}
+                  </span>
+                </button>
+              ))}
+          </div>
+
+          {targetPane && targetRoleShort && onJumpToPane && (
+            <button
+              type="button"
+              data-testid={`task-jump-pane-${task.id}`}
+              title={t('board.card.jumpPaneTitle', { name: targetPane.name })}
+              onClick={(e) => {
+                e.stopPropagation();
+                onJumpToPane(targetPane.id);
+              }}
+              className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-[10.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <span>{targetRoleShort}</span>
+              <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

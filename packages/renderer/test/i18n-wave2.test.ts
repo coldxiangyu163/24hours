@@ -59,7 +59,10 @@ import { SHELL_EN } from '../src/i18n/shell.en';
 import { SHELL_ZH_CN } from '../src/i18n/shell.zh-CN';
 import { BoardView } from '../src/components/board/BoardView';
 import { MergeGateCard } from '../src/components/board/MergeGateCard';
-import { resolveReviewSubmitRouting } from '../src/components/board/TaskDetailDrawer';
+import {
+  resolveReviewSubmitRouting,
+  TaskDetailDrawer,
+} from '../src/components/board/TaskDetailDrawer';
 import { CopyButton } from '../src/components/common/CopyButton';
 import { PanesView } from '../src/components/panes/PanesView';
 import { PatrolModal } from '../src/components/patrols/PatrolModal';
@@ -650,32 +653,65 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(emptyHtml).toContain('配置团队');
   });
 
-  it('renders BoardView in zh-CN with Chinese columns, filters, and card actions without English chrome', () => {
+  it('renders BoardView in zh-CN with Operator Control Plane toolbar, 4 columns, patrol findings, and non-overlapping card footers', () => {
+    const existingTasks = useAppStore.getState().tasks;
+    useAppStore.setState({
+      tasks: [
+        ...existingTasks,
+        {
+          id: 't-patrol',
+          workspaceId: 'ws-1',
+          seq: 4,
+          title: '巡检发现：测试超时告警',
+          description: 'Patrol detected flaky test',
+          status: 'inbox',
+          priority: 'high',
+          source: 'patrol',
+          labels: ['patrol'],
+          archived: false,
+          reviewRound: 0,
+          maxReviewRounds: 2,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+
     const html = renderToStaticMarkup(
       createElement(BoardView, { newTaskModalOpen: false, setNewTaskModalOpen: () => {} }),
     );
 
     expect(html).toContain('data-testid="board-view"');
-    expect(html).toContain('placeholder="筛选任务…"');
-    expect(html).toContain('>全部<');
-    expect(html).toContain('>紧急<');
-    expect(html).toContain('>高<');
-    expect(html).toContain('>中<');
-    expect(html).toContain('>低<');
-    expect(html).toContain('已归档');
-    expect(html).toContain('新建任务');
+    expect(html).toContain('data-testid="board-quick-create-input"');
+    expect(html).toContain('输入新任务…');
+    expect(html).toContain('data-testid="board-filter-trigger"');
+    expect(html).toContain('>筛选<');
+    expect(html).toContain('data-testid="new-task-button"');
+    expect(html).toContain('>详细<');
+    expect(html).toContain('data-testid="board-squad-button"');
+    expect(html).toContain('>团队<');
+    expect(html).toContain('data-testid="board-role-jump-dev"');
 
-    // All 5 kanban column titles in zh-CN
+    // 4 main kanban columns + collapsible Done & Archived dropzone in 4th column
     expect(html).toContain('待分配');
     expect(html).toContain('进行中');
     expect(html).toContain('评审中');
     expect(html).toContain('待合并');
-    expect(html).toContain('已完成');
+    expect(html).toContain('已完成与归档');
+    expect(html).toContain('data-testid="kanban-col-done"');
 
-    // TaskCard quick actions & empty column hint
+    // Inbox built-in 24h patrol findings sub-section
+    expect(html).toContain('data-testid="inbox-patrol-section"');
+    expect(html).toContain('24h 巡检发现');
+    expect(html).toContain('全部已知悉');
+    expect(html).toContain('已知悉');
+
+    // Non-overlapping TaskCard footer primary CTAs + persistent terminal jump pills
     expect(html).toContain('派发开发');
     expect(html).toContain('提交评审');
-    expect(html).toContain('合并门禁');
+    expect(html).toContain('合入 main');
+    expect(html).toContain('data-testid="task-jump-pane-t-inbox"');
+    expect(html).toContain('data-testid="task-jump-pane-t-ready"');
     expect(html).toContain('暂无任务');
 
     // No leftover English column/toolbar labels
@@ -683,6 +719,14 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('>Ready to Merge<');
     expect(html).not.toContain('>In Progress<');
     expect(html).not.toContain('>No tasks<');
+
+    // TaskDetailDrawer sticky header includes persistent terminal jump button
+    const readyTask = useAppStore.getState().tasks.find((item) => item.id === 't-ready')!;
+    const drawerHtml = renderToStaticMarkup(
+      createElement(TaskDetailDrawer, { task: readyTask, onClose: () => {} }),
+    );
+    expect(drawerHtml).toContain('data-testid="drawer-header-jump-pane"');
+    expect(drawerHtml).toContain('打开 Advisor');
   });
 
   it('renders PatrolsView and PatrolModal in zh-CN with Chinese stats, pills, ledger, and modal fields', () => {

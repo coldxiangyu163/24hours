@@ -4,12 +4,15 @@ import {
   type Alert,
   type HandoffEvent,
   type PaneConfig,
+  type PaneRuntimeState,
   type PatrolConfig,
   type Task,
   type WorkspaceConfig,
   type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
+import { buildSortedLiveAgents } from '../src/components/layout/SidebarRail';
+import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
@@ -521,5 +524,112 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
       queueIfStopped: true,
       deliveryMode: 'queue_if_stopped',
     });
+  });
+
+  it('aggregates cross-workspace Live Agents by urgency, syncs non-active pty:status into workspaceSummaries, and jumps across workspaces', async () => {
+    const ws1Dev = makePane({ id: 'p-1-dev', workspaceId: 'ws-1', name: 'Dev', role: 'dev', order: 0 });
+    const ws1Rev = makePane({ id: 'p-1-rev', workspaceId: 'ws-1', name: 'Review', role: 'review', order: 1 });
+    const ws2Dev = makePane({ id: 'p-2-dev', workspaceId: 'ws-2', name: 'API Dev', role: 'dev', order: 0 });
+    const ws2Adv = makePane({ id: 'p-2-adv', workspaceId: 'ws-2', name: 'API Adv', role: 'advisor', order: 1 });
+
+    const ws1: WorkspaceConfig = { ...makeWorkspace([ws1Dev, ws1Rev]), id: 'ws-1', name: 'alpha' };
+    const ws2: WorkspaceConfig = { ...makeWorkspace([ws2Dev, ws2Adv]), id: 'ws-2', name: 'beta' };
+
+    const makeRuntime = (
+      pane: PaneConfig,
+      status: PaneRuntimeState['status'],
+    ): PaneRuntimeState => ({
+      paneId: pane.id,
+      workspaceId: pane.workspaceId,
+      name: pane.name,
+      role: pane.role,
+      adapterId: pane.adapterId,
+      status,
+      statusSource: 'hook',
+      cwd: '/tmp/repo',
+      cols: 120,
+      rows: 36,
+      restartCount: 0,
+      stalled: false,
+    });
+
+    const sorted = buildSortedLiveAgents({
+      workspaces: [ws1, ws2],
+      activeWorkspace: ws1,
+      activePanes: [makeRuntime(ws1Dev, 'idle'), makeRuntime(ws1Rev, 'working')],
+      workspaceSummaries: {
+        'ws-2': {
+          runningPaneCount: 2,
+          openTaskCount: 1,
+          enabledPatrolCount: 0,
+          panes: [makeRuntime(ws2Dev, 'waiting_input'), makeRuntime(ws2Adv, 'blocked')],
+        },
+      },
+    });
+
+    expect(sorted.map((item) => `${item.paneId}:${item.status}`)).toEqual([
+      'p-2-adv:blocked',
+      'p-2-dev:waiting_input',
+      'p-1-rev:working',
+      'p-1-dev:idle',
+    ]);
+
+    // Cross-workspace pty:status updates workspaceSummaries without mutating active workspace panes
+    useAppStore.setState({
+      activeWorkspaceId: 'ws-1',
+      activeWorkspace: ws1,
+      workspaces: [ws1, ws2],
+      panes: [makeRuntime(ws1Dev, 'idle')],
+      workspaceSummaries: {
+        'ws-2': { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, panes: [] },
+      },
+    });
+
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status',
+      workspaceId: 'ws-2',
+      paneId: 'p-2-dev',
+      state: makeRuntime(ws2Dev, 'working'),
+      ts: '2026-01-01T00:00:00.000Z',
+    });
+
+    expect(useAppStore.getState().panes.map((p) => p.paneId)).toEqual(['p-1-dev']);
+    expect(useAppStore.getState().workspaceSummaries['ws-2']?.runningPaneCount).toBe(1);
+    expect(useAppStore.getState().workspaceSummaries['ws-2']?.panes?.[0]?.status).toBe('working');
+
+    // jumpToWorkspacePane switches workspace and focuses target pane
+    const ws2Snap: WorkspaceSnapshotResponse = {
+      workspace: ws2,
+      panes: [makeRuntime(ws2Dev, 'working'), makeRuntime(ws2Adv, 'idle')],
+      tasks: [],
+      handoffs: [],
+      patrols: [],
+      recentPatrolRuns: [],
+      alerts: [],
+    };
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValue(ws2Snap);
+
+    await useAppStore.getState().jumpToWorkspacePane('ws-2', 'p-2-adv');
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspaceId: 'ws-2',
+      activeView: 'panes',
+      focusedPaneId: 'p-2-adv',
+      activeWorkspaceTabId: 'pane:p-2-adv',
+    });
+  });
+
+  it('resolves task target panes with explicit assignedPaneId precedence and status-aware fallback', () => {
+    const devPane = makePane({ id: 'p-dev', name: 'Dev', role: 'dev', order: 0 });
+    const revPane = makePane({ id: 'p-rev', name: 'Review', role: 'review', order: 1 });
+    const advPane = makePane({ id: 'p-adv', name: 'Advisor', role: 'advisor', order: 2 });
+    const panes = [devPane, revPane, advPane];
+
+    expect(resolveTaskTargetPane({ status: 'inbox', assignedPaneId: 'p-rev' }, panes)?.id).toBe(
+      'p-rev',
+    );
+    expect(resolveTaskTargetPane({ status: 'active' }, panes)?.id).toBe('p-dev');
+    expect(resolveTaskTargetPane({ status: 'review' }, panes)?.id).toBe('p-rev');
+    expect(resolveTaskTargetPane({ status: 'ready' }, panes)?.id).toBe('p-adv');
+    expect(resolveTaskTargetPane({ status: 'inbox' }, [])).toBeNull();
   });
 });

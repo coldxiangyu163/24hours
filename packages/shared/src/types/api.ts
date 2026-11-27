@@ -168,6 +168,8 @@ export interface WorkspaceRuntimeSummary {
   runningPaneCount: number;
   openTaskCount: number;
   enabledPatrolCount: number;
+  readyTaskCount?: number;
+  panes?: PaneRuntimeState[];
 }
 
 export interface ListWorkspacesResponse {

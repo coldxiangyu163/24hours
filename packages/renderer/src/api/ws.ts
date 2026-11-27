@@ -323,7 +323,9 @@ export class DaemonWsClient {
       this.reconnectAttempt = 0;
       this.setStatus('connected');
 
-      if (this.subscribedWorkspaceId) {
+      // Subscribe wildcard for cross-workspace Live Agents status radar
+      this.send({ type: 'workspace:subscribe', workspaceId: '*' });
+      if (this.subscribedWorkspaceId && this.subscribedWorkspaceId !== '*') {
         this.send({ type: 'workspace:subscribe', workspaceId: this.subscribedWorkspaceId });
       }
       // Re-subscribe all active terminals unless PTY streaming is paused while hidden

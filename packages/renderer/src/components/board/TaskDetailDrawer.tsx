@@ -64,6 +64,7 @@ import {
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
+import { resolveTaskTargetPane } from './TaskCard';
 
 interface TaskDetailDrawerProps {
   task: Task;
@@ -318,6 +319,7 @@ export function TaskDetailDrawer({
   const reviewPane = panes.find((p) => p.role === 'review');
   const advisorPane = panes.find((p) => p.role === 'advisor');
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId) ?? null;
+  const headerTargetPane = resolveTaskTargetPane(task, panes);
 
   useEffect(() => {
     setTitle(task.title);
@@ -806,6 +808,26 @@ export function TaskDetailDrawer({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
+            {headerTargetPane && (
+              <button
+                type="button"
+                data-testid="drawer-header-jump-pane"
+                onClick={() => {
+                  onClose();
+                  jumpToPane(headerTargetPane.id);
+                }}
+                title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <span className="max-w-[96px] truncate">
+                  {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
+                </span>
+                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
+              </button>
+            )}
+
             {/* Wide / Compact Drawer Toggle */}
             <button
               type="button"

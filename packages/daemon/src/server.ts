@@ -858,9 +858,9 @@ export async function startDaemonServer(
         for (const ws of workspaces) {
           const paneStates = ptyManager.listWorkspacePaneStates(ws.id);
           const runningPaneCount = paneStates.filter((p) => p.status !== 'exited').length;
-          const openTaskCount = store
-            .listTasks(ws.id)
-            .filter((t) => !t.archived && t.status !== 'done').length;
+          const wsTasks = store.listTasks(ws.id);
+          const openTaskCount = wsTasks.filter((t) => !t.archived && t.status !== 'done').length;
+          const readyTaskCount = wsTasks.filter((t) => !t.archived && t.status === 'ready').length;
           const enabledPatrolCount = store
             .listPatrols(ws.id)
             .filter((p) => p.enabled).length;
@@ -868,6 +868,8 @@ export async function startDaemonServer(
             runningPaneCount,
             openTaskCount,
             enabledPatrolCount,
+            readyTaskCount,
+            panes: paneStates,
           };
         }
         const payload: ListWorkspacesResponse = { workspaces, summaries };

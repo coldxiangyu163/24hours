@@ -1,18 +1,28 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AlertTriangle,
-  Archive,
   Check,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Filter,
   Plus,
+  Radar,
   Search,
+  Send,
+  Sparkles,
+  Users,
   X,
 } from 'lucide-react';
-import type { Task, TaskPriority, TaskStatus } from '@24hours/shared';
+import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { getTaskStatusLabel } from '../../utils/format';
+import {
+  formatRelativeTime,
+  getPaneStatusLabel,
+  getTaskStatusLabel,
+  PANE_STATUS_META,
+  shortSha,
+} from '../../utils/format';
 import { TaskCard } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 import { NewTaskModal } from './NewTaskModal';
@@ -22,8 +32,8 @@ interface BoardViewProps {
   setNewTaskModalOpen: (open: boolean) => void;
 }
 
-const COLUMNS: Array<{
-  id: TaskStatus;
+const ACTIVE_COLUMNS: Array<{
+  id: Exclude<TaskStatus, 'done'>;
   subtitleKey: TranslationKey;
   dotClass: string;
 }> = [
@@ -47,11 +57,6 @@ const COLUMNS: Array<{
     subtitleKey: 'board.col.ready.subtitle',
     dotClass: 'bg-cyan-500',
   },
-  {
-    id: 'done',
-    subtitleKey: 'board.col.done.subtitle',
-    dotClass: 'bg-sky-500',
-  },
 ];
 
 const PRIORITY_FILTER_OPTIONS: Array<{
@@ -66,6 +71,25 @@ const PRIORITY_FILTER_OPTIONS: Array<{
   { id: 'low', labelKey: 'board.filter.low' },
 ];
 
+type DoneSourceFilter = 'all' | 'manual' | 'patrol' | 'cli' | 'agent';
+
+const DONE_SOURCE_OPTIONS: Array<{
+  id: DoneSourceFilter;
+  labelKey: TranslationKey;
+}> = [
+  { id: 'all', labelKey: 'board.doneSection.source.all' },
+  { id: 'manual', labelKey: 'board.doneSection.source.manual' },
+  { id: 'patrol', labelKey: 'board.doneSection.source.patrol' },
+  { id: 'cli', labelKey: 'board.doneSection.source.cli' },
+  { id: 'agent', labelKey: 'board.doneSection.source.agent' },
+];
+
+function matchesDoneSourceFilter(source: TaskSource, filter: DoneSourceFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'agent') return source === 'agent' || source === 'webhook';
+  return source === filter;
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -76,25 +100,46 @@ function isEditableElement(target: EventTarget | null): boolean {
 export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
   const alerts = useAppStore((s) => s.alerts);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+  const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
   const ackAlert = useAppStore((s) => s.ackAlert);
+  const jumpToPane = useAppStore((s) => s.jumpToPane);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
+  const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
+  const pushToast = useAppStore((s) => s.pushToast);
 
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickCreating, setQuickCreating] = useState(false);
+
+  const [filterOpen, setFilterOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
-  const [includeArchived, setIncludeArchived] = useState(false);
-  const [doneCollapsed, setDoneCollapsed] = useState(false);
+
+  const [patrolExpanded, setPatrolExpanded] = useState(true);
+  const [ackingPatrols, setAckingPatrols] = useState(false);
+
+  const [doneExpanded, setDoneExpanded] = useState(false);
+  const [doneSourceFilter, setDoneSourceFilter] = useState<DoneSourceFilter>('all');
+
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
   const [scrollToMergeGate, setScrollToMergeGate] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const filterPopoverRef = useRef<HTMLDivElement>(null);
 
-  // Focus search input when pressing '/' outside editable fields
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl';
+
+  // Focus search input when pressing '/' outside editable fields (opening Filter popover)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (newTaskModalOpen || selectedTaskId) return;
@@ -103,32 +148,75 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
 
       e.preventDefault();
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
+      setFilterOpen(true);
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [newTaskModalOpen, selectedTaskId]);
 
+  // Close filter popover on outside click or Escape
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFilterOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [filterOpen]);
+
   if (!activeWorkspace) return null;
 
   const devPane = activeWorkspace.panes.find((p) => p.role === 'dev');
   const reviewPane = activeWorkspace.panes.find((p) => p.role === 'review');
+  const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
 
-  const archivedCount = tasks.reduce((sum, t) => sum + (t.archived ? 1 : 0), 0);
+  const roleQuickPanes = [devPane, reviewPane, advisorPane].filter(
+    (p): p is NonNullable<typeof p> => Boolean(p),
+  );
+  const runtimeByPaneId = new Map(panes.map((p) => [p.paneId, p]));
 
   const query = search.trim().toLowerCase();
-  const filteredTasks = tasks.filter((t) => {
-    if (!includeArchived && t.archived) return false;
-    if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
+  const hasActiveFilter = Boolean(query) || priorityFilter !== 'all';
+
+  const matchesSearchAndPriority = (task: Task): boolean => {
+    if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
     if (query) {
-      const seqToken = typeof t.seq === 'number' ? `#${t.seq} ${t.seq}` : '';
+      const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
       const hay =
-        `${seqToken} ${t.title} ${t.conclusion ?? ''} ${t.description} ${t.labels.join(' ')} ${t.branchName ?? ''}`.toLowerCase();
+        `${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
-  });
+  };
+
+  // Active lanes exclude archived & done tasks
+  const activeLaneTasks = tasks.filter(
+    (item) => !item.archived && item.status !== 'done' && matchesSearchAndPriority(item),
+  );
+
+  // Done & Archived collapsible section at the bottom of the 4th (Ready) column
+  const allDoneAndArchivedTasks = tasks
+    .filter((item) => (item.status === 'done' || item.archived) && matchesSearchAndPriority(item))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+
+  const visibleDoneAndArchivedTasks = allDoneAndArchivedTasks.filter((item) =>
+    matchesDoneSourceFilter(item.source, doneSourceFilter),
+  );
 
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? null;
 
@@ -137,15 +225,61 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     (a) => !a.acknowledged && a.kind === 'review_escalated' && Boolean(a.taskId),
   );
 
+  const handleQuickCreate = async (dispatchImmediately: boolean) => {
+    const trimmed = quickTitle.trim();
+    if (!trimmed || quickCreating) return;
+    setQuickCreating(true);
+    try {
+      const created = await createTask({
+        title: trimmed,
+        status: 'inbox',
+        priority: 'medium',
+        source: 'manual',
+      });
+      if (created) {
+        setQuickTitle('');
+        if (dispatchImmediately && devPane) {
+          void handoffTask(created.id, {
+            toPaneId: devPane.id,
+            kind: 'assign',
+            message: `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
+            respectDraftShield: true,
+          });
+        }
+      }
+    } finally {
+      setQuickCreating(false);
+    }
+  };
+
+  const handleQuickInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      if (quickTitle) {
+        setQuickTitle('');
+      } else {
+        e.currentTarget.blur();
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const shouldDispatch = (e.metaKey || e.ctrlKey) && Boolean(devPane);
+      void handleQuickCreate(shouldDispatch);
+    }
+  };
+
   const handleDropOnColumn = (e: DragEvent<HTMLElement>, targetStatus: TaskStatus) => {
     e.preventDefault();
     const taskId = e.dataTransfer.getData('text/plain') || draggingTaskId;
     setDragOverCol(null);
     setDraggingTaskId(null);
     if (!taskId) return;
-    const task = tasks.find((t) => t.id === taskId);
+    const task = tasks.find((item) => item.id === taskId);
     if (!task || task.status === targetStatus) return;
-    void updateTask(task.id, { status: targetStatus });
+    void updateTask(task.id, {
+      status: targetStatus,
+      ...(task.archived && targetStatus !== 'done' ? { archived: false } : {}),
+    });
   };
 
   const handleQuickDispatch = (task: Task) => {
@@ -174,120 +308,273 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     setSelectedTaskId(task.id);
   };
 
+  const handleInlineMerged = (mergedTask: Task, mergedSha?: string) => {
+    pushToast({
+      title: t('board.merge.toast.mergedTitle'),
+      description: `${mergedTask.title}${mergedSha ? ` (${shortSha(mergedSha)})` : ''}`,
+      tone: 'success',
+    });
+    void refreshActiveWorkspace();
+  };
+
+  const handleAckPatrolTasks = async (patrolTasks: Task[]) => {
+    if (patrolTasks.length === 0 || ackingPatrols) return;
+    setAckingPatrols(true);
+    try {
+      await Promise.all(
+        patrolTasks.map((item) => updateTask(item.id, { archived: true })),
+      );
+      pushToast({
+        title: t('board.patrol.ackToast', { count: patrolTasks.length }),
+        tone: 'info',
+      });
+    } finally {
+      setAckingPatrols(false);
+    }
+  };
+
+  const isDoneDropTarget = dragOverCol === 'done';
+
   return (
     <div data-testid="board-view" className="flex min-h-0 flex-1 flex-col bg-[var(--bg-app)]">
-      {/* Compact h-11 Toolbar */}
+      {/* Single-Row h-11 Operator Command Toolbar */}
       <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 sm:h-11 sm:flex-nowrap sm:px-4 sm:py-0">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
-          {/* Borderless-feel search with '/' focus shortcut */}
-          <div className="relative flex min-w-0 items-center">
-            <Search
+        {/* Left: Inline Quick-Create & Dispatch Bar */}
+        <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Sparkles
               aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]"
+              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--accent-fg)] opacity-80"
             />
             <input
-              ref={searchInputRef}
               type="text"
-              data-testid="board-search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  if (search) {
-                    setSearch('');
-                  } else {
-                    e.currentTarget.blur();
-                  }
-                }
-              }}
-              placeholder={t('board.search.placeholder')}
-              aria-label={t('board.search.aria')}
-              className="h-7 w-44 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none sm:w-56"
+              data-testid="board-quick-create-input"
+              value={quickTitle}
+              disabled={quickCreating}
+              onChange={(e) => setQuickTitle(e.target.value)}
+              onKeyDown={handleQuickInputKeyDown}
+              placeholder={t('board.quickCreate.placeholder', { shortcut: modKey })}
+              aria-label={t('board.quickCreate.aria')}
+              className="h-7 w-full min-w-[160px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
             />
-            {search ? (
+          </div>
+
+          {quickTitle.trim().length > 0 && (
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={() => {
-                  setSearch('');
-                  searchInputRef.current?.focus();
-                }}
-                aria-label={t('board.search.clearAria')}
-                className="absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                data-testid="board-quick-create-submit"
+                disabled={quickCreating}
+                title={t('board.quickCreate.submitTitle')}
+                onClick={() => void handleQuickCreate(false)}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
               >
-                <X className="h-3 w-3" />
+                <span>{t('board.quickCreate.add')}</span>
               </button>
-            ) : (
-              <kbd
-                aria-hidden="true"
-                className="font-mono-code pointer-events-none absolute right-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-muted)]"
-              >
-                /
-              </kbd>
-            )}
-          </div>
-
-          {/* Compact Priority Filter Pills */}
-          <div
-            role="group"
-            aria-label={t('board.filter.priorityAria')}
-            className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
-          >
-            {PRIORITY_FILTER_OPTIONS.map((opt) => {
-              const active = priorityFilter === opt.id;
-              return (
+              {devPane && (
                 <button
-                  key={opt.id}
                   type="button"
-                  data-testid={`board-priority-${opt.id}`}
-                  aria-pressed={active}
-                  onClick={() => setPriorityFilter(opt.id)}
-                  className={`inline-flex h-[22px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition ${
-                    active
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
+                  data-testid="board-quick-create-dispatch"
+                  disabled={quickCreating}
+                  title={t('board.quickCreate.dispatchTitle', { shortcut: modKey })}
+                  onClick={() => void handleQuickCreate(true)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 text-[11px] font-medium text-white shadow-2xs transition hover:brightness-110 disabled:opacity-50"
                 >
-                  {opt.dotClass && (
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
-                  )}
-                  <span>{t(opt.labelKey)}</span>
+                  <Send className="h-2.5 w-2.5 shrink-0" />
+                  <span>{t('board.quickCreate.dispatch')}</span>
                 </button>
-              );
-            })}
-          </div>
-
-          {/* Subtle Archived Toggle Pill */}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={includeArchived}
-            data-testid="board-archived-toggle"
-            onClick={() => setIncludeArchived((v) => !v)}
-            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition ${
-              includeArchived
-                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                : 'border-transparent bg-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-secondary)]'
-            }`}
-          >
-            <Archive className="h-3 w-3 shrink-0" />
-            <span>{t('board.archived')}</span>
-            {archivedCount > 0 && (
-              <span className="font-mono-code tabular-nums text-[10px] opacity-75">
-                {archivedCount}
-              </span>
-            )}
-          </button>
+              )}
+            </div>
+          )}
         </div>
 
-        <button
-          type="button"
-          data-testid="new-task-button"
-          onClick={() => setNewTaskModalOpen(true)}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{t('board.newTask')}</span>
-        </button>
+        {/* Right: Role Status Jump Pills + Filter Popover + Detailed New + Squad */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {roleQuickPanes.length > 0 && (
+            <div className="hidden items-center gap-1 border-r border-[var(--border-subtle)] pr-2 xl:flex">
+              {roleQuickPanes.map((pane) => {
+                const rt = runtimeByPaneId.get(pane.id);
+                const status = rt?.status ?? 'exited';
+                const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.idle;
+                const statusLabel = getPaneStatusLabel(status, locale);
+                return (
+                  <button
+                    key={pane.id}
+                    type="button"
+                    data-testid={`board-role-jump-${pane.role}`}
+                    onClick={() => jumpToPane(pane.id)}
+                    title={t('board.toolbar.jumpRoleTitle', {
+                      name: pane.name,
+                      status: statusLabel,
+                    })}
+                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-transparent px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                  >
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
+                    <span className="max-w-[72px] truncate">{pane.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Compact Filter & Search Popover */}
+          <div ref={filterPopoverRef} className="relative">
+            <button
+              type="button"
+              data-testid="board-filter-trigger"
+              aria-expanded={filterOpen}
+              aria-haspopup="dialog"
+              onClick={() => {
+                setFilterOpen((open) => {
+                  const next = !open;
+                  if (next) {
+                    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+                  }
+                  return next;
+                });
+              }}
+              title={t('board.toolbar.filterTitle')}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition ${
+                hasActiveFilter || filterOpen
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Filter className="h-3 w-3 shrink-0" />
+              <span>{t('board.toolbar.filter')}</span>
+              {hasActiveFilter ? (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+              ) : (
+                <kbd
+                  aria-hidden="true"
+                  className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[9.5px] leading-tight text-[var(--text-muted)] sm:inline"
+                >
+                  /
+                </kbd>
+              )}
+            </button>
+
+            {filterOpen && (
+              <div
+                data-testid="board-filter-popover"
+                role="dialog"
+                aria-label={t('board.toolbar.filter')}
+                className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl"
+              >
+                <div className="relative flex items-center">
+                  <Search
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]"
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    data-testid="board-search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        if (search) {
+                          setSearch('');
+                        } else {
+                          setFilterOpen(false);
+                        }
+                      }
+                    }}
+                    placeholder={t('board.search.placeholder')}
+                    aria-label={t('board.search.aria')}
+                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch('');
+                        searchInputRef.current?.focus();
+                      }}
+                      aria-label={t('board.search.clearAria')}
+                      className="absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-2.5">
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                    {t('board.field.priority')}
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={t('board.filter.priorityAria')}
+                    className="grid grid-cols-5 gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
+                  >
+                    {PRIORITY_FILTER_OPTIONS.map((opt) => {
+                      const active = priorityFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`board-priority-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setPriorityFilter(opt.id)}
+                          className={`inline-flex h-6 items-center justify-center gap-1 rounded-[4px] px-1 text-[11px] font-medium transition ${
+                            active
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {opt.dotClass && (
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
+                          )}
+                          <span className="truncate">{t(opt.labelKey)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setPriorityFilter('all');
+                    }}
+                    className="mt-2 w-full rounded-md py-1 text-center text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {t('board.toolbar.clearFilters')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="new-task-button"
+            onClick={() => setNewTaskModalOpen(true)}
+            title={t('board.newTask')}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('board.toolbar.detailedNew')}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="board-squad-button"
+            onClick={() => {
+              setSettingsTab('squad');
+              setActiveView('settings');
+            }}
+            title={t('board.toolbar.squadTitle')}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-transparent px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{t('board.toolbar.squad')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Slim Single-Line Rose Escalation Strip (Task Escalations Only) */}
@@ -336,26 +623,33 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
         </div>
       )}
 
-      {/* 5-Column Calm Kanban Board with Zero-Shift Native Drag & Drop */}
+      {/* 4-Column Zero-Horizontal-Scroll Main Kanban Board */}
       <div
         data-testid="kanban-board"
-        className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3 sm:p-4 lg:flex-row lg:overflow-x-auto lg:overflow-y-hidden"
+        className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-3 sm:p-4 md:grid-cols-2 lg:grid-cols-4 lg:overflow-hidden"
       >
-        {COLUMNS.map((col) => {
+        {ACTIVE_COLUMNS.map((col) => {
           const colTitle = getTaskStatusLabel(col.id, locale);
           const colSubtitle = t(col.subtitleKey);
-          const colTasks = filteredTasks
-            .filter((t) => t.status === col.id)
+          const colTasks = activeLaneTasks
+            .filter((item) => item.status === col.id)
             .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-          const isDoneCol = col.id === 'done';
-          const isCollapsed = isDoneCol && doneCollapsed;
+
+          const isInboxCol = col.id === 'inbox';
+          const isReadyCol = col.id === 'ready';
+          const primaryInboxTasks = isInboxCol
+            ? colTasks.filter((item) => item.source !== 'patrol')
+            : colTasks;
+          const patrolInboxTasks = isInboxCol
+            ? colTasks.filter((item) => item.source === 'patrol')
+            : [];
+
           const isDropTarget = dragOverCol === col.id;
 
           return (
             <section
               key={col.id}
               data-testid={`kanban-col-${col.id}`}
-              data-collapsed={isCollapsed ? 'true' : 'false'}
               data-drop-active={isDropTarget ? 'true' : 'false'}
               onDragOver={(e) => {
                 e.preventDefault();
@@ -368,109 +662,274 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                 }
               }}
               onDrop={(e) => handleDropOnColumn(e, col.id)}
-              className={`flex flex-col rounded-lg transition-colors ${
+              className={`flex min-h-[220px] min-w-0 flex-col overflow-hidden rounded-lg transition-colors lg:min-h-0 ${
                 isDropTarget
                   ? 'bg-emerald-500/[0.06] ring-1 ring-inset ring-emerald-500/45'
-                  : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 dark:border-transparent'
-              } ${
-                isCollapsed
-                  ? 'shrink-0 lg:w-10 lg:min-w-10'
-                  : isDoneCol
-                    ? 'min-h-[200px] lg:min-h-0 lg:min-w-[200px] lg:flex-[0.85]'
-                    : 'min-h-[220px] lg:min-h-0 lg:min-w-[220px] lg:flex-1'
+                  : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/55 dark:border-transparent'
               }`}
             >
-              {isCollapsed ? (
-                <button
-                  type="button"
-                  data-testid="toggle-done-column"
-                  onClick={() => setDoneCollapsed(false)}
-                  title={t('board.col.expandTitle', { title: colTitle, subtitle: colSubtitle })}
-                  aria-label={t('board.col.expandDoneAria')}
-                  className="flex h-full w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-hover)]/40 lg:flex-col lg:justify-start lg:px-1 lg:py-2.5"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              {/* Single 32px Column Header */}
+              <header
+                title={colSubtitle}
+                className="flex h-8 shrink-0 items-center justify-between gap-2 px-2.5 pt-1"
+              >
+                <div className="flex min-w-0 items-center gap-2">
                   <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
+                  <h3 className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    {colTitle}
+                  </h3>
                   <span className="font-mono-code tabular-nums text-[11px] font-medium text-[var(--text-muted)]">
                     {colTasks.length}
                   </span>
-                  <span className="text-[12px] font-medium text-[var(--text-secondary)] lg:[writing-mode:vertical-rl]">
-                    {colTitle}
-                  </span>
-                </button>
-              ) : (
-                <>
-                  {/* Single 32px Column Header */}
-                  <header
-                    title={colSubtitle}
-                    className="flex h-8 shrink-0 items-center justify-between gap-2 px-2.5 pt-1"
+                </div>
+              </header>
+
+              {/* Card Stack */}
+              <div className="relative min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2.5 pt-1.5">
+                {isDropTarget && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2 right-2 top-0.5 z-10 h-0.5 rounded-full bg-emerald-500"
+                  />
+                )}
+
+                {primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
+                  <div className="flex min-h-[88px] items-center justify-center rounded-md px-3 text-center text-[11px] text-[var(--text-faint)]">
+                    {isDropTarget
+                      ? t('board.col.dropToMove', { title: colTitle })
+                      : t('board.col.empty')}
+                  </div>
+                ) : (
+                  <>
+                    {primaryInboxTasks.map((task) => (
+                      <TaskCard
+                        key={task.id}
+                        task={task}
+                        workspaceId={activeWorkspace.id}
+                        defaultBranch={activeWorkspace.defaultBranch}
+                        panes={activeWorkspace.panes}
+                        isSelected={selectedTaskId === task.id}
+                        isDragging={draggingTaskId === task.id}
+                        hasDevPane={Boolean(devPane)}
+                        hasReviewPane={Boolean(reviewPane)}
+                        onClick={() => {
+                          setScrollToMergeGate(false);
+                          setSelectedTaskId(task.id);
+                        }}
+                        onDragStart={(id) => setDraggingTaskId(id)}
+                        onDragEnd={() => {
+                          setDraggingTaskId(null);
+                          setDragOverCol(null);
+                        }}
+                        onQuickDispatch={handleQuickDispatch}
+                        onQuickReview={handleQuickReview}
+                        onOpenMergeGate={handleOpenMergeGate}
+                        onJumpToPane={jumpToPane}
+                        onInlineMerged={handleInlineMerged}
+                      />
+                    ))}
+
+                    {/* Inbox Built-in 24h Patrol Findings Sub-Section */}
+                    {isInboxCol && patrolInboxTasks.length > 0 && (
+                      <div
+                        data-testid="inbox-patrol-section"
+                        className="mt-2 overflow-hidden rounded-lg border border-amber-500/20 bg-amber-500/[0.04]"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 px-2 py-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPatrolExpanded((v) => !v)}
+                            className="flex min-w-0 items-center gap-1.5 text-left text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+                          >
+                            <Radar className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{t('board.patrol.sectionTitle')}</span>
+                            <span className="font-mono-code tabular-nums shrink-0 opacity-80">
+                              {patrolInboxTasks.length}
+                            </span>
+                            {patrolExpanded ? (
+                              <ChevronUp className="h-3 w-3 shrink-0 opacity-65" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            data-testid="board-ack-all-patrols"
+                            disabled={ackingPatrols}
+                            title={t('board.patrol.ackAllTitle')}
+                            onClick={() => void handleAckPatrolTasks(patrolInboxTasks)}
+                            className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 transition hover:bg-amber-500/[0.14] disabled:opacity-50 dark:text-amber-300"
+                          >
+                            {t('board.patrol.ackAll')}
+                          </button>
+                        </div>
+
+                        {patrolExpanded && (
+                          <div className="space-y-1 border-t border-amber-500/15 p-1.5">
+                            {patrolInboxTasks.map((pt) => (
+                              <div
+                                key={pt.id}
+                                data-testid={`patrol-finding-${pt.id}`}
+                                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 transition hover:border-[var(--border-default)]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setScrollToMergeGate(false);
+                                    setSelectedTaskId(pt.id);
+                                  }}
+                                  className="w-full text-left"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <span className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[12px] font-medium leading-snug text-[var(--text-primary)]">
+                                      {pt.title}
+                                    </span>
+                                    <span className="tabular-nums shrink-0 text-[10px] text-[var(--text-faint)]">
+                                      {formatRelativeTime(pt.updatedAt, locale)}
+                                    </span>
+                                  </div>
+                                </button>
+                                <div className="mt-1.5 flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={!devPane}
+                                    onClick={() => handleQuickDispatch(pt)}
+                                    className="inline-flex h-5 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                  >
+                                    <Send className="h-2.5 w-2.5 text-emerald-500" />
+                                    <span>{t('board.card.dispatch')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleAckPatrolTasks([pt])}
+                                    className="inline-flex h-5 items-center rounded px-1.5 text-[10px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                  >
+                                    {t('board.patrol.ackOne')}
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* 4th Column (Ready) Bottom Collapsible Done & Archived Dropzone Section */}
+              {isReadyCol && (
+                <div
+                  data-testid="kanban-col-done"
+                  data-collapsed={doneExpanded ? 'false' : 'true'}
+                  data-drop-active={isDoneDropTarget ? 'true' : 'false'}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverCol !== 'done') setDragOverCol('done');
+                  }}
+                  onDragLeave={(e) => {
+                    e.stopPropagation();
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDragOverCol((cur) => (cur === 'done' ? null : cur));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.stopPropagation();
+                    handleDropOnColumn(e, 'done');
+                  }}
+                  className={`flex shrink-0 flex-col border-t transition-colors ${
+                    isDoneDropTarget
+                      ? 'border-emerald-500/50 bg-emerald-500/[0.08] ring-1 ring-inset ring-emerald-500/45'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]/80'
+                  } ${doneExpanded ? 'max-h-[48%]' : ''}`}
+                >
+                  <button
+                    type="button"
+                    data-testid="toggle-done-column"
+                    onClick={() => setDoneExpanded((v) => !v)}
+                    aria-expanded={doneExpanded}
+                    className="flex h-8 w-full shrink-0 items-center justify-between gap-2 px-2.5 text-left transition hover:bg-[var(--bg-hover)]/45"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
-                      <h3 className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                        {colTitle}
-                      </h3>
-                      <span className="font-mono-code tabular-nums text-[11px] font-medium text-[var(--text-muted)]">
-                        {colTasks.length}
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-sky-500" />
+                      <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        {isDoneDropTarget
+                          ? t('board.doneSection.dropHint')
+                          : t('board.doneSection.title')}
+                      </span>
+                      <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+                        {allDoneAndArchivedTasks.length}
                       </span>
                     </div>
-
-                    {isDoneCol && (
-                      <button
-                        type="button"
-                        data-testid="toggle-done-column"
-                        onClick={() => setDoneCollapsed(true)}
-                        title={t('board.col.collapseDone')}
-                        aria-label={t('board.col.collapseDone')}
-                        className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </header>
-
-                  {/* Card Stack with Zero-Shift Insertion Indicator */}
-                  <div className="relative flex-1 space-y-2 overflow-y-auto px-2 pb-2.5 pt-1.5">
-                    {isDropTarget && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute left-2 right-2 top-0.5 z-10 h-0.5 rounded-full bg-emerald-500"
-                      />
-                    )}
-
-                    {colTasks.length === 0 ? (
-                      <div className="flex min-h-[88px] items-center justify-center rounded-md px-3 text-center text-[11px] text-[var(--text-faint)]">
-                        {isDropTarget
-                          ? t('board.col.dropToMove', { title: colTitle })
-                          : t('board.col.empty')}
-                      </div>
+                    {doneExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                     ) : (
-                      colTasks.map((task) => (
-                        <TaskCard
-                          key={task.id}
-                          task={task}
-                          panes={activeWorkspace.panes}
-                          isSelected={selectedTaskId === task.id}
-                          isDragging={draggingTaskId === task.id}
-                          hasDevPane={Boolean(devPane)}
-                          hasReviewPane={Boolean(reviewPane)}
-                          onClick={() => {
-                            setScrollToMergeGate(false);
-                            setSelectedTaskId(task.id);
-                          }}
-                          onDragStart={(id) => setDraggingTaskId(id)}
-                          onDragEnd={() => {
-                            setDraggingTaskId(null);
-                            setDragOverCol(null);
-                          }}
-                          onQuickDispatch={handleQuickDispatch}
-                          onQuickReview={handleQuickReview}
-                          onOpenMergeGate={handleOpenMergeGate}
-                        />
-                      ))
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                     )}
-                  </div>
-                </>
+                  </button>
+
+                  {doneExpanded && (
+                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-[var(--border-subtle)]/70">
+                      {/* Source Filter Chips */}
+                      <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-1.5">
+                        {DONE_SOURCE_OPTIONS.map((opt) => {
+                          const active = doneSourceFilter === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              data-testid={`done-source-${opt.id}`}
+                              aria-pressed={active}
+                              onClick={() => setDoneSourceFilter(opt.id)}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                                active
+                                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)]'
+                                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {t(opt.labelKey)}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-2">
+                        {visibleDoneAndArchivedTasks.length === 0 ? (
+                          <div className="py-3 text-center text-[11px] text-[var(--text-faint)]">
+                            {t('board.doneSection.empty')}
+                          </div>
+                        ) : (
+                          visibleDoneAndArchivedTasks.map((task) => (
+                            <TaskCard
+                              key={task.id}
+                              task={task}
+                              workspaceId={activeWorkspace.id}
+                              defaultBranch={activeWorkspace.defaultBranch}
+                              panes={activeWorkspace.panes}
+                              isSelected={selectedTaskId === task.id}
+                              isDragging={draggingTaskId === task.id}
+                              hasDevPane={Boolean(devPane)}
+                              hasReviewPane={Boolean(reviewPane)}
+                              onClick={() => {
+                                setScrollToMergeGate(false);
+                                setSelectedTaskId(task.id);
+                              }}
+                              onDragStart={(id) => setDraggingTaskId(id)}
+                              onDragEnd={() => {
+                                setDraggingTaskId(null);
+                                setDragOverCol(null);
+                              }}
+                              onJumpToPane={jumpToPane}
+                            />
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </section>
           );

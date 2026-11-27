@@ -1498,15 +1498,24 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     const body = (await listRes.json()) as ListWorkspacesResponse;
     expect(body.workspaces.map((w) => w.id)).toEqual(expect.arrayContaining([wsA.id, wsB.id]));
     expect(body.summaries).toBeDefined();
-    expect(body.summaries?.[wsA.id]).toEqual({
+    expect(body.summaries?.[wsA.id]).toMatchObject({
       runningPaneCount: 1,
       openTaskCount: 2,
+      readyTaskCount: 0,
       enabledPatrolCount: 2,
     });
-    expect(body.summaries?.[wsB.id]).toEqual({
+    expect(body.summaries?.[wsA.id]?.panes).toHaveLength(2);
+    expect(body.summaries?.[wsA.id]?.panes?.map((p) => p.status).sort()).toEqual([
+      'exited',
+      'idle',
+    ]);
+    expect(body.summaries?.[wsB.id]).toMatchObject({
       runningPaneCount: 0,
       openTaskCount: 0,
+      readyTaskCount: 0,
       enabledPatrolCount: 0,
     });
+    expect(body.summaries?.[wsB.id]?.panes).toHaveLength(3);
+    expect(body.summaries?.[wsB.id]?.panes?.every((p) => p.status === 'exited')).toBe(true);
   });
 });

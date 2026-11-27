@@ -381,8 +381,10 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     const sidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
     expect(sidebarHtml).toContain('src="./favicon.svg"');
     expect(sidebarHtml).not.toContain('src="/favicon.svg"');
-    expect(sidebarHtml).toContain('实时终端');
-    expect(sidebarHtml).toContain('任务看板');
+    expect(sidebarHtml).toContain('data-testid="sidebar-workspaces"');
+    expect(sidebarHtml).toContain('data-testid="workspace-option-ws-1"');
+    expect(sidebarHtml).toContain('工作区');
+    expect(sidebarHtml).toContain('活跃 Agent');
     expect(sidebarHtml).toContain('24h 巡检');
     expect(sidebarHtml).toContain('设置与环境');
 

@@ -348,7 +348,7 @@ export function App() {
     !loadingWorkspaces && workspaces.length === 0 && activeView !== 'settings';
 
   const appShellStyle = {
-    '--rail-width': railCollapsed ? '48px' : '208px',
+    '--rail-width': railCollapsed ? '48px' : '224px',
   } as CSSProperties;
 
   return (
