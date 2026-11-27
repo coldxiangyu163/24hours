@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Columns2,
+  FileDiff,
   FolderGit2,
   Kanban,
   Keyboard,
   Languages,
+  Maximize2,
+  MessageSquare,
   Moon,
+  PanelLeft,
   Play,
   Plus,
   Radar,
@@ -16,6 +21,7 @@ import {
   Square,
   Sun,
   Terminal,
+  Type,
   X,
 } from 'lucide-react';
 import type { PaneRole, PaneStatus } from '@24hours/shared';
@@ -181,16 +187,30 @@ export function CommandPalette({
   const { locale, setLocale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const workspaces = useAppStore((s) => s.workspaces);
+  const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const panes = useAppStore((s) => s.panes);
   const theme = useAppStore((s) => s.theme);
+  const focusedPaneId = useAppStore((s) => s.focusedPaneId);
+  const maximizedPaneId = useAppStore((s) => s.maximizedPaneId);
+  const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
+  const handoffDockOpen = useAppStore((s) => s.handoffDockOpen);
 
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
+  const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
   const paneAction = useAppStore((s) => s.paneAction);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
+  const toggleChangesDrawer = useAppStore((s) => s.toggleChangesDrawer);
+  const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
+  const setHandoffDockOpen = useAppStore((s) => s.setHandoffDockOpen);
+  const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
+  const toggleMaximizePane = useAppStore((s) => s.toggleMaximizePane);
+  const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
+  const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
   const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
 
@@ -206,9 +226,11 @@ export function CommandPalette({
   const items = useMemo<PaletteItem[]>(() => {
     const viewsCategory = t('palette.category.views');
     const createCategory = t('palette.category.create');
+    const layoutCategory = t('palette.category.layout');
     const jumpCategory = t('palette.category.jumpToPane');
     const paneControlsCategory = t('palette.category.paneControls');
     const switchWorkspaceCategory = t('palette.category.switchWorkspace');
+    const shiftModKey = isMac ? '⇧⌘' : 'Ctrl+Shift+';
 
     const result: PaletteItem[] = [
       // Views
@@ -285,6 +307,109 @@ export function CommandPalette({
       run: () => setNewWorkspaceModalOpen(true),
     });
 
+    // Workspace & Layout power controls (Stage 1-3)
+    if (activeWorkspace) {
+      result.push({
+        id: 'layout-toggle-changes',
+        category: layoutCategory,
+        title: t('palette.toggleChangesDrawer'),
+        subtitle: t('palette.toggleChangesDrawerSubtitle'),
+        keywords: 'diff changes git merge gate companion drawer 变更 差异 伴读 合并',
+        shortcut: `${shiftModKey}D`,
+        icon: FileDiff,
+        run: () => {
+          if (useAppStore.getState().activeView !== 'panes') {
+            setActiveView('panes');
+            setChangesDrawerOpen(true);
+          } else {
+            toggleChangesDrawer();
+          }
+        },
+      });
+      result.push({
+        id: 'layout-toggle-handoff-dock',
+        category: layoutCategory,
+        title: t('palette.toggleCommandDock'),
+        subtitle: t('palette.toggleCommandDockSubtitle'),
+        keywords: 'command dock handoff send message composer 指令坞 底部 消息',
+        shortcut: `${shiftModKey}J`,
+        icon: MessageSquare,
+        run: () => {
+          setActiveView('panes');
+          setHandoffDockOpen(!handoffDockOpen);
+        },
+      });
+      result.push({
+        id: 'layout-toggle-zoom',
+        category: layoutCategory,
+        title: t('palette.togglePaneZoom'),
+        subtitle: t('palette.togglePaneZoomSubtitle'),
+        keywords: 'zoom maximize focus compare split 放大 独享 聚焦 对照',
+        shortcut: `${shiftModKey}Z`,
+        icon: Maximize2,
+        run: () => {
+          if (splitComparePaneId) {
+            setSplitComparePaneId(null);
+          } else if (maximizedPaneId) {
+            toggleMaximizePane(maximizedPaneId);
+          } else if (focusedPaneId) {
+            toggleMaximizePane(focusedPaneId);
+          }
+        },
+      });
+      if (splitComparePaneId) {
+        result.push({
+          id: 'layout-exit-compare',
+          category: layoutCategory,
+          title: t('palette.exitSplitCompare'),
+          subtitle: t('palette.exitSplitCompareSubtitle'),
+          keywords: 'exit split compare side by side 退出 并排 对照',
+          icon: Columns2,
+          run: () => setSplitComparePaneId(null),
+        });
+      }
+    }
+
+    result.push(
+      {
+        id: 'layout-toggle-sidebar',
+        category: layoutCategory,
+        title: t('palette.toggleSidebar'),
+        subtitle: t('palette.toggleSidebarSubtitle'),
+        keywords: 'sidebar rail collapse expand workspaces agents 侧边栏 收起 展开',
+        shortcut: `${shiftModKey}B`,
+        icon: PanelLeft,
+        run: () => toggleRailCollapsed(),
+      },
+      {
+        id: 'layout-font-increase',
+        category: layoutCategory,
+        title: t('palette.fontIncrease'),
+        keywords: 'font size zoom terminal larger 字号 放大 终端',
+        shortcut: `${modKey}=`,
+        icon: Type,
+        run: () => adjustTerminalFontSize(1),
+      },
+      {
+        id: 'layout-font-decrease',
+        category: layoutCategory,
+        title: t('palette.fontDecrease'),
+        keywords: 'font size zoom terminal smaller 字号 缩小 终端',
+        shortcut: `${modKey}-`,
+        icon: Type,
+        run: () => adjustTerminalFontSize(-1),
+      },
+      {
+        id: 'layout-font-reset',
+        category: layoutCategory,
+        title: t('palette.fontReset'),
+        keywords: 'font size reset default terminal 字号 重置 默认',
+        shortcut: `${modKey}0`,
+        icon: Type,
+        run: () => resetTerminalFontSize(),
+      },
+    );
+
     // Jump to Pane & Pane Controls
     if (activeWorkspace) {
       const orderedPanes = activeWorkspace.panes
@@ -355,8 +480,37 @@ export function CommandPalette({
       }
     }
 
-    // Switch Workspace
+    // Cross-workspace agents in Jump to Pane
     for (const ws of workspaces) {
+      if (ws.id === activeWorkspace?.id) continue;
+      const summaryPanes = workspaceSummaries[ws.id]?.panes ?? [];
+      const rtById = new Map(summaryPanes.map((p) => [p.paneId, p]));
+      for (const pane of ws.panes.slice().sort((a, b) => a.order - b.order)) {
+        const rt = rtById.get(pane.id);
+        const status = rt?.status ?? 'exited';
+        const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
+        const statusLabel = t(PANE_STATUS_KEYS[status] ?? 'shell.paneStatus.exited');
+        const roleLabel = t(PANE_ROLE_KEYS[pane.role] ?? 'shell.role.custom');
+
+        result.push({
+          id: `jump-pane-${ws.id}-${pane.id}`,
+          category: jumpCategory,
+          title: pane.name,
+          subtitle: t('palette.crossWorkspaceAgent', {
+            workspace: ws.name,
+            role: roleLabel,
+            status: statusLabel,
+          }),
+          keywords: `jump pane agent ${ws.name} ${pane.role} ${pane.name} ${pane.adapterId} 跳转 跨工作区 终端`,
+          icon: Terminal,
+          statusDotClass: statusMeta.dotClass,
+          run: () => void jumpToWorkspacePane(ws.id, pane.id),
+        });
+      }
+    }
+
+    // Switch Workspace
+    workspaces.forEach((ws, idx) => {
       const isCurrent = ws.id === activeWorkspace?.id;
       result.push({
         id: `workspace-${ws.id}`,
@@ -364,11 +518,12 @@ export function CommandPalette({
         title: ws.name,
         subtitle: isCurrent ? t('palette.currentWorkspace', { path: ws.repoPath }) : ws.repoPath,
         keywords: `switch workspace repo project ${ws.defaultBranch} 切换 工作区 仓库`,
+        shortcut: idx < 9 ? `Alt+${idx + 1}` : undefined,
         icon: FolderGit2,
         statusDotClass: isCurrent ? 'bg-[var(--accent)]' : undefined,
         run: () => void selectWorkspace(ws.id),
       });
-    }
+    });
 
     result.push({
       id: 'action-manage-workspaces',
@@ -400,10 +555,16 @@ export function CommandPalette({
   }, [
     activeWorkspace,
     workspaces,
+    workspaceSummaries,
     panes,
     theme,
     locale,
+    isMac,
     modKey,
+    focusedPaneId,
+    maximizedPaneId,
+    splitComparePaneId,
+    handoffDockOpen,
     t,
     setLocale,
     setActiveView,
@@ -411,8 +572,17 @@ export function CommandPalette({
     selectWorkspace,
     refreshActiveWorkspace,
     jumpToPane,
+    jumpToWorkspacePane,
     paneAction,
     toggleTheme,
+    toggleRailCollapsed,
+    toggleChangesDrawer,
+    setChangesDrawerOpen,
+    setHandoffDockOpen,
+    setSplitComparePaneId,
+    toggleMaximizePane,
+    adjustTerminalFontSize,
+    resetTerminalFontSize,
     setNewWorkspaceModalOpen,
     setShortcutsModalOpen,
     onNewTask,
@@ -435,8 +605,18 @@ export function CommandPalette({
     const frame = window.requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open]);
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onGlobalKeyDown);
+    };
+  }, [open, onClose]);
 
   useEffect(() => {
     setSelectedIndex(0);

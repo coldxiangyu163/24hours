@@ -11,8 +11,11 @@ import {
   type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
+import { resolveGlobalAppShortcut } from '../src/App';
 import { buildSortedLiveAgents } from '../src/components/layout/SidebarRail';
 import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
+import { formatStageDelta } from '../src/components/board/TaskDetailDrawer';
+import { suggestSmartTabForRole } from '../src/components/settings/SquadSection';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
@@ -631,5 +634,43 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     expect(resolveTaskTargetPane({ status: 'review' }, panes)?.id).toBe('p-rev');
     expect(resolveTaskTargetPane({ status: 'ready' }, panes)?.id).toBe('p-adv');
     expect(resolveTaskTargetPane({ status: 'inbox' }, [])).toBeNull();
+  });
+
+  it('supports Stage 3 stage duration formatting, smart tab suggestion, Ctrl+Shift+D shortcut, and changesDrawerOpen toggle', () => {
+    expect(formatStageDelta(400)).toBeNull();
+    expect(formatStageDelta(12_000)).toBe('+12s');
+    expect(formatStageDelta(180_000)).toBe('+3m');
+    expect(formatStageDelta(5_400_000)).toBe('+1.5h');
+    expect(formatStageDelta(172_800_000)).toBe('+2d');
+
+    const ungrouped = [
+      makePane({ id: 'p-1', name: 'Dev', role: 'dev', order: 0 }),
+      makePane({ id: 'p-2', name: 'Review', role: 'review', order: 1 }),
+    ];
+    expect(suggestSmartTabForRole('review', ungrouped)).toBe('');
+
+    const grouped = [
+      makePane({ id: 'p-1', name: 'Dev', role: 'dev', tab: 'Main', order: 0 }),
+      makePane({ id: 'p-2', name: 'Review', role: 'review', tab: 'Review', order: 1 }),
+    ];
+    expect(suggestSmartTabForRole('review', grouped)).toBe('Review');
+    expect(suggestSmartTabForRole('advisor', grouped)).toBe('Main');
+    expect(suggestSmartTabForRole('custom', grouped)).toBe('');
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: 'D',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe('toggle-changes');
+
+    useAppStore.setState({ activeWorkspaceId: 'ws-1', changesDrawerOpen: false });
+    useAppStore.getState().toggleChangesDrawer();
+    expect(useAppStore.getState().changesDrawerOpen).toBe(true);
+    useAppStore.getState().setChangesDrawerOpen(false);
+    expect(useAppStore.getState().changesDrawerOpen).toBe(false);
   });
 });

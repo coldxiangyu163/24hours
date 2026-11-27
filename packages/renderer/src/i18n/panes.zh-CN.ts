@@ -111,4 +111,23 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.handoff.pinDockTitle': '钉住指令坞常开',
   'panes.handoff.unpinDockTitle': '取消钉住指令坞',
   'panes.handoff.collapseDockTitle': '收起指令坞（Esc）',
+
+  // Changes & Merge Companion Drawer
+  'panes.changes.ariaLabel': '变更与合并门禁伴读栏',
+  'panes.changes.tabWorkingTree': '工作区变更',
+  'panes.changes.tabTaskGate': '任务门禁',
+  'panes.changes.refreshTitle': '刷新 Git 变更',
+  'panes.changes.closeTitle': '关闭伴读栏',
+  'panes.changes.loading': '正在检查工作树变更…',
+  'panes.changes.loadError': '无法加载 Git 变更。',
+  'panes.changes.cleanTitle': '工作区干净',
+  'panes.changes.cleanDesc': '分支 {branch} 当前没有未提交改动。可切换到「任务门禁」查看任务分支 Diff。',
+  'panes.changes.truncatedNotice': '为保证流畅已截断部分 Diff，点击单个文件可查看完整变更。',
+  'panes.changes.binaryFile': '二进制文件 — 无法在线预览',
+  'panes.changes.noHunks': '该文件暂无可预览的行变更。',
+  'panes.changes.stagedTag': '已暂存',
+  'panes.changes.selectTaskLabel': '当前任务',
+  'panes.changes.noTasksTitle': '当前工作区暂无进行中任务',
+  'panes.changes.noTasksDesc': '在任务看板创建或派发任务后，可直接在此查看分支 Diff 并执行本地合并。',
+  'panes.changes.openBoard': '前往任务看板',
 };

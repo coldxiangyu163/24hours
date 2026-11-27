@@ -304,6 +304,7 @@ export interface AppState {
   workspaceTabOrder: Record<string, string[]>;
   handoffDockOpen: boolean;
   handoffDockPinned: boolean;
+  changesDrawerOpen: boolean;
   terminalFontSize: number;
   focusedPaneId: string | null;
   maximizedPaneId: string | null;
@@ -354,6 +355,8 @@ export interface AppState {
   reorderWorkspaceTabs: (fromTabId: string, toTabId: string) => void;
   setHandoffDockOpen: (open: boolean) => void;
   toggleHandoffDockPinned: () => void;
+  setChangesDrawerOpen: (open: boolean) => void;
+  toggleChangesDrawer: () => void;
   setTerminalFontSize: (size: number) => void;
   adjustTerminalFontSize: (delta: number) => void;
   resetTerminalFontSize: () => void;
@@ -520,6 +523,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspaceTabOrder: {},
   handoffDockPinned: readStorage(STORAGE_KEYS.handoffDockPinned) === '1',
   handoffDockOpen: readStorage(STORAGE_KEYS.handoffDockPinned) === '1',
+  changesDrawerOpen: false,
   terminalFontSize: resolveInitialTerminalFontSize(),
   focusedPaneId: null,
   maximizedPaneId: null,
@@ -691,6 +695,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         handoffDockOpen: nextPinned ? true : state.handoffDockOpen,
       };
     });
+  },
+
+  setChangesDrawerOpen: (open) => {
+    const wid = get().activeWorkspaceId;
+    if (wid) {
+      writeStorage(`24hours:changesDrawerOpen:${wid}`, open ? '1' : '0');
+    }
+    set({ changesDrawerOpen: open });
+  },
+
+  toggleChangesDrawer: () => {
+    const next = !get().changesDrawerOpen;
+    get().setChangesDrawerOpen(next);
   },
 
   setTerminalFontSize: (size) => {
@@ -1043,6 +1060,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     writeStorage(STORAGE_KEYS.activeWorkspaceId, workspaceId);
     const savedTabOrder = loadWorkspaceTabOrder(workspaceId);
+    const savedChangesOpen = readStorage(`24hours:changesDrawerOpen:${workspaceId}`) === '1';
     set((state) => ({
       activeWorkspaceId: workspaceId,
       loadingSnapshot: true,
@@ -1051,6 +1069,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activePaneTab: null,
       activeWorkspaceTabId: null,
       splitComparePaneId: null,
+      changesDrawerOpen: savedChangesOpen,
       workspaceTabOrder: {
         ...state.workspaceTabOrder,
         [workspaceId]: savedTabOrder,

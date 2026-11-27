@@ -48,12 +48,15 @@ export {
 } from './ptyManager.js';
 export {
   GitManager,
+  parseGitPorcelainZ,
   parseUnifiedDiff,
   type ConflictCheckResult,
   type GitCommandRunner,
   type GitManagerCallbacks,
   type MergeActorContext,
+  type ParsedPorcelainEntry,
   type TaskDiffOptions,
+  type WorkingTreeChangesOptions,
   type WorktreeCleanupCheckResult,
 } from './gitManager.js';
 export { Orchestrator } from './orchestrator.js';

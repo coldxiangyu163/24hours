@@ -115,4 +115,23 @@ export const PANES_EN = {
   'panes.handoff.pinDockTitle': 'Pin command dock open',
   'panes.handoff.unpinDockTitle': 'Unpin command dock',
   'panes.handoff.collapseDockTitle': 'Collapse command dock (Esc)',
+
+  // Changes & Merge Companion Drawer
+  'panes.changes.ariaLabel': 'Changes and Merge Gate companion drawer',
+  'panes.changes.tabWorkingTree': 'Changes',
+  'panes.changes.tabTaskGate': 'Task Gate',
+  'panes.changes.refreshTitle': 'Refresh Git changes',
+  'panes.changes.closeTitle': 'Close companion drawer',
+  'panes.changes.loading': 'Inspecting working tree…',
+  'panes.changes.loadError': 'Unable to inspect Git changes.',
+  'panes.changes.cleanTitle': 'Working tree is clean',
+  'panes.changes.cleanDesc': 'No uncommitted edits in {branch}. Switch to Task Gate to review branch commits.',
+  'panes.changes.truncatedNotice': 'Diff output truncated for speed. Click a single file to inspect its full diff.',
+  'panes.changes.binaryFile': 'Binary file — inline preview unavailable',
+  'panes.changes.noHunks': 'No line changes to preview.',
+  'panes.changes.stagedTag': 'staged',
+  'panes.changes.selectTaskLabel': 'Task',
+  'panes.changes.noTasksTitle': 'No open tasks in this workspace',
+  'panes.changes.noTasksDesc': 'Create or dispatch a task on Kanban to review branch diffs and merge locally here.',
+  'panes.changes.openBoard': 'Open Kanban',
 } as const;

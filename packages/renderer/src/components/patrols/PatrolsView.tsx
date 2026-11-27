@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   ChevronRight,
   Pencil,
   Play,
@@ -170,10 +171,12 @@ export function PatrolsView({
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const patrols = useAppStore((s) => s.patrols);
+  const tasks = useAppStore((s) => s.tasks);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const updatePatrol = useAppStore((s) => s.updatePatrol);
   const deletePatrol = useAppStore((s) => s.deletePatrol);
   const runPatrolNow = useAppStore((s) => s.runPatrolNow);
+  const setActiveView = useAppStore((s) => s.setActiveView);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [localModalOpen, setLocalModalOpen] = useState(false);
@@ -324,6 +327,9 @@ export function PatrolsView({
   const modalOpen = localModalOpen || newPatrolModalOpen;
   const panes = activeWorkspace.panes;
   const hasActiveRunFilters = outcomeFilter !== 'all' || effectivePatrolFilter !== 'all';
+  const patrolInboxCount = tasks.filter(
+    (item) => !item.archived && item.status === 'inbox' && item.source === 'patrol',
+  ).length;
 
   const openNewPatrol = () => {
     setEditingPatrol(null);
@@ -380,15 +386,32 @@ export function PatrolsView({
               {t('patrols.header.subtitle')}
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="new-patrol-button"
-            onClick={openNewPatrol}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t('patrols.header.newPatrol')}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {patrolInboxCount > 0 && (
+              <button
+                type="button"
+                data-testid="patrols-inbox-findings-link"
+                onClick={() => setActiveView('board')}
+                title={t('patrols.header.inboxFindingsTitle')}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/[0.08] px-2.5 text-xs font-medium text-amber-700 transition hover:bg-amber-500/[0.15] dark:text-amber-300"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                <span className="tabular-nums">
+                  {t('patrols.header.inboxFindings', { count: patrolInboxCount })}
+                </span>
+                <ArrowUpRight className="h-3.5 w-3.5 opacity-80" />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="new-patrol-button"
+              onClick={openNewPatrol}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('patrols.header.newPatrol')}</span>
+            </button>
+          </div>
         </div>
 
         {/* Compact 4-Stat 0-Token ROI Strip */}

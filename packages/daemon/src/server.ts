@@ -1041,6 +1041,53 @@ export async function startDaemonServer(
         return;
       }
 
+      // --- WORKSPACE LIVE GIT CHANGES ---
+      if (section === 'git' && parts[4] === 'changes' && parts.length === 5 && method === 'GET') {
+        const ws = store.getWorkspace(workspaceId);
+        if (!ws) {
+          sendError(
+            res,
+            404,
+            'WORKSPACE_NOT_FOUND',
+            `Workspace ${workspaceId} not found.`,
+            undefined,
+            corsHeaders,
+          );
+          return;
+        }
+        const paneIdParam = url.searchParams.get('paneId')?.trim() || undefined;
+        const fileParam = url.searchParams.get('file') ?? undefined;
+        const maxBytesRaw = url.searchParams.get('maxBytes');
+        const maxLinesRaw = url.searchParams.get('maxLines');
+        const maxBytes = maxBytesRaw !== null ? Number(maxBytesRaw) : undefined;
+        const maxLines = maxLinesRaw !== null ? Number(maxLinesRaw) : undefined;
+
+        let targetCwd: string | undefined;
+        if (paneIdParam) {
+          const paneCfg = ws.panes.find((p) => p.id === paneIdParam);
+          if (paneCfg) {
+            const paneState = ptyManager.getPaneState(paneCfg);
+            targetCwd = paneState.worktreePath || paneState.cwd || paneCfg.cwd || ws.repoPath;
+          }
+        }
+
+        const changes = await gitManager.getWorkingTreeChanges(ws, {
+          cwd: targetCwd,
+          paneId: paneIdParam,
+          file: fileParam,
+          maxBytes:
+            maxBytes !== undefined && Number.isFinite(maxBytes) && maxBytes > 0
+              ? maxBytes
+              : undefined,
+          maxLines:
+            maxLines !== undefined && Number.isFinite(maxLines) && maxLines > 0
+              ? maxLines
+              : undefined,
+        });
+        sendJson(res, 200, changes, corsHeaders);
+        return;
+      }
+
       // --- PANES ---
       if (section === 'panes') {
         if (parts.length === 4) {

@@ -9,6 +9,7 @@ import { Plus } from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
 import { PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
 import {
@@ -58,6 +59,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const maximizedPaneId = useAppStore((s) => s.maximizedPaneId);
   const activeWorkspaceTabId = useAppStore((s) => s.activeWorkspaceTabId);
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
+  const changesDrawerOpen = useAppStore((s) => s.changesDrawerOpen);
   const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const focusPane = useAppStore((s) => s.focusPane);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
@@ -187,6 +189,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       [
         activeTab?.id ?? '',
         splitComparePaneId ?? '',
+        changesDrawerOpen ? 'chg' : '',
         effectiveLayout,
         validMaximizedPaneId ?? '',
         isCompactViewport ? 'm' : 'd',
@@ -201,6 +204,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     [
       activeTab,
       splitComparePaneId,
+      changesDrawerOpen,
       effectiveLayout,
       validMaximizedPaneId,
       isCompactViewport,
@@ -245,8 +249,9 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
 
   return (
     <div data-testid="panes-view" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Live Terminal Panes Stage — Zero secondary toolbar; Single flat zero-unmount React tree */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1">
+      {/* Main Row: Live Terminal Panes Stage + Optional Right Changes/Merge Companion Drawer */}
+      <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-1">
         {orderedConfigs.length === 0 ? (
           <div className="m-1 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center">
             <p className="text-sm font-medium text-[var(--text-primary)]">
@@ -394,6 +399,8 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               })}
           </div>
         )}
+      </div>
+      {changesDrawerOpen && <ChangesCompanionDrawer />}
       </div>
 
       {/* 28px Context Status Bar + Focus-Synced On-Demand Command Dock */}

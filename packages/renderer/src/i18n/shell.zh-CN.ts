@@ -93,6 +93,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'topbar.compareChangeTitle': '切换右侧并排对照终端',
   'topbar.compareExitTitle': '退出并排对照',
   'topbar.compareMenuHeading': '选择右侧对照终端',
+  'topbar.changes': '变更',
+  'topbar.changesTitle': '展开 / 收起右侧 Diff 与合并伴读栏（{shortcut}）',
 
   // Command palette & global modals
   'palette.title': '命令面板',
@@ -134,6 +136,21 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.footerNavigate': '选择',
   'palette.footerSelect': '执行',
   'palette.commandCount': '{count} 条命令',
+  'palette.category.layout': '工作台与布局',
+  'palette.toggleChangesDrawer': '展开 / 收起变更与 Diff 伴读栏',
+  'palette.toggleChangesDrawerSubtitle': '在终端右侧实时查看未提交变更与任务合并门禁',
+  'palette.toggleSidebar': '展开 / 收起左侧边栏',
+  'palette.toggleSidebarSubtitle': '折叠或展开工作区与活跃 Agent 雷达栏',
+  'palette.toggleCommandDock': '展开 / 收起底部指令坞',
+  'palette.toggleCommandDockSubtitle': '切换底部快捷消息交接输入栏',
+  'palette.togglePaneZoom': '独享当前窗格 / 退出对照',
+  'palette.togglePaneZoomSubtitle': '放大当前终端或退出左右 50/50 对照',
+  'palette.exitSplitCompare': '退出左右并排对照',
+  'palette.exitSplitCompareSubtitle': '返回单窗格聚焦标签页',
+  'palette.fontIncrease': '放大终端字号',
+  'palette.fontDecrease': '缩小终端字号',
+  'palette.fontReset': '重置终端字号（13px）',
+  'palette.crossWorkspaceAgent': '{workspace} · {role} · {status}',
 
   // Shortcuts & About modal
   'shortcuts.closeAria': '关闭快捷键与关于',
@@ -150,6 +167,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shortcuts.toggleSidebar': '展开 / 收起侧边栏',
   'shortcuts.toggleHandoffDock': '展开 / 收起底部指令坞',
   'shortcuts.togglePaneZoom': '独享当前窗格 / 退出对照',
+  'shortcuts.toggleChangesDrawer': '展开 / 收起变更伴读栏',
   'shortcuts.searchScrollback': '搜索终端历史',
   'shortcuts.terminalFontSize': '调整终端字号',
   'shortcuts.copyPaste': '复制 / 粘贴',

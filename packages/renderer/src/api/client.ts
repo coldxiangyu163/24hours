@@ -40,6 +40,7 @@ import {
   type UpdateWorkspaceRequest,
   type VerifyTaskResponse,
   type WorkspaceConfig,
+  type WorkspaceGitChangesResponse,
   type WorkspaceResponse,
   type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
@@ -209,6 +210,20 @@ export class DaemonApiClient {
     return this.request<DeleteResponse>(API_ROUTES.workspace(workspaceId), {
       method: 'DELETE',
     });
+  }
+
+  getWorkspaceGitChanges(
+    workspaceId: string,
+    opts?: { paneId?: string; file?: string; maxBytes?: number; maxLines?: number },
+  ): Promise<WorkspaceGitChangesResponse> {
+    const params = new URLSearchParams();
+    if (opts?.paneId?.trim()) params.set('paneId', opts.paneId.trim());
+    if (opts?.file?.trim()) params.set('file', opts.file.trim());
+    if (typeof opts?.maxBytes === 'number') params.set('maxBytes', String(opts.maxBytes));
+    if (typeof opts?.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
+    const qs = params.toString();
+    const path = `${API_ROUTES.workspaceGitChanges(workspaceId)}${qs ? `?${qs}` : ''}`;
+    return this.request<WorkspaceGitChangesResponse>(path);
   }
 
   // --- Panes ---

@@ -61,6 +61,28 @@ const EMPTY_FORM: PaneFormState = {
 const INPUT_CLASS =
   'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20 disabled:opacity-60';
 
+/**
+ * When a workspace already uses explicit tab groups, suggests the matching group tab
+ * for a newly added pane of the same role (e.g., adding Review2 joins an existing Review tab).
+ * Keeps tab empty for single-pane focus workspaces.
+ */
+export function suggestSmartTabForRole(
+  role: PaneRole,
+  existingPanes: readonly PaneConfig[],
+): string {
+  const hasExplicitTabs = existingPanes.some((p) => Boolean(p.tab?.trim()));
+  if (!hasExplicitTabs) return '';
+  const sameRoleTab = existingPanes.find((p) => p.role === role && p.tab?.trim())?.tab?.trim();
+  if (sameRoleTab) return sameRoleTab;
+  if (role === 'dev' || role === 'advisor') {
+    const mainTab = existingPanes.find(
+      (p) => (p.role === 'dev' || p.role === 'advisor') && p.tab?.trim(),
+    )?.tab?.trim();
+    if (mainTab) return mainTab;
+  }
+  return '';
+}
+
 function formatAdapterSelectLabel(adapter: DetectedAdapter): string {
   const glyph = adapter.detected ? '● ' : '○ ';
   const ver = formatCompactAdapterVersion(adapter.name, adapter.version);
@@ -72,6 +94,7 @@ function formatAdapterSelectLabel(adapter: DetectedAdapter): string {
 
 interface PaneInlineEditorProps {
   mode: 'new' | 'edit';
+  existingPanes: readonly PaneConfig[];
   form: PaneFormState;
   setForm: (next: PaneFormState) => void;
   adapters: DetectedAdapter[];
@@ -85,6 +108,7 @@ interface PaneInlineEditorProps {
 
 function PaneInlineEditor({
   mode,
+  existingPanes,
   form,
   setForm,
   adapters,
@@ -162,7 +186,18 @@ function PaneInlineEditor({
             <select
               disabled={mode !== 'new'}
               value={form.role}
-              onChange={(e) => setForm({ ...form, role: e.target.value as PaneRole })}
+              onChange={(e) => {
+                const nextRole = e.target.value as PaneRole;
+                const prevSuggested = suggestSmartTabForRole(form.role, existingPanes);
+                const nextSuggested = suggestSmartTabForRole(nextRole, existingPanes);
+                const shouldSyncTab =
+                  mode === 'new' && (form.tab === '' || form.tab === prevSuggested);
+                setForm({
+                  ...form,
+                  role: nextRole,
+                  ...(shouldSyncTab ? { tab: nextSuggested } : {}),
+                });
+              }}
               className={INPUT_CLASS}
             >
               {PANE_ROLES.map((r) => (
@@ -447,6 +482,7 @@ export function SquadSection() {
     setForm({
       ...EMPTY_FORM,
       adapterId: adapters.find((a) => a.detected)?.id ?? 'shell',
+      tab: suggestSmartTabForRole(EMPTY_FORM.role, orderedPanes),
     });
   };
 
@@ -581,6 +617,7 @@ export function SquadSection() {
         {editingPaneId === 'new' && (
           <PaneInlineEditor
             mode="new"
+            existingPanes={orderedPanes}
             form={form}
             setForm={setForm}
             adapters={adapters}
@@ -735,6 +772,7 @@ export function SquadSection() {
                 <div className="border-t border-[var(--border-subtle)]">
                   <PaneInlineEditor
                     mode="edit"
+                    existingPanes={orderedPanes}
                     form={form}
                     setForm={setForm}
                     adapters={adapters}

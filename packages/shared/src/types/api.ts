@@ -3,6 +3,7 @@ import type {
   Alert,
   CliAdapterPreset,
   DaemonHealth,
+  DiffHunk,
   HandoffEvent,
   HandoffKind,
   MergeAuthority,
@@ -49,6 +50,8 @@ export const API_ROUTES = {
   workspace: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}`,
   workspaceTrustConfig: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/trust-config`,
+  workspaceGitChanges: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/git/changes`,
   panes: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/panes`,
   pane: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}`,
@@ -179,6 +182,43 @@ export interface ListWorkspacesResponse {
 
 export interface WorkspaceResponse {
   workspace: WorkspaceConfig;
+}
+
+export type GitChangeFileStatus =
+  | 'added'
+  | 'modified'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflicted';
+
+export interface WorkspaceGitChangeFile {
+  path: string;
+  oldPath?: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  status: GitChangeFileStatus;
+  staged: boolean;
+  unstaged: boolean;
+  additions: number;
+  deletions: number;
+  isBinary: boolean;
+  hunks?: DiffHunk[];
+}
+
+export interface WorkspaceGitChangesResponse {
+  workspaceId: string;
+  paneId?: string;
+  cwd: string;
+  branch: string;
+  headSha: string;
+  clean: boolean;
+  files: WorkspaceGitChangeFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  truncated: boolean;
+  truncatedReason?: string;
+  generatedAt: string;
 }
 
 export interface WorkspaceSnapshotResponse {

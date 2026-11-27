@@ -6,6 +6,8 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.header.subtitle':
     '默认静默 · 无变化时零 Token 消耗 — 基于 SHA-256 输出哈希去重。',
   'patrols.header.newPatrol': '新建巡检',
+  'patrols.header.inboxFindings': '{count} 条待分拣发现',
+  'patrols.header.inboxFindingsTitle': '前往任务看板待分配列处理巡检发现',
 
   // 4-Stat ROI Ribbon
   'patrols.stats.quietRate': '零 Token 静默率',

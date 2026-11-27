@@ -14,8 +14,10 @@ import {
   type TaskDetailResponse,
   type TaskDiffResponse,
   type WorkspaceConfig,
+  type WorkspaceGitChangesResponse,
 } from '@24hours/shared';
 import { execFileCapture } from '../src/execUtil.js';
+import { parseGitPorcelainZ } from '../src/gitManager.js';
 import {
   DaemonStore,
   LATEST_SCHEMA_VERSION,
@@ -1293,5 +1295,112 @@ describe('Wave 3 fix: Git-tracked .24hours/workspace.json sync guard & patrols p
     expect(forcedDisk.patrols?.[0]).not.toHaveProperty('lastRunAt');
     expect(forcedDisk.patrols?.[0]).not.toHaveProperty('lastOutputHash');
     expect(forcedDisk.patrols?.[0]).not.toHaveProperty('lastOutcome');
+  });
+});
+
+describe('Stage 3: Live Working Tree Git Changes API (GET /api/workspaces/:wid/git/changes)', () => {
+  it('parses porcelain-v1 -z output with spaces & renames and serves live modified/untracked diffs with path-traversal protection', async () => {
+    const parsed = parseGitPorcelainZ(
+      ' M src/app main.ts\0?? notes/new file.md\0R  dest/renamed.ts\0src/old.ts\0UU conflict.ts\0',
+    );
+    expect(parsed).toEqual([
+      {
+        path: 'src/app main.ts',
+        indexStatus: ' ',
+        worktreeStatus: 'M',
+        status: 'modified',
+        staged: false,
+        unstaged: true,
+      },
+      {
+        path: 'notes/new file.md',
+        indexStatus: '?',
+        worktreeStatus: '?',
+        status: 'untracked',
+        staged: false,
+        unstaged: true,
+      },
+      {
+        path: 'dest/renamed.ts',
+        oldPath: 'src/old.ts',
+        indexStatus: 'R',
+        worktreeStatus: ' ',
+        status: 'renamed',
+        staged: true,
+        unstaged: false,
+      },
+      {
+        path: 'conflict.ts',
+        indexStatus: 'U',
+        worktreeStatus: 'U',
+        status: 'conflicted',
+        staged: true,
+        unstaged: true,
+      },
+    ]);
+
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-s3-git-changes-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Changes WS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+    });
+
+    // 1. Clean repo initially
+    const cleanRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitChanges(ws.id)}`);
+    expect(cleanRes.status).toBe(200);
+    const cleanBody = (await cleanRes.json()) as WorkspaceGitChangesResponse;
+    expect(cleanBody.clean).toBe(true);
+    expect(cleanBody.files).toEqual([]);
+    expect(cleanBody.branch).toBe('main');
+    expect(cleanBody.headSha.length).toBeGreaterThanOrEqual(7);
+
+    // 2. Introduce modified tracked file + nested untracked file
+    writeFileSync(join(repoDir, 'README.md'), '# Updated README\nsecond line\n', 'utf8');
+    mkdirSync(join(repoDir, 'nested'), { recursive: true });
+    writeFileSync(join(repoDir, 'nested', 'untracked-note.txt'), 'hello stage 3\n', 'utf8');
+
+    const dirtyRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitChanges(ws.id)}`);
+    expect(dirtyRes.status).toBe(200);
+    const dirtyBody = (await dirtyRes.json()) as WorkspaceGitChangesResponse;
+    expect(dirtyBody.clean).toBe(false);
+    expect(dirtyBody.files.map((f) => f.path).sort()).toEqual([
+      'README.md',
+      'nested/untracked-note.txt',
+    ]);
+
+    const readmeEntry = dirtyBody.files.find((f) => f.path === 'README.md')!;
+    expect(readmeEntry.status).toBe('modified');
+    expect(readmeEntry.additions).toBeGreaterThanOrEqual(2);
+    expect(readmeEntry.hunks?.length).toBeGreaterThan(0);
+
+    const untrackedEntry = dirtyBody.files.find((f) => f.path === 'nested/untracked-note.txt')!;
+    expect(untrackedEntry.status).toBe('untracked');
+    expect(untrackedEntry.additions).toBe(1);
+    expect(untrackedEntry.hunks?.[0]?.lines[0]?.content).toBe('hello stage 3');
+
+    // 3. Single-file filter (?file=README.md) returns only README.md
+    const singleRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitChanges(ws.id)}?file=README.md`,
+    );
+    expect(singleRes.status).toBe(200);
+    const singleBody = (await singleRes.json()) as WorkspaceGitChangesResponse;
+    expect(singleBody.files.map((f) => f.path)).toEqual(['README.md']);
+
+    // 4. Rejects path traversal (?file=../../etc/passwd) with 400
+    const badRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitChanges(ws.id)}?file=../../etc/passwd`,
+    );
+    expect(badRes.status).toBe(400);
   });
 });

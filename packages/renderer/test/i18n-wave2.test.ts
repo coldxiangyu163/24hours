@@ -635,18 +635,22 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('>Pane stopped<');
 
     // Expanded composer dock shows Chinese Send / To controls synced to focused pane
-    useAppStore.setState({ handoffDockOpen: true, focusedPaneId: 'p-rev' });
+    useAppStore.setState({ handoffDockOpen: true, focusedPaneId: 'p-rev', changesDrawerOpen: true });
     const expandedHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
     expect(expandedHtml).toContain('data-testid="quick-handoff-composer"');
     expect(expandedHtml).toContain('发送给');
     expect(expandedHtml).toContain('>发送<');
     expect(expandedHtml).toContain('发给 Review A');
+    expect(expandedHtml).toContain('data-testid="changes-companion-drawer"');
+    expect(expandedHtml).toContain('工作区变更');
+    expect(expandedHtml).toContain('任务门禁');
 
     // Empty panes state in zh-CN
     useAppStore.setState({
       activeWorkspace: makeWorkspace({ panes: [] }),
       panes: [],
       handoffDockOpen: false,
+      changesDrawerOpen: false,
     });
     const emptyHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
     expect(emptyHtml).toContain('当前工作区暂无终端窗格');
@@ -730,9 +734,32 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
   });
 
   it('renders PatrolsView and PatrolModal in zh-CN with Chinese stats, pills, ledger, and modal fields', () => {
+    useAppStore.setState({
+      tasks: [
+        ...useAppStore.getState().tasks,
+        {
+          id: 't-patrol-link',
+          workspaceId: 'ws-wave2',
+          seq: 9,
+          title: '巡检发现：测试告警',
+          description: '',
+          status: 'inbox',
+          priority: 'medium',
+          source: 'patrol',
+          labels: [],
+          archived: false,
+          reviewRound: 0,
+          maxReviewRounds: 2,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
     const html = renderToStaticMarkup(createElement(PatrolsView));
 
     expect(html).toContain('data-testid="patrols-view"');
+    expect(html).toContain('data-testid="patrols-inbox-findings-link"');
+    expect(html).toContain('1 条待分拣发现');
     expect(html).toContain('24h 巡检与触发器');
     expect(html).toContain('默认静默 · 无变化时零 Token 消耗');
     expect(html).toContain('新建巡检');

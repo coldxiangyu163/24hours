@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
+  FileDiff,
   Kanban,
   Layers,
   Menu,
@@ -137,9 +138,12 @@ export function TopBar({
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const activeWorkspaceTabId = useAppStore((s) => s.activeWorkspaceTabId);
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
+  const changesDrawerOpen = useAppStore((s) => s.changesDrawerOpen);
   const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const selectWorkspaceTab = useAppStore((s) => s.selectWorkspaceTab);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
+  const toggleChangesDrawer = useAppStore((s) => s.toggleChangesDrawer);
+  const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
   const reorderWorkspaceTabs = useAppStore((s) => s.reorderWorkspaceTabs);
   const paneAction = useAppStore((s) => s.paneAction);
   const batchUpdatePaneTabs = useAppStore((s) => s.batchUpdatePaneTabs);
@@ -721,6 +725,34 @@ export function TopBar({
               </div>
             )}
           </div>
+        )}
+
+        {/* Right Companion Changes / Diff Drawer Toggle */}
+        {activeWorkspace && (
+          <button
+            type="button"
+            data-testid="topbar-changes-toggle"
+            aria-pressed={activeView === 'panes' && changesDrawerOpen}
+            onClick={() => {
+              if (activeView !== 'panes') {
+                setActiveView('panes');
+                setChangesDrawerOpen(true);
+              } else {
+                toggleChangesDrawer();
+              }
+            }}
+            title={t('topbar.changesTitle', {
+              shortcut: isMac ? '⇧⌘D' : 'Ctrl+Shift+D',
+            })}
+            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${
+              activeView === 'panes' && changesDrawerOpen
+                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <FileDiff className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden xl:inline">{t('topbar.changes')}</span>
+          </button>
         )}
 
         <button

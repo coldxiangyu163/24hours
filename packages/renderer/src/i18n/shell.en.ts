@@ -91,6 +91,8 @@ export const SHELL_EN = {
   'topbar.compareChangeTitle': 'Change side-by-side compare pane',
   'topbar.compareExitTitle': 'Exit side-by-side compare',
   'topbar.compareMenuHeading': 'Compare side-by-side',
+  'topbar.changes': 'Changes',
+  'topbar.changesTitle': 'Toggle Diff & Merge companion drawer ({shortcut})',
 
   // Command palette & global modals
   'palette.title': 'Command Palette',
@@ -132,6 +134,21 @@ export const SHELL_EN = {
   'palette.footerNavigate': 'Navigate',
   'palette.footerSelect': 'Select',
   'palette.commandCount': '{count} commands',
+  'palette.category.layout': 'Workspace & Layout',
+  'palette.toggleChangesDrawer': 'Toggle Changes & Diff Drawer',
+  'palette.toggleChangesDrawerSubtitle': 'Inspect live working tree diff & task Merge Gate side-by-side',
+  'palette.toggleSidebar': 'Toggle Sidebar Rail',
+  'palette.toggleSidebarSubtitle': 'Collapse or expand the left Workspaces & Live Agents rail',
+  'palette.toggleCommandDock': 'Toggle Bottom Command Dock',
+  'palette.toggleCommandDockSubtitle': 'Expand or collapse quick handoff composer',
+  'palette.togglePaneZoom': 'Zoom Focused Pane / Exit Compare',
+  'palette.togglePaneZoomSubtitle': 'Focus single terminal or exit 50/50 split compare',
+  'palette.exitSplitCompare': 'Exit Side-by-Side Compare',
+  'palette.exitSplitCompareSubtitle': 'Return to single focus tab',
+  'palette.fontIncrease': 'Increase Terminal Font Size',
+  'palette.fontDecrease': 'Decrease Terminal Font Size',
+  'palette.fontReset': 'Reset Terminal Font Size (13px)',
+  'palette.crossWorkspaceAgent': '{workspace} · {role} · {status}',
 
   // Shortcuts & About modal
   'shortcuts.closeAria': 'Close Keyboard Shortcuts & About',
@@ -148,6 +165,7 @@ export const SHELL_EN = {
   'shortcuts.toggleSidebar': 'Toggle sidebar rail',
   'shortcuts.toggleHandoffDock': 'Toggle command dock',
   'shortcuts.togglePaneZoom': 'Zoom pane / Exit compare',
+  'shortcuts.toggleChangesDrawer': 'Toggle Changes / Diff drawer',
   'shortcuts.searchScrollback': 'Search scrollback',
   'shortcuts.terminalFontSize': 'Terminal font size',
   'shortcuts.copyPaste': 'Copy / Paste',

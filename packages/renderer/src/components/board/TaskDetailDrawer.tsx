@@ -128,6 +128,14 @@ function getActorLabel(actor: string, locale: Locale, t: TranslateFn): string {
   return actor;
 }
 
+export function formatStageDelta(deltaMs: number): string | null {
+  if (!Number.isFinite(deltaMs) || deltaMs < 1000) return null;
+  if (deltaMs < 60_000) return `+${Math.round(deltaMs / 1000)}s`;
+  if (deltaMs < 3_600_000) return `+${Math.round(deltaMs / 60_000)}m`;
+  if (deltaMs < 86_400_000) return `+${(deltaMs / 3_600_000).toFixed(1)}h`;
+  return `+${Math.round(deltaMs / 86_400_000)}d`;
+}
+
 export interface ReviewSubmitRouting {
   routesToAdvisorSynthesis: boolean;
   notifyPaneId?: string;
@@ -1707,7 +1715,11 @@ export function TaskDetailDrawer({
               </div>
             ) : (
               <ol className="relative ml-2 border-l border-[var(--border-subtle)] pl-5 space-y-5">
-                {timeline.map((item) => {
+                {timeline.map((item, idx) => {
+                  const prevItem = timeline[idx + 1];
+                  const stageDelta = prevItem
+                    ? formatStageDelta(Date.parse(item.createdAt) - Date.parse(prevItem.createdAt))
+                    : null;
                   const nodeClass = item.escalated
                     ? 'bg-rose-500 ring-rose-500/20'
                     : item.positive
@@ -1742,9 +1754,19 @@ export function TaskDetailDrawer({
                             </span>
                           )}
                         </div>
-                        <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-                          {formatRelativeTime(item.createdAt, locale)}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {stageDelta && (
+                            <span
+                              data-testid={`timeline-delta-${item.id}`}
+                              className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                            >
+                              {stageDelta}
+                            </span>
+                          )}
+                          <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                            {formatRelativeTime(item.createdAt, locale)}
+                          </span>
+                        </div>
                       </div>
 
                       {item.text && (

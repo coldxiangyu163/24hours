@@ -10,6 +10,7 @@ import {
   type Alert,
   type DiffHunk,
   type DiffLine,
+  type GitChangeFileStatus,
   type InspectRepoResponse,
   type MergeDiffFile,
   type MergePreview,
@@ -22,6 +23,8 @@ import {
   type VerifyRunResult,
   type VerifyStepResult,
   type WorkspaceConfig,
+  type WorkspaceGitChangeFile,
+  type WorkspaceGitChangesResponse,
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
 import {
@@ -54,6 +57,93 @@ export interface TaskDiffOptions {
   file?: string;
   maxBytes?: number;
   maxLines?: number;
+}
+
+export interface WorkingTreeChangesOptions extends TaskDiffOptions {
+  cwd?: string;
+  paneId?: string;
+}
+
+export interface ParsedPorcelainEntry {
+  path: string;
+  oldPath?: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  status: GitChangeFileStatus;
+  staged: boolean;
+  unstaged: boolean;
+}
+
+/**
+ * Parses NUL-delimited `git status --porcelain=v1 -z` output cleanly,
+ * preserving spaces, quotes, and non-ASCII filenames without escaping ambiguity.
+ */
+export function parseGitPorcelainZ(rawStdout: string): ParsedPorcelainEntry[] {
+  if (!rawStdout) return [];
+  const tokens = rawStdout.split('\0');
+  const entries: ParsedPorcelainEntry[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 4) continue;
+    const indexStatus = token[0] ?? ' ';
+    const worktreeStatus = token[1] ?? ' ';
+    const filePath = token.slice(3);
+    if (!filePath) continue;
+
+    let oldPath: string | undefined;
+    if (
+      indexStatus === 'R' ||
+      indexStatus === 'C' ||
+      worktreeStatus === 'R' ||
+      worktreeStatus === 'C'
+    ) {
+      const nextToken = tokens[i + 1];
+      if (nextToken !== undefined) {
+        oldPath = nextToken;
+        i += 1;
+      }
+    }
+
+    const pair = `${indexStatus}${worktreeStatus}`;
+    let status: GitChangeFileStatus = 'modified';
+    if (
+      indexStatus === 'U' ||
+      worktreeStatus === 'U' ||
+      pair === 'AA' ||
+      pair === 'DD'
+    ) {
+      status = 'conflicted';
+    } else if (pair === '??') {
+      status = 'untracked';
+    } else if (
+      indexStatus === 'R' ||
+      worktreeStatus === 'R' ||
+      indexStatus === 'C' ||
+      worktreeStatus === 'C'
+    ) {
+      status = 'renamed';
+    } else if (indexStatus === 'A' || worktreeStatus === 'A') {
+      status = 'added';
+    } else if (indexStatus === 'D' || worktreeStatus === 'D') {
+      status = 'deleted';
+    }
+
+    const staged = indexStatus !== ' ' && indexStatus !== '?';
+    const unstaged = worktreeStatus !== ' ';
+
+    entries.push({
+      path: filePath,
+      ...(oldPath ? { oldPath } : {}),
+      indexStatus,
+      worktreeStatus,
+      status,
+      staged,
+      unstaged,
+    });
+  }
+
+  return entries;
 }
 
 export interface WorktreeCleanupCheckResult {
@@ -1067,6 +1157,9 @@ export class GitManager {
     const diffArgs = [
       'diff',
       '--no-color',
+      '--no-ext-diff',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
       '--unified=3',
       `${targetBranch}...${sourceBranch}`,
       ...(validatedFile ? ['--', validatedFile] : []),
@@ -1105,6 +1198,199 @@ export class GitManager {
       rawDiffBytes: captured.rawDiffBytes,
       rawDiffLines: captured.rawDiffLines,
       hasUncommittedChanges,
+      generatedAt,
+    };
+  }
+
+  /**
+   * Computes live uncommitted working-tree changes (`git status --porcelain=v1 -z` +
+   * bounded `git diff HEAD`) for a workspace repo or a specific pane worktree.
+   */
+  async getWorkingTreeChanges(
+    workspace: WorkspaceConfig,
+    opts: WorkingTreeChangesOptions = {},
+  ): Promise<WorkspaceGitChangesResponse> {
+    const targetDir =
+      opts.cwd && existsSync(opts.cwd) ? resolve(opts.cwd) : resolve(workspace.repoPath);
+
+    if (!(await this.isGitRepo(targetDir))) {
+      throw new DaemonHttpError(
+        400,
+        'NOT_A_GIT_REPO',
+        `Directory is not a Git repository: ${targetDir}`,
+      );
+    }
+
+    const validatedFile =
+      opts.file !== undefined && opts.file.trim().length > 0
+        ? validateDiffFilePath(opts.file)
+        : undefined;
+    const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES));
+    const maxLines = Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES));
+
+    const [statusRes, branch, headSha] = await Promise.all([
+      this.git(targetDir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall']),
+      this.getCurrentBranch(targetDir),
+      this.getHeadSha(targetDir).catch(() => ''),
+    ]);
+
+    if (statusRes.exitCode !== 0) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_STATUS_FAILED',
+        `Failed to inspect Git status for ${targetDir}: ${statusRes.stderr.trim() || `exit code ${statusRes.exitCode}`}`,
+      );
+    }
+
+    const generatedAt = new Date().toISOString();
+    const allEntries = parseGitPorcelainZ(statusRes.stdout);
+    const filteredEntries = validatedFile
+      ? allEntries.filter(
+          (entry) => entry.path === validatedFile || entry.oldPath === validatedFile,
+        )
+      : allEntries;
+
+    if (allEntries.length === 0) {
+      return {
+        workspaceId: workspace.id,
+        ...(opts.paneId ? { paneId: opts.paneId } : {}),
+        cwd: targetDir,
+        branch,
+        headSha,
+        clean: true,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+        truncated: false,
+        generatedAt,
+      };
+    }
+
+    const diffArgs = [
+      '--no-optional-locks',
+      'diff',
+      '--no-color',
+      '--no-ext-diff',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+      '--unified=3',
+      ...(headSha ? ['HEAD'] : []),
+      ...(validatedFile ? ['--', validatedFile] : []),
+    ];
+
+    const captured = await this.execGitDiffBounded(targetDir, diffArgs, {
+      maxBytes,
+      maxLines,
+    });
+
+    const parsedDiffFiles =
+      captured.exitCode === 0 || captured.truncated
+        ? parseUnifiedDiff(captured.diffText)
+        : [];
+    const diffByPath = new Map(parsedDiffFiles.map((df) => [df.path, df]));
+
+    const files: WorkspaceGitChangeFile[] = [];
+    for (const entry of filteredEntries) {
+      const matched = diffByPath.get(entry.path);
+      if (matched) {
+        files.push({
+          ...entry,
+          additions: matched.additions,
+          deletions: matched.deletions,
+          isBinary: matched.isBinary,
+          hunks: matched.hunks,
+        });
+        continue;
+      }
+
+      // Synthesize bounded preview hunk for untracked files when specifically requested
+      // or when total changed files count is small.
+      if (entry.status === 'untracked' && (validatedFile || filteredEntries.length <= 12)) {
+        const absFile = resolve(targetDir, entry.path);
+        const relCheck = relative(targetDir, absFile);
+        if (
+          relCheck &&
+          !relCheck.startsWith('..') &&
+          !isAbsolute(relCheck) &&
+          existsSync(absFile)
+        ) {
+          try {
+            const st = statSync(absFile);
+            if (st.isFile() && st.size <= 64 * 1024) {
+              const rawBuf = readFileSync(absFile);
+              const isBin = rawBuf.includes(0);
+              if (isBin) {
+                files.push({
+                  ...entry,
+                  additions: 0,
+                  deletions: 0,
+                  isBinary: true,
+                  hunks: [],
+                });
+                continue;
+              }
+              const text = rawBuf.toString('utf8').replace(/\r\n/g, '\n');
+              const textLines = text.split('\n');
+              if (textLines.length > 0 && textLines[textLines.length - 1] === '') {
+                textLines.pop();
+              }
+              const cappedLines = textLines.slice(0, 400);
+              const diffLines: DiffLine[] = cappedLines.map((content, idx) => ({
+                kind: 'add',
+                content,
+                oldLineNumber: null,
+                newLineNumber: idx + 1,
+              }));
+              files.push({
+                ...entry,
+                additions: cappedLines.length,
+                deletions: 0,
+                isBinary: false,
+                hunks:
+                  diffLines.length > 0
+                    ? [
+                        {
+                          header: `@@ -0,0 +1,${cappedLines.length} @@ (untracked)`,
+                          oldStart: 0,
+                          oldLines: 0,
+                          newStart: 1,
+                          newLines: cappedLines.length,
+                          lines: diffLines,
+                        },
+                      ]
+                    : [],
+              });
+              continue;
+            }
+          } catch {
+            // fall through to summary-only untracked entry
+          }
+        }
+      }
+
+      files.push({
+        ...entry,
+        additions: 0,
+        deletions: 0,
+        isBinary: false,
+      });
+    }
+
+    const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0);
+    const totalDeletions = files.reduce((sum, f) => sum + f.deletions, 0);
+
+    return {
+      workspaceId: workspace.id,
+      ...(opts.paneId ? { paneId: opts.paneId } : {}),
+      cwd: targetDir,
+      branch,
+      headSha,
+      clean: false,
+      files,
+      totalAdditions,
+      totalDeletions,
+      truncated: captured.truncated,
+      ...(captured.truncatedReason ? { truncatedReason: captured.truncatedReason } : {}),
       generatedAt,
     };
   }

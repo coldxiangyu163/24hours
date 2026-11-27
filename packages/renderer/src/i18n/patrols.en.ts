@@ -4,6 +4,8 @@ export const PATROLS_EN = {
   'patrols.header.subtitle':
     'Quiet by default · 0 tokens when nothing changes — SHA-256 output-hash dedup.',
   'patrols.header.newPatrol': 'New Patrol',
+  'patrols.header.inboxFindings': '{count} inbox finding(s)',
+  'patrols.header.inboxFindingsTitle': 'Review patrol-generated findings in Kanban Inbox',
 
   // 4-Stat ROI Ribbon
   'patrols.stats.quietRate': '0-Token Quiet Rate',
