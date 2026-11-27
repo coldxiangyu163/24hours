@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useRef,
   useState,
   type ClipboardEvent,
   type DragEvent,
@@ -9,6 +10,7 @@ import {
 import { GitBranch, Send, Tag, X } from 'lucide-react';
 import {
   KANBAN_COLUMNS,
+  type Task,
   type TaskAttachment,
   type TaskPriority,
   type TaskStatus,
@@ -24,7 +26,18 @@ import {
 } from '../../utils/nativeAttachments';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 
-type DispatchTarget = 'none' | 'advisor' | 'dev';
+const dispatchTargets = ['advisor', 'dev', 'none'] as const;
+type DispatchTarget = (typeof dispatchTargets)[number];
+
+export function deriveTaskTitle(title: string, description: string, maxLength = 60): string {
+  const explicitTitle = title.trim();
+  if (explicitTitle) return explicitTitle;
+
+  const [line = ''] = description.trimStart().split(/[\r\n\u2028\u2029]/, 1);
+  const firstLine = line.trimEnd();
+  const characters = Array.from(firstLine);
+  return characters.length > maxLength ? `${characters.slice(0, maxLength).join('')}…` : firstLine;
+}
 
 interface NewTaskModalProps {
   open: boolean;
@@ -38,8 +51,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const handoffTask = useAppStore((s) => s.handoffTask);
 
   const advisorPane = activeWorkspace?.panes.find((p) => p.role === 'advisor');
-  const devPane =
-    activeWorkspace?.panes.find((p) => p.role === 'dev') ?? activeWorkspace?.panes[0];
+  const devPane = activeWorkspace?.panes.find((p) => p.role === 'dev');
+  const workspaceId = activeWorkspace?.id;
   const defaultDispatchTarget: DispatchTarget = advisorPane ? 'advisor' : 'none';
 
   const [title, setTitle] = useState('');
@@ -52,16 +65,28 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [dragOver, setDragOver] = useState(false);
   const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget>(defaultDispatchTarget);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<'empty' | 'create' | null>(null);
+  const titleInput = useRef<HTMLInputElement>(null);
+  const submitInFlight = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    setDispatchTarget(advisorPane ? 'advisor' : 'none');
-  }, [open, advisorPane?.id]);
+    if (!open || !workspaceId) return;
+    const workspace = useAppStore.getState().activeWorkspace;
+    setDispatchTarget(workspace?.panes.some((p) => p.role === 'advisor') ? 'advisor' : 'none');
+    setError(null);
+    setDragOver(false);
+    const opener = document.activeElement;
+    const frame = window.requestAnimationFrame(() => titleInput.current?.focus());
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [open, workspaceId]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !submitting) {
         e.preventDefault();
         onClose();
       }
@@ -83,25 +108,51 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const submitShortcut = isMac ? '⌘↵' : 'Ctrl↵';
+  const routes = {
+    advisor: {
+      pane: advisorPane,
+      label: advisorPane && t('board.newTaskModal.dispatchAdvisor', { name: advisorPane.name }),
+      status: 'inbox',
+      hint: t('board.newTaskModal.advisorStartsInbox'),
+    },
+    dev: {
+      pane: devPane,
+      label: devPane && t('board.newTaskModal.dispatchDev', { name: devPane.name }),
+      status: 'active',
+      hint: t('board.newTaskModal.dispatchedStartsActive'),
+    },
+    none: {
+      pane: undefined,
+      label: t('board.newTaskModal.dispatchNone'),
+      status,
+      hint: t('board.newTaskModal.queueHint', { column: getTaskStatusLabel(status, locale) }),
+    },
+  } as const;
+  const { pane: target, status: initialStatus, hint: routeHint } = routes[effectiveDispatchTarget];
+  const hasContent = Boolean(title.trim() || description.trim());
+  const missingContent = error === 'empty' && !hasContent;
 
   const submitTask = async () => {
-    if (!title.trim() || submitting) return;
+    if (useAppStore.getState().activeWorkspaceId !== workspaceId) return;
+    if (submitInFlight.current) return;
+    if (!hasContent) {
+      setError('empty');
+      titleInput.current?.focus();
+      return;
+    }
+    submitInFlight.current = true;
+    setError(null);
     setSubmitting(true);
+    let created: Task | null;
     try {
       const labels = labelsInput
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
 
-      const initialStatus: TaskStatus =
-        effectiveDispatchTarget === 'dev'
-          ? 'active'
-          : effectiveDispatchTarget === 'advisor'
-            ? 'inbox'
-            : status;
-
-      const created = await createTask({
-        title: title.trim(),
+      created = await createTask({
+        source: 'manual',
+        title: deriveTaskTitle(title, description),
         description: description.trim(),
         priority,
         status: initialStatus,
@@ -109,36 +160,46 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         ...(attachments.length > 0 ? { attachments } : {}),
         branchName: branchName.trim() || undefined,
       });
-
-      if (created && effectiveDispatchTarget === 'advisor' && advisorPane) {
-        await handoffTask(created.id, {
-          toPaneId: advisorPane.id,
-          kind: 'assign',
-          message: `New incoming task [${created.title}]: ${created.description || 'Please inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`,
-          ...(attachments.length > 0 ? { attachments } : {}),
-          respectDraftShield: true,
-        });
-      } else if (created && effectiveDispatchTarget === 'dev' && devPane) {
-        await handoffTask(created.id, {
-          toPaneId: devPane.id,
-          kind: 'assign',
-          message: `Task [${created.title}]: ${created.description || 'Please inspect and implement according to repo conventions.'}`,
-          ...(attachments.length > 0 ? { attachments } : {}),
-          respectDraftShield: true,
-        });
-      }
-
-      if (created) {
-        setTitle('');
-        setDescription('');
-        setLabelsInput('');
-        setBranchName('');
-        setAttachments([]);
-        setDispatchTarget(advisorPane ? 'advisor' : 'none');
-        onClose();
-      }
+    } catch {
+      created = null;
     } finally {
+      submitInFlight.current = false;
       setSubmitting(false);
+    }
+    if (useAppStore.getState().activeWorkspaceId !== workspaceId) return;
+    if (!created) {
+      setError('create');
+      return;
+    }
+
+    // Creation is durable even if the subsequent handoff fails.
+    setTitle('');
+    setDescription('');
+    setPriority('medium');
+    setStatus('inbox');
+    setLabelsInput('');
+    setBranchName('');
+    setAttachments([]);
+    onClose();
+
+    if (!target) return;
+    const message = effectiveDispatchTarget === 'advisor'
+      ? `New incoming task [${created.title}]: ${created.description || 'Please inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
+      : `Task [${created.title}]: ${created.description || 'Please inspect and implement according to repo conventions.'}`;
+    try {
+      await handoffTask(created.id, {
+        toPaneId: target.id,
+        kind: 'assign',
+        message,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        respectDraftShield: true,
+      });
+    } catch (err) {
+      useAppStore.getState().pushToast({
+        title: t('toast.task.handoffFailed'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: 'error',
+      });
     }
   };
 
@@ -148,9 +209,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
-      void submitTask();
+      e.currentTarget.requestSubmit();
     }
   };
 
@@ -178,7 +240,22 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-task-modal-title"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
+      onKeyDown={(e) => {
+        if (e.key !== 'Tab') return;
+        const controls = e.currentTarget.querySelectorAll<HTMLElement>(
+          'button:enabled, input:enabled, select:enabled, textarea:enabled',
+        );
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (e.shiftKey && e.target === first) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && e.target === last) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
@@ -197,22 +274,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         onDrop={(e) => {
           void handleModalDrop(e);
         }}
-        className={`w-full max-w-xl overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl transition ${
+        className={`flex max-h-[min(86vh,calc(100vh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
           dragOver
             ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/30'
             : 'border-[var(--border-default)]'
         }`}
       >
-        {/* Quiet Breadcrumb Header */}
-        <div className="flex items-center justify-between px-5 pb-2 pt-3.5">
-          <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
-            <span className="font-medium text-[var(--text-secondary)]">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2 text-sm text-[var(--text-muted)]">
+            <span className="truncate text-[var(--text-secondary)]" title={activeWorkspace.name}>
               {activeWorkspace.name}
             </span>
             <span aria-hidden="true" className="text-[var(--text-faint)]">
               /
             </span>
-            <h3 id="new-task-modal-title" className="font-medium text-[var(--text-primary)]">
+            <h3 id="new-task-modal-title" className="shrink-0 font-semibold text-[var(--text-primary)]">
               {t('board.newTask')}
             </h3>
           </div>
@@ -221,42 +297,60 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             disabled={submitting}
             onClick={onClose}
             aria-label={t('board.newTaskModal.closeAria')}
-            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
-        </div>
+        </header>
 
         <form
+          noValidate
+          aria-busy={submitting}
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={handleSubmit}
           onKeyDown={handleComposerKeyDown}
           onPaste={(e) => {
             void handlePaste(e);
           }}
         >
-          {/* Linear-Style Borderless Composer Body */}
-          <div className="space-y-2 px-5 pb-4 pt-1">
-            <input
-              type="text"
-              autoFocus
-              required
-              data-testid="task-title-input"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={t('board.newTaskModal.titlePlaceholder')}
-              aria-label={t('board.newTaskModal.titleAria')}
-              className="w-full bg-transparent text-[15px] font-medium tracking-[-0.01em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none"
-            />
+          <div inert={submitting} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
+            <div className="border-b border-[var(--border-subtle)] pb-3">
+              <label htmlFor="new-task-title" className="text-xs font-medium text-[var(--text-secondary)]">
+                {t('board.newTaskModal.titleAria')}
+              </label>
+              <input
+                ref={titleInput}
+                id="new-task-title"
+                type="text"
+                data-testid="task-title-input"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={t('board.newTaskModal.titlePlaceholder')}
+                aria-invalid={missingContent || undefined}
+                aria-describedby={missingContent ? 'new-task-title-error' : undefined}
+                className="mt-1 block w-full rounded bg-transparent px-1.5 py-1 text-base font-semibold text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+              />
+              {missingContent && (
+                <p id="new-task-title-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
+                  {t('board.newTaskModal.emptyContent')}
+                </p>
+              )}
+            </div>
 
-            <textarea
-              rows={4}
-              data-testid="task-desc-input"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('board.newTaskModal.descPlaceholder')}
-              aria-label={t('board.newTaskModal.descAria')}
-              className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] focus:outline-none"
-            />
+            <div>
+              <label htmlFor="new-task-description" className="text-xs font-medium text-[var(--text-secondary)]">
+                {t('board.newTaskModal.descAria')}
+              </label>
+              <textarea
+                id="new-task-description"
+                rows={3}
+                data-testid="task-desc-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t('board.newTaskModal.descPlaceholder')}
+                className="mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+              />
+            </div>
 
             {/* Native Local File / Clipboard Image Attachments */}
             <NativeAttachmentStrip
@@ -268,13 +362,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             />
 
             {/* Compact Property Pill Row */}
-            <div className="flex flex-wrap items-center gap-2 pt-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 data-testid="task-priority-select"
                 aria-label={t('board.field.priority')}
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
               >
                 <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
                 <option value="high">{getPriorityLabel('high', locale)}</option>
@@ -286,22 +380,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 data-testid="task-status-select"
                 aria-label={t('board.newTaskModal.initialColumnAria')}
                 disabled={effectiveDispatchTarget !== 'none'}
-                title={
-                  effectiveDispatchTarget === 'dev'
-                    ? t('board.newTaskModal.dispatchedStartsActive')
-                    : effectiveDispatchTarget === 'advisor'
-                      ? t('board.newTaskModal.advisorStartsInbox')
-                      : t('board.newTaskModal.initialColumnTitle')
-                }
-                value={
-                  effectiveDispatchTarget === 'dev'
-                    ? 'active'
-                    : effectiveDispatchTarget === 'advisor'
-                      ? 'inbox'
-                      : status
-                }
+                title={effectiveDispatchTarget === 'none' ? t('board.newTaskModal.initialColumnTitle') : routeHint}
+                value={initialStatus}
                 onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-55"
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-55"
               >
                 {KANBAN_COLUMNS.map((col) => (
                   <option key={col} value={col}>
@@ -321,7 +403,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setLabelsInput(e.target.value)}
                   placeholder={t('board.newTaskModal.labelsPlaceholder')}
                   aria-label={t('board.field.labels')}
-                  className="h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+                  className="h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
                 />
               </div>
 
@@ -336,106 +418,78 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setBranchName(e.target.value)}
                   placeholder={t('board.newTaskModal.branchPlaceholder')}
                   aria-label={t('board.newTaskModal.branchAria')}
-                  className="font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+                  className="font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
                 />
               </div>
             </div>
+            {(advisorPane || devPane) && (
+              <fieldset className="min-w-0 border-t border-[var(--border-subtle)] pt-3" aria-labelledby="new-task-route-label">
+                <div id="new-task-route-label" className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                  <Send aria-hidden="true" className="size-3.5" />
+                  {t('board.newTaskModal.dispatchLabel')}
+                </div>
+                <div role="radiogroup" aria-labelledby="new-task-route-label" aria-describedby="new-task-route-hint" className="flex flex-wrap gap-2">
+                  {dispatchTargets.map((target) => {
+                    const { label } = routes[target];
+                    if (!label) return null;
+                    return (
+                      <label key={target} title={label} className="inline-flex max-w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-[var(--border-default)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] has-checked:border-[var(--accent-border)] has-checked:bg-[var(--accent-soft)] has-checked:text-[var(--accent-fg)] has-focus-visible:outline-2 has-focus-visible:outline-[var(--accent-fg)]">
+                        <input
+                          type="radio"
+                          name="new-task-route"
+                          data-testid={`new-task-route-${target}`}
+                          value={target}
+                          checked={effectiveDispatchTarget === target}
+                          disabled={submitting}
+                          onChange={() => setDispatchTarget(target)}
+                          className="size-3.5 shrink-0 cursor-pointer accent-[var(--accent-fg)]"
+                        />
+                        <span className="truncate">{label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <p id="new-task-route-hint" className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">{routeHint}</p>
+              </fieldset>
+            )}
           </div>
 
-          {/* Footer: Unified Intake Route Selector on left, Cancel & Create Task on right */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-5 py-3">
-            {advisorPane || devPane ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-                  <Send className="h-3 w-3 text-[var(--accent-fg)]" />
-                  <span>{t('board.newTaskModal.dispatchLabel')}</span>
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label={t('board.newTaskModal.dispatchLabel')}
-                  className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
-                >
-                  {advisorPane && (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={effectiveDispatchTarget === 'advisor'}
-                      data-testid="new-task-route-advisor"
-                      disabled={submitting}
-                      onClick={() => setDispatchTarget('advisor')}
-                      className={`h-6 rounded px-2 text-[11px] font-medium transition ${
-                        effectiveDispatchTarget === 'advisor'
-                          ? 'bg-[var(--accent)] text-white shadow-2xs'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {t('board.newTaskModal.dispatchAdvisor', { name: advisorPane.name })}
-                    </button>
-                  )}
-                  {devPane && (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={effectiveDispatchTarget === 'dev'}
-                      data-testid="new-task-route-dev"
-                      disabled={submitting}
-                      onClick={() => setDispatchTarget('dev')}
-                      className={`h-6 rounded px-2 text-[11px] font-medium transition ${
-                        effectiveDispatchTarget === 'dev'
-                          ? 'bg-[var(--accent)] text-white shadow-2xs'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {t('board.newTaskModal.dispatchDev', { name: devPane.name })}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={effectiveDispatchTarget === 'none'}
-                    data-testid="new-task-route-none"
-                    disabled={submitting}
-                    onClick={() => setDispatchTarget('none')}
-                    className={`h-6 rounded px-2 text-[11px] font-medium transition ${
-                      effectiveDispatchTarget === 'none'
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {t('board.newTaskModal.dispatchNone')}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <span />
-            )}
-
-            <div className="flex items-center gap-2">
+          {error === 'create' && (
+            <p role="alert" className="shrink-0 border-t border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs text-rose-700 dark:text-rose-300">
+              {t('board.newTaskModal.createFailed')}
+            </p>
+          )}
+          <footer className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-5 py-3">
+            <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <kbd className="font-mono-code rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[10px]">Esc</kbd>
+              <span className="hidden sm:inline">{t('board.newTaskModal.closeHint')}</span>
+            </span>
+            <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                className="h-9 cursor-pointer whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 data-testid="create-task-submit"
-                disabled={submitting || !title.trim()}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
+                disabled={submitting}
+                className="inline-flex h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md bg-[var(--accent-fg)] px-3.5 text-xs font-semibold text-[var(--bg-surface)] transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-wait disabled:opacity-60 dark:bg-[var(--accent)]"
               >
                 <span>
                   {submitting ? t('board.newTaskModal.creating') : t('board.newTaskModal.create')}
                 </span>
                 {!submitting && (
-                  <kbd className="font-mono-code rounded bg-white/15 px-1 py-0.5 text-[10px] font-normal leading-none text-white/90">
+                  <kbd aria-hidden="true" className="font-mono-code rounded bg-[var(--bg-surface)]/15 px-1 py-0.5 text-[10px] font-normal leading-none">
                     {submitShortcut}
                   </kbd>
                 )}
               </button>
             </div>
-          </div>
+          </footer>
         </form>
       </div>
     </div>

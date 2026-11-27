@@ -1,0 +1,494 @@
+// @vitest-environment happy-dom
+import { act, createElement, Fragment, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  CreateHandoffRequest,
+  CreateHandoffResponse,
+  CreateTaskRequest,
+  PaneRole,
+  Task,
+  TaskAttachment,
+  TaskResponse,
+  WorkspaceConfig,
+} from '@24hours/shared';
+import { apiClient } from '../src/api/client';
+import { BoardView } from '../src/components/board/BoardView';
+import { NewTaskModal } from '../src/components/board/NewTaskModal';
+import { translate, type TranslationKey } from '../src/i18n';
+import { useAppStore } from '../src/store/appStore';
+
+const timestamp = '2026-11-27T00:00:00.000Z';
+const attachment: TaskAttachment = {
+  id: 'attachment-1',
+  path: '/tmp/evidence.log',
+  name: 'evidence.log',
+  kind: 'file',
+};
+const initialState = useAppStore.getState();
+const handoffTask = vi.fn<typeof initialState.handoffTask>();
+let container: HTMLDivElement;
+let root: Root;
+
+function makeWorkspace(id: string, roles: PaneRole[] = ['dev', 'advisor']): WorkspaceConfig {
+  return {
+    id,
+    name: id,
+    repoPath: `/tmp/${id}`,
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15000,
+    stallTimeoutMs: 600000,
+    verifyCommands: [],
+    autoStartPanes: false,
+    patrols: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    panes: roles.map((role, order) => ({
+      id: `${id}-${role}`,
+      workspaceId: id,
+      role,
+      name: role,
+      order,
+      adapterId: 'claude',
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: true,
+    })),
+  };
+}
+
+const workspace = makeWorkspace('workspace-a');
+
+function makeTask(workspaceId: string, payload: CreateTaskRequest, id = 'created-1'): Task {
+  return {
+    id,
+    workspaceId,
+    description: '',
+    status: 'inbox',
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...payload,
+  };
+}
+
+function activate(next: WorkspaceConfig) {
+  useAppStore.setState({ activeWorkspaceId: next.id, activeWorkspace: next, workspaces: [next] });
+}
+
+function BoardScreen() {
+  const [open, setOpen] = useState(false);
+  return createElement(Fragment, null,
+    createElement(BoardView, { newTaskModalOpen: open, setNewTaskModalOpen: setOpen }),
+    createElement(NewTaskModal, { open, onClose: () => setOpen(false) }),
+  );
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
+  vi.stubGlobal('twentyFourHours', { pickAttachments: vi.fn().mockResolvedValue([attachment]) });
+  vi.spyOn(apiClient, 'createTask').mockImplementation(async (workspaceId, payload) => ({
+    task: makeTask(workspaceId, payload),
+  }));
+  handoffTask.mockReset().mockResolvedValue(true);
+  activate(workspace);
+  // Keep the real createTask action, including its null-on-error contract. Toast timers are unrelated.
+  useAppStore.setState({ locale: 'en', handoffTask, pushToast: vi.fn() });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(() => root.render(createElement(BoardScreen)));
+});
+
+afterEach(async () => {
+  await act(() => root.unmount());
+  container.remove();
+  useAppStore.setState(initialState, true);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function get<T extends HTMLElement = HTMLElement>(selector: string, scope: ParentNode = container): T {
+  const node = scope.querySelector<T>(selector);
+  if (!node) throw new Error(`Missing control ${selector}`);
+  return node;
+}
+
+function byId<T extends HTMLElement = HTMLElement>(id: string): T {
+  return get<T>(`[data-testid="${id}"]`);
+}
+
+const title = () => byId<HTMLInputElement>('task-title-input');
+const description = () => byId<HTMLTextAreaElement>('task-desc-input');
+const column = () => byId<HTMLSelectElement>('task-status-select');
+const priority = () => byId<HTMLSelectElement>('task-priority-select');
+const submit = () => byId<HTMLButtonElement>('create-task-submit');
+const quick = () => byId<HTMLInputElement>('board-quick-create-input');
+const route = (name: 'none' | 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
+const namedInput = (key: TranslationKey) => get<HTMLInputElement>(`input[aria-label="${translate('en', key)}"]`);
+
+function click(control: HTMLElement) {
+  return act(() => control.click());
+}
+
+function fill(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
+  return act(() => {
+    // A user edit changes the native value before React's change listener reads it.
+    Reflect.set(Object.getPrototypeOf(control), 'value', value, control);
+    control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  });
+}
+
+function enter(control: HTMLElement, init: KeyboardEventInit = {}) {
+  return act(() => {
+    control.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...init,
+    }));
+  });
+}
+
+function openModal() {
+  return click(byId('new-task-button'));
+}
+
+const composingEnter: KeyboardEventInit[] = [
+  { isComposing: true }, { isComposing: true, ctrlKey: true }, { isComposing: true, metaKey: true },
+  { keyCode: 229 }, { keyCode: 229, ctrlKey: true }, { keyCode: 229, metaKey: true },
+];
+
+describe('NewTaskModal', () => {
+  it('keeps the header and footer outside the scrollable form body and the routing controls inside it', async () => {
+    await openModal();
+    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    const dialog = get('[role="dialog"]');
+    const header = get('header', dialog);
+    const footer = get('footer', dialog);
+    const form = get<HTMLFormElement>('form', dialog);
+    const overlay = header.closest<HTMLElement>('.fixed');
+    const card = header.closest<HTMLElement>('[class*="max-h-"]');
+    const body = title().closest<HTMLElement>('.overflow-y-auto, .overflow-auto');
+    const group = route('advisor').closest<HTMLElement>('fieldset, [role="radiogroup"]');
+
+    expect(overlay?.matches('.overflow-y-auto, .overflow-auto')).toBe(true);
+    expect(card?.className).toMatch(/\bmax-h-(?:\[[^\]]*vh[^\]]*\]|screen|[dls]vh|full)(?:\s|$)/);
+    expect(card?.classList.contains('overflow-hidden')).toBe(true);
+    expect(card?.classList.contains('flex-col')).toBe(true);
+    expect(card?.contains(footer)).toBe(true);
+    expect(header.matches('.shrink-0, .flex-none')).toBe(true);
+    expect(footer.matches('.shrink-0, .flex-none')).toBe(true);
+    expect(form.classList.contains('min-h-0')).toBe(true);
+    expect(form.noValidate).toBe(true);
+    expect(title().required).toBe(false);
+    expect(form.contains(body)).toBe(true);
+    expect(body?.classList.contains('min-h-0')).toBe(true);
+    expect(body?.contains(header)).toBe(false);
+    expect(body?.contains(footer)).toBe(false);
+    expect(body?.contains(description())).toBe(true);
+    expect(body?.contains(group)).toBe(true);
+    expect(column().compareDocumentPosition(group!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const radios = [...group!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(radios).toHaveLength(3);
+    expect(new Set(radios.map((radio) => radio.name))).toEqual(new Set([route('advisor').name]));
+    expect(route('advisor').name).toBeTruthy();
+    expect(radios.filter((radio) => radio.checked)).toEqual([route('advisor')]);
+    expect(footer.querySelectorAll('button')).toHaveLength(2);
+    expect(footer.contains(submit())).toBe(true);
+    const actions = submit().closest('.ml-auto');
+    const cancel = get('button[type="button"]', footer);
+    expect(actions?.contains(cancel)).toBe(true);
+    expect(actions?.matches('.shrink-0, .flex-none')).toBe(true);
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    expect(document.activeElement).toBe(title());
+  });
+
+  it('creates from a body-only click, using its first nonblank line and saving the full description', async () => {
+    const body = '\n  \n  修复登录 retry  \n\nKeep these details.\n  最后一行  \n';
+    await openModal();
+    await fill(description(), body);
+    expect(title().value).toBe('');
+    expect(submit().disabled).toBe(false);
+    await click(submit());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: '修复登录 retry', description: body.trim(), source: 'manual',
+    }));
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('修复登录 retry');
+  });
+
+  it.each([
+    { target: 'advisor', status: 'inbox', shortcut: { ctrlKey: true } },
+    { target: 'dev', status: 'active', shortcut: { metaKey: true } },
+    { target: 'none', status: 'review', shortcut: null },
+  ] as const)('creates a manual task in $status when $target is selected', async ({ target, status, shortcut }) => {
+    await openModal();
+    await click(route('none'));
+    expect(column().disabled).toBe(false);
+    await fill(column(), 'review');
+    await click(route(target));
+    expect(route(target).checked).toBe(true);
+    expect(column().value).toBe(status);
+    expect(column().disabled).toBe(target !== 'none');
+    await fill(title(), '  Chosen title  ');
+    await fill(description(), '  A different first line  ');
+    if (shortcut) await enter(description(), shortcut);
+    else await click(submit());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: 'Chosen title', description: 'A different first line', status, source: 'manual',
+    }));
+    if (target === 'none') {
+      expect(handoffTask).not.toHaveBeenCalled();
+    } else {
+      expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+        toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true,
+      }));
+    }
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it.each([
+    ['click', 'en', 'Task title (auto-filled from first line if empty)'],
+    ['Ctrl+Enter', 'zh-CN', '任务标题（留空将自动取正文首行）'],
+  ] as const)('reports a whitespace-only draft inline and focuses its title on %s in %s', async (method, locale, placeholder) => {
+    await act(() => useAppStore.setState({ locale }));
+    await openModal();
+    expect(title().placeholder).toBe(placeholder);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await fill(title(), '   ');
+    await fill(description(), '\n \t\n');
+    description().focus();
+    if (method === 'click') {
+      expect(submit().disabled).toBe(false);
+      await click(submit());
+    } else {
+      await enter(description(), { ctrlKey: true });
+    }
+    expect(get('[role="alert"]', get('[role="dialog"]')).textContent?.trim()).toBeTruthy();
+    expect(document.activeElement).toBe(title());
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
+  it('preserves an unsuccessful draft for retry, then closes and clears it even when its handoff rejects', async () => {
+    vi.mocked(apiClient.createTask).mockRejectedValueOnce(new Error('Create failed'));
+    handoffTask.mockRejectedValueOnce(new Error('Pane unavailable'));
+    await openModal();
+    await fill(title(), '  Investigate  ');
+    await fill(description(), '  Details  ');
+    await fill(priority(), 'high');
+    await fill(namedInput('board.field.labels'), 'triage, ui');
+    await fill(namedInput('board.newTaskModal.branchAria'), 'fix/board');
+    await click(route('dev'));
+    await click(byId('new-task-attachments-add-button'));
+    await click(submit());
+    expect(get('[role="alert"]', get('[role="dialog"]')).textContent?.trim()).toBeTruthy();
+    expect(title().value).toBe('  Investigate  ');
+    expect(description().value).toBe('  Details  ');
+    expect(priority().value).toBe('high');
+    expect(namedInput('board.field.labels').value).toBe('triage, ui');
+    expect(namedInput('board.newTaskModal.branchAria').value).toBe('fix/board');
+    expect(byId('new-task-attachments-strip').textContent).toContain(attachment.name);
+    expect(route('dev').checked).toBe(true);
+    expect(handoffTask).not.toHaveBeenCalled();
+
+    await click(submit());
+    expect(apiClient.createTask).toHaveBeenCalledTimes(2);
+    expect(apiClient.createTask).toHaveBeenLastCalledWith(workspace.id, expect.objectContaining({
+      title: 'Investigate', description: 'Details', priority: 'high', labels: ['triage', 'ui'],
+      branchName: 'fix/board', status: 'active', source: 'manual', attachments: [attachment],
+    }));
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+      toPaneId: `${workspace.id}-dev`, attachments: [attachment],
+    }));
+    expect(useAppStore.getState().tasks).toHaveLength(1);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await openModal();
+    expect(title().value).toBe('');
+    expect(description().value).toBe('');
+    expect(priority().value).toBe('medium');
+    expect(namedInput('board.field.labels').value).toBe('');
+    expect(namedInput('board.newTaskModal.branchAria').value).toBe('');
+    expect(byId('new-task-attachments-strip').textContent).not.toContain(attachment.name);
+    expect(route('advisor').checked).toBe(true);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('keeps route and error on a same-workspace pane refresh and resets both on reopen or workspace change', async () => {
+    await openModal();
+    await click(route('dev'));
+    await click(submit());
+    const error = get('[role="alert"]').textContent;
+    const refreshed = {
+      ...workspace,
+      panes: workspace.panes.map((pane) => pane.role === 'advisor' ? { ...pane, id: 'new-advisor' } : { ...pane }),
+    };
+    await act(() => activate(refreshed));
+    expect(route('dev').checked).toBe(true);
+    expect(get('[role="alert"]').textContent).toBe(error);
+    await click(get('footer button[type="button"]'));
+    await openModal();
+    expect(route('advisor').checked).toBe(true);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    await click(route('none'));
+    await click(submit());
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    await act(() => activate(makeWorkspace('workspace-b')));
+    expect(route('advisor').checked).toBe(true);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('ignores IME Enter including Ctrl/Cmd and legacy 229, then submits the committed text', async () => {
+    await openModal();
+    await fill(description(), '输入中文');
+    for (const field of [title(), description()]) {
+      for (const keys of composingEnter) await enter(field, keys);
+    }
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    expect(description().value).toBe('输入中文');
+    await enter(description(), { ctrlKey: true });
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: '输入中文', description: '输入中文', source: 'manual',
+    }));
+  });
+});
+
+describe('BoardView quick create', () => {
+  it.each(['click', 'Enter'])('queues in Inbox without handing off via %s', async (method) => {
+    await fill(quick(), '  Quick task  ');
+    if (method === 'click') await click(byId('board-quick-create-submit'));
+    else await enter(quick());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: 'Quick task', source: 'manual', status: 'inbox',
+    }));
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(quick().value).toBe('');
+  });
+
+  it('queues a modified Enter when the workspace has no intake pane', async () => {
+    await act(() => activate(makeWorkspace(workspace.id, [])));
+    await fill(quick(), 'Queue only');
+    expect(container.querySelector('[data-testid="board-quick-create-dispatch"]')).toBeNull();
+    await enter(quick(), { ctrlKey: true });
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: 'Queue only', source: 'manual', status: 'inbox',
+    }));
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(quick().value).toBe('');
+  });
+
+  it.each([
+    { roles: ['dev', 'advisor'], target: 'advisor', shortcut: null },
+    { roles: ['dev', 'advisor'], target: 'advisor', shortcut: { ctrlKey: true } },
+    { roles: ['dev'], target: 'dev', shortcut: { metaKey: true } },
+  ] satisfies Array<{ roles: PaneRole[]; target: PaneRole; shortcut: KeyboardEventInit | null }>)
+  ('dispatches to $target with the intake panes $roles and shortcut $shortcut', async ({ roles, target, shortcut }) => {
+    await act(() => activate(makeWorkspace(workspace.id, roles)));
+    await fill(quick(), '  Dispatch me  ');
+    if (shortcut) await enter(quick(), shortcut);
+    else await click(byId('board-quick-create-dispatch'));
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: 'Dispatch me', source: 'manual',
+    }));
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+      toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true,
+    }));
+    expect(quick().value).toBe('');
+  });
+
+  it('keeps text and attachments after a failed create and clears both after creation despite a dispatch failure', async () => {
+    const create = Promise.withResolvers<TaskResponse>();
+    vi.mocked(apiClient.createTask).mockReturnValueOnce(create.promise);
+    handoffTask.mockRejectedValueOnce(new Error('Dispatch failed'));
+    await fill(quick(), '  Preserve this  ');
+    await click(byId('board-quick-create-attach'));
+    await enter(quick(), { ctrlKey: true });
+    await click(byId('board-quick-create-submit'));
+    expect(apiClient.createTask).toHaveBeenCalledTimes(1);
+    await act(() => create.reject(new Error('Create failed')));
+    expect(quick().value).toBe('  Preserve this  ');
+    expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
+    expect(handoffTask).not.toHaveBeenCalled();
+
+    await click(byId('board-quick-create-dispatch'));
+    expect(apiClient.createTask).toHaveBeenCalledTimes(2);
+    expect(apiClient.createTask).toHaveBeenLastCalledWith(workspace.id, expect.objectContaining({
+      title: 'Preserve this', source: 'manual', attachments: [attachment],
+    }));
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+      toPaneId: `${workspace.id}-advisor`, attachments: [attachment],
+    }));
+    expect(quick().value).toBe('');
+    expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
+    expect(useAppStore.getState().tasks).toHaveLength(1);
+  });
+
+  it('ignores composing and 229 Enter for both queue and dispatch, then accepts normal Enter', async () => {
+    await fill(quick(), '中文输入');
+    for (const keys of composingEnter) await enter(quick(), keys);
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(quick().value).toBe('中文输入');
+    await enter(quick());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: '中文输入', source: 'manual', status: 'inbox',
+    }));
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+});
+
+it('keeps the new workspace board intact when create and handoff responses arrive from the previous workspace', async () => {
+  const next = makeWorkspace('workspace-b');
+  const taskA = makeTask(workspace.id, { title: 'Send to Dev' }, 'existing-a');
+  const taskB = makeTask(next.id, { title: 'Already on B' }, 'existing-b');
+  const createResponse = Promise.withResolvers<TaskResponse>();
+  const handoffResponse = Promise.withResolvers<CreateHandoffResponse>();
+  vi.mocked(apiClient.createTask).mockReturnValueOnce(createResponse.promise);
+  vi.spyOn(apiClient, 'handoffTask').mockReturnValueOnce(handoffResponse.promise);
+  await act(() => useAppStore.setState({ tasks: [taskA], handoffTask: initialState.handoffTask }));
+
+  const draft: CreateTaskRequest = { title: 'Created on A', source: 'manual' };
+  const assignment: CreateHandoffRequest = {
+    toPaneId: `${workspace.id}-dev`, kind: 'assign', message: 'Handle task A', respectDraftShield: true,
+  };
+  const creating = useAppStore.getState().createTask(draft);
+  const sending = useAppStore.getState().handoffTask(taskA.id, assignment);
+  expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, draft);
+  expect(apiClient.handoffTask).toHaveBeenCalledExactlyOnceWith(workspace.id, taskA.id, assignment);
+
+  await act(() => {
+    activate(next);
+    useAppStore.setState({ tasks: [taskB], handoffs: [] });
+  });
+  await act(async () => {
+    createResponse.resolve({ task: makeTask(workspace.id, draft) });
+    handoffResponse.resolve({
+      task: { ...taskA, assignedPaneId: assignment.toPaneId },
+      escalated: false,
+      handoff: {
+        ...assignment,
+        id: 'handoff-a',
+        workspaceId: workspace.id,
+        taskId: taskA.id,
+        toRole: 'dev',
+        escalatedToAdvisor: false,
+        deliveryStatus: 'delivered',
+        respectDraftShield: true,
+        createdAt: timestamp,
+      },
+    });
+    await Promise.all([creating, sending]);
+  });
+  expect(useAppStore.getState().tasks).toEqual([taskB]);
+  expect(useAppStore.getState().handoffs).toEqual([]);
+});

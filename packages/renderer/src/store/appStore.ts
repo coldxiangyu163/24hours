@@ -1677,9 +1677,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!wid) return null;
     try {
       const { task } = await apiClient.createTask(wid, payload);
-      set((state) => ({
-        tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
-      }));
+      if (get().activeWorkspaceId === wid) {
+        set((state) => ({ tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)] }));
+      }
       get().pushToast({
         title: translate(get().locale, 'toast.task.createdTitle'),
         description: task.title,
@@ -1742,13 +1742,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!wid) return false;
     try {
       const res = await apiClient.handoffTask(wid, taskId, payload);
-      set((state) => ({
-        tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
-        handoffs: [res.handoff, ...state.handoffs.filter((h) => h.id !== res.handoff.id)].slice(
-          0,
-          120,
-        ),
-      }));
+      if (get().activeWorkspaceId === wid) {
+        set((state) => ({
+          tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
+          handoffs: [res.handoff, ...state.handoffs.filter((h) => h.id !== res.handoff.id)].slice(
+            0,
+            120,
+          ),
+        }));
+      }
       const toast = buildHandoffDeliveryToast(
         get().locale,
         res.handoff,
