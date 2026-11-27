@@ -75,6 +75,8 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'modelPicker.search': '搜索模型或输入 ID',
   'modelPicker.clear': '清除模型覆盖',
   'modelPicker.refresh': '刷新模型列表',
+  'modelPicker.clearFor': '清除 {name} 模型',
+  'modelPicker.refreshFor': '刷新 {name} 可用模型',
   'modelPicker.custom': '使用自定义模型 ID',
   'modelPicker.shell': 'Shell 不使用模型',
   'modelPicker.loading': '正在加载模型…',

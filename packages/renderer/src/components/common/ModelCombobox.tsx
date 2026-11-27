@@ -13,6 +13,7 @@ interface ModelComboboxProps {
   id?: string;
   name?: string;
   label: string;
+  contextLabel?: string;
   testId?: string;
   placeholder?: string;
 }
@@ -26,7 +27,7 @@ interface Search {
 
 type Choice = Pick<AdapterModelOption, 'id' | 'label' | 'provider'>;
 const EMPTY_MODELS: readonly AdapterModelOption[] = [];
-const ACTION_CLASS = 'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-60';
+const ACTION_CLASS = 'model-picker-action flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-60';
 
 function placePopup(anchor: HTMLElement, popup: HTMLElement): boolean {
   const rect = anchor.getBoundingClientRect();
@@ -56,7 +57,7 @@ function placePopup(anchor: HTMLElement, popup: HTMLElement): boolean {
 }
 
 export function ModelCombobox({
-  adapterId, value, onChange, id, name, label, testId, placeholder,
+  adapterId, value, onChange, id, name, label, contextLabel, testId, placeholder,
 }: ModelComboboxProps) {
   const { t } = useI18n();
   const entry = useAppStore((s) => s.adapterModels.get(adapterId));
@@ -220,13 +221,16 @@ export function ModelCombobox({
   const portal = open && (anchorRef.current?.closest('dialog, [role="dialog"]') ?? anchorRef.current?.ownerDocument.body);
   const editingFormValue = draft !== null && draft !== value;
   const shellLabel = t('modelPicker.shell');
+  const paneName = contextLabel?.trim();
+  const clearLabel = paneName ? t('modelPicker.clearFor', { name: paneName }) : t('modelPicker.clear');
+  const refreshLabel = paneName ? t('modelPicker.refreshFor', { name: paneName }) : t('modelPicker.refresh');
 
   return (
     <div
       ref={anchorRef}
-      className={`flex min-w-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] ${shell ? 'opacity-60' : ''}`}
+      className={`flex min-w-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] ${shell ? 'opacity-60' : ''}`}
     >
-      <div className="relative min-w-0 flex-1">
+      <div className="relative flex min-w-0 flex-1 items-center self-stretch">
         <input
           ref={inputRef}
           type="text"
@@ -256,16 +260,16 @@ export function ModelCombobox({
           onChange={(event) => setSearch({ adapterId, query: event.target.value })}
           onKeyDown={onKeyDown}
           onBlur={() => { if (!pressingPopup.current) setSearch(null); }}
-          className={`font-mono-code w-full min-w-0 bg-transparent py-1.5 pl-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${shell ? 'pr-2' : 'pr-7'}`}
+          className={`font-mono-code min-w-0 flex-1 self-stretch bg-transparent py-1.5 pl-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${shell || value || query ? 'pr-2' : 'pr-7'}`}
         />
         {/* A search draft is never submitted as the committed model override. */}
         {name && editingFormValue && <input type="hidden" name={name} value={value} />}
         {!shell && (value || query ? (
           <button
             type="button"
-            aria-label={t('modelPicker.clear')}
-            title={t('modelPicker.clear')}
-            className={`absolute right-0 top-1/2 -translate-y-1/2 ${ACTION_CLASS}`}
+            aria-label={clearLabel}
+            title={clearLabel}
+            className={ACTION_CLASS}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => choose('')}
           >
@@ -278,8 +282,8 @@ export function ModelCombobox({
       {!shell && (
         <button
           type="button"
-          aria-label={t('modelPicker.refresh')}
-          title={t('modelPicker.refresh')}
+          aria-label={refreshLabel}
+          title={refreshLabel}
           disabled={entry?.loading}
           className={ACTION_CLASS}
           onMouseDown={(event) => event.preventDefault()}
@@ -329,7 +333,7 @@ export function ModelCombobox({
                 }}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(option.id)}
-                className={`flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[var(--text-primary)] ${activeIndex === index ? 'bg-[var(--bg-elevated)]' : ''}`}
+                className="model-picker-option flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[var(--text-primary)]"
               >
                 <div className="min-w-0 [overflow-wrap:anywhere]">
                   <div className="font-medium">{option.label}</div>

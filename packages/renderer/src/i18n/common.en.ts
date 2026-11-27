@@ -73,6 +73,8 @@ export const COMMON_EN = {
   'modelPicker.search': 'Search models or enter an ID',
   'modelPicker.clear': 'Clear model override',
   'modelPicker.refresh': 'Refresh models',
+  'modelPicker.clearFor': 'Clear model for {name}',
+  'modelPicker.refreshFor': 'Refresh models for {name}',
   'modelPicker.custom': 'Use custom model ID',
   'modelPicker.shell': 'Shell does not use a model',
   'modelPicker.loading': 'Loading models…',

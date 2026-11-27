@@ -103,6 +103,13 @@ function field<T extends HTMLElement = HTMLElement>(testId: string): T {
   return element;
 }
 
+function namedAction(label: string) {
+  const buttons = host.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].title).toBe(label);
+  return buttons[0];
+}
+
 async function click(testId: string) {
   const control = field(testId);
   await act(async () => control.focus());
@@ -163,6 +170,8 @@ describe('squad pane model overrides', () => {
     expect(model.getAttribute('role')).toBe('combobox');
     expect(model.labels?.[0]?.textContent).toBe('Model Override');
     await commitTypedModel('pane-form-model', 'internal/claude');
+    namedAction('Clear model for Builder');
+    namedAction('Refresh models for Builder');
     await selectAdapter('pane-form-adapter', 'claude');
     expect(model.value).toBe('internal/claude');
     await selectAdapter('pane-form-adapter', 'codex');
@@ -260,6 +269,24 @@ describe('workspace pane model overrides', () => {
     ]);
     expect(payload.panes?.[0]).not.toHaveProperty('model');
     expect(payload.panes?.[1]).not.toHaveProperty('model');
+  });
+
+  it.each(['en', 'zh-CN'] as const)('distinguishes the two review panes’ model actions in %s', async (locale) => {
+    useAppStore.setState({ locale, newWorkspaceModalOpen: true });
+    await mount(createElement(NewWorkspaceModal));
+    await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
+    await commitTypedModel('role-model-review', 'private/a');
+    await commitTypedModel('role-model-review-3', 'private/b');
+
+    const clear = (name: string) => locale === 'en' ? `Clear model for ${name}` : `清除 ${name} 模型`;
+    const refresh = (name: string) => locale === 'en' ? `Refresh models for ${name}` : `刷新 ${name} 可用模型`;
+    for (const pane of SQUAD_DUAL_REVIEW_TEMPLATE.panes) namedAction(refresh(pane.name));
+    namedAction(clear('Review B'));
+    await act(async () => namedAction(refresh('Review B')).click());
+    expect(useAppStore.getState().fetchAdapterModels).toHaveBeenLastCalledWith('agy', true);
+    await act(async () => namedAction(clear('Review A')).click());
+    expect(field<HTMLInputElement>('role-model-review').value).toBe('');
+    expect(field<HTMLInputElement>('role-model-review-3').value).toBe('private/b');
   });
 
   it('keeps a template model only for its original model-capable adapter', async () => {

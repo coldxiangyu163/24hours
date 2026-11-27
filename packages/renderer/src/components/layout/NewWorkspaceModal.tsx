@@ -706,6 +706,7 @@ export function WorkspaceCreatorForm({
                     name={`paneModel-${idx}`}
                     testId={`role-model-${roleSuffix}`}
                     label={modelLabel}
+                    contextLabel={pane.name}
                     adapterId={pane.adapterId}
                     value={pane.adapterId === 'shell' ? '' : pane.model ?? ''}
                     onChange={(model) =>

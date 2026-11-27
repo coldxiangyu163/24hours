@@ -246,6 +246,7 @@ function PaneInlineEditor({
               name="model"
               testId="pane-form-model"
               label={modelLabel}
+              contextLabel={form.name}
               adapterId={form.adapterId}
               value={form.model}
               onChange={(model) => setForm({ ...form, model })}

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { act, createElement, useState, type FormEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,6 +109,16 @@ async function updateEntry(entry: AdapterModelsState) {
   await act(async () => useAppStore.setState({ adapterModels: new Map([['codex', entry]]) }));
 }
 
+function applyPickerStyles(media: string) {
+  const style = document.createElement('style');
+  style.textContent = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+  host.appendChild(style);
+  // jsdom has a fine pointer and no forced colors. Enable the requested media group in this fixture.
+  for (const rule of style.sheet!.cssRules) {
+    if (rule instanceof CSSMediaRule && rule.conditionText === media) rule.media.mediaText = 'all';
+  }
+}
+
 describe('ModelCombobox', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -159,6 +171,37 @@ describe('ModelCombobox', () => {
     expect(field.hasAttribute('aria-activedescendant')).toBe(false);
     expect(document.activeElement).toBe(field);
     expect(submitted).not.toHaveBeenCalled();
+  });
+
+  it.each(['screen', '(forced-colors: active)'])('moves the visible outline with keyboard focus in %s', async (media) => {
+    await mount('codex', 'gpt-5');
+    applyPickerStyles(media);
+    const reference = host.appendChild(document.createElement('span'));
+    reference.style.color = media === '(forced-colors: active)' ? 'Highlight' : 'var(--accent-fg)';
+    await open();
+    const [first, second] = options();
+    for (const current of [first, second]) {
+      expect(activeOption()).toBe(current);
+      expect(options().filter((option) => getComputedStyle(option).outlineStyle === 'solid')).toEqual([current]);
+      const style = getComputedStyle(current);
+      expect(style.outlineWidth).toBe('2px');
+      expect(style.outlineColor).toBe(getComputedStyle(reference).color);
+      if (current === first) await key('ArrowDown');
+    }
+    expect(input().value).toBe('gpt-5');
+  });
+
+  it.each<Locale>(['en', 'zh-CN'])('provides two touch targets with generic names for an unnamed picker in %s', async (locale) => {
+    useAppStore.setState({ locale });
+    await mount('codex', 'gpt-5');
+    applyPickerStyles('(pointer: coarse)');
+    for (const name of [translate(locale, 'modelPicker.clear'), translate(locale, 'modelPicker.refresh')]) {
+      const action = button(name);
+      expect(action.title).toBe(name);
+      const style = getComputedStyle(action);
+      expect(parseFloat(style.minWidth)).toBeGreaterThanOrEqual(44);
+      expect(parseFloat(style.minHeight)).toBeGreaterThanOrEqual(44);
+    }
   });
 
   it('lets the IME handle composition keys and consumes the popup Escape before the modal sees it', async () => {
