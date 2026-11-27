@@ -293,4 +293,20 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.merge.confirm.localNoPush': '（仅本地合并，不推送远程）',
   'board.merge.confirm.merging': '合并中…',
   'board.merge.confirm.button': '确认本地合并',
+
+  // Native local attachments
+  'board.attachments.title': '本地附件',
+  'board.attachments.addPrompt': '添加本地文件，或直接粘贴截图 / 拖入文件',
+  'board.attachments.addMore': '添加',
+  'board.attachments.addTooltip': '选择本地图片或文件，也可直接 Ctrl+V 贴图或拖拽放入',
+  'board.attachments.toolbarButtonTitle': '添加本地图片或文件（支持 Ctrl+V 贴图与拖拽）',
+  'board.attachments.openTitle': '使用系统默认程序打开：{path}',
+  'board.attachments.missingTitle': '本地文件已移动或删除：{path}',
+  'board.attachments.missingShort': '文件缺失',
+  'board.attachments.clipboardTag': '剪贴板',
+  'board.attachments.revealInFolder': '在文件管理器中定位',
+  'board.attachments.remove': '移除附件',
+  'board.attachments.removeAria': '移除附件 {name}',
+  'board.attachments.openFailed': '无法打开本地附件',
+  'board.attachments.cardBadgeTitle': '{count} 个附件：{names}',
 };

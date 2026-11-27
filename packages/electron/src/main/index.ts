@@ -13,13 +13,23 @@ import { APP_NAME, APP_VERSION } from '@24hours/shared';
 import {
   IPC_CHANNELS,
   type AppInfo,
+  type AttachmentThumbnailResult,
   type DaemonTargetConfig,
   type DesktopLocale,
   type DesktopPreferences,
   type NavigateView,
   type NotificationTarget,
+  type OpenAttachmentOptions,
+  type OpenAttachmentResult,
+  type PickAttachmentsOptions,
   type PickDirectoryOptions,
 } from '../shared/ipc.js';
+import {
+  getLocalAttachmentThumbnail,
+  inspectLocalPaths,
+  openLocalAttachmentPath,
+  readClipboardAttachments,
+} from './attachments.js';
 import { BackgroundAlertWatcher } from './backgroundAlerts.js';
 import {
   DEFAULT_DESKTOP_CONFIG,
@@ -397,6 +407,58 @@ function registerIpcHandlers(): void {
         return null;
       }
       return result.filePaths[0] ?? null;
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ATTACHMENTS_PICK_FILES,
+    async (_event, options?: PickAttachmentsOptions) => {
+      const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title:
+          options?.title ||
+          (getActiveLocale() === 'zh-CN' ? '选择图片或附件文件' : 'Select Images or Files'),
+        defaultPath: options?.defaultPath,
+        properties: ['openFile', 'multiSelections'],
+      };
+      const result = parent
+        ? await dialog.showOpenDialog(parent, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+      if (result.canceled || result.filePaths.length === 0) {
+        return [];
+      }
+      return inspectLocalPaths(result.filePaths, 'local');
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.ATTACHMENTS_READ_CLIPBOARD, async () => {
+    const dataDir = daemonBridge?.getInfo().dataDir || app.getPath('userData');
+    return readClipboardAttachments(dataDir);
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.ATTACHMENTS_INSPECT_PATHS,
+    async (_event, paths: string[]) => {
+      if (!Array.isArray(paths)) return [];
+      return inspectLocalPaths(paths, 'local');
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ATTACHMENTS_GET_THUMBNAIL,
+    async (_event, filePath: string): Promise<AttachmentThumbnailResult> => {
+      return getLocalAttachmentThumbnail(filePath);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ATTACHMENTS_OPEN_PATH,
+    async (
+      _event,
+      filePath: string,
+      options?: OpenAttachmentOptions,
+    ): Promise<OpenAttachmentResult> => {
+      return openLocalAttachmentPath(filePath, options);
     },
   );
 

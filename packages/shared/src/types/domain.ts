@@ -21,6 +21,24 @@ import type {
 export type TaskStatus = (typeof KANBAN_COLUMNS)[number];
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export type TaskSource = (typeof TASK_SOURCES)[number];
+export type TaskAttachmentKind = 'image' | 'file';
+export type TaskAttachmentSource = 'clipboard' | 'local';
+
+/**
+ * Lightweight local file reference attached to a task or pane handoff.
+ * Desktop-native: points directly to a real absolute file path on disk (zero HTTP upload).
+ */
+export interface TaskAttachment {
+  id: string;
+  /** Real absolute local path on disk (clipboard images are saved under <dataDir>/clipboard/). */
+  path: string;
+  /** Display filename (e.g. screenshot.png, error.log). */
+  name: string;
+  kind: TaskAttachmentKind;
+  mimeType?: string;
+  sizeBytes?: number;
+  source?: TaskAttachmentSource;
+}
 
 export type PaneRole = (typeof PANE_ROLES)[number];
 export type PaneStatus = (typeof PANE_STATUSES)[number];
@@ -228,6 +246,8 @@ export interface Task {
   source: TaskSource;
   sourceRef?: string;
   labels: string[];
+  /** Local image/file path attachments linked to this task. */
+  attachments?: TaskAttachment[];
   archived: boolean;
   assignedPaneId?: string;
   branchName?: string;
@@ -292,6 +312,8 @@ export interface HandoffEvent {
   toRole: PaneRole;
   kind: HandoffKind;
   message: string;
+  /** Local image/file path attachments delivered with this handoff. */
+  attachments?: TaskAttachment[];
   round?: number;
   maxRounds?: number;
   /** True when exceeding `maxRounds` automatically routed/copied escalation to Advisor. */

@@ -25,6 +25,7 @@ import type {
   SquadTemplate,
   StatusSignalSource,
   Task,
+  TaskAttachment,
   TaskDiffResponse,
   TaskEvent,
   TaskPriority,
@@ -299,6 +300,7 @@ export interface SendPaneMessageRequest {
   fromPaneId?: string;
   kind?: HandoffKind;
   taskId?: string;
+  attachments?: TaskAttachment[];
 }
 
 export interface SendPaneMessageResponse {
@@ -332,6 +334,7 @@ export interface CreateTaskRequest {
   source?: TaskSource;
   sourceRef?: string;
   labels?: string[];
+  attachments?: TaskAttachment[];
   assignedPaneId?: string;
   branchName?: string;
   maxReviewRounds?: number;
@@ -346,6 +349,7 @@ export interface UpdateTaskRequest {
   status?: TaskStatus;
   priority?: TaskPriority;
   labels?: string[];
+  attachments?: TaskAttachment[];
   archived?: boolean;
   assignedPaneId?: string | null;
   branchName?: string | null;
@@ -373,6 +377,7 @@ export interface CreateHandoffRequest {
   toPaneId: string;
   kind: HandoffKind;
   message: string;
+  attachments?: TaskAttachment[];
   respectDraftShield?: boolean;
   waitForIdle?: boolean;
   /** Queue handoff if target pane is stopped instead of failing immediately. */

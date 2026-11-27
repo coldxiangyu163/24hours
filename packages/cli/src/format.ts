@@ -289,6 +289,12 @@ export function formatTaskDetail(
   if (task.reviewedSha) lines.push(`  Reviewed:    ${task.reviewedSha}`);
   if (task.mergedSha) lines.push(`  Merged:      ${task.mergedSha}`);
   if (task.labels.length > 0) lines.push(`  Labels:      ${task.labels.join(', ')}`);
+  if (task.attachments && task.attachments.length > 0) {
+    lines.push('', `Attachments (${task.attachments.length}):`);
+    for (const att of task.attachments) {
+      lines.push(`  - [${att.kind}] ${att.name} -> ${att.path}`);
+    }
+  }
   if (task.reviewVerdicts && task.reviewVerdicts.length > 0) {
     lines.push('', `Review Verdicts (${task.reviewVerdicts.length}):`);
     for (const v of task.reviewVerdicts) {

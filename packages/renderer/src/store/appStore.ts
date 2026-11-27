@@ -36,7 +36,6 @@ import {
   saveWorkspaceTabOrder,
 } from '../components/panes/splitLayout';
 import type { DetectedAdapter } from '../utils/format';
-import { extractAndStripUrlToken } from '../utils/urlToken';
 import { translate } from '../i18n/translate';
 import {
   LOCALE_STORAGE_KEY,
@@ -151,36 +150,17 @@ function writeStorage(key: string, value: string): void {
 function resolveInitialDaemonUrl(): string {
   if (typeof window === 'undefined') return DEFAULT_DAEMON_URL;
 
-  // 1. Electron preload bridge takes precedence when available
+  // 1. Electron preload bridge takes precedence
   const bridge = window.twentyFourHours;
   if (bridge) {
     const fromBridge = bridge.daemonUrl || bridge.getDaemonUrl?.();
     if (fromBridge && fromBridge.trim()) return fromBridge.trim().replace(/\/+$/, '');
   }
 
-  // 2. Query string override (?daemon=http://...)
-  const params = new URLSearchParams(window.location.search);
-  const queryDaemon = params.get('daemon');
-  if (queryDaemon && queryDaemon.trim()) {
-    return queryDaemon.trim().replace(/\/+$/, '');
-  }
-
-  // 3. Saved user override in localStorage
+  // 2. Saved user override in localStorage
   const saved = readStorage(STORAGE_KEYS.daemonUrl);
   if (saved && saved.trim()) {
     return saved.trim().replace(/\/+$/, '');
-  }
-
-  // 4. Remote browser served directly by the 24hours daemon (not Vite dev server on 5173)
-  const origin = window.location.origin;
-  if (
-    origin.startsWith('http://') ||
-    origin.startsWith('https://')
-  ) {
-    const port = window.location.port;
-    if (port !== '5173' && port !== '4173') {
-      return origin.replace(/\/+$/, '');
-    }
   }
 
   return DEFAULT_DAEMON_URL;
@@ -189,25 +169,7 @@ function resolveInitialDaemonUrl(): string {
 function resolveInitialAuthToken(): string {
   if (typeof window === 'undefined') return '';
 
-  // Extract ?token= / #token= on startup, persist to localStorage, and erase from the URL bar immediately
-  let urlToken: string | null = null;
-  if (window.location?.href) {
-    const extracted = extractAndStripUrlToken(window.location.href);
-    if (extracted.cleanedUrl !== window.location.href) {
-      try {
-        window.history?.replaceState?.(null, '', extracted.cleanedUrl);
-      } catch {
-        // ignore history API errors in restricted environments
-      }
-    }
-    if (extracted.token) {
-      urlToken = extracted.token;
-      writeStorage(STORAGE_KEYS.authToken, extracted.token);
-    }
-  }
-
   if (window.twentyFourHours?.authToken) return window.twentyFourHours.authToken;
-  if (urlToken) return urlToken;
   return readStorage(STORAGE_KEYS.authToken) ?? '';
 }
 

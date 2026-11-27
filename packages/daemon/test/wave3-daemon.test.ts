@@ -389,11 +389,12 @@ describe('Wave 3: SQLite v4 migration, seq backfill, conclusion, dual-review tem
     `);
     legacy.close();
 
-    // Upgrade via openDaemonDatabase -> v4 applied & seq backfilled in created_at ASC order
+    // Upgrade via openDaemonDatabase -> v4+ applied & seq backfilled in created_at ASC order
     const db1 = openDaemonDatabase(dbPath);
-    expect(db1.schemaVersion).toBe(4);
-    expect(LATEST_SCHEMA_VERSION).toBe(4);
-    expect(listSchemaMigrations(db1.db).map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(db1.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
+    expect(listSchemaMigrations(db1.db).map((m) => m.version)).toContain(4);
+    expect(listSchemaMigrations(db1.db).map((m) => m.version)).toContain(5);
 
     const store1 = new DaemonStore(db1);
     const legacyWs = store1.getWorkspace('ws_v3')!;
@@ -453,7 +454,9 @@ describe('Wave 3: SQLite v4 migration, seq backfill, conclusion, dual-review tem
       enableAutoStartPanes: false,
     });
     handles.push(daemon);
-    expect(listSchemaMigrations(daemon.database.db).map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(listSchemaMigrations(daemon.database.db).map((m) => m.version)).toEqual(
+      Array.from({ length: LATEST_SCHEMA_VERSION }, (_, i) => i + 1),
+    );
 
     // Provision a branch commit on #1 so merge-preview & diff return real data
     const task1 = daemon.store.resolveTask('ws_v3', '#1')!;
@@ -1100,66 +1103,24 @@ describe('Wave 3: mergeAuthority & Per-Pane Hook Token Authorization Matrix', ()
   });
 });
 
-describe('Wave 3: Static /favicon.ico 404 elimination', () => {
-  it('falls back to favicon.svg (200 image/svg+xml) when present and returns 204 when absent (never 404)', async () => {
-    // 1. Static dir with favicon.svg (no favicon.ico) -> 200 image/svg+xml
-    const staticWithSvg = makeTempDir('24h-w3-static-svg-');
-    writeFileSync(join(staticWithSvg, 'index.html'), '<!doctype html><h1>SPA</h1>', 'utf8');
-    writeFileSync(
-      join(staticWithSvg, 'favicon.svg'),
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>',
-      'utf8',
-    );
-
-    const daemonSvg = await startDaemonServer({
-      port: 0,
-      dataDir: makeTempDir('24h-w3-fav-svg-data-'),
-      dbPath: ':memory:',
-      staticDir: staticWithSvg,
-      enablePatrolScheduler: false,
-      enableAutoStartPanes: false,
-    });
-    handles.push(daemonSvg);
-
-    const svgRes = await fetch(`${daemonSvg.url}/favicon.ico`);
-    expect(svgRes.status).toBe(200);
-    expect(svgRes.headers.get('content-type')).toContain('image/svg+xml');
-    expect(await svgRes.text()).toContain('<svg');
-
-    const headSvgRes = await fetch(`${daemonSvg.url}/favicon.ico`, { method: 'HEAD' });
-    expect(headSvgRes.status).toBe(200);
-
-    // 2. Static dir with NO favicon.ico and NO favicon.svg -> 204 No Content (never 404)
-    const staticEmpty = makeTempDir('24h-w3-static-empty-');
-    mkdirSync(staticEmpty, { recursive: true });
-    writeFileSync(join(staticEmpty, 'index.html'), '<!doctype html><h1>SPA</h1>', 'utf8');
-
-    const daemonNoIcon = await startDaemonServer({
-      port: 0,
-      dataDir: makeTempDir('24h-w3-fav-empty-data-'),
-      dbPath: ':memory:',
-      staticDir: staticEmpty,
-      enablePatrolScheduler: false,
-      enableAutoStartPanes: false,
-    });
-    handles.push(daemonNoIcon);
-
-    const noIconRes = await fetch(`${daemonNoIcon.url}/favicon.ico`);
-    expect(noIconRes.status).toBe(204);
-
-    // 3. No staticDir (or staticDir lacking favicon) -> 204 (or 200 if repo renderer/dist exists), NEVER 404!
+describe('Desktop-only daemon: Web UI hosting disabled', () => {
+  it('returns 404 WEB_UI_DISABLED for non-API HTTP paths instead of serving static web assets', async () => {
     const daemonDefault = await startDaemonServer({
       port: 0,
-      dataDir: makeTempDir('24h-w3-fav-default-data-'),
+      dataDir: makeTempDir('24h-w3-web-disabled-data-'),
       dbPath: ':memory:',
       enablePatrolScheduler: false,
       enableAutoStartPanes: false,
     });
     handles.push(daemonDefault);
 
-    const defaultRes = await fetch(`${daemonDefault.url}/favicon.ico`);
-    expect([200, 204]).toContain(defaultRes.status);
-    expect(defaultRes.status).not.toBe(404);
+    const rootRes = await fetch(`${daemonDefault.url}/`);
+    expect(rootRes.status).toBe(404);
+    const rootBody = (await rootRes.json()) as { error?: { code?: string } };
+    expect(rootBody.error?.code).toBe('WEB_UI_DISABLED');
+
+    const favRes = await fetch(`${daemonDefault.url}/favicon.ico`);
+    expect(favRes.status).toBe(404);
   });
 });
 
@@ -1402,5 +1363,116 @@ describe('Stage 3: Live Working Tree Git Changes API (GET /api/workspaces/:wid/g
       `${daemon.url}${API_ROUTES.workspaceGitChanges(ws.id)}?file=../../etc/passwd`,
     );
     expect(badRes.status).toBe(400);
+  });
+});
+
+describe('Desktop-native local attachments (v5 schema, persistence, and PTY path injection)', () => {
+  it('persists local attachment refs on tasks & handoffs and injects deduplicated paths into PTY payloads', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-native-att-data-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Attachment Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+
+    const shotAtt = {
+      id: 'att_shot1',
+      path: '/tmp/clip-20261127-143000-a1b2c3.png',
+      name: 'clip-20261127-143000-a1b2c3.png',
+      kind: 'image' as const,
+      mimeType: 'image/png',
+      sizeBytes: 24576,
+      source: 'clipboard' as const,
+    };
+    const logAtt = {
+      id: 'att_log1',
+      path: '/tmp/error.log',
+      name: 'error.log',
+      kind: 'file' as const,
+      mimeType: 'text/plain',
+      sizeBytes: 1024,
+      source: 'local' as const,
+    };
+
+    // 1. Create task with attachments via REST API
+    const createRes = await fetch(`${daemon.url}${API_ROUTES.tasks(ws.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Investigate crash screenshot',
+        description: 'See attached screenshot',
+        attachments: [shotAtt, shotAtt], // duplicate path should be deduplicated
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const createdBody = (await createRes.json()) as { task: Task };
+    expect(createdBody.task.attachments).toHaveLength(1);
+    expect(createdBody.task.attachments?.[0]?.path).toBe(shotAtt.path);
+    expect(createdBody.task.attachments?.[0]?.source).toBe('clipboard');
+
+    // 2. Patch task to add second local attachment
+    const patchRes = await fetch(`${daemon.url}${API_ROUTES.task(ws.id, createdBody.task.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ attachments: [shotAtt, logAtt] }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchedBody = (await patchRes.json()) as { task: Task };
+    expect(patchedBody.task.attachments).toHaveLength(2);
+
+    // 3. Handoff task -> message injects [Attachments (2)] with real local paths (no duplicates)
+    const handoffRes = await fetch(
+      `${daemon.url}${API_ROUTES.taskHandoff(ws.id, createdBody.task.id)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          toPaneId: devPane.id,
+          kind: 'assign',
+          message: 'Please fix the layout bug shown in the screenshot.',
+          attachments: [shotAtt], // already on task -> must not duplicate!
+          queueIfStopped: true,
+        }),
+      },
+    );
+    expect(handoffRes.status).toBe(200);
+    const handoffBody = (await handoffRes.json()) as { handoff: { message: string; attachments?: Array<{ path: string }> } };
+    expect(handoffBody.handoff.message).toContain('[Attachments (2)]');
+    expect(handoffBody.handoff.message).toContain(shotAtt.path);
+    expect(handoffBody.handoff.message).toContain(logAtt.path);
+    // Ensure shotAtt.path appears exactly once (no double injection)
+    expect(handoffBody.handoff.message.split(shotAtt.path).length - 1).toBe(1);
+    expect(handoffBody.handoff.attachments).toHaveLength(2);
+
+    // 4. Direct pane send with empty text + attachment only succeeds
+    const directSendRes = await fetch(
+      `${daemon.url}${API_ROUTES.paneSend(ws.id, devPane.id)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: '',
+          attachments: [logAtt],
+          queueIfStopped: true,
+        }),
+      },
+    );
+    expect(directSendRes.status).toBe(200);
+    const directBody = (await directSendRes.json()) as { handoff: { message: string; attachments?: Array<{ path: string }> } };
+    expect(directBody.handoff.message).toContain('[Attachments (1)]');
+    expect(directBody.handoff.message).toContain(logAtt.path);
+    expect(directBody.handoff.attachments).toHaveLength(1);
   });
 });

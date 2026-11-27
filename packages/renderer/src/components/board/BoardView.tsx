@@ -1,10 +1,18 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
   Filter,
+  Paperclip,
   Plus,
   Radar,
   Search,
@@ -13,7 +21,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
+import type { Task, TaskAttachment, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -23,6 +31,14 @@ import {
   PANE_STATUS_META,
   shortSha,
 } from '../../utils/format';
+import {
+  inspectDroppedNativeAttachments,
+  isFileDragEvent,
+  mergeAttachments,
+  pickNativeAttachments,
+  readNativeAttachmentsOnPaste,
+} from '../../utils/nativeAttachments';
+import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { TaskCard } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 import { NewTaskModal } from './NewTaskModal';
@@ -116,6 +132,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [quickTitle, setQuickTitle] = useState('');
+  const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
+  const [quickDragOver, setQuickDragOver] = useState(false);
   const [quickCreating, setQuickCreating] = useState(false);
 
   const [filterOpen, setFilterOpen] = useState(false);
@@ -235,20 +253,49 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
         status: 'inbox',
         priority: 'medium',
         source: 'manual',
+        ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
       });
       if (created) {
+        const sentAttachments = quickAttachments;
         setQuickTitle('');
+        setQuickAttachments([]);
         if (dispatchImmediately && devPane) {
           void handoffTask(created.id, {
             toPaneId: devPane.id,
             kind: 'assign',
             message: `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
+            ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}),
             respectDraftShield: true,
           });
         }
       }
     } finally {
       setQuickCreating(false);
+    }
+  };
+
+  const handleQuickPaste = async (e: ClipboardEvent<HTMLInputElement>) => {
+    const pasted = await readNativeAttachmentsOnPaste(e);
+    if (pasted.length > 0) {
+      setQuickAttachments((prev) => mergeAttachments(prev, pasted));
+    }
+  };
+
+  const handleQuickAttachClick = async () => {
+    const picked = await pickNativeAttachments(activeWorkspace.repoPath);
+    if (picked.length > 0) {
+      setQuickAttachments((prev) => mergeAttachments(prev, picked));
+    }
+  };
+
+  const handleQuickDrop = async (e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setQuickDragOver(false);
+    const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
+    if (dropped.length > 0) {
+      setQuickAttachments((prev) => mergeAttachments(prev, dropped));
     }
   };
 
@@ -338,7 +385,25 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   return (
     <div data-testid="board-view" className="flex min-h-0 flex-1 flex-col bg-[var(--bg-app)]">
       {/* Single-Row h-11 Operator Command Toolbar */}
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 sm:h-11 sm:flex-nowrap sm:px-4 sm:py-0">
+      <div
+        onDragOver={(e) => {
+          if (!isFileDragEvent(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setQuickDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setQuickDragOver(false);
+        }}
+        onDrop={(e) => {
+          void handleQuickDrop(e);
+        }}
+        className={`shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] transition ${
+          quickDragOver ? 'bg-[var(--accent-soft)]/35' : ''
+        }`}
+      >
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:h-11 sm:flex-nowrap sm:px-4 sm:py-0">
         {/* Left: Inline Quick-Create & Dispatch Bar */}
         <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
           <div className="relative flex min-w-0 flex-1 items-center">
@@ -352,11 +417,29 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
               value={quickTitle}
               disabled={quickCreating}
               onChange={(e) => setQuickTitle(e.target.value)}
+              onPaste={(e) => {
+                void handleQuickPaste(e);
+              }}
               onKeyDown={handleQuickInputKeyDown}
               placeholder={t('board.quickCreate.placeholder', { shortcut: modKey })}
               aria-label={t('board.quickCreate.aria')}
-              className="h-7 w-full min-w-[160px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
+              className="h-7 w-full min-w-[160px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
             />
+            <button
+              type="button"
+              data-testid="board-quick-create-attach"
+              disabled={quickCreating}
+              onClick={() => void handleQuickAttachClick()}
+              title={t('board.attachments.toolbarButtonTitle')}
+              aria-label={t('board.attachments.toolbarButtonTitle')}
+              className={`absolute right-1 inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition ${
+                quickAttachments.length > 0
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Paperclip className="h-3 w-3" />
+            </button>
           </div>
 
           {quickTitle.trim().length > 0 && (
@@ -575,6 +658,22 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
             <span className="hidden sm:inline">{t('board.toolbar.squad')}</span>
           </button>
         </div>
+      </div>
+
+      {quickAttachments.length > 0 && (
+        <div
+          data-testid="board-quick-create-attachments-row"
+          className="border-t border-[var(--border-subtle)]/70 bg-[var(--bg-rail)]/50 px-3 py-1.5 sm:px-4"
+        >
+          <NativeAttachmentStrip
+            attachments={quickAttachments}
+            onChange={setQuickAttachments}
+            defaultPath={activeWorkspace.repoPath}
+            compact
+            testIdPrefix="board-quick-attachments"
+          />
+        </div>
+      )}
       </div>
 
       {/* Slim Single-Line Rose Escalation Strip (Task Escalations Only) */}

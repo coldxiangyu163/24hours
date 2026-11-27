@@ -1,5 +1,12 @@
+import type { TaskAttachment } from '@24hours/shared';
+
 export const IPC_CHANNELS = {
   DIALOG_PICK_DIRECTORY: 'dialog:pickDirectory',
+  ATTACHMENTS_PICK_FILES: 'attachments:pickFiles',
+  ATTACHMENTS_READ_CLIPBOARD: 'attachments:readClipboard',
+  ATTACHMENTS_INSPECT_PATHS: 'attachments:inspectPaths',
+  ATTACHMENTS_GET_THUMBNAIL: 'attachments:getThumbnail',
+  ATTACHMENTS_OPEN_PATH: 'attachments:openPath',
   DAEMON_GET_INFO: 'daemon:getInfo',
   DAEMON_SET_TARGET: 'daemon:setTarget',
   SHELL_OPEN_EXTERNAL: 'shell:openExternal',
@@ -47,7 +54,6 @@ export interface DaemonInfo {
   dataDir: string;
   dbPath: string;
   cliEntryPath?: string;
-  staticDir?: string;
   error?: string;
 }
 
@@ -71,6 +77,25 @@ export interface PickDirectoryOptions {
   defaultPath?: string;
 }
 
+export interface PickAttachmentsOptions {
+  title?: string;
+  defaultPath?: string;
+}
+
+export interface AttachmentThumbnailResult {
+  exists: boolean;
+  dataUrl: string | null;
+}
+
+export interface OpenAttachmentOptions {
+  revealInFolder?: boolean;
+}
+
+export interface OpenAttachmentResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface TwentyFourHoursBridge {
   readonly daemonUrl: string;
   readonly authToken: string | undefined;
@@ -84,6 +109,15 @@ export interface TwentyFourHoursBridge {
   };
   getDaemonUrl(): string;
   pickDirectory(options?: PickDirectoryOptions): Promise<string | null>;
+  pickAttachments(options?: PickAttachmentsOptions): Promise<TaskAttachment[]>;
+  readClipboardAttachments(): Promise<TaskAttachment[]>;
+  inspectAttachmentPaths(paths: string[]): Promise<TaskAttachment[]>;
+  getAttachmentThumbnail(filePath: string): Promise<AttachmentThumbnailResult>;
+  openAttachmentPath(
+    filePath: string,
+    options?: OpenAttachmentOptions,
+  ): Promise<OpenAttachmentResult>;
+  getPathForFile(file: File): string;
   getDaemonInfo(): Promise<DaemonInfo>;
   setDaemonTarget(config: DaemonTargetConfig): Promise<DaemonInfo>;
   openExternal(url: string): Promise<boolean>;

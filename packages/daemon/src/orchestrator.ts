@@ -15,6 +15,7 @@ import {
   type ReviewVerdict,
   type SendPaneMessageRequest,
   type Task,
+  type TaskAttachment,
   type TaskStatus,
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
@@ -51,16 +52,57 @@ function formatTaskContextHeader(
   return header;
 }
 
+export function formatAttachmentsBlock(attachments: readonly TaskAttachment[]): string {
+  if (!attachments || attachments.length === 0) return '';
+  const lines = attachments.map((att) => `- [${att.kind}] ${att.name} -> ${att.path}`);
+  return `[Attachments (${attachments.length})]\n${lines.join('\n')}`;
+}
+
+function mergeUniqueAttachments(
+  ...groups: Array<readonly TaskAttachment[] | undefined>
+): TaskAttachment[] {
+  const seen = new Set<string>();
+  const merged: TaskAttachment[] = [];
+  for (const group of groups) {
+    if (!group) continue;
+    for (const att of group) {
+      const key = att.path.trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(att);
+    }
+  }
+  return merged;
+}
+
+function appendMissingAttachments(
+  text: string,
+  attachments: readonly TaskAttachment[],
+): string {
+  if (!attachments || attachments.length === 0) return text;
+  const missing = attachments.filter((att) => !text.includes(att.path));
+  if (missing.length === 0) return text;
+  const block = formatAttachmentsBlock(missing);
+  return text.trim().length > 0 ? `${text}\n\n${block}` : block;
+}
+
 function attachTaskContext(
   text: string,
   task: Task,
-  options?: { toRole?: PaneConfig['role']; repoPath?: string },
+  options?: {
+    toRole?: PaneConfig['role'];
+    repoPath?: string;
+    extraAttachments?: readonly TaskAttachment[];
+  },
 ): string {
   const header = formatTaskContextHeader(task, options);
-  if (text.includes(`Task: ${task.id}`)) {
-    return text;
-  }
-  return `${header}\n${text}`;
+  const withHeader = text.includes(`Task: ${task.id}`)
+    ? text
+    : text.trim().length > 0
+      ? `${header}\n${text}`
+      : header;
+  const mergedAttachments = mergeUniqueAttachments(task.attachments, options?.extraAttachments);
+  return appendMissingAttachments(withHeader, mergedAttachments);
 }
 
 export class Orchestrator {
@@ -152,10 +194,20 @@ export class Orchestrator {
           effectiveText = attachTaskContext(req.text, task, {
             toRole: toPane.role,
             repoPath: workspace.repoPath,
+            extraAttachments: req.attachments,
           });
+        } else if (req.attachments && req.attachments.length > 0) {
+          effectiveText = appendMissingAttachments(effectiveText, req.attachments);
         }
       }
+    } else if (req.attachments && req.attachments.length > 0) {
+      effectiveText = appendMissingAttachments(effectiveText, req.attachments);
     }
+
+    const effectiveAttachments = mergeUniqueAttachments(
+      req.kind !== 'patrol_wake' ? task?.attachments : undefined,
+      req.attachments,
+    );
 
     const handoff = this.store.createHandoff({
       workspaceId,
@@ -166,6 +218,7 @@ export class Orchestrator {
       toRole: toPane.role,
       kind: req.kind ?? 'human_note',
       message: effectiveText,
+      attachments: effectiveAttachments,
       round: extra.round,
       maxRounds: extra.maxRounds,
       escalatedToAdvisor: extra.escalatedToAdvisor ?? false,
@@ -324,6 +377,7 @@ export class Orchestrator {
         message: manualEscalation
           ? `[Manual Escalation] Task "${task.title}" (${task.id}): ${req.message}`
           : `[Escalation R${reviewRound}/${maxRounds}] Task "${task.title}" (${task.id}) exceeded max review rounds (${maxRounds}). Original handoff: ${req.message}`,
+        attachments: mergeUniqueAttachments(task.attachments, req.attachments),
         round: capExceeded ? displayRound : undefined,
         maxRounds: capExceeded ? maxRounds : undefined,
         escalatedToAdvisor: true,
@@ -385,6 +439,7 @@ export class Orchestrator {
     effectiveMessage = attachTaskContext(effectiveMessage, task, {
       toRole: effectiveTarget.role,
       repoPath: workspace.repoPath,
+      extraAttachments: req.attachments,
     });
 
     let nextStatus: TaskStatus = task.status;
@@ -437,6 +492,7 @@ export class Orchestrator {
         fromPaneId: fromPane?.id ?? req.fromPaneId,
         kind: effectiveKind,
         taskId: task.id,
+        attachments: req.attachments,
       },
       {
         fromRole: fromPane?.role ?? 'human',

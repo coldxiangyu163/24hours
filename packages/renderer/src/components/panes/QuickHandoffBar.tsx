@@ -1,4 +1,11 @@
-import { useState, useEffect, useRef, type FormEvent } from 'react';
+import {
+  useState,
+  useEffect,
+  useRef,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -8,6 +15,7 @@ import {
   GitBranch,
   ListPlus,
   MessageSquare,
+  Paperclip,
   Pin,
   PinOff,
   Send,
@@ -16,7 +24,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { HandoffKind } from '@24hours/shared';
+import type { HandoffKind, TaskAttachment } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { computeMorningBriefingStats } from '../../utils/briefing';
@@ -28,6 +36,14 @@ import {
   getTaskStatusLabel,
   HANDOFF_DELIVERY_META,
 } from '../../utils/format';
+import {
+  inspectDroppedNativeAttachments,
+  isFileDragEvent,
+  mergeAttachments,
+  pickNativeAttachments,
+  readNativeAttachmentsOnPaste,
+} from '../../utils/nativeAttachments';
+import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 
 const MIN_TEXTAREA_HEIGHT_PX = 28;
 const MAX_TEXTAREA_HEIGHT_PX = 96;
@@ -70,6 +86,8 @@ export function QuickHandoffBar() {
   const [linkedTaskId, setLinkedTaskId] = useState<string>('');
   const [kind, setKind] = useState<HandoffKind>('human_note');
   const [message, setMessage] = useState('');
+  const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
   const [respectDraftShield, setRespectDraftShield] = useState(true);
   const [waitForIdle, setWaitForIdle] = useState(false);
   const [queueIfStopped, setQueueIfStopped] = useState(false);
@@ -161,7 +179,7 @@ export function QuickHandoffBar() {
   const handleSend = async (e?: FormEvent) => {
     e?.preventDefault();
     const trimmed = message.trim();
-    if (!targetPaneId || !trimmed || sending) return;
+    if (!targetPaneId || (!trimmed && attachments.length === 0) || sending) return;
 
     const stoppedDeliveryOptions = queueIfStopped
       ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
@@ -175,6 +193,7 @@ export function QuickHandoffBar() {
           toPaneId: targetPaneId,
           kind,
           message: trimmed,
+          ...(attachments.length > 0 ? { attachments } : {}),
           respectDraftShield,
           waitForIdle,
           ...stoppedDeliveryOptions,
@@ -183,6 +202,7 @@ export function QuickHandoffBar() {
         const res = await sendPaneMessage(targetPaneId, {
           text: trimmed,
           kind,
+          ...(attachments.length > 0 ? { attachments } : {}),
           submit: true,
           respectDraftShield,
           waitForIdle,
@@ -192,10 +212,36 @@ export function QuickHandoffBar() {
       }
       if (sentOk) {
         setMessage('');
+        setAttachments([]);
         setManualOverride(false);
       }
     } finally {
       setSending(false);
+    }
+  };
+
+  const handlePaste = async (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = await readNativeAttachmentsOnPaste(e);
+    if (pasted.length > 0) {
+      setAttachments((prev) => mergeAttachments(prev, pasted));
+    }
+  };
+
+  const handlePickAttachments = async () => {
+    const picked = await pickNativeAttachments(activeWorkspace?.repoPath);
+    if (picked.length > 0) {
+      setAttachments((prev) => mergeAttachments(prev, picked));
+    }
+  };
+
+  const handleComposerDrop = async (e: DragEvent<HTMLFormElement>) => {
+    if (!isFileDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+    const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
+    if (dropped.length > 0) {
+      setAttachments((prev) => mergeAttachments(prev, dropped));
     }
   };
 
@@ -461,9 +507,35 @@ export function QuickHandoffBar() {
       {handoffDockOpen && (
         <form
           onSubmit={handleSend}
+          onDragOver={(e) => {
+            if (!isFileDragEvent(e.dataTransfer)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            setDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+            setDragOver(false);
+          }}
+          onDrop={(e) => {
+            void handleComposerDrop(e);
+          }}
           data-testid="quick-handoff-composer"
-          className="flex items-end gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 sm:px-2.5"
+          className={`flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 transition sm:px-2.5 ${
+            dragOver ? 'bg-[var(--accent-soft)]/35' : ''
+          }`}
         >
+          {attachments.length > 0 && (
+            <NativeAttachmentStrip
+              attachments={attachments}
+              onChange={setAttachments}
+              defaultPath={activeWorkspace.repoPath}
+              compact
+              testIdPrefix="quick-handoff-attachments"
+            />
+          )}
+
+          <div className="flex items-end gap-1.5">
           <label
             htmlFor="handoff-target-select"
             className="hidden shrink-0 self-center whitespace-nowrap text-[11px] font-medium text-[var(--text-muted)] lg:inline"
@@ -495,11 +567,19 @@ export function QuickHandoffBar() {
             data-testid="quick-handoff-input"
             value={message}
             onChange={(e) => setMessage(e.target.value)}
+            onPaste={(e) => {
+              void handlePaste(e);
+            }}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
                 void handleSend();
-              } else if (e.key === 'Escape' && !message.trim() && !handoffDockPinned) {
+              } else if (
+                e.key === 'Escape' &&
+                !message.trim() &&
+                attachments.length === 0 &&
+                !handoffDockPinned
+              ) {
                 e.preventDefault();
                 setHandoffDockOpen(false);
               }
@@ -514,6 +594,26 @@ export function QuickHandoffBar() {
                 : 'overflow-y-auto whitespace-normal'
             }`}
           />
+
+          <button
+            type="button"
+            data-testid="quick-handoff-attach"
+            onClick={() => void handlePickAttachments()}
+            title={t('board.attachments.toolbarButtonTitle')}
+            aria-label={t('board.attachments.toolbarButtonTitle')}
+            className={`relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition ${
+              attachments.length > 0
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Paperclip className="h-3.5 w-3.5" />
+            {attachments.length > 0 && (
+              <span className="font-mono-code tabular-nums absolute -right-0.5 -top-0.5 rounded-full bg-[var(--accent)] px-1 text-[9px] font-semibold leading-tight text-white">
+                {attachments.length}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -553,7 +653,7 @@ export function QuickHandoffBar() {
             type="submit"
             data-testid="handoff-send-button"
             aria-label={t('panes.handoff.send')}
-            disabled={sending || !message.trim()}
+            disabled={sending || (!message.trim() && attachments.length === 0)}
             className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
             title={t('panes.handoff.sendTitle', { shortcut: shortcutHint })}
           >
@@ -594,6 +694,7 @@ export function QuickHandoffBar() {
           >
             <X className="h-3.5 w-3.5" />
           </button>
+          </div>
         </form>
       )}
 

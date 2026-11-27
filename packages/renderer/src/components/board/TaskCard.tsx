@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   GitMerge,
   Loader2,
+  Paperclip,
   Radar,
   Send,
   ShieldCheck,
@@ -381,7 +382,10 @@ export function TaskCard({
   const showVerifiedIcon = !verifyFailed && Boolean(task.verifiedSha);
 
   const hasReviewOrVerdictChips = escalated || showVerdictChip || showReviewRoundFallback;
-  const hasStatusSignals = hasReviewOrVerdictChips || verifyFailed || showVerifiedIcon;
+  const attachmentCount = task.attachments?.length ?? 0;
+  const hasAttachments = attachmentCount > 0;
+  const hasStatusSignals =
+    hasReviewOrVerdictChips || verifyFailed || showVerifiedIcon || hasAttachments;
   const visibleLabels = hasReviewOrVerdictChips ? [] : task.labels.slice(0, 2);
   const showMetaRow = hasStatusSignals || visibleLabels.length > 0;
 
@@ -510,6 +514,20 @@ export function TaskCard({
               className="inline-flex shrink-0 items-center text-emerald-500"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
+            </span>
+          )}
+
+          {hasAttachments && (
+            <span
+              data-testid={`task-card-attachments-${task.id}`}
+              title={t('board.attachments.cardBadgeTitle', {
+                count: attachmentCount,
+                names: (task.attachments ?? []).map((a) => a.name).join(', '),
+              })}
+              className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
+            >
+              <Paperclip className="h-2.5 w-2.5 shrink-0" />
+              <span>{attachmentCount}</span>
             </span>
           )}
 

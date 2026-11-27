@@ -154,7 +154,6 @@ export const SHELL_EN = {
   'shortcuts.closeAria': 'Close Keyboard Shortcuts & About',
   'shortcuts.electronDesktop': 'Electron Desktop',
   'shortcuts.electronDesktopWithVersions': 'Electron Desktop · {versions}',
-  'shortcuts.webClient': 'Web Client',
   'shortcuts.sectionNavigation': 'Navigation',
   'shortcuts.sectionTerminal': 'Terminal Panes',
   'shortcuts.sectionDesktop': 'Desktop Window',
@@ -175,7 +174,6 @@ export const SHELL_EN = {
   'shortcuts.toggleDevTools': 'Toggle DevTools',
   'shortcuts.footerElectron':
     'Closing the window minimizes to system tray to keep agents running 24/7.',
-  'shortcuts.footerWeb': 'Accessible anytime from Command Palette or Runtimes & Config.',
 
   // Onboarding empty state
   'onboarding.title': 'Launch your first autonomous workspace',

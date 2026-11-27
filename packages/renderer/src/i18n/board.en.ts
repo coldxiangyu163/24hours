@@ -304,4 +304,20 @@ export const BOARD_EN = {
   'board.merge.confirm.localNoPush': '(local only, no push)',
   'board.merge.confirm.merging': 'Merging...',
   'board.merge.confirm.button': 'Confirm Local Merge',
+
+  // Native local attachments
+  'board.attachments.title': 'Attachments',
+  'board.attachments.addPrompt': 'Attach files or paste image (Ctrl+V / Drop)',
+  'board.attachments.addMore': 'Add',
+  'board.attachments.addTooltip': 'Pick local files/images, or paste screenshots / drag-drop directly',
+  'board.attachments.toolbarButtonTitle': 'Attach local image or file (or Ctrl+V / drag-drop)',
+  'board.attachments.openTitle': 'Open locally: {path}',
+  'board.attachments.missingTitle': 'File missing on disk: {path}',
+  'board.attachments.missingShort': 'Missing on disk',
+  'board.attachments.clipboardTag': 'clipboard',
+  'board.attachments.revealInFolder': 'Show in folder',
+  'board.attachments.remove': 'Remove attachment',
+  'board.attachments.removeAria': 'Remove attachment {name}',
+  'board.attachments.openFailed': 'Unable to open attachment',
+  'board.attachments.cardBadgeTitle': '{count} attachment(s): {names}',
 } as const;

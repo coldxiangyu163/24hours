@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, type ClipboardEvent } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -17,6 +17,7 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
+  Paperclip,
   Plus,
   Save,
   Send,
@@ -34,6 +35,7 @@ import {
   type PaneRole,
   type ReviewVerdict,
   type Task,
+  type TaskAttachment,
   type TaskEvent,
   type TaskEventType,
   type TaskPriority,
@@ -61,7 +63,12 @@ import {
   HANDOFF_DELIVERY_META,
   shortSha,
 } from '../../utils/format';
+import {
+  mergeAttachments,
+  readNativeAttachmentsOnPaste,
+} from '../../utils/nativeAttachments';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
+import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 import { resolveTaskTargetPane } from './TaskCard';
@@ -1025,7 +1032,17 @@ export function TaskDetailDrawer({
         {activeTab === 'overview' && (
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             {/* Inline-Editable Borderless Hero Title + Description */}
-            <div className="space-y-2">
+            <div
+              className="space-y-2"
+              onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
+                void readNativeAttachmentsOnPaste(e).then((pasted) => {
+                  if (pasted.length > 0) {
+                    const next = mergeAttachments(task.attachments ?? [], pasted);
+                    void updateTask(task.id, { attachments: next });
+                  }
+                });
+              }}
+            >
               <input
                 type="text"
                 data-testid="drawer-title-input"
@@ -1156,6 +1173,31 @@ export function TaskDetailDrawer({
                   className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words bg-transparent py-0.5 text-[13px] font-medium leading-relaxed text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus:outline-none"
                 />
               </div>
+            </section>
+
+            {/* Native Local Attachments */}
+            <section
+              data-testid="drawer-attachments-section"
+              className="space-y-2"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                <Paperclip className="h-3 w-3 shrink-0" />
+                <span>{t('board.attachments.title')}</span>
+                {(task.attachments?.length ?? 0) > 0 && (
+                  <span className="font-mono-code tabular-nums text-[10.5px]">
+                    ({task.attachments!.length})
+                  </span>
+                )}
+              </div>
+              <NativeAttachmentStrip
+                attachments={task.attachments ?? []}
+                onChange={(next: TaskAttachment[]) => {
+                  void updateTask(task.id, { attachments: next });
+                }}
+                defaultPath={task.worktreePath || activeWorkspace.repoPath}
+                showEmptyPicker
+                testIdPrefix="drawer-attachments"
+              />
             </section>
 
             {/* Compact 2-Column Hairline Property Grid */}

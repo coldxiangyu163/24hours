@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { basename, extname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   API_ROUTES,
@@ -46,6 +47,7 @@ import {
   type RecordReviewResponse,
   type SendPaneMessageRequest,
   type SendPaneMessageResponse,
+  type TaskAttachment,
   type TaskDetailResponse,
   type TaskDiffResponse,
   type TaskResponse,
@@ -167,16 +169,16 @@ export function buildHelpText(baseUrl: string): string {
     '      Inspect or control interactive PTY panes in the workspace.',
     '  24h read <role-or-pane-id> [--lines 80] [--ansi]',
     '      Read ANSI-stripped scrollback lines from another pane (use --ansi / --raw for raw ANSI stream).',
-    '  24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue]',
-    '      Send text to another pane (respects human typing shield unless --force; --queue queues if stopped).',
-    '  24h handoff <to-role-or-pane-id> <message...> [--task <id|#N>] [--kind <kind>] [--if-idle] [--force] [--queue]',
+    '  24h send <role-or-pane-id> <message...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
+    '      Send text/attachments to another pane (respects human typing shield unless --force; --queue queues if stopped).',
+    '  24h handoff <to-role-or-pane-id> <message...> [--task <id|#N>] [--kind <kind>] [--attach <path>] [--if-idle] [--force] [--queue]',
     '      Send a tracked handoff (auto-resolves active task from calling pane; enforces review-round cap).',
     '  24h escalate <reason...> [--task <id|#N>] [--if-idle] [--force] [--queue]',
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
     '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha>]',
     '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
-    '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l>',
-    '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l>',
+    '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l> --attach <path>',
+    '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l> --attach <path>',
     '      archive:       [--unarchive] archive or restore a task',
     '      conclude:      set a concise 1-line conclusion surfaced on Kanban cards & handoffs',
     '      diff:          [--file <path>] [--max-lines <n>] inspect bounded unified diff',
@@ -196,6 +198,56 @@ export function buildHelpText(baseUrl: string): string {
     '  24h help',
     '      Display this usage guide.',
   ].join('\n');
+}
+
+const CLI_IMAGE_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.svg',
+  '.avif',
+  '.ico',
+  '.tif',
+  '.tiff',
+]);
+
+function resolveCliAttachments(
+  rawPaths: readonly string[] | undefined,
+  cwd: string,
+): TaskAttachment[] | undefined {
+  if (!rawPaths || rawPaths.length === 0) return undefined;
+  const seen = new Set<string>();
+  const resolved: TaskAttachment[] = [];
+
+  for (const raw of rawPaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const absPath = resolve(cwd, trimmed);
+    if (!existsSync(absPath)) {
+      throw new CliUsageError(`Attachment file not found: ${absPath}`);
+    }
+    const stats = statSync(absPath);
+    if (!stats.isFile()) {
+      throw new CliUsageError(`Attachment path is not a regular file: ${absPath}`);
+    }
+    if (seen.has(absPath)) continue;
+    seen.add(absPath);
+
+    const ext = extname(absPath).toLowerCase();
+    resolved.push({
+      id: `att_${randomBytes(6).toString('hex')}`,
+      path: absPath,
+      name: basename(absPath) || absPath,
+      kind: CLI_IMAGE_EXTENSIONS.has(ext) ? 'image' : 'file',
+      sizeBytes: stats.size,
+      source: 'local',
+    });
+  }
+
+  return resolved.length > 0 ? resolved : undefined;
 }
 
 function isPatrolKind(value: string): value is PatrolKind {
@@ -670,13 +722,14 @@ export async function runCli(
       return 0;
     }
 
-    // --- 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue] ---
+    // --- 24h send <role-or-pane-id> <message...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue] ---
     if (command === 'send') {
       const [selector, ...messageParts] = rest;
       const text = messageParts.join(' ').trim();
-      if (!selector || !text) {
+      const attachments = resolveCliAttachments(getStringListOption(options, 'attach'), cwd);
+      if (!selector || (!text && !attachments?.length)) {
         throw new CliUsageError(
-          'Usage: 24h send <role-or-pane-id> <message...> [--if-idle] [--force] [--no-submit] [--queue]',
+          'Usage: 24h send <role-or-pane-id> <message...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
         );
       }
 
@@ -694,6 +747,7 @@ export async function runCli(
 
       const payload: SendPaneMessageRequest = {
         text,
+        ...(attachments ? { attachments } : {}),
         submit: !getBoolOption(options, 'no-submit'),
         respectDraftShield: !getBoolOption(options, 'force'),
         waitForIdle: getBoolOption(options, 'if-idle'),
@@ -713,13 +767,14 @@ export async function runCli(
       return emitHandoffResult(globals.json, data, writeOut, writeErr);
     }
 
-    // --- 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle] [--force] [--queue] ---
+    // --- 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--attach <path>] [--if-idle] [--force] [--queue] ---
     if (command === 'handoff') {
       const [selector, ...messageParts] = rest;
       const message = messageParts.join(' ').trim();
-      if (!selector || !message) {
+      const attachments = resolveCliAttachments(getStringListOption(options, 'attach'), cwd);
+      if (!selector || (!message && !attachments?.length)) {
         throw new CliUsageError(
-          'Usage: 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--if-idle] [--force] [--queue]',
+          'Usage: 24h handoff <to-role-or-pane-id> <message...> [--task <id>] [--kind <HandoffKind>] [--attach <path>] [--if-idle] [--force] [--queue]',
         );
       }
 
@@ -751,6 +806,7 @@ export async function runCli(
           toPaneId: target.paneId,
           kind,
           message,
+          ...(attachments ? { attachments } : {}),
           respectDraftShield,
           waitForIdle,
           ...(queueIfStopped
@@ -766,6 +822,7 @@ export async function runCli(
 
       const body: SendPaneMessageRequest = {
         text: message,
+        ...(attachments ? { attachments } : {}),
         submit: true,
         respectDraftShield,
         waitForIdle,
@@ -960,6 +1017,7 @@ export async function runCli(
           );
         }
         const conclusionRaw = getStringOption(options, 'conclusion')?.trim();
+        const attachments = resolveCliAttachments(getStringListOption(options, 'attach'), cwd);
         const body: CreateTaskRequest = {
           title,
           description:
@@ -969,6 +1027,7 @@ export async function runCli(
           priority: priorityRaw,
           source: 'cli',
           labels: getStringListOption(options, 'label'),
+          ...(attachments ? { attachments } : {}),
           branchName: getStringOption(options, 'branch'),
           maxReviewRounds: getPositiveIntOption(options, 'max-review-rounds'),
         };
@@ -1012,6 +1071,7 @@ export async function runCli(
 
         const conclusionRaw = getStringOption(options, 'conclusion');
         const labels = getStringListOption(options, 'label');
+        const attachments = resolveCliAttachments(getStringListOption(options, 'attach'), cwd);
 
         const body: UpdateTaskRequest = {};
         if (titleRaw !== undefined) body.title = titleRaw.trim();
@@ -1022,10 +1082,11 @@ export async function runCli(
           body.conclusion = conclusionRaw.trim().length > 0 ? conclusionRaw.trim() : null;
         }
         if (labels !== undefined) body.labels = labels;
+        if (attachments !== undefined) body.attachments = attachments;
 
         if (Object.keys(body).length === 0) {
           throw new CliUsageError(
-            'Specify at least one field to update: --title, --desc, --priority, --status, --conclusion, or --label.',
+            'Specify at least one field to update: --title, --desc, --priority, --status, --conclusion, --label, or --attach.',
           );
         }
 

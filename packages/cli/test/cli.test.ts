@@ -2148,4 +2148,70 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(ackAllRes.code).toBe(0);
     expect(ackAllRes.stdout).toContain('Acknowledged 1 alert(s)');
   });
+
+  it('supports repeatable --attach / -a local file paths on tasks create/update, send, and handoff', async () => {
+    const attDir = mkdtempSync(join(tmpdir(), '24h-cli-att-'));
+    const shotPath = join(attDir, 'bug-shot.png');
+    const logPath = join(attDir, 'stack.log');
+    writeFileSync(shotPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(logPath, 'TypeError: boom\n', 'utf8');
+
+    try {
+      const env = {
+        [HOOK_ENV_VARS.DAEMON_URL]: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      };
+
+      // 1. tasks create --attach (repeatable)
+      requests.length = 0;
+      const createRes = await execCli(
+        ['tasks', 'create', 'Fix crash', '--attach', shotPath, '-a', logPath, '--json'],
+        env,
+      );
+      expect(createRes.code).toBe(0);
+      const createReq = requests.find((r) => r.method === 'POST' && r.pathname.endsWith('/tasks'));
+      const createBody = createReq?.body as { attachments?: Array<{ path: string; kind: string }> };
+      expect(createBody.attachments).toHaveLength(2);
+      expect(createBody.attachments?.[0]).toMatchObject({ path: shotPath, kind: 'image' });
+      expect(createBody.attachments?.[1]).toMatchObject({ path: logPath, kind: 'file' });
+
+      // 2. tasks update --attach
+      requests.length = 0;
+      const updateRes = await execCli(['tasks', 'update', 'task-1', '--attach', shotPath], env);
+      expect(updateRes.code).toBe(0);
+      const patchReq = requests.find((r) => r.method === 'PATCH' && r.pathname.endsWith('/tasks/task-1'));
+      const patchBody = patchReq?.body as { attachments?: Array<{ path: string }> };
+      expect(patchBody.attachments?.[0]?.path).toBe(shotPath);
+
+      // 3. send with --attach (even without message text)
+      requests.length = 0;
+      const sendRes = await execCli(['send', 'dev', '--attach', shotPath], env);
+      expect(sendRes.code).toBe(0);
+      const sendReq = requests.find((r) => r.method === 'POST' && r.pathname.endsWith('/send'));
+      const sendBody = sendReq?.body as { text: string; attachments?: Array<{ path: string }> };
+      expect(sendBody.text).toBe('');
+      expect(sendBody.attachments?.[0]?.path).toBe(shotPath);
+
+      // 4. handoff with --attach
+      requests.length = 0;
+      const handoffRes = await execCli(
+        ['handoff', 'review', 'Check screenshot', '--task', 'task-1', '--attach', logPath],
+        env,
+      );
+      expect(handoffRes.code).toBe(0);
+      const hofReq = requests.find((r) => r.method === 'POST' && r.pathname.endsWith('/handoff'));
+      const hofBody = hofReq?.body as { attachments?: Array<{ path: string }> };
+      expect(hofBody.attachments?.[0]?.path).toBe(logPath);
+
+      // 5. Missing file fails cleanly with usage error (exit 2)
+      const missingRes = await execCli(
+        ['send', 'dev', 'hi', '--attach', join(attDir, 'missing.png')],
+        env,
+      );
+      expect(missingRes.code).toBe(2);
+      expect(missingRes.stderr).toContain('Attachment file not found');
+    } finally {
+      rmSync(attDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -17,7 +17,6 @@ interface EmbeddedDaemonStartOptions {
   port?: number;
   dbPath?: string;
   dataDir?: string;
-  staticDir?: string;
   cliEntryPath?: string;
   authToken?: string;
 }
@@ -32,7 +31,6 @@ interface EmbeddedDaemonHandle {
 export interface ResolvedDaemonPaths {
   dataDir: string;
   dbPath: string;
-  staticDir?: string;
   cliEntryPath?: string;
 }
 
@@ -49,12 +47,6 @@ export function resolveDaemonPaths(mainDir: string): ResolvedDaemonPaths {
   const dataDir = resolveDefaultDataDir(process.platform, process.env, homedir());
   const dbPath = process.env.TWENTYFOUR_DB_PATH?.trim() || join(dataDir, '24hours.db');
 
-  const staticCandidates = [
-    join(mainDir, '../renderer'),
-    resolve(mainDir, '../../../renderer/dist'),
-  ];
-  const staticDir = staticCandidates.find((dir) => existsSync(join(dir, 'index.html')));
-
   const cliCandidates = app.isPackaged
     ? [
         join(process.resourcesPath, 'cli', 'dist', 'index.js'),
@@ -68,7 +60,7 @@ export function resolveDaemonPaths(mainDir: string): ResolvedDaemonPaths {
       ];
   const cliEntryPath = firstExisting(cliCandidates);
 
-  return { dataDir, dbPath, staticDir, cliEntryPath };
+  return { dataDir, dbPath, cliEntryPath };
 }
 
 export async function probeDaemonHealth(
@@ -132,7 +124,6 @@ export class DaemonBridge {
       dataDir: this.paths.dataDir,
       dbPath: this.paths.dbPath,
       cliEntryPath: this.paths.cliEntryPath,
-      staticDir: this.paths.staticDir,
     };
   }
 
@@ -196,7 +187,6 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-        staticDir: this.paths.staticDir,
         error: healthy ? undefined : `Remote daemon at ${targetUrl} is not reachable yet.`,
       };
       syncDaemonEnv(targetUrl, effectiveAuthToken);
@@ -240,7 +230,6 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-        staticDir: this.paths.staticDir,
       };
       syncDaemonEnv(targetUrl, effectiveAuthToken);
       return this.getInfo();
@@ -259,7 +248,6 @@ export class DaemonBridge {
         port,
         dbPath: this.paths.dbPath,
         dataDir: this.paths.dataDir,
-        staticDir: this.paths.staticDir,
         cliEntryPath: this.paths.cliEntryPath,
         authToken: effectiveAuthToken,
       };
@@ -275,7 +263,6 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-        staticDir: this.paths.staticDir,
       };
       syncDaemonEnv(handle.url, effectiveAuthToken);
       return this.getInfo();
@@ -294,7 +281,6 @@ export class DaemonBridge {
             dataDir: this.paths.dataDir,
             dbPath: this.paths.dbPath,
             cliEntryPath: this.paths.cliEntryPath,
-            staticDir: this.paths.staticDir,
           };
           syncDaemonEnv(targetUrl, effectiveAuthToken);
           return this.getInfo();
@@ -311,7 +297,6 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-        staticDir: this.paths.staticDir,
         error: `Failed to start embedded daemon: ${message}`,
       };
       syncDaemonEnv(targetUrl, effectiveAuthToken);

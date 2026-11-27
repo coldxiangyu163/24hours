@@ -143,7 +143,9 @@ describe('Wave 2: SQLite Migration v3 + PaneConfig.tab persistence', () => {
     const db1 = openDaemonDatabase(dbPath);
     expect(db1.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(3);
-    expect(listSchemaMigrations(db1.db).map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(listSchemaMigrations(db1.db).map((m) => m.version)).toEqual(
+      Array.from({ length: LATEST_SCHEMA_VERSION }, (_, i) => i + 1),
+    );
 
     const paneCols = (
       db1.db.prepare('PRAGMA table_info(panes)').all() as Array<{ name: string }>
@@ -238,7 +240,9 @@ describe('Wave 2: SQLite Migration v3 + PaneConfig.tab persistence', () => {
 
     // Reopen from disk -> idempotent migration & persisted tab values intact
     const db2 = openDaemonDatabase(dbPath);
-    expect(listSchemaMigrations(db2.db).map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(listSchemaMigrations(db2.db).map((m) => m.version)).toEqual(
+      Array.from({ length: LATEST_SCHEMA_VERSION }, (_, i) => i + 1),
+    );
     const store2 = new DaemonStore(db2);
     expect(store2.getPane('pane_v2')?.tab).toBe('Core');
     expect(store2.getPane(createdPane.id)?.tab).toBeUndefined();

@@ -63,6 +63,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const MAX_PANE_TAB_LENGTH = 64;
 const MAX_TASK_CONCLUSION_LENGTH = 500;
+const MAX_TASK_ATTACHMENTS = 32;
+const MAX_ATTACHMENT_PATH_LENGTH = 4096;
+const MAX_ATTACHMENT_NAME_LENGTH = 512;
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -93,6 +96,48 @@ function isStringArray(value: unknown): value is string[] {
 function isStringRecord(value: unknown): value is Record<string, string> {
   if (!isRecord(value)) return false;
   return Object.values(value).every((v) => typeof v === 'string');
+}
+
+function validateTaskAttachments(value: unknown, errors: string[]): void {
+  if (!Array.isArray(value)) {
+    errors.push('attachments must be an array.');
+    return;
+  }
+  if (value.length > MAX_TASK_ATTACHMENTS) {
+    errors.push(`attachments cannot exceed ${MAX_TASK_ATTACHMENTS} items.`);
+    return;
+  }
+  value.forEach((entry, index) => {
+    if (!isRecord(entry)) {
+      errors.push(`attachments[${index}] must be an object.`);
+      return;
+    }
+    if (entry.id !== undefined && !isNonEmptyString(entry.id)) {
+      errors.push(`attachments[${index}].id must be a non-empty string when provided.`);
+    }
+    if (!isNonEmptyString(entry.path) || entry.path.trim().length > MAX_ATTACHMENT_PATH_LENGTH) {
+      errors.push(
+        `attachments[${index}].path must be a non-empty string (<= ${MAX_ATTACHMENT_PATH_LENGTH} chars).`,
+      );
+    }
+    if (!isNonEmptyString(entry.name) || entry.name.trim().length > MAX_ATTACHMENT_NAME_LENGTH) {
+      errors.push(
+        `attachments[${index}].name must be a non-empty string (<= ${MAX_ATTACHMENT_NAME_LENGTH} chars).`,
+      );
+    }
+    if (entry.kind !== 'image' && entry.kind !== 'file') {
+      errors.push(`attachments[${index}].kind must be "image" or "file".`);
+    }
+    if (entry.mimeType !== undefined && typeof entry.mimeType !== 'string') {
+      errors.push(`attachments[${index}].mimeType must be a string.`);
+    }
+    if (entry.sizeBytes !== undefined && !isNonNegativeInt(entry.sizeBytes)) {
+      errors.push(`attachments[${index}].sizeBytes must be a non-negative integer.`);
+    }
+    if (entry.source !== undefined && entry.source !== 'clipboard' && entry.source !== 'local') {
+      errors.push(`attachments[${index}].source must be "clipboard" or "local".`);
+    }
+  });
 }
 
 function validateVerifyCommands(value: unknown, errors: string[]): void {
@@ -540,8 +585,12 @@ export function validateSendPaneMessageRequest(
     return { ok: false, errors: ['Request body must be a JSON object.'] };
   }
   const errors: string[] = [];
-  if (typeof input.text !== 'string' || input.text.length === 0) {
-    errors.push('text must be a non-empty string.');
+  const hasAttachments = Array.isArray(input.attachments) && input.attachments.length > 0;
+  if (typeof input.text !== 'string' || (input.text.length === 0 && !hasAttachments)) {
+    errors.push('text must be a non-empty string (unless attachments are provided).');
+  }
+  if (input.attachments !== undefined) {
+    validateTaskAttachments(input.attachments, errors);
   }
   if (input.kind !== undefined && !isHandoffKind(input.kind)) {
     errors.push(`kind must be one of: ${HANDOFF_KINDS.join(', ')}.`);
@@ -596,6 +645,9 @@ export function validateCreateTaskRequest(input: unknown): ValidationResult<Crea
   if (input.labels !== undefined && !isStringArray(input.labels)) {
     errors.push('labels must be an array of strings.');
   }
+  if (input.attachments !== undefined) {
+    validateTaskAttachments(input.attachments, errors);
+  }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
   }
@@ -632,6 +684,9 @@ export function validateUpdateTaskRequest(input: unknown): ValidationResult<Upda
   }
   if (input.labels !== undefined && !isStringArray(input.labels)) {
     errors.push('labels must be an array of strings.');
+  }
+  if (input.attachments !== undefined) {
+    validateTaskAttachments(input.attachments, errors);
   }
   if (input.archived !== undefined && typeof input.archived !== 'boolean') {
     errors.push('archived must be a boolean.');
@@ -679,7 +734,13 @@ export function validateCreateHandoffRequest(
   if (!isHandoffKind(input.kind)) {
     errors.push(`kind must be one of: ${HANDOFF_KINDS.join(', ')}.`);
   }
-  if (!isNonEmptyString(input.message)) errors.push('message must be a non-empty string.');
+  const hasAttachments = Array.isArray(input.attachments) && input.attachments.length > 0;
+  if (typeof input.message !== 'string' || (input.message.trim().length === 0 && !hasAttachments)) {
+    errors.push('message must be a non-empty string (unless attachments are provided).');
+  }
+  if (input.attachments !== undefined) {
+    validateTaskAttachments(input.attachments, errors);
+  }
   if (input.fromPaneId !== undefined && !isNonEmptyString(input.fromPaneId)) {
     errors.push('fromPaneId must be a non-empty string.');
   }

@@ -1,9 +1,6 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
-import { dirname, extname, join, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   API_ROUTES,
@@ -63,7 +60,6 @@ export interface DaemonServerOptions {
   dataDir?: string;
   authToken?: string;
   allowedOrigins?: string[];
-  staticDir?: string;
   cliEntryPath?: string;
   silenceIdleMs?: number;
   stallCheckIntervalMs?: number;
@@ -97,25 +93,6 @@ interface WsClientState {
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-
-const MIME_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.ico': 'image/x-icon',
-  '.webp': 'image/webp',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.map': 'application/json; charset=utf-8',
-};
 
 /**
  * Returns true if `host` refers to a local loopback interface (`127.x.x.x`, `localhost`, `::1`).
@@ -373,124 +350,6 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-function resolveStaticDir(explicit?: string): string | undefined {
-  const candidates = [
-    explicit,
-    process.env.TWENTYFOUR_STATIC_DIR,
-    resolve(dirname(fileURLToPath(import.meta.url)), '../../renderer/dist'),
-    resolve(dirname(fileURLToPath(import.meta.url)), '../../../renderer/dist'),
-  ].filter((c): c is string => typeof c === 'string' && c.trim().length > 0);
-
-  for (const dir of candidates) {
-    const resolved = resolve(dir);
-    if (existsSync(join(resolved, 'index.html'))) {
-      return resolved;
-    }
-  }
-  return undefined;
-}
-
-function tryServeStaticSpa(
-  staticRoot: string | undefined,
-  method: string,
-  pathname: string,
-  res: ServerResponse,
-): boolean {
-  if (method !== 'GET' && method !== 'HEAD') {
-    return false;
-  }
-
-  // Eliminate browser /favicon.ico 404 noise:
-  // 1) Serve favicon.ico if present in staticRoot
-  // 2) Fall back to favicon.svg (image/svg+xml) if present in staticRoot
-  // 3) Otherwise return 204 No Content (never 404)
-  if (pathname === '/favicon.ico') {
-    if (staticRoot) {
-      const icoPath = join(staticRoot, 'favicon.ico');
-      if (existsSync(icoPath) && statSync(icoPath).isFile()) {
-        const body = readFileSync(icoPath);
-        res.writeHead(200, {
-          'Content-Type': MIME_TYPES['.ico'],
-          'Content-Length': String(body.length),
-          'Cache-Control': 'public, max-age=3600',
-        });
-        if (method === 'HEAD') res.end();
-        else res.end(body);
-        return true;
-      }
-
-      const svgPath = join(staticRoot, 'favicon.svg');
-      if (existsSync(svgPath) && statSync(svgPath).isFile()) {
-        const body = readFileSync(svgPath);
-        res.writeHead(200, {
-          'Content-Type': MIME_TYPES['.svg'],
-          'Content-Length': String(body.length),
-          'Cache-Control': 'public, max-age=3600',
-        });
-        if (method === 'HEAD') res.end();
-        else res.end(body);
-        return true;
-      }
-    }
-
-    res.writeHead(204, {
-      'Cache-Control': 'public, max-age=3600',
-    });
-    res.end();
-    return true;
-  }
-
-  if (!staticRoot) {
-    return false;
-  }
-
-  let decodedPath: string;
-  try {
-    decodedPath = decodeURIComponent(pathname);
-  } catch {
-    return false;
-  }
-
-  const normalizedRel = decodedPath.replace(/^\/+/, '');
-  const rootWithSep = staticRoot.endsWith(sep) ? staticRoot : `${staticRoot}${sep}`;
-  const candidate = resolve(staticRoot, normalizedRel || 'index.html');
-
-  // Strict path traversal guard
-  if (candidate !== staticRoot && !candidate.startsWith(rootWithSep)) {
-    sendError(res, 403, 'FORBIDDEN', 'Invalid static asset path.');
-    return true;
-  }
-
-  let fileToServe: string | undefined;
-  if (existsSync(candidate) && statSync(candidate).isFile()) {
-    fileToServe = candidate;
-  } else if (!extname(normalizedRel)) {
-    const indexPath = join(staticRoot, 'index.html');
-    if (existsSync(indexPath) && statSync(indexPath).isFile()) {
-      fileToServe = indexPath;
-    }
-  }
-
-  if (!fileToServe) {
-    return false;
-  }
-
-  const ext = extname(fileToServe).toLowerCase();
-  const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-  const body = readFileSync(fileToServe);
-  res.writeHead(200, {
-    'Content-Type': contentType,
-    'Content-Length': String(body.length),
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
-  });
-  if (method === 'HEAD') {
-    res.end();
-  } else {
-    res.end(body);
-  }
-  return true;
-}
-
 function decodeSegment(seg: string): string {
   try {
     return decodeURIComponent(seg);
@@ -522,7 +381,6 @@ export async function startDaemonServer(
 
   const extraAllowedOrigins = parseAllowedOrigins(options.allowedOrigins);
   const enableAutoStartPanes = options.enableAutoStartPanes ?? true;
-  const staticDir = resolveStaticDir(options.staticDir);
 
   const startedAt = new Date().toISOString();
   const database = openDaemonDatabase(dbPath);
@@ -1844,12 +1702,16 @@ export async function startDaemonServer(
 
     const url = parseRequestUrl(req.url, reqHost, host);
 
-    // Serve static SPA assets for non-/api and non-/ws requests
+    // Web SPA hosting is intentionally disabled; daemon serves API (/api/*) and WebSocket (/ws) only
     if (!url.pathname.startsWith('/api') && url.pathname !== API_ROUTES.WS) {
-      if (tryServeStaticSpa(staticDir, method, url.pathname, res)) {
-        return;
-      }
-      sendError(res, 404, 'NOT_FOUND', `Path ${url.pathname} not found.`, undefined, corsHeaders);
+      sendError(
+        res,
+        404,
+        'WEB_UI_DISABLED',
+        '24hours runs as a native desktop app; the web UI is disabled on the daemon API server.',
+        undefined,
+        corsHeaders,
+      );
       return;
     }
 

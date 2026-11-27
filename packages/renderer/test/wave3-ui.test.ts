@@ -12,7 +12,6 @@ import {
   isTaskEscalated,
   type TaskWithOptionalEscalation,
 } from '../src/utils/briefing';
-import { extractAndStripUrlToken } from '../src/utils/urlToken';
 import { getMergeGateDisplayState } from '../src/components/board/MergeGateCard';
 import {
   extractReviewVerdictFromLines,
@@ -382,48 +381,6 @@ describe('Record Verdict routing & Pull-from-pane extraction', () => {
     const empty = extractReviewVerdictFromLines(['', '   ', '───────', '❯']);
     expect(empty.summary).toBe('');
     expect(empty.detectedDecision).toBeUndefined();
-  });
-});
-
-describe('extractAndStripUrlToken', () => {
-  it('extracts and strips ?token=secret cleanly', () => {
-    const res = extractAndStripUrlToken('http://100.64.0.5:24042/?token=secret');
-    expect(res).toEqual({
-      token: 'secret',
-      cleanedUrl: 'http://100.64.0.5:24042/',
-    });
-  });
-
-  it('preserves surrounding query params when stripping ?foo=1&token=secret&bar=2', () => {
-    const res = extractAndStripUrlToken(
-      'https://workstation.tailnet.ts.net:24042/app?foo=1&token=secret&bar=2#settings-daemon',
-    );
-    expect(res).toEqual({
-      token: 'secret',
-      cleanedUrl: 'https://workstation.tailnet.ts.net:24042/app?foo=1&bar=2#settings-daemon',
-    });
-  });
-
-  it('extracts and strips #token=secret and preserves other hash params', () => {
-    expect(extractAndStripUrlToken('http://192.168.1.20:24042/#token=secret')).toEqual({
-      token: 'secret',
-      cleanedUrl: 'http://192.168.1.20:24042/',
-    });
-
-    expect(
-      extractAndStripUrlToken('http://192.168.1.20:24042/?x=1#foo=1&token=hashSecret&bar=2'),
-    ).toEqual({
-      token: 'hashSecret',
-      cleanedUrl: 'http://192.168.1.20:24042/?x=1#foo=1&bar=2',
-    });
-  });
-
-  it('passes through URLs without a token unchanged', () => {
-    const url = 'https://24hours.local:24042/board?filter=ready#section-top';
-    expect(extractAndStripUrlToken(url)).toEqual({
-      token: null,
-      cleanedUrl: url,
-    });
   });
 });
 

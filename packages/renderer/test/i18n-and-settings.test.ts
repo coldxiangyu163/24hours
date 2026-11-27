@@ -495,7 +495,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const zhConnected = renderToStaticMarkup(createElement(DaemonConnectionSection));
     expect(zhConnected).toContain('已连接 · WS 已连接');
     expect(zhConnected).not.toContain('WS connected');
-    expect(zhConnected).toContain('远程访问链接');
+    expect(zhConnected).toContain('Daemon API 端点');
     expect(zhConnected).toContain('目标服务地址');
     expect(zhConnected).toContain('运行诊断');
 
@@ -506,7 +506,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     useAppStore.setState({ locale: 'en', wsStatus: 'connected' });
     const enConnected = renderToStaticMarkup(createElement(DaemonConnectionSection));
     expect(enConnected).toContain('Connected · WS connected');
-    expect(enConnected).toContain('Remote Access Link');
+    expect(enConnected).toContain('Daemon API Endpoint');
     expect(enConnected).toContain('Target Daemon');
     expect(enConnected).toContain('Runtime Diagnostics');
   });

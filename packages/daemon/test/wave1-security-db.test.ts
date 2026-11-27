@@ -428,7 +428,9 @@ describe('Wave 1 Data Foundation: SQLite schema_migrations v1 -> v2 upgrade', ()
     const migrated = openDaemonDatabase(dbPath);
     expect(migrated.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     const applied = listSchemaMigrations(migrated.db);
-    expect(applied.map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(applied.map((m) => m.version)).toEqual(
+      Array.from({ length: LATEST_SCHEMA_VERSION }, (_, i) => i + 1),
+    );
 
     const metaRow = migrated.db
       .prepare(`SELECT value FROM meta WHERE key = 'schema_version'`)
@@ -462,7 +464,9 @@ describe('Wave 1 Data Foundation: SQLite schema_migrations v1 -> v2 upgrade', ()
 
     // Reopen is idempotent
     const reopened = openDaemonDatabase(dbPath);
-    expect(listSchemaMigrations(reopened.db).map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(listSchemaMigrations(reopened.db).map((m) => m.version)).toEqual(
+      Array.from({ length: LATEST_SCHEMA_VERSION }, (_, i) => i + 1),
+    );
     reopened.close();
   });
 });

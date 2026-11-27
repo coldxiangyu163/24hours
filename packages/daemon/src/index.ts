@@ -59,7 +59,7 @@ export {
   type WorkingTreeChangesOptions,
   type WorktreeCleanupCheckResult,
 } from './gitManager.js';
-export { Orchestrator } from './orchestrator.js';
+export { Orchestrator, formatAttachmentsBlock } from './orchestrator.js';
 export { PatrolEngine } from './patrolEngine.js';
 export {
   startDaemonServer,

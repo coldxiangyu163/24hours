@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import type { TaskAttachment } from '@24hours/shared';
 
 export type NavViewId = 'panes' | 'board' | 'patrols' | 'settings';
 
@@ -34,6 +35,11 @@ export interface DesktopPreferences {
   locale?: DesktopLocale;
 }
 
+export interface AttachmentThumbnailResult {
+  exists: boolean;
+  dataUrl: string | null;
+}
+
 export interface TwentyFourHoursBridge {
   isElectron?: boolean;
   daemonUrl?: string;
@@ -47,6 +53,18 @@ export interface TwentyFourHoursBridge {
   };
   getDaemonUrl?: () => string;
   pickDirectory?: () => Promise<string | null>;
+  pickAttachments?: (options?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<TaskAttachment[]>;
+  readClipboardAttachments?: () => Promise<TaskAttachment[]>;
+  inspectAttachmentPaths?: (paths: string[]) => Promise<TaskAttachment[]>;
+  getAttachmentThumbnail?: (filePath: string) => Promise<AttachmentThumbnailResult>;
+  openAttachmentPath?: (
+    filePath: string,
+    options?: { revealInFolder?: boolean },
+  ) => Promise<{ ok: boolean; error?: string }>;
+  getPathForFile?: (file: File) => string;
   getDaemonInfo?: () => Promise<DaemonBridgeInfo>;
   setDaemonTarget?: (config: DaemonTargetConfig) => Promise<DaemonBridgeInfo | { ok: boolean }>;
   openExternal?: (url: string) => Promise<void> | void;

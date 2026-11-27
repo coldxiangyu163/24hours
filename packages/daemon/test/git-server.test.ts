@@ -211,20 +211,15 @@ describe('Cross-platform GitManager worktree, verify, and SHA-bound human merge 
   });
 });
 
-describe('HTTP Bearer authToken & Static SPA file serving', () => {
-  it('enforces authToken on REST & WS while keeping /api/health open and serving static SPA assets', async () => {
+describe('HTTP Bearer authToken & Desktop-only API boundary', () => {
+  it('enforces authToken on REST & WS while keeping /api/health open and disabling Web UI serving', async () => {
     const dataDir = makeTempDir('24h-auth-data-');
-    const staticDir = makeTempDir('24h-static-');
-    mkdirSync(join(staticDir, 'assets'), { recursive: true });
-    writeFileSync(join(staticDir, 'index.html'), '<!doctype html><h1>24hours SPA</h1>', 'utf8');
-    writeFileSync(join(staticDir, 'assets', 'app.js'), 'console.log("24h");', 'utf8');
 
     const daemon = await startDaemonServer({
       port: 0,
       dataDir,
       dbPath: ':memory:',
       authToken: 'super-secret-token',
-      staticDir,
       enablePatrolScheduler: false,
     });
     handles.push(daemon);
@@ -256,7 +251,7 @@ describe('HTTP Bearer authToken & Static SPA file serving', () => {
       }),
     ).rejects.toThrow();
 
-    // WS accepts ?token= query parameter (for remote browsers)
+    // WS accepts ?token= query parameter
     await new Promise<void>((resolve, reject) => {
       const okWs = new WebSocket(`${wsBase}?token=super-secret-token`);
       okWs.once('open', () => {
@@ -266,18 +261,16 @@ describe('HTTP Bearer authToken & Static SPA file serving', () => {
       okWs.once('error', reject);
     });
 
-    // Static SPA serving & client-route fallback
-    const rootHtml = await fetch(`${daemon.url}/`);
-    expect(rootHtml.status).toBe(200);
-    expect(rootHtml.headers.get('content-type')).toContain('text/html');
-    expect(await rootHtml.text()).toContain('24hours SPA');
+    // Web UI SPA serving is disabled: non-/api routes return 404 WEB_UI_DISABLED
+    const rootRes = await fetch(`${daemon.url}/`);
+    expect(rootRes.status).toBe(404);
+    const rootJson = (await rootRes.json()) as { error?: { code?: string } };
+    expect(rootJson.error?.code).toBe('WEB_UI_DISABLED');
 
-    const assetJs = await fetch(`${daemon.url}/assets/app.js`);
-    expect(assetJs.status).toBe(200);
-    expect(assetJs.headers.get('content-type')).toContain('javascript');
+    const assetRes = await fetch(`${daemon.url}/assets/app.js`);
+    expect(assetRes.status).toBe(404);
 
-    const spaRoute = await fetch(`${daemon.url}/workspaces/demo/board`);
-    expect(spaRoute.status).toBe(200);
-    expect(await spaRoute.text()).toContain('24hours SPA');
+    const spaRouteRes = await fetch(`${daemon.url}/workspaces/demo/board`);
+    expect(spaRouteRes.status).toBe(404);
   });
 });

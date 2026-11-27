@@ -36,6 +36,7 @@ import {
   type ReviewMode,
   type ReviewVerdict,
   type Task,
+  type TaskAttachment,
   type TaskEvent,
   type TaskEventType,
   type TaskPriority,
@@ -90,6 +91,34 @@ function resolveNullableString(
   if (incoming === null) return undefined;
   const value = options.trim ? incoming.trim() : incoming;
   return value.length > 0 ? value : undefined;
+}
+
+function normalizeAttachments(items?: readonly TaskAttachment[]): TaskAttachment[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const seen = new Set<string>();
+  const normalized: TaskAttachment[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const rawPath = typeof item.path === 'string' ? item.path.trim() : '';
+    const rawName = typeof item.name === 'string' ? item.name.trim() : '';
+    if (!rawPath || !rawName) continue;
+    if (seen.has(rawPath)) continue;
+    seen.add(rawPath);
+    normalized.push({
+      id: typeof item.id === 'string' && item.id.trim().length > 0 ? item.id.trim() : newId('att'),
+      path: rawPath,
+      name: rawName,
+      kind: item.kind === 'image' ? 'image' : 'file',
+      ...(typeof item.mimeType === 'string' && item.mimeType.trim().length > 0
+        ? { mimeType: item.mimeType.trim() }
+        : {}),
+      ...(typeof item.sizeBytes === 'number' && Number.isInteger(item.sizeBytes) && item.sizeBytes >= 0
+        ? { sizeBytes: item.sizeBytes }
+        : {}),
+      ...(item.source === 'clipboard' || item.source === 'local' ? { source: item.source } : {}),
+    });
+  }
+  return normalized;
 }
 
 export interface RepoWorkspaceFile {
@@ -328,6 +357,7 @@ export interface CreateHandoffRecordInput {
   toRole: PaneRole;
   kind: HandoffKind;
   message: string;
+  attachments?: TaskAttachment[];
   round?: number;
   maxRounds?: number;
   escalatedToAdvisor?: boolean;
@@ -564,6 +594,9 @@ export class DaemonStore {
     const reviewVerdicts = row.review_verdicts_json
       ? parseJson<ReviewVerdict[] | undefined>(row.review_verdicts_json, undefined)
       : undefined;
+    const attachments = normalizeAttachments(
+      parseJson<TaskAttachment[]>(row.attachments_json, []),
+    );
 
     return {
       id: String(row.id),
@@ -577,6 +610,7 @@ export class DaemonStore {
       source: String(row.source) as TaskSource,
       sourceRef: asOptionalString(row.source_ref),
       labels: parseJson<string[]>(row.labels_json, []),
+      ...(attachments.length > 0 ? { attachments } : {}),
       archived: toBool(row.archived),
       assignedPaneId: asOptionalString(row.assigned_pane_id),
       branchName: asOptionalString(row.branch_name),
@@ -620,6 +654,9 @@ export class DaemonStore {
   private mapHandoff(row: Row): HandoffEvent {
     const errorVal = asOptionalString(row.error) ?? asOptionalString(row.delivery_error);
     const deliveryErrorVal = asOptionalString(row.delivery_error) ?? asOptionalString(row.error);
+    const attachments = normalizeAttachments(
+      parseJson<TaskAttachment[]>(row.attachments_json, []),
+    );
     return {
       id: String(row.id),
       workspaceId: String(row.workspace_id),
@@ -630,6 +667,7 @@ export class DaemonStore {
       toRole: String(row.to_role) as PaneRole,
       kind: String(row.kind) as HandoffKind,
       message: String(row.message),
+      ...(attachments.length > 0 ? { attachments } : {}),
       round: asOptionalNumber(row.round),
       maxRounds: asOptionalNumber(row.max_rounds),
       escalatedToAdvisor: toBool(row.escalated_to_advisor),
@@ -1245,14 +1283,15 @@ export class DaemonStore {
         .get(workspaceId) as Row | undefined;
       const seq = Number(maxSeqRow?.max_seq ?? 0) + 1;
 
+      const attachments = normalizeAttachments(req.attachments);
       this.db
         .prepare(
           `INSERT INTO tasks (
             id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
-            labels_json, archived, assigned_pane_id, branch_name, worktree_path,
+            labels_json, attachments_json, archived, assigned_pane_id, branch_name, worktree_path,
             review_round, max_review_rounds, review_verdicts_json, fingerprint, metadata_json,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -1266,6 +1305,7 @@ export class DaemonStore {
           req.source ?? 'manual',
           req.sourceRef ?? null,
           JSON.stringify(req.labels ?? []),
+          JSON.stringify(attachments),
           req.assignedPaneId ?? null,
           req.branchName ?? null,
           maxReviewRounds,
@@ -1312,6 +1352,10 @@ export class DaemonStore {
     const status = patch.status !== undefined ? patch.status : existing.status;
     const priority = patch.priority !== undefined ? patch.priority : existing.priority;
     const labels = patch.labels !== undefined ? patch.labels : existing.labels;
+    const attachments =
+      patch.attachments !== undefined
+        ? normalizeAttachments(patch.attachments)
+        : (existing.attachments ?? []);
     const archived = patch.archived !== undefined ? patch.archived : existing.archived;
     const assignedPaneId = resolveNullableString(patch.assignedPaneId, existing.assignedPaneId, {
       trim: true,
@@ -1352,7 +1396,7 @@ export class DaemonStore {
         .prepare(
           `UPDATE tasks SET
             title = ?, description = ?, conclusion = ?, status = ?, priority = ?, labels_json = ?,
-            archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
+            attachments_json = ?, archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
             review_round = ?, max_review_rounds = ?, verified_sha = ?, reviewed_sha = ?,
             merged_sha = ?, last_verify_result_json = ?, last_review_verdict_json = ?,
             review_verdicts_json = ?, metadata_json = ?, updated_at = ?
@@ -1365,6 +1409,7 @@ export class DaemonStore {
           status,
           priority,
           JSON.stringify(labels),
+          JSON.stringify(attachments),
           archived ? 1 : 0,
           assignedPaneId ?? null,
           branchName ?? null,
@@ -1479,13 +1524,14 @@ export class DaemonStore {
     const deliveryStatus: HandoffDeliveryStatus = input.deliveryStatus ?? 'queued';
     const effectiveError = input.deliveryError ?? input.error ?? null;
 
+    const attachments = normalizeAttachments(input.attachments);
     this.db
       .prepare(
         `INSERT INTO handoffs (
           id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
-          kind, message, round, max_rounds, escalated_to_advisor, delivery_status,
+          kind, message, attachments_json, round, max_rounds, escalated_to_advisor, delivery_status,
           respect_draft_shield, wait_for_idle, delivered_at, error, delivery_error, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1497,6 +1543,7 @@ export class DaemonStore {
         input.toRole,
         input.kind,
         input.message,
+        JSON.stringify(attachments),
         input.round ?? null,
         input.maxRounds ?? null,
         input.escalatedToAdvisor ? 1 : 0,

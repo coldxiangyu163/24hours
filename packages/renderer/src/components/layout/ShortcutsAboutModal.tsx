@@ -17,10 +17,10 @@ export interface ShortcutSection {
 
 export function buildShortcutSections(options: {
   isMac: boolean;
-  isElectron: boolean;
+  isElectron?: boolean;
   locale?: Locale;
 }): ShortcutSection[] {
-  const { isMac, isElectron, locale = 'en' } = options;
+  const { isMac, locale = 'en' } = options;
   const mod = isMac ? '⌘' : 'Ctrl+';
 
   const sections: ShortcutSection[] = [
@@ -67,10 +67,7 @@ export function buildShortcutSections(options: {
         { label: translate(locale, 'shortcuts.sendSigint'), keys: ['Ctrl+C'] },
       ],
     },
-  ];
-
-  if (isElectron) {
-    sections.push({
+    {
       id: 'desktop',
       title: translate(locale, 'shortcuts.sectionDesktop'),
       rows: [
@@ -84,8 +81,8 @@ export function buildShortcutSections(options: {
           keys: isMac ? ['⌥⌘I'] : ['F12', 'Ctrl+Shift+I'],
         },
       ],
-    });
-  }
+    },
+  ];
 
   return sections;
 }
@@ -129,7 +126,6 @@ export function ShortcutsAboutModal({
   if (!open) return null;
 
   const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
-  const isElectron = Boolean(bridge?.isElectron || bridge?.versions?.electron);
   const isMac =
     bridge?.platform === 'darwin' ||
     (typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform));
@@ -143,7 +139,7 @@ export function ShortcutsAboutModal({
     .filter(Boolean)
     .join(' · ');
 
-  const sections = buildShortcutSections({ isMac, isElectron, locale });
+  const sections = buildShortcutSections({ isMac, locale });
 
   return (
     <div
@@ -171,11 +167,9 @@ export function ShortcutsAboutModal({
                 </span>
               </div>
               <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                {isElectron
-                  ? runtimeVersions
-                    ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
-                    : t('shortcuts.electronDesktop')
-                  : t('shortcuts.webClient')}
+                {runtimeVersions
+                  ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
+                  : t('shortcuts.electronDesktop')}
               </p>
             </div>
           </div>
@@ -227,7 +221,7 @@ export function ShortcutsAboutModal({
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[11px] text-[var(--text-muted)]">
           <span className="min-w-0 truncate">
-            {isElectron ? t('shortcuts.footerElectron') : t('shortcuts.footerWeb')}
+            {t('shortcuts.footerElectron')}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1">
             <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">

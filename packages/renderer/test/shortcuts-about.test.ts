@@ -261,24 +261,24 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).toContain('向当前终端发送 SIGINT');
     expect(zhElectronHtml).toContain('系统托盘');
 
-    // Web client hides Desktop Window section and shows localized Web Client subtitle
+    // Desktop-only mode always renders Electron Desktop subtitle, Desktop Window section & tray footer
     Object.defineProperty(globalThis, 'window', {
       value: {},
       configurable: true,
       writable: true,
     });
-    const zhWebHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
-    expect(zhWebHtml).toContain('Web 客户端');
-    expect(zhWebHtml).not.toContain('桌面窗口');
-    expect(zhWebHtml).toContain('随时可从命令面板或「设置与环境」中打开。');
+    const zhFallbackHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
+    expect(zhFallbackHtml).toContain('Electron 桌面端');
+    expect(zhFallbackHtml).toContain('桌面窗口');
+    expect(zhFallbackHtml).toContain('系统托盘');
 
     useAppStore.setState({ locale: 'en' });
-    const webHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
-    expect(webHtml).toContain('Web Client');
-    expect(webHtml).not.toContain('Desktop Window');
+    const enFallbackHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
+    expect(enFallbackHtml).toContain('Electron Desktop');
+    expect(enFallbackHtml).toContain('Desktop Window');
 
-    // macOS vs Web shortcut grouping helper
-    const macSections = buildShortcutSections({ isMac: true, isElectron: true, locale: 'en' });
+    // macOS & Linux shortcut grouping helper
+    const macSections = buildShortcutSections({ isMac: true, locale: 'en' });
     expect(macSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
     expect(macSections[0].rows.find((r) => r.label === 'Runtimes & Config')?.keys).toEqual(['⌘,']);
     expect(
@@ -290,14 +290,13 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     const zhMacSections = buildShortcutSections({
       isMac: true,
-      isElectron: true,
       locale: 'zh-CN',
     });
     expect(zhMacSections[0].title).toBe('全局导航');
     expect(zhMacSections[0].rows.find((r) => r.label === '设置与环境')?.keys).toEqual(['⌘,']);
 
-    const webSections = buildShortcutSections({ isMac: false, isElectron: false });
-    expect(webSections.map((s) => s.id)).toEqual(['navigation', 'terminal']);
+    const linuxSections = buildShortcutSections({ isMac: false });
+    expect(linuxSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
 
     // Esc closes the modal cleanly and prevents default
     const preventDefault = vi.fn();

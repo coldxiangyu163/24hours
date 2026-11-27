@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, ChevronRight, Copy, Info, KeyRound } from 'lucide-react';
+import { Check, ChevronRight, Copy, Info } from 'lucide-react';
 import { DEFAULT_DAEMON_URL } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -46,44 +46,23 @@ export function DaemonConnectionSection() {
   const [loopbackHelpOpen, setLoopbackHelpOpen] = useState(false);
 
   const baseCopy = useCopyFeedback(2000);
-  const authCopy = useCopyFeedback(2000);
 
   useEffect(() => {
     setUrlInput(daemonUrl);
     setTokenInput(authToken);
   }, [daemonUrl, authToken]);
 
-  const isElectron = Boolean(
-    typeof window !== 'undefined' &&
-      (window.twentyFourHours?.isElectron || window.twentyFourHours?.versions?.electron),
-  );
-  const baseShareUrl = `${daemonUrl}/`;
-  const trimmedToken = authToken.trim();
-  const hasAuthToken = trimmedToken.length > 0;
-  const authShareUrl = hasAuthToken
-    ? `${daemonUrl}/?token=${encodeURIComponent(trimmedToken)}`
-    : baseShareUrl;
+  const apiEndpointUrl = daemonUrl;
   const isLoopback = isLoopbackUrl(daemonUrl);
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
 
-  const handleCopyBaseUrl = async () => {
-    const ok = await baseCopy.copy(baseShareUrl);
+  const handleCopyEndpoint = async () => {
+    const ok = await baseCopy.copy(apiEndpointUrl);
     if (!ok) {
       pushToast({
         title: t('settings.daemon.copyFailed'),
-        description: baseShareUrl,
-        tone: 'error',
-      });
-    }
-  };
-
-  const handleCopyAuthUrl = async () => {
-    const ok = await authCopy.copy(authShareUrl);
-    if (!ok) {
-      pushToast({
-        title: t('settings.daemon.copyFailed'),
-        description: t('settings.daemon.copyAuthFailedDesc'),
+        description: apiEndpointUrl,
         tone: 'error',
       });
     }
@@ -152,7 +131,7 @@ export function DaemonConnectionSection() {
         </span>
       </div>
 
-      {/* Card 1: Shareable Web URL + Collapsible Loopback Disclosure */}
+      {/* Card 1: Local / Remote Daemon API Endpoint + Collapsible Loopback Disclosure */}
       <div className="space-y-2">
         <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
           {t('settings.daemon.remoteAccessCardTitle')}
@@ -162,10 +141,10 @@ export function DaemonConnectionSection() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                {t('settings.daemon.webUiLink')}
+                {t('settings.daemon.apiEndpoint')}
               </div>
               <code className="font-mono-code mt-0.5 block truncate text-xs text-[var(--text-primary)]">
-                {baseShareUrl}
+                {apiEndpointUrl}
               </code>
             </div>
 
@@ -174,7 +153,7 @@ export function DaemonConnectionSection() {
                 type="button"
                 data-testid="copy-base-url"
                 data-copied={baseCopy.copied ? 'true' : 'false'}
-                onClick={() => void handleCopyBaseUrl()}
+                onClick={() => void handleCopyEndpoint()}
                 className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
                   baseCopy.copied
                     ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-emerald-700 dark:text-emerald-300'
@@ -190,47 +169,8 @@ export function DaemonConnectionSection() {
                   {baseCopy.copied ? t('settings.daemon.copied') : t('settings.daemon.copyBaseUrl')}
                 </span>
               </button>
-
-              {hasAuthToken && (
-                <button
-                  type="button"
-                  data-testid="copy-auth-url"
-                  data-copied={authCopy.copied ? 'true' : 'false'}
-                  onClick={() => void handleCopyAuthUrl()}
-                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
-                    authCopy.copied
-                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-emerald-700 dark:text-emerald-300'
-                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {authCopy.copied ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <KeyRound className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                  )}
-                  <span>
-                    {authCopy.copied
-                      ? t('settings.daemon.copied')
-                      : t('settings.daemon.copyAuthLink')}
-                  </span>
-                </button>
-              )}
             </div>
           </div>
-
-          {hasAuthToken && (
-            <p
-              data-testid="auth-link-warning"
-              className="mt-2.5 flex items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]"
-            >
-              <KeyRound className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span>
-                {t('settings.daemon.authLinkWarningPrefix')}{' '}
-                <code className="font-mono-code">?token=</code>{' '}
-                {t('settings.daemon.authLinkWarningSuffix')}
-              </span>
-            </p>
-          )}
         </div>
 
         {/* Compact 1-line expandable Loopback disclosure */}
@@ -286,9 +226,7 @@ export function DaemonConnectionSection() {
         >
           <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              {isElectron
-                ? t('settings.daemon.urlLabelElectron')
-                : t('settings.daemon.urlLabel')}
+              {t('settings.daemon.urlLabelElectron')}
             </label>
             <input
               type="url"
@@ -366,7 +304,7 @@ export function DaemonConnectionSection() {
                 {t('settings.daemon.diagClient')}
               </div>
               <div className="font-mono-code mt-0.5 truncate font-medium text-[var(--text-primary)]">
-                {isElectron ? t('settings.daemon.clientElectron') : t('settings.daemon.clientWeb')}
+                {t('settings.daemon.clientElectron')}
               </div>
             </div>
           </div>

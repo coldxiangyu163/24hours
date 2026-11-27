@@ -156,7 +156,6 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shortcuts.closeAria': '关闭快捷键与关于',
   'shortcuts.electronDesktop': 'Electron 桌面端',
   'shortcuts.electronDesktopWithVersions': 'Electron 桌面端 · {versions}',
-  'shortcuts.webClient': 'Web 客户端',
   'shortcuts.sectionNavigation': '全局导航',
   'shortcuts.sectionTerminal': '终端窗格',
   'shortcuts.sectionDesktop': '桌面窗口',
@@ -176,7 +175,6 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shortcuts.toggleFullscreen': '切换全屏',
   'shortcuts.toggleDevTools': '切换开发者工具',
   'shortcuts.footerElectron': '关闭窗口将最小化到系统托盘，保持 Agent 24/7 持续运行。',
-  'shortcuts.footerWeb': '随时可从命令面板或「设置与环境」中打开。',
 
   // Onboarding empty state
   'onboarding.title': '启动你的第一个自治工作区',

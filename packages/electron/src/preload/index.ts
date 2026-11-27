@@ -1,13 +1,17 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import { APP_VERSION, DEFAULT_DAEMON_URL, HOOK_ENV_VARS } from '@24hours/shared';
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
+import { APP_VERSION, DEFAULT_DAEMON_URL, HOOK_ENV_VARS, type TaskAttachment } from '@24hours/shared';
 import {
   IPC_CHANNELS,
   type AppInfo,
+  type AttachmentThumbnailResult,
   type DaemonInfo,
   type DaemonTargetConfig,
   type DesktopPreferences,
   type NavigateView,
   type NotificationTarget,
+  type OpenAttachmentOptions,
+  type OpenAttachmentResult,
+  type PickAttachmentsOptions,
   type PickDirectoryOptions,
   type TwentyFourHoursBridge,
 } from '../shared/ipc.js';
@@ -38,6 +42,37 @@ const bridge: TwentyFourHoursBridge = {
 
   pickDirectory(options?: PickDirectoryOptions): Promise<string | null> {
     return ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_DIRECTORY, options);
+  },
+
+  pickAttachments(options?: PickAttachmentsOptions): Promise<TaskAttachment[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.ATTACHMENTS_PICK_FILES, options);
+  },
+
+  readClipboardAttachments(): Promise<TaskAttachment[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.ATTACHMENTS_READ_CLIPBOARD);
+  },
+
+  inspectAttachmentPaths(paths: string[]): Promise<TaskAttachment[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.ATTACHMENTS_INSPECT_PATHS, paths);
+  },
+
+  getAttachmentThumbnail(filePath: string): Promise<AttachmentThumbnailResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.ATTACHMENTS_GET_THUMBNAIL, filePath);
+  },
+
+  openAttachmentPath(
+    filePath: string,
+    options?: OpenAttachmentOptions,
+  ): Promise<OpenAttachmentResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.ATTACHMENTS_OPEN_PATH, filePath, options);
+  },
+
+  getPathForFile(file: File): string {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
   },
 
   async getDaemonInfo(): Promise<DaemonInfo> {

@@ -12,7 +12,6 @@
   "scripts": {
     "dev": "pnpm --filter @24hours/shared build && pnpm --parallel --filter @24hours/daemon --filter @24hours/electron dev",
     "dev:daemon": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/daemon dev",
-    "dev:renderer": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/renderer dev",
     "dev:electron": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/electron dev",
     "start": "node scripts/start-desktop.mjs",
     "start:detach": "node scripts/start-desktop.mjs --detach",

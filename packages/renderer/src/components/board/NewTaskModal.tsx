@@ -1,9 +1,28 @@
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { GitBranch, Send, Tag, X } from 'lucide-react';
-import { KANBAN_COLUMNS, type TaskPriority, type TaskStatus } from '@24hours/shared';
+import {
+  KANBAN_COLUMNS,
+  type TaskAttachment,
+  type TaskPriority,
+  type TaskStatus,
+} from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPriorityLabel, getTaskStatusLabel } from '../../utils/format';
+import {
+  inspectDroppedNativeAttachments,
+  isFileDragEvent,
+  mergeAttachments,
+  readNativeAttachmentsOnPaste,
+} from '../../utils/nativeAttachments';
+import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { Switch } from '../common/Switch';
 
 interface NewTaskModalProps {
@@ -23,6 +42,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [status, setStatus] = useState<TaskStatus>('inbox');
   const [labelsInput, setLabelsInput] = useState('');
   const [branchName, setBranchName] = useState('');
+  const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
   const [dispatchToDev, setDispatchToDev] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -60,6 +81,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         priority,
         status: dispatchToDev ? 'active' : status,
         labels,
+        ...(attachments.length > 0 ? { attachments } : {}),
         branchName: branchName.trim() || undefined,
       });
 
@@ -68,6 +90,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
           toPaneId: devPane.id,
           kind: 'assign',
           message: `Task [${created.title}]: ${created.description || 'Please inspect and implement according to repo conventions.'}`,
+          ...(attachments.length > 0 ? { attachments } : {}),
           respectDraftShield: true,
         });
       }
@@ -77,6 +100,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         setDescription('');
         setLabelsInput('');
         setBranchName('');
+        setAttachments([]);
         setDispatchToDev(false);
         onClose();
       }
@@ -97,6 +121,24 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     }
   };
 
+  const handlePaste = async (e: ClipboardEvent<HTMLFormElement>) => {
+    const pasted = await readNativeAttachmentsOnPaste(e);
+    if (pasted.length > 0) {
+      setAttachments((prev) => mergeAttachments(prev, pasted));
+    }
+  };
+
+  const handleModalDrop = async (e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+    const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
+    if (dropped.length > 0) {
+      setAttachments((prev) => mergeAttachments(prev, dropped));
+    }
+  };
+
   return (
     <div
       data-testid="new-task-modal"
@@ -108,7 +150,26 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
+      <div
+        onDragOver={(e) => {
+          if (!isFileDragEvent(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setDragOver(false);
+        }}
+        onDrop={(e) => {
+          void handleModalDrop(e);
+        }}
+        className={`w-full max-w-xl overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl transition ${
+          dragOver
+            ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/30'
+            : 'border-[var(--border-default)]'
+        }`}
+      >
         {/* Quiet Breadcrumb Header */}
         <div className="flex items-center justify-between px-5 pb-2 pt-3.5">
           <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
@@ -133,7 +194,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} onKeyDown={handleComposerKeyDown}>
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={handleComposerKeyDown}
+          onPaste={(e) => {
+            void handlePaste(e);
+          }}
+        >
           {/* Linear-Style Borderless Composer Body */}
           <div className="space-y-2 px-5 pb-4 pt-1">
             <input
@@ -156,6 +223,15 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               placeholder={t('board.newTaskModal.descPlaceholder')}
               aria-label={t('board.newTaskModal.descAria')}
               className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] focus:outline-none"
+            />
+
+            {/* Native Local File / Clipboard Image Attachments */}
+            <NativeAttachmentStrip
+              attachments={attachments}
+              onChange={setAttachments}
+              defaultPath={activeWorkspace.repoPath}
+              showEmptyPicker
+              testIdPrefix="new-task-attachments"
             />
 
             {/* Compact Property Pill Row */}

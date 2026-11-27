@@ -34,6 +34,7 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--status',
   '--conclusion',
   '--label',
+  '--attach',
   '--branch',
   '--template',
   '--max-review-rounds',
@@ -56,7 +57,7 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--prompt',
 ]);
 
-const COMMAND_MULTI_VALUE_FLAGS = new Set(['--label', '--target']);
+const COMMAND_MULTI_VALUE_FLAGS = new Set(['--label', '--target', '--attach']);
 
 const COMMAND_BOOLEAN_FLAGS = new Set([
   '--if-idle',
@@ -85,6 +86,7 @@ const SHORT_FLAG_ALIASES: Readonly<Record<string, string>> = {
   '-t': '--task',
   '-k': '--kind',
   '-m': '--message',
+  '-a': '--attach',
   '-y': '--yes',
 };
 

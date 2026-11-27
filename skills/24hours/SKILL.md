@@ -84,13 +84,13 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
 | `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
 | `24h read <pane> [--lines 80] [--ansi]` | Read clean ANSI-stripped (or `--ansi` raw) scrollback |
-| `24h send <pane> <msg...> [--if-idle] [--force] [--no-submit] [--queue]` | Send text to a pane (respects Draft Shield) |
-| `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--if-idle] [--queue]` | Tracked task/pane handoff with review-round enforcement |
+| `24h send <pane> <msg...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text/local attachments to a pane (respects Draft Shield; `--attach` repeatable) |
+| `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--attach <path>] [--if-idle] [--queue]` | Tracked task/pane handoff with review-round enforcement & local file path injection |
 | `24h escalate <reason...> [--task #N] [--queue]` | Escalate to Advisor (or human review if no Advisor pane) |
 | `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`) |
-| `24h tasks show <id\|#N>` | Full task detail, verdicts, handoffs & events |
-| `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label]` | Create a task |
-| `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label]` | Update task fields |
+| `24h tasks show <id\|#N>` | Full task detail, attachments, verdicts, handoffs & events |
+| `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Create a task (repeatable `--attach` attaches real local file/image paths) |
+| `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Update task fields & attachments |
 | `24h tasks move <id\|#N> <status>` | Move task to Kanban column |
 | `24h tasks archive <id\|#N> [--unarchive]` | Archive or restore a task |
 | `24h tasks conclude <id\|#N> <summary...>` | Set 1-line conclusion surfaced on cards & handoffs |

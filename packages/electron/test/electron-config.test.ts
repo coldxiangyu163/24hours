@@ -4,9 +4,25 @@ import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { showMessageBoxMock, buildFromTemplateMock, createdTrays } = vi.hoisted(() => ({
+const {
+  showMessageBoxMock,
+  buildFromTemplateMock,
+  openPathMock,
+  showItemInFolderMock,
+  clipboardReadMock,
+  createdTrays,
+} = vi.hoisted(() => ({
   showMessageBoxMock: vi.fn(async () => ({ response: 0, checkboxChecked: false })),
   buildFromTemplateMock: vi.fn((template: MenuItemConstructorOptions[]) => ({ template })),
+  openPathMock: vi.fn(async () => ''),
+  showItemInFolderMock: vi.fn(),
+  clipboardReadMock: vi.fn(
+    async () =>
+      [] as Array<{
+        types: string[];
+        getType: (type: string) => Promise<Blob>;
+      }>,
+  ),
   createdTrays: [] as Array<{
     setToolTip: ReturnType<typeof vi.fn>;
     setContextMenu: ReturnType<typeof vi.fn>;
@@ -24,6 +40,18 @@ vi.mock('electron', () => ({
     getAppPath: vi.fn(() => process.cwd()),
     getLocale: vi.fn(() => 'en-US'),
     quit: vi.fn(),
+  },
+  clipboard: {
+    read: clipboardReadMock,
+    has: vi.fn(async () => false),
+    readText: vi.fn(async () => ''),
+    write: vi.fn(async () => undefined),
+    writeText: vi.fn(async () => undefined),
+    clear: vi.fn(),
+  },
+  shell: {
+    openPath: openPathMock,
+    showItemInFolder: showItemInFolderMock,
   },
   screen: {
     getAllDisplays: vi.fn(() => [
@@ -45,7 +73,13 @@ vi.mock('electron', () => ({
   nativeImage: {
     createFromPath: vi.fn(() => ({
       isEmpty: () => false,
-      resize: () => ({ isEmpty: () => false, setTemplateImage: vi.fn() }),
+      getSize: () => ({ width: 800, height: 600 }),
+      resize: () => ({
+        isEmpty: () => false,
+        toDataURL: () => 'data:image/png;base64,MOCKTHUMB',
+        setTemplateImage: vi.fn(),
+      }),
+      toDataURL: () => 'data:image/png;base64,MOCKFULL',
       setTemplateImage: vi.fn(),
     })),
     createFromBuffer: vi.fn(() => ({
@@ -69,6 +103,15 @@ vi.mock('electron', () => ({
   }),
 }));
 
+import {
+  classifyAttachmentFile,
+  getLocalAttachmentThumbnail,
+  inspectLocalPaths,
+  openLocalAttachmentPath,
+  parseClipboardFilePaths,
+  readClipboardAttachments,
+  saveClipboardImageBuffer,
+} from '../src/main/attachments.js';
 import {
   BACKGROUND_NOTIFY_ALERT_KINDS,
   BackgroundAlertWatcher,
@@ -809,5 +852,149 @@ describe('Electron locale normalization, localized tray menu, and quit dialog', 
     expect(zhRemote.detail).toContain('当前连接的 Daemon');
     expect(zhRemote.cancelLabel).toBe('取消');
     expect(zhRemote.quitLabel).toBe('退出 24hours');
+  });
+});
+
+describe('Electron desktop-native attachments (clipboard, local files, thumbnails & shell open)', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), '24hours-electron-att-'));
+    openPathMock.mockClear();
+    showItemInFolderMock.mockClear();
+    clipboardReadMock.mockReset();
+    clipboardReadMock.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('classifies images vs files and inspects real local paths zero-copy while skipping dirs/missing', () => {
+    expect(classifyAttachmentFile('/tmp/shot.PNG')).toEqual({
+      kind: 'image',
+      mimeType: 'image/png',
+    });
+    expect(classifyAttachmentFile('/tmp/debug.log')).toEqual({
+      kind: 'file',
+      mimeType: 'text/plain',
+    });
+
+    const pngPath = join(tempDir, 'ui.png');
+    const logPath = join(tempDir, 'trace.log');
+    writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(logPath, 'error line 1\n', 'utf8');
+
+    const inspected = inspectLocalPaths([
+      pngPath,
+      pngPath, // duplicate
+      logPath,
+      tempDir, // directory -> ignored
+      join(tempDir, 'does-not-exist.png'), // missing -> ignored
+    ]);
+
+    expect(inspected).toHaveLength(2);
+    expect(inspected[0]).toMatchObject({
+      path: pngPath,
+      name: 'ui.png',
+      kind: 'image',
+      mimeType: 'image/png',
+      sizeBytes: 4,
+      source: 'local',
+    });
+    expect(inspected[1]).toMatchObject({
+      path: logPath,
+      name: 'trace.log',
+      kind: 'file',
+      mimeType: 'text/plain',
+      source: 'local',
+    });
+  });
+
+  it('parses Linux text/uri-list, gnome-copied-files, and macOS plist clipboard paths cleanly', () => {
+    const linuxUri = 'file:///tmp/screenshot%201.png\n# comment\nfile:///tmp/error.log\n';
+    expect(parseClipboardFilePaths(linuxUri)).toEqual([
+      '/tmp/screenshot 1.png',
+      '/tmp/error.log',
+    ]);
+
+    const gnomeCopied = 'copy\nfile:///home/user/demo.png\n';
+    expect(parseClipboardFilePaths(gnomeCopied)).toEqual(['/home/user/demo.png']);
+
+    const macPlist =
+      '<?xml version="1.0"?><plist><array><string>/Users/dev/a.png</string><string>/Users/dev/b.pdf</string></array></plist>';
+    expect(parseClipboardFilePaths(macPlist)).toEqual(['/Users/dev/a.png', '/Users/dev/b.pdf']);
+  });
+
+  it('saves clipboard bitmap screenshots to <dataDir>/clipboard/ with 0o600 permissions and prioritizes zero-copy copied files', async () => {
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const saved = saveClipboardImageBuffer(
+      fakePng,
+      tempDir,
+      'image/png',
+      new Date('2026-11-27T14:30:05.000Z'),
+    );
+    expect(saved.kind).toBe('image');
+    expect(saved.source).toBe('clipboard');
+    expect(saved.sizeBytes).toBe(fakePng.length);
+    expect(saved.path).toContain(join(tempDir, 'clipboard', 'clip-'));
+    if (process.platform !== 'win32') {
+      expect(statSync(saved.path).mode & 0o777).toBe(0o600);
+    }
+
+    // Clipboard bitmap via Electron 45 async clipboard.read()
+    clipboardReadMock.mockResolvedValue([
+      {
+        types: ['image/png'],
+        getType: async () => new Blob([fakePng], { type: 'image/png' }),
+      },
+    ]);
+    const pastedBitmap = await readClipboardAttachments(tempDir);
+    expect(pastedBitmap).toHaveLength(1);
+    expect(pastedBitmap[0]?.source).toBe('clipboard');
+
+    // Zero-copy copied local file takes priority over bitmap
+    const existingFile = join(tempDir, 'design.png');
+    writeFileSync(existingFile, fakePng);
+    clipboardReadMock.mockResolvedValue([
+      {
+        types: ['text/uri-list', 'image/png'],
+        getType: async (mime: string) =>
+          mime === 'text/uri-list'
+            ? new Blob([`file://${existingFile}\n`], { type: 'text/uri-list' })
+            : new Blob([fakePng], { type: 'image/png' }),
+      },
+    ]);
+    const pastedFile = await readClipboardAttachments(tempDir);
+    expect(pastedFile).toHaveLength(1);
+    expect(pastedFile[0]?.path).toBe(existingFile);
+    expect(pastedFile[0]?.source).toBe('local');
+  });
+
+  it('generates thumbnails via nativeImage / SVG data URL, flags missing files, and opens natively via shell', async () => {
+    const missing = getLocalAttachmentThumbnail(join(tempDir, 'gone.png'));
+    expect(missing).toEqual({ exists: false, dataUrl: null });
+
+    const svgPath = join(tempDir, 'icon.svg');
+    writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+    const svgThumb = getLocalAttachmentThumbnail(svgPath);
+    expect(svgThumb.exists).toBe(true);
+    expect(svgThumb.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+
+    const pngPath = join(tempDir, 'shot.png');
+    writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const pngThumb = getLocalAttachmentThumbnail(pngPath);
+    expect(pngThumb).toEqual({ exists: true, dataUrl: 'data:image/png;base64,MOCKTHUMB' });
+
+    const openOk = await openLocalAttachmentPath(pngPath);
+    expect(openOk).toEqual({ ok: true });
+    expect(openPathMock).toHaveBeenCalledWith(pngPath);
+
+    const revealOk = await openLocalAttachmentPath(pngPath, { revealInFolder: true });
+    expect(revealOk).toEqual({ ok: true });
+    expect(showItemInFolderMock).toHaveBeenCalledWith(pngPath);
+
+    const openMissing = await openLocalAttachmentPath(join(tempDir, 'missing.png'));
+    expect(openMissing.ok).toBe(false);
   });
 });

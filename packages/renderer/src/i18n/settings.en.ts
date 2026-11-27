@@ -183,28 +183,23 @@ export const SETTINGS_EN = {
 
   // Daemon & Remote section
   'settings.daemon.subtitle':
-    'Connect from MacBook or phone over LAN / Tailscale directly to your 24/7 daemon.',
+    'Connect this desktop workbench to the embedded local daemon or a 24/7 host over LAN / Tailscale.',
   'settings.daemon.connected': 'Connected · WS {status}',
   'settings.daemon.wsConnected': 'connected',
   'settings.daemon.wsReconnecting': 'reconnecting',
   'settings.daemon.wsDisconnected': 'disconnected',
   'settings.daemon.disconnected': 'Disconnected',
-  'settings.daemon.remoteAccessCardTitle': 'Remote Access Link',
-  'settings.daemon.webUiLink': 'Web UI / Remote Browser Link',
-  'settings.daemon.copyBaseUrl': 'Copy Base URL',
-  'settings.daemon.copyAuthLink': 'Copy Auth Link',
+  'settings.daemon.remoteAccessCardTitle': 'Daemon API Endpoint',
+  'settings.daemon.apiEndpoint': 'Local / Remote API Base URL (Desktop & 24h CLI only)',
+  'settings.daemon.copyBaseUrl': 'Copy Endpoint',
   'settings.daemon.copied': 'Copied',
   'settings.daemon.copy': 'Copy',
   'settings.daemon.copyFailed': 'Copy failed',
-  'settings.daemon.copyAuthFailedDesc': 'Could not copy authenticated link to clipboard.',
-  'settings.daemon.authLinkWarningPrefix': 'Includes secret token — browser strips',
-  'settings.daemon.authLinkWarningSuffix': 'on load.',
-  'settings.daemon.loopbackToggle': 'Loopback only — how to enable LAN / Tailscale access',
+  'settings.daemon.loopbackToggle': 'Loopback only — how to connect from another desktop app over LAN / Tailscale',
   'settings.daemon.loopbackDesc':
-    'Bound to {url} (local machine only). Restart the daemon bound to all interfaces with a bearer token, then open via your LAN or Tailscale IP:',
+    'Bound to {url} (local machine only). Restart the daemon bound to all interfaces with a bearer token, then connect from another 24hours desktop app or CLI via your LAN / Tailscale IP:',
   'settings.daemon.targetCardTitle': 'Target Daemon',
   'settings.daemon.diagnosticsCardTitle': 'Runtime Diagnostics',
-  'settings.daemon.urlLabel': 'Daemon URL',
   'settings.daemon.urlLabelElectron': 'Daemon URL (Local or Remote Host)',
   'settings.daemon.tokenLabel': 'Auth Token (optional)',
   'settings.daemon.tokenPlaceholder': 'Bearer token for remote LAN',
@@ -217,7 +212,6 @@ export const SETTINGS_EN = {
   'settings.daemon.ptyReady': 'ready',
   'settings.daemon.ptyOff': 'off',
   'settings.daemon.clientElectron': 'Electron Desktop',
-  'settings.daemon.clientWeb': 'Web Browser',
 
   // Agent CLIs section
   'settings.adapters.detectedCount': '{detected}/{total} detected',
