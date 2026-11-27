@@ -97,6 +97,13 @@ const INTERACTIVE_TRUST_PROMPT_PATTERNS: readonly RegExp[] = [
   /do you trust the files in this folder\?/i,
 ];
 
+const INTERACTIVE_TOOL_PERMISSION_PATTERNS: readonly RegExp[] = [
+  /requesting permission for:/i,
+  /\brun this command\?/i,
+  /\bdo you want to (?:proceed|run this command|allow)\b/i,
+  /\ballow once\b.*\ballow always\b/i,
+];
+
 /**
  * Returns `true` ONLY when `data` is non-empty and consists entirely of one or more
  * concatenated terminal emulator protocol auto-replies (never real human keystrokes).
@@ -107,8 +114,8 @@ export function isTerminalProtocolResponse(data: string): boolean {
 }
 
 /**
- * High-precision detector for interactive CLI trust-folder prompts that block on Enter
- * before an agent session emits hooks or starts work.
+ * High-precision detector for interactive CLI trust-folder and tool-permission prompts
+ * that block on human confirmation (Enter / option pick) before continuing.
  */
 export function detectInteractivePromptWaiting(cleanText: string): string | undefined {
   if (!cleanText) return undefined;
@@ -117,6 +124,11 @@ export function detectInteractivePromptWaiting(cleanText: string): string | unde
   for (const pattern of INTERACTIVE_TRUST_PROMPT_PATTERNS) {
     if (pattern.test(normalized)) {
       return 'Trust folder prompt awaiting confirmation';
+    }
+  }
+  for (const pattern of INTERACTIVE_TOOL_PERMISSION_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return 'Tool permission prompt awaiting confirmation';
     }
   }
   return undefined;

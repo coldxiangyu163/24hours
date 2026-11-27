@@ -32,7 +32,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    ```
 
 ### Review Pane
-1. Inspect bounded unified diff and merge readiness:
+1. Perform read-only review (do **not** modify repository files; you may run `24h` CLI and read-only `git`/inspection commands). Inspect bounded unified diff and merge readiness:
    ```bash
    24h tasks diff #N
    24h tasks merge-preview #N --json
@@ -43,16 +43,24 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    # or
    24h tasks review #N changes_requested "Fix edge case in src/foo.ts:42" --sha <headSha>
    ```
+3. Report your concise summary to Advisor (or directly to Dev when no Advisor pane exists):
+   ```bash
+   24h handoff advisor "Review verdict recorded for #N (@<shortSha>): <summary>" --task #N
+   ```
 
-### Advisor Pane
+### Advisor Pane (Unified Intake Entrypoint & Supervisor)
 1. Survey squad & board state:
    ```bash
    24h status
    24h tasks list
    24h read dev --lines 80
    ```
-2. Resolve review deadlocks or provide concise architectural guidance via `24h handoff dev "..." --task #N`.
-3. Run deterministic verification and execute local SHA-bound merge (when `mergeAuthority` permits `advisor` or `either`):
+2. Act as the unified intake entrypoint: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear scoped work to Dev (this lazily provisions the task worktree and moves the task to `active`):
+   ```bash
+   24h handoff dev "Pick up #N: <clear scope & acceptance criteria>" --task #N --kind assign
+   ```
+3. Synthesize multi-reviewer verdicts (`Review A` + `Review B`), deduplicate overlapping findings, confirm real production blockers before bouncing back to Dev, or break review deadlocks.
+4. Run deterministic verification and execute local SHA-bound merge (when `mergeAuthority` permits `advisor` or `either`):
    ```bash
    24h tasks verify #N
    24h tasks merge-preview #N --json
@@ -63,9 +71,12 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 ```bash
 24h health
 24h workspaces list --json
+24h workspaces show -w my-repo
 24h panes start all -w my-repo
 24h tasks create "Fix OAuth callback" --priority high -w my-repo
-24h handoff dev "Pick up #1 and add regression tests" --task #1 --queue -w my-repo
+# Route through Advisor (unified intake) or directly to Dev:
+24h handoff advisor "New requirement #1: triage, split if needed, and assign Dev" --task #1 --kind assign --queue -w my-repo
+24h handoff dev "Pick up #1 and add regression tests" --task #1 --kind assign --queue -w my-repo
 24h patrols run "Git Watchdog" -w my-repo
 24h alerts list -w my-repo
 ```
@@ -77,6 +88,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h health` | Daemon status, PID, uptime, SQLite/PTY health |
 | `24h adapters` | Detected local Agent CLIs & squad templates |
 | `24h workspaces [list]` | List workspaces with live running panes / open tasks |
+| `24h workspaces show [id-or-name]` | Show detailed workspace config (`reviewMode`, `mergeAuthority`, `panes`, `verifyCommands`) |
 | `24h workspaces create <name> <repoPath>` | Register repo (`--branch`, `--template`, `--no-worktree`, `--auto-start`) |
 | `24h workspaces rename <id-or-name> <newName...>` | Rename any workspace without switching |
 | `24h workspaces delete <id-or-name> --yes` | Remove workspace from daemon DB (keeps Git files) |
@@ -87,7 +99,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h send <pane> <msg...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text/local attachments to a pane (respects Draft Shield; `--attach` repeatable) |
 | `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--attach <path>] [--if-idle] [--queue]` | Tracked task/pane handoff with review-round enforcement & local file path injection |
 | `24h escalate <reason...> [--task #N] [--queue]` | Escalate to Advisor (or human review if no Advisor pane) |
-| `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`) |
+| `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`; alias `24h task`) |
 | `24h tasks show <id\|#N>` | Full task detail, attachments, verdicts, handoffs & events |
 | `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Create a task (repeatable `--attach` attaches real local file/image paths) |
 | `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Update task fields & attachments |

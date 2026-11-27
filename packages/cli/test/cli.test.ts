@@ -7,6 +7,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -321,6 +322,10 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         const wsIdx = mockWorkspaces.findIndex((w) => w.id === wid);
         if (wsIdx < 0) {
           sendJson(404, { error: { code: 'WORKSPACE_NOT_FOUND', message: `Workspace ${wid} not found` } });
+          return;
+        }
+        if (method === 'GET') {
+          sendJson(200, { workspace: mockWorkspaces[wsIdx]! });
           return;
         }
         if (method === 'PATCH') {
@@ -976,10 +981,20 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(adapterRes.stdout).toContain('squad-3pane');
   });
 
-  it('lists and creates workspaces', async () => {
+  it('lists, shows, and creates workspaces and accepts singular task/workspace aliases', async () => {
     const listRes = await execCli(['workspaces', '--url', baseUrl]);
     expect(listRes.code).toBe(0);
     expect(listRes.stdout).toContain('ws-1');
+
+    const showRes = await execCli(['workspaces', 'show', 'ws-1', '--url', baseUrl]);
+    expect(showRes.code).toBe(0);
+    expect(showRes.stdout).toContain('Workspace ws-1: 24hours');
+    expect(showRes.stdout).toContain('Review Mode:');
+    expect(showRes.stdout).toContain('Merge Authority:');
+
+    const aliasTaskRes = await execCli(['task', 'list', '--url', baseUrl]);
+    expect(aliasTaskRes.code).toBe(0);
+    expect(aliasTaskRes.stdout).toContain('task-1');
 
     const createRes = await execCli(
       ['workspaces', 'create', 'demo', './demo-repo', '--branch', 'develop', '--json'],
@@ -1866,14 +1881,27 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       expect(forcedRes.code).toBe(0);
       expect(lstatSync(join(conflictRoot, '24hours')).isSymbolicLink()).toBe(true);
 
-      // 7. installSkill auto-detects existing default roots under homeDir
+      // 7. installSkill auto-detects existing default roots under homeDir, including ~/.pi/agent (creating skills/)
       const fakeHome = join(tmpRoot, 'fake-home');
       mkdirSync(join(fakeHome, '.claude', 'skills'), { recursive: true });
       mkdirSync(join(fakeHome, '.codex', 'skills'), { recursive: true });
+      mkdirSync(join(fakeHome, '.pi', 'agent'), { recursive: true });
       const autoResult = installSkill({ homeDir: fakeHome });
       expect(autoResult.entries.map((e) => e.target)).toEqual([
         join(fakeHome, '.claude', 'skills', '24hours'),
         join(fakeHome, '.codex', 'skills', '24hours'),
+        join(fakeHome, '.pi', 'agent', 'skills', '24hours'),
+      ]);
+      expect(existsSync(join(fakeHome, '.pi', 'agent', 'skills', '24hours', 'SKILL.md'))).toBe(true);
+
+      // 7b. A broken/cyclic ~/.pi/agent symlink (ELOOP) MUST NOT prevent installing into valid targets
+      const brokenHome = join(tmpRoot, 'broken-pi-home');
+      mkdirSync(join(brokenHome, '.claude', 'skills'), { recursive: true });
+      mkdirSync(join(brokenHome, '.pi'), { recursive: true });
+      symlinkSync(join(brokenHome, '.pi', 'agent'), join(brokenHome, '.pi', 'agent'));
+      const resilientResult = installSkill({ homeDir: brokenHome });
+      expect(resilientResult.entries.map((e) => e.target)).toEqual([
+        join(brokenHome, '.claude', 'skills', '24hours'),
       ]);
 
       // 8. install-bin --dir <tmpBin>

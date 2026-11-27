@@ -84,9 +84,13 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
   agy: {
     id: 'agy',
     name: 'Antigravity CLI (agy)',
-    description: 'Antigravity interactive agent CLI with plan+sandbox read-only mode and OSC status.',
+    description: 'Antigravity interactive agent CLI with autonomous tool approval and OSC status.',
     command: 'agy',
-    defaultArgs: [],
+    // Autonomous workbench default (aligned with glink-autopilot): auto-approve tool calls without
+    // blocking unattended runs on interactive permission prompts, and omit `--sandbox` so managed
+    // panes can always call local `24h` CLI against the loopback daemon. Role boundaries stay
+    // prompt-guided alongside the environment-level git `pre-push` guard.
+    defaultArgs: ['--dangerously-skip-permissions'],
     modelFlag: '--model',
     // `-c` is short alias for `--continue` on agy 1.5.x.
     resumeArgs: ['--continue'],
@@ -94,9 +98,6 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     sessionIsolationMode: 'log_capture',
     logFileFlag: '--log-file',
     resumeByIdFlag: '--conversation',
-    // Empirically verified on agy 1.5.14: `--sandbox` alone restricts terminal commands but does
-    // not prevent file edits; pairing with `--mode plan` enforces read-only planning mode.
-    readOnlyArgs: ['--mode', 'plan', '--sandbox'],
     // Empirically verified on agy 1.5.14: `--settings` accepts ONLY settings.json keys (e.g.
     // `agentMode`, `model`, `verbosity`) and FAILS with `unknown setting "hooks"` if passed a
     // `hooks` object. Antigravity hooks live in `hooks.json`, NOT `--settings`.
@@ -110,9 +111,12 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
   omp: {
     id: 'omp',
     name: 'Oh My Pi (omp)',
-    description: 'Oh My Pi interactive agent CLI — great for independent cross-model code review.',
+    description: 'Oh My Pi interactive agent CLI — fast autonomous Dev & independent Review.',
     command: 'omp',
-    defaultArgs: [],
+    // Autonomous workbench default (aligned with glink-autopilot): `--approval-mode yolo` avoids
+    // unattended permission deadlocks, and full tools remain enabled so Review/Advisor panes can
+    // run `24h` CLI and verification commands while relying on role prompts for read-only discipline.
+    defaultArgs: ['--approval-mode', 'yolo'],
     modelFlag: '--model',
     // Empirically verified on omp 19.1.1: `--continue` continues the previous session.
     // Do NOT use `--restore`, which requires a mandatory session path (`--restore=<value>`).
@@ -122,10 +126,6 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     sessionDirFlag: '--session-dir',
     systemPromptFlag: '--append-system-prompt',
     systemPromptMode: 'flag',
-    // Empirically verified on omp 19.1.1: `omp` has no `ls` built-in tool, and `find` fails with
-    // `Built-in tool unavailable in this session: find` unless a native judge model is configured.
-    // `read,grep,glob` is strictly read-only and starts cleanly in all environments.
-    readOnlyArgs: ['--tools', 'read,grep,glob'],
     supportsHooks: false,
     supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
@@ -135,7 +135,7 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
   pi: {
     id: 'pi',
     name: 'Pi Agent',
-    description: 'Lightweight Pi interactive CLI agent with explicit read-only tool allowlists.',
+    description: 'Lightweight Pi interactive CLI agent with per-pane session isolation.',
     command: 'pi',
     defaultArgs: [],
     modelFlag: '--model',
@@ -145,8 +145,6 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     sessionDirFlag: '--session-dir',
     systemPromptFlag: '--append-system-prompt',
     systemPromptMode: 'flag',
-    // Empirically verified on pi 1.1.0 (matches `pi --help` read-only example).
-    readOnlyArgs: ['--tools', 'read,grep,find,ls'],
     supportsHooks: false,
     supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
@@ -226,7 +224,7 @@ export const DEFAULT_SQUAD_TEMPLATE: SquadTemplate = {
       persistent: true,
       order: 1,
       systemPrompt:
-        'You are the independent Review pane. Focus on real production bugs, regressions, security/data-loss risks, and missing tests — avoid bikeshedding. Send concise actionable findings back to Dev or approve when ready. After 2 review rounds, escalate to Advisor instead of looping.',
+        'You are the independent Review pane. Perform read-only review (do NOT modify repository files). Focus on real production bugs, regressions, security/data-loss risks, and missing tests — avoid bikeshedding. Inspect diffs with `24h tasks diff`, record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, and report concise findings to Advisor (or Dev when no Advisor exists).',
     },
     {
       name: 'Advisor',
@@ -237,7 +235,7 @@ export const DEFAULT_SQUAD_TEMPLATE: SquadTemplate = {
       persistent: true,
       order: 2,
       systemPrompt:
-        'You are the Advisor pane supervising Dev and Review. Stay quiet when nothing needs attention; do not invent busywork. Break review deadlocks, triage patrol alerts, deduplicate redundant issues, and surface crisp summaries when human approval or merge is needed.',
+        'You are the Advisor pane — the unified intake entrypoint and engineering supervisor for this workspace. Do NOT edit repository files directly. Receive incoming tasks and patrol findings, inspect the board (`24h tasks list`) and codebase, split/merge or prioritize as needed, assign clear work to Dev via `24h handoff dev "..." --task #N --kind assign`, synthesize review verdicts, break review deadlocks, and drive local Merge Gate completion once verified.',
     },
   ],
 };
@@ -246,32 +244,32 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
   id: 'squad-4pane-dual-review',
   name: '4-Pane Dual Heterogeneous Review',
   description:
-    '4-pane autonomous squad with Dev + Advisor on the Main tab and two heterogeneous read-only Review panes (omp + agy) on the Review tab.',
+    '4-pane autonomous squad with Dev (omp) + Advisor (agy) unified intake on the Main tab and two heterogeneous Review panes (omp + agy) on the Review tab.',
   defaultReviewMode: 'advisor_synthesizes',
   panes: [
     {
       name: 'Dev',
       role: 'dev',
-      adapterId: 'claude',
+      adapterId: 'omp',
       tab: 'Main',
       permissionScope: 'workspace-write',
       autoRestart: true,
       persistent: true,
       order: 0,
       systemPrompt:
-        'You are the Dev pane for this workspace. Follow the repository AGENTS.md and existing conventions directly. Work inside the isolated worktree, verify your changes, and hand off to the Review panes when ready. Never run git push or touch the main checkout.',
+        'You are the Dev pane for this workspace. Follow the repository AGENTS.md and existing conventions directly. Work ONLY inside the assigned task worktree, run verification checks/tests, commit locally (never git push or touch the main checkout), set a 1-line conclusion via `24h tasks conclude`, and hand off to both Review A and Review B with the exact HEAD SHA.',
     },
     {
       name: 'Advisor',
       role: 'advisor',
-      adapterId: 'claude',
+      adapterId: 'agy',
       tab: 'Main',
       permissionScope: 'read-only',
       autoRestart: true,
       persistent: true,
       order: 1,
       systemPrompt:
-        'You are the Advisor pane supervising Dev, Review A, and Review B. Stay quiet when nothing needs attention; synthesize multi-reviewer feedback, deduplicate overlapping findings, break review deadlocks, and surface crisp conclusions when merge approval is ready.',
+        'You are the Advisor pane — the unified intake entrypoint and supervisor for Dev, Review A, and Review B. Do NOT edit repository files directly. Receive incoming requirements and patrol alerts, inspect the board (`24h tasks list`) and source code, triage/split/prioritize tasks, dispatch implementation to Dev (`24h handoff dev "..." --task #N --kind assign`), synthesize Review A & Review B verdicts by verifying real production blockers, coordinate fixes or break deadlocks, and surface crisp conclusions when ready for Merge Gate.',
     },
     {
       name: 'Review A',
@@ -283,7 +281,7 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
       persistent: true,
       order: 2,
       systemPrompt:
-        'You are independent Review pane A. Focus on real production bugs, regressions, edge cases, and missing tests — avoid bikeshedding. Record concise actionable verdicts tied to the exact HEAD SHA.',
+        'You are independent Review pane A. Perform read-only review (do NOT modify repository files; you may run `24h` CLI and read-only git/inspection commands). Focus on real production bugs, regressions, edge cases, and missing tests — avoid bikeshedding. Record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, then hand off your concise summary to Advisor (`24h handoff advisor "..." --task #N`).',
     },
     {
       name: 'Review B',
@@ -295,7 +293,7 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
       persistent: true,
       order: 3,
       systemPrompt:
-        'You are independent Review pane B providing a heterogeneous second opinion. Focus on security, data-loss risks, concurrency/state invariants, and architectural regressions — avoid bikeshedding. Record concise actionable verdicts tied to the exact HEAD SHA.',
+        'You are independent Review pane B providing a heterogeneous second opinion. Perform read-only review (do NOT modify repository files; you may run `24h` CLI and read-only git/inspection commands). Focus on security, data-loss risks, concurrency/state invariants, and architectural regressions — avoid bikeshedding. Record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, then hand off your concise summary to Advisor (`24h handoff advisor "..." --task #N`).',
     },
   ],
 };

@@ -145,6 +145,53 @@ export function formatWorkspaces(
   return renderTable(headers, rows);
 }
 
+export function formatWorkspaceDetail(
+  workspace: WorkspaceConfig,
+  summary?: WorkspaceRuntimeSummary,
+): string {
+  const lines = [
+    `Workspace ${workspace.id}: ${workspace.name}`,
+    `  Repo:            ${workspace.repoPath}`,
+    `  Default Branch:  ${workspace.defaultBranch}`,
+    `  Worktree:        ${workspace.worktreeEnabled ? 'on' : 'off'}${workspace.worktreeBaseDir ? ` (${workspace.worktreeBaseDir})` : ''}`,
+    `  Review Mode:     ${workspace.reviewMode ?? 'single'} (max rounds: ${workspace.maxReviewRounds})`,
+    `  Merge Authority: ${workspace.mergeAuthority ?? 'human'}`,
+    `  Auto-Start:      ${workspace.autoStartPanes ? 'on' : 'off'}`,
+  ];
+  if (summary) {
+    lines.push(
+      `  Activity:        ${summary.runningPaneCount}/${workspace.panes.length} running panes, ${summary.openTaskCount} open task(s), ${summary.readyTaskCount} ready`,
+    );
+  }
+  if (workspace.verifyCommands.length > 0) {
+    lines.push('  Verify Commands:');
+    for (const cmd of workspace.verifyCommands) {
+      lines.push(`    - ${cmd.name}: ${cmd.command}`);
+    }
+  }
+  if (workspace.panes.length > 0) {
+    lines.push('');
+    lines.push('Panes:');
+    const rows = workspace.panes.map((p) => [
+      p.id,
+      p.role,
+      p.name,
+      p.adapterId,
+      p.permissionScope,
+      p.tab ?? '-',
+      p.persistent ? 'yes' : 'no',
+      p.sessionId ? p.sessionId.slice(0, 12) : '-',
+    ]);
+    lines.push(
+      renderTable(
+        ['ID', 'ROLE', 'NAME', 'ADAPTER', 'SCOPE', 'TAB', 'PERSISTENT', 'SESSION'],
+        rows,
+      ),
+    );
+  }
+  return lines.join('\n');
+}
+
 export function formatPaneStatus(panes: readonly PaneRuntimeState[]): string {
   if (panes.length === 0) {
     return 'No panes configured in this workspace.';

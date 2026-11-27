@@ -37,6 +37,7 @@ interface TaskCardProps {
   isSelected: boolean;
   isDragging?: boolean;
   hasDevPane: boolean;
+  dispatchTargetName?: string;
   hasReviewPane: boolean;
   onClick: () => void;
   onDragStart?: (taskId: string) => void;
@@ -228,6 +229,7 @@ export function TaskCard({
   isSelected,
   isDragging = false,
   hasDevPane,
+  dispatchTargetName,
   hasReviewPane,
   onClick,
   onDragStart,
@@ -548,7 +550,11 @@ export function TaskCard({
                 type="button"
                 data-testid={`task-quick-dispatch-${task.id}`}
                 disabled={!hasDevPane}
-                title={hasDevPane ? t('board.card.dispatchTitle') : t('board.card.noDevPane')}
+                title={
+                  hasDevPane
+                    ? t('board.card.dispatchTitle', { name: dispatchTargetName ?? 'Dev' })
+                    : t('board.card.noDevPane')
+                }
                 onClick={(e) => {
                   e.stopPropagation();
                   onQuickDispatch?.(task);
@@ -556,7 +562,11 @@ export function TaskCard({
                 className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Send className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
-                <span className="truncate">{t('board.card.dispatch')}</span>
+                <span className="truncate">
+                  {dispatchTargetName
+                    ? t('board.card.dispatchTo', { name: dispatchTargetName })
+                    : t('board.card.dispatch')}
+                </span>
               </button>
             )}
 

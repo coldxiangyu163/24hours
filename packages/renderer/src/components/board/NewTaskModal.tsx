@@ -23,7 +23,8 @@ import {
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
-import { Switch } from '../common/Switch';
+
+type DispatchTarget = 'none' | 'advisor' | 'dev';
 
 interface NewTaskModalProps {
   open: boolean;
@@ -36,6 +37,11 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const createTask = useAppStore((s) => s.createTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
 
+  const advisorPane = activeWorkspace?.panes.find((p) => p.role === 'advisor');
+  const devPane =
+    activeWorkspace?.panes.find((p) => p.role === 'dev') ?? activeWorkspace?.panes[0];
+  const defaultDispatchTarget: DispatchTarget = advisorPane ? 'advisor' : 'none';
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('medium');
@@ -44,8 +50,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [branchName, setBranchName] = useState('');
   const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
-  const [dispatchToDev, setDispatchToDev] = useState(false);
+  const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget>(defaultDispatchTarget);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setDispatchTarget(advisorPane ? 'advisor' : 'none');
+  }, [open, advisorPane?.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -61,7 +72,14 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
 
   if (!open || !activeWorkspace) return null;
 
-  const devPane = activeWorkspace.panes.find((p) => p.role === 'dev') ?? activeWorkspace.panes[0];
+  const effectiveDispatchTarget: DispatchTarget =
+    dispatchTarget === 'advisor' && !advisorPane
+      ? devPane
+        ? 'dev'
+        : 'none'
+      : dispatchTarget === 'dev' && !devPane
+        ? 'none'
+        : dispatchTarget;
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const submitShortcut = isMac ? '⌘↵' : 'Ctrl↵';
@@ -75,17 +93,32 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         .map((s) => s.trim())
         .filter(Boolean);
 
+      const initialStatus: TaskStatus =
+        effectiveDispatchTarget === 'dev'
+          ? 'active'
+          : effectiveDispatchTarget === 'advisor'
+            ? 'inbox'
+            : status;
+
       const created = await createTask({
         title: title.trim(),
         description: description.trim(),
         priority,
-        status: dispatchToDev ? 'active' : status,
+        status: initialStatus,
         labels,
         ...(attachments.length > 0 ? { attachments } : {}),
         branchName: branchName.trim() || undefined,
       });
 
-      if (created && dispatchToDev && devPane) {
+      if (created && effectiveDispatchTarget === 'advisor' && advisorPane) {
+        await handoffTask(created.id, {
+          toPaneId: advisorPane.id,
+          kind: 'assign',
+          message: `New incoming task [${created.title}]: ${created.description || 'Please inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`,
+          ...(attachments.length > 0 ? { attachments } : {}),
+          respectDraftShield: true,
+        });
+      } else if (created && effectiveDispatchTarget === 'dev' && devPane) {
         await handoffTask(created.id, {
           toPaneId: devPane.id,
           kind: 'assign',
@@ -101,7 +134,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         setLabelsInput('');
         setBranchName('');
         setAttachments([]);
-        setDispatchToDev(false);
+        setDispatchTarget(advisorPane ? 'advisor' : 'none');
         onClose();
       }
     } finally {
@@ -252,13 +285,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               <select
                 data-testid="task-status-select"
                 aria-label={t('board.newTaskModal.initialColumnAria')}
-                disabled={dispatchToDev}
+                disabled={effectiveDispatchTarget !== 'none'}
                 title={
-                  dispatchToDev
+                  effectiveDispatchTarget === 'dev'
                     ? t('board.newTaskModal.dispatchedStartsActive')
-                    : t('board.newTaskModal.initialColumnTitle')
+                    : effectiveDispatchTarget === 'advisor'
+                      ? t('board.newTaskModal.advisorStartsInbox')
+                      : t('board.newTaskModal.initialColumnTitle')
                 }
-                value={dispatchToDev ? 'active' : status}
+                value={
+                  effectiveDispatchTarget === 'dev'
+                    ? 'active'
+                    : effectiveDispatchTarget === 'advisor'
+                      ? 'inbox'
+                      : status
+                }
                 onChange={(e) => setStatus(e.target.value as TaskStatus)}
                 className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-55"
               >
@@ -301,25 +342,69 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             </div>
           </div>
 
-          {/* Footer: Dispatch Switch on left, Cancel & Create Task on right */}
+          {/* Footer: Unified Intake Route Selector on left, Cancel & Create Task on right */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-5 py-3">
-            {devPane ? (
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="new-task-dispatch-switch"
-                  size="sm"
-                  checked={dispatchToDev}
-                  onChange={setDispatchToDev}
-                  disabled={submitting}
-                  aria-label={t('board.newTaskModal.dispatchTo', { name: devPane.name })}
-                />
-                <label
-                  htmlFor="new-task-dispatch-switch"
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] select-none"
-                >
+            {advisorPane || devPane ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
                   <Send className="h-3 w-3 text-[var(--accent-fg)]" />
-                  <span>{t('board.newTaskModal.dispatchTo', { name: devPane.name })}</span>
-                </label>
+                  <span>{t('board.newTaskModal.dispatchLabel')}</span>
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label={t('board.newTaskModal.dispatchLabel')}
+                  className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+                >
+                  {advisorPane && (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveDispatchTarget === 'advisor'}
+                      data-testid="new-task-route-advisor"
+                      disabled={submitting}
+                      onClick={() => setDispatchTarget('advisor')}
+                      className={`h-6 rounded px-2 text-[11px] font-medium transition ${
+                        effectiveDispatchTarget === 'advisor'
+                          ? 'bg-[var(--accent)] text-white shadow-2xs'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {t('board.newTaskModal.dispatchAdvisor', { name: advisorPane.name })}
+                    </button>
+                  )}
+                  {devPane && (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveDispatchTarget === 'dev'}
+                      data-testid="new-task-route-dev"
+                      disabled={submitting}
+                      onClick={() => setDispatchTarget('dev')}
+                      className={`h-6 rounded px-2 text-[11px] font-medium transition ${
+                        effectiveDispatchTarget === 'dev'
+                          ? 'bg-[var(--accent)] text-white shadow-2xs'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {t('board.newTaskModal.dispatchDev', { name: devPane.name })}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={effectiveDispatchTarget === 'none'}
+                    data-testid="new-task-route-none"
+                    disabled={submitting}
+                    onClick={() => setDispatchTarget('none')}
+                    className={`h-6 rounded px-2 text-[11px] font-medium transition ${
+                      effectiveDispatchTarget === 'none'
+                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {t('board.newTaskModal.dispatchNone')}
+                  </button>
+                </div>
               </div>
             ) : (
               <span />

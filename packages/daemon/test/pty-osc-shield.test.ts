@@ -481,13 +481,21 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
     expect(buf.getRaw()).toContain('⠋ 1s Working…\r⠙ 2s Working…\r⠹ 3s Done\r\n');
   });
 
-  it('detects interactive trust-folder prompts with high precision', () => {
+  it('detects interactive trust-folder and tool-permission prompts with high precision', () => {
     expect(detectInteractivePromptWaiting('Do you trust the contents of this project?')).toBe(
       'Trust folder prompt awaiting confirmation',
     );
     expect(
       detectInteractivePromptWaiting('  Do you trust the files in this folder?  [Enter]'),
     ).toBe('Trust folder prompt awaiting confirmation');
+    expect(
+      detectInteractivePromptWaiting(
+        'Requesting permission for: git -C /repo show --stat\nRun this command?\n> 1. Yes, run command',
+      ),
+    ).toBe('Tool permission prompt awaiting confirmation');
+    expect(detectInteractivePromptWaiting('Run this command? [y/N]')).toBe(
+      'Tool permission prompt awaiting confirmation',
+    );
     expect(detectInteractivePromptWaiting('Working on src/app.ts...')).toBeUndefined();
     expect(detectInteractivePromptWaiting('')).toBeUndefined();
   });

@@ -260,7 +260,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--no-alt-screen',
       ]);
 
-      // 3. agy: `--mode plan --sandbox`, `--continue` (solo fallback when no sessionId), `--log-file`, `--model`, and MUST NOT inject `--settings` hooks!
+      // 3. agy: `--dangerously-skip-permissions`, `--continue` (solo fallback when no sessionId), `--log-file`, `--model`, and MUST NOT inject `--settings` hooks or loopback-blocking `--sandbox`!
       const agySpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_agy',
@@ -272,19 +272,18 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
       const expectedAgyLog = resolvePaneLogFilePath(dataDir, 'agy', 'pane_agy');
       expect(agySpec.logFilePath).toBe(expectedAgyLog);
       expect(agySpec.args).toEqual([
+        '--dangerously-skip-permissions',
         '--continue',
         '--log-file',
         expectedAgyLog,
-        '--mode',
-        'plan',
-        '--sandbox',
         '--model',
         'gemini-3-pro',
       ]);
       expect(agySpec.args).not.toContain('--settings');
+      expect(agySpec.args).not.toContain('--sandbox');
       expect(agySpec.settingsPath).toBeUndefined();
 
-      // 4. omp: `--continue` (when session dir has files), `--session-dir <paneDir>`, `--tools read,grep,glob`, `--model`, `--append-system-prompt`
+      // 4. omp: `--approval-mode yolo`, `--continue` (when session dir has files), `--session-dir <paneDir>`, `--model`, `--append-system-prompt` (prompt-guided read-only without stripping bash)
       const ompSpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_omp',
@@ -297,18 +296,19 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
       const expectedOmpDir = resolvePaneSessionDir(dataDir, 'pane_omp');
       expect(ompSpec.sessionDir).toBe(expectedOmpDir);
       expect(ompSpec.args).toEqual([
+        '--approval-mode',
+        'yolo',
         '--continue',
         '--session-dir',
         expectedOmpDir,
-        '--tools',
-        'read,grep,glob',
         '--model',
         'o3',
         '--append-system-prompt',
         'Be concise.',
       ]);
+      expect(ompSpec.args).not.toContain('--tools');
 
-      // 5. pi: `--continue` (when session dir has files), `--session-dir <paneDir>`, `--tools read,grep,find,ls`, `--model`, `--append-system-prompt`
+      // 5. pi: `--continue` (when session dir has files), `--session-dir <paneDir>`, `--model`, `--append-system-prompt` (prompt-guided read-only without stripping bash)
       const piSpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_pi',
@@ -324,13 +324,12 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--continue',
         '--session-dir',
         expectedPiDir,
-        '--tools',
-        'read,grep,find,ls',
         '--model',
         'sonnet',
         '--append-system-prompt',
         'Read only.',
       ]);
+      expect(piSpec.args).not.toContain('--tools');
 
       // 6. gemini: `--resume latest`, `--approval-mode plan`, `-m`
       const geminiSpec = ptyManager.resolveSpawnSpecForPane(

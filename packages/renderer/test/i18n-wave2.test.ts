@@ -711,7 +711,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('已知悉');
 
     // Non-overlapping TaskCard footer primary CTAs + persistent terminal jump pills
-    expect(html).toContain('派发开发');
+    expect(html).toContain('交给 Advisor');
     expect(html).toContain('提交评审');
     expect(html).toContain('合入 main');
     expect(html).toContain('data-testid="task-jump-pane-t-inbox"');

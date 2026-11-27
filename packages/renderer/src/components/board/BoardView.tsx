@@ -202,6 +202,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const devPane = activeWorkspace.panes.find((p) => p.role === 'dev');
   const reviewPane = activeWorkspace.panes.find((p) => p.role === 'review');
   const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
+  // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
+  const intakePane = advisorPane ?? devPane;
 
   const roleQuickPanes = [devPane, reviewPane, advisorPane].filter(
     (p): p is NonNullable<typeof p> => Boolean(p),
@@ -259,11 +261,14 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
         const sentAttachments = quickAttachments;
         setQuickTitle('');
         setQuickAttachments([]);
-        if (dispatchImmediately && devPane) {
+        if (dispatchImmediately && intakePane) {
+          const isAdvisor = intakePane.role === 'advisor';
           void handoffTask(created.id, {
-            toPaneId: devPane.id,
+            toPaneId: intakePane.id,
             kind: 'assign',
-            message: `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
+            message: isAdvisor
+              ? `New incoming task "${created.title}": inspect the board and codebase, triage/split if needed, and assign Dev via \`24h handoff dev ... --kind assign\`.`
+              : `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
             ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}),
             respectDraftShield: true,
           });
@@ -310,7 +315,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      const shouldDispatch = (e.metaKey || e.ctrlKey) && Boolean(devPane);
+      const shouldDispatch = (e.metaKey || e.ctrlKey) && Boolean(intakePane);
       void handleQuickCreate(shouldDispatch);
     }
   };
@@ -330,11 +335,14 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   };
 
   const handleQuickDispatch = (task: Task) => {
-    if (!devPane) return;
+    if (!intakePane) return;
+    const isAdvisor = intakePane.role === 'advisor';
     void handoffTask(task.id, {
-      toPaneId: devPane.id,
+      toPaneId: intakePane.id,
       kind: 'assign',
-      message: `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
+      message: isAdvisor
+        ? `New incoming task "${task.title}": ${task.description || 'Inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
+        : `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
       respectDraftShield: true,
     });
   };
@@ -421,7 +429,10 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                 void handleQuickPaste(e);
               }}
               onKeyDown={handleQuickInputKeyDown}
-              placeholder={t('board.quickCreate.placeholder', { shortcut: modKey })}
+              placeholder={t('board.quickCreate.placeholder', {
+                shortcut: modKey,
+                name: intakePane?.name ?? 'Advisor',
+              })}
               aria-label={t('board.quickCreate.aria')}
               className="h-7 w-full min-w-[160px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
             />
@@ -454,17 +465,20 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
               >
                 <span>{t('board.quickCreate.add')}</span>
               </button>
-              {devPane && (
+              {intakePane && (
                 <button
                   type="button"
                   data-testid="board-quick-create-dispatch"
                   disabled={quickCreating}
-                  title={t('board.quickCreate.dispatchTitle', { shortcut: modKey })}
+                  title={t('board.quickCreate.dispatchTitle', {
+                    shortcut: modKey,
+                    name: intakePane.name,
+                  })}
                   onClick={() => void handleQuickCreate(true)}
                   className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 text-[11px] font-medium text-white shadow-2xs transition hover:brightness-110 disabled:opacity-50"
                 >
                   <Send className="h-2.5 w-2.5 shrink-0" />
-                  <span>{t('board.quickCreate.dispatch')}</span>
+                  <span>{t('board.quickCreate.dispatchTo', { name: intakePane.name })}</span>
                 </button>
               )}
             </div>
@@ -809,7 +823,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                         panes={activeWorkspace.panes}
                         isSelected={selectedTaskId === task.id}
                         isDragging={draggingTaskId === task.id}
-                        hasDevPane={Boolean(devPane)}
+                        hasDevPane={Boolean(intakePane)}
+                        dispatchTargetName={intakePane?.name}
                         hasReviewPane={Boolean(reviewPane)}
                         onClick={() => {
                           setScrollToMergeGate(false);
@@ -892,12 +907,16 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                                 <div className="mt-1.5 flex items-center justify-end gap-1">
                                   <button
                                     type="button"
-                                    disabled={!devPane}
+                                    disabled={!intakePane}
                                     onClick={() => handleQuickDispatch(pt)}
                                     className="inline-flex h-5 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                                   >
                                     <Send className="h-2.5 w-2.5 text-emerald-500" />
-                                    <span>{t('board.card.dispatch')}</span>
+                                    <span>
+                                      {intakePane
+                                        ? t('board.card.dispatchTo', { name: intakePane.name })
+                                        : t('board.card.dispatch')}
+                                    </span>
                                   </button>
                                   <button
                                     type="button"

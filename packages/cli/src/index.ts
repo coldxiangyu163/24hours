@@ -97,6 +97,7 @@ import {
   formatTaskRef,
   formatTasksList,
   formatVerifyResult,
+  formatWorkspaceDetail,
   formatWorkspaces,
   getHandoffDeliveryError,
   type EnrichedAdapter,
@@ -161,8 +162,8 @@ export function buildHelpText(baseUrl: string): string {
     '      Check daemon health, uptime, SQLite/PTY status.',
     '  24h adapters',
     '      List detected local Agent CLIs and squad templates.',
-    '  24h workspaces [list | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]',
-    '      List workspaces with live activity, create (--branch, --template, --no-worktree, --auto-start), rename, or delete.',
+    '  24h workspaces [list | show [id-or-name] | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]',
+    '      List workspaces with live activity, show details, create (--branch, --template, --no-worktree, --auto-start), rename, or delete.',
     '  24h status',
     '      Show live status of all panes in the workspace.',
     '  24h panes [list | start <pane|all> | stop <pane|all> | restart <pane|all> | interrupt <pane>]',
@@ -508,12 +509,22 @@ export async function runCli(
       return 0;
     }
 
-    // --- 24h workspaces [list|create|rename|delete] ---
-    if (command === 'workspaces') {
+    // --- 24h workspaces [list|show|create|rename|delete] (alias: workspace) ---
+    if (command === 'workspaces' || command === 'workspace') {
       const sub = rest[0] ?? 'list';
       if (sub === 'list') {
         const data = await client.request<ListWorkspacesResponse>('GET', API_ROUTES.WORKSPACES);
         printOutput(globals.json, data, formatWorkspaces(data.workspaces, data.summaries));
+        return 0;
+      }
+
+      if (sub === 'show') {
+        const targetRef = rest[1];
+        const wid = targetRef
+          ? await client.resolveWorkspaceByRef(targetRef)
+          : await client.resolveWorkspaceId(globals, env, cwd);
+        const data = await client.request<WorkspaceResponse>('GET', API_ROUTES.workspace(wid));
+        printOutput(globals.json, data, formatWorkspaceDetail(data.workspace));
         return 0;
       }
 
@@ -586,7 +597,7 @@ export async function runCli(
       }
 
       throw new CliUsageError(
-        `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]`,
+        `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | show [id-or-name] | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]`,
       );
     }
 
@@ -952,8 +963,8 @@ export async function runCli(
       return emitHandoffResult(globals.json, data, writeOut, writeErr, { escalated: true });
     }
 
-    // --- 24h tasks [...] ---
-    if (command === 'tasks') {
+    // --- 24h tasks [...] (alias: task) ---
+    if (command === 'tasks' || command === 'task') {
       const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const sub = rest[0] ?? 'list';
 

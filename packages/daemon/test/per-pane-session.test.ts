@@ -545,4 +545,77 @@ setInterval(() => {}, 1000);
     daemon2.ptyManager.removePaneSession(ws.id, paneId);
     expect(existsSync(sessionDir)).toBe(false);
   });
+
+  it('routes Advisor unified intake without prematurely provisioning a worktree or moving out of inbox until Dev is assigned', async () => {
+    const dataDir = makeTempDir('24h-advisor-intake-');
+    const repoDir = initTempGitRepo();
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Advisor Intake WS',
+      repoPath: repoDir,
+      worktreeEnabled: true,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'Advisor',
+          role: 'advisor',
+          adapterId: 'shell',
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.startPane(ws.id, advisorPane.id);
+
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Advisor triages before Dev',
+      status: 'inbox',
+    })!;
+
+    // 1. Hand off to Advisor with kind='assign' -> stays in inbox, NO worktree created yet!
+    const intakeRes = await daemon.orchestrator.handoffTask(ws.id, task.id, {
+      toPaneId: advisorPane.id,
+      kind: 'assign',
+      message: 'Please triage and decide how to split or dispatch',
+      respectDraftShield: false,
+    });
+    expect(intakeRes.task.status).toBe('inbox');
+    expect(intakeRes.task.assignedPaneId).toBe(advisorPane.id);
+    expect(intakeRes.task.worktreePath).toBeUndefined();
+
+    // 2. Advisor hands off to Dev with kind='assign' -> provisions worktree and moves to active!
+    const devRes = await daemon.orchestrator.handoffTask(ws.id, task.id, {
+      fromPaneId: advisorPane.id,
+      toPaneId: devPane.id,
+      kind: 'assign',
+      message: 'Implement in isolated worktree',
+      respectDraftShield: false,
+    });
+    expect(devRes.task.status).toBe('active');
+    expect(devRes.task.assignedPaneId).toBe(devPane.id);
+    expect(devRes.task.worktreePath).toBeTruthy();
+  });
 });

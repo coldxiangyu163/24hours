@@ -239,9 +239,6 @@ describe('@24hours/shared contracts', () => {
     for (const id of agentAdapters) {
       const preset = DEFAULT_CLI_ADAPTERS[id];
       expect(preset.resumeArgs && preset.resumeArgs.length > 0, `${id}.resumeArgs`).toBe(true);
-      expect(preset.readOnlyArgs && preset.readOnlyArgs.length > 0, `${id}.readOnlyArgs`).toBe(
-        true,
-      );
     }
 
     // claude: session-scoped --settings hooks
@@ -260,24 +257,27 @@ describe('@24hours/shared contracts', () => {
     expect(DEFAULT_CLI_ADAPTERS.codex.systemPromptConfigKey).toBe('developer_instructions');
     expect(DEFAULT_CLI_ADAPTERS.codex.readOnlyArgs).toEqual(['-s', 'read-only']);
 
-    // agy: plan + sandbox read-only; --settings does NOT accept hooks
+    // agy: autonomous --dangerously-skip-permissions default (no loopback-blocking --sandbox);
+    // --settings does NOT accept hooks
+    expect(DEFAULT_CLI_ADAPTERS.agy.defaultArgs).toEqual(['--dangerously-skip-permissions']);
     expect(DEFAULT_CLI_ADAPTERS.agy.resumeArgs).toEqual(['--continue']);
-    expect(DEFAULT_CLI_ADAPTERS.agy.readOnlyArgs).toEqual(['--mode', 'plan', '--sandbox']);
+    expect(DEFAULT_CLI_ADAPTERS.agy.readOnlyArgs).toBeUndefined();
     expect(DEFAULT_CLI_ADAPTERS.agy.settingsFlag).toBe('--settings');
     expect(DEFAULT_CLI_ADAPTERS.agy.supportsScopedSettingsHooks).toBe(false);
 
-    // omp: fixed broken --restore -> --continue, append system prompt, safe read-only tool list
+    // omp: autonomous --approval-mode yolo default + prompt-guided read-only (no tool stripping)
+    expect(DEFAULT_CLI_ADAPTERS.omp.defaultArgs).toEqual(['--approval-mode', 'yolo']);
     expect(DEFAULT_CLI_ADAPTERS.omp.resumeArgs).toEqual(['--continue']);
     expect(DEFAULT_CLI_ADAPTERS.omp.resumeArgs).not.toContain('--restore');
     expect(DEFAULT_CLI_ADAPTERS.omp.systemPromptFlag).toBe('--append-system-prompt');
     expect(DEFAULT_CLI_ADAPTERS.omp.systemPromptMode).toBe('flag');
-    expect(DEFAULT_CLI_ADAPTERS.omp.readOnlyArgs).toEqual(['--tools', 'read,grep,glob']);
+    expect(DEFAULT_CLI_ADAPTERS.omp.readOnlyArgs).toBeUndefined();
 
-    // pi: --continue, --append-system-prompt, read-only tool allowlist
+    // pi: --continue, --append-system-prompt, prompt-guided read-only (no tool stripping)
     expect(DEFAULT_CLI_ADAPTERS.pi.resumeArgs).toEqual(['--continue']);
     expect(DEFAULT_CLI_ADAPTERS.pi.systemPromptFlag).toBe('--append-system-prompt');
     expect(DEFAULT_CLI_ADAPTERS.pi.systemPromptMode).toBe('flag');
-    expect(DEFAULT_CLI_ADAPTERS.pi.readOnlyArgs).toEqual(['--tools', 'read,grep,find,ls']);
+    expect(DEFAULT_CLI_ADAPTERS.pi.readOnlyArgs).toBeUndefined();
 
     // gemini: --resume latest, --approval-mode plan
     expect(DEFAULT_CLI_ADAPTERS.gemini.resumeArgs).toEqual(['--resume', 'latest']);
@@ -942,14 +942,14 @@ describe('@24hours/shared contracts', () => {
       {
         name: 'Dev',
         role: 'dev',
-        adapterId: 'claude',
+        adapterId: 'omp',
         tab: 'Main',
         permissionScope: 'workspace-write',
       },
       {
         name: 'Advisor',
         role: 'advisor',
-        adapterId: 'claude',
+        adapterId: 'agy',
         tab: 'Main',
         permissionScope: 'read-only',
       },

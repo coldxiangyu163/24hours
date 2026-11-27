@@ -8,6 +8,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -21,7 +22,12 @@ export const DEFAULT_AGENT_SKILL_ROOTS = [
   '.config/opencode/skills',
   '.gemini/skills',
   '.omp/agent/skills',
+  '.pi/agent/skills',
 ] as const;
+
+const PARENT_DETECTED_SKILL_ROOTS: readonly { parent: string; skills: string }[] = [
+  { parent: '.pi/agent', skills: '.pi/agent/skills' },
+];
 
 export interface SkillInstallEntry {
   target: string;
@@ -124,11 +130,42 @@ function safeRealpath(targetPath: string): string {
   }
 }
 
+function safeIsDirectory(targetPath: string): boolean {
+  try {
+    return statSync(targetPath).isDirectory();
+  } catch {
+    // Isolate EACCES / ELOOP / ENOENT so one broken agent dir never blocks installing others
+    return false;
+  }
+}
+
 function getDefaultSkillTargetRoots(homeDir: string): string[] {
-  const existing = DEFAULT_AGENT_SKILL_ROOTS.map((rel) => join(homeDir, rel)).filter((dir) =>
-    existsSync(dir),
-  );
-  if (existing.length > 0) return existing;
+  const detected: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (dir: string) => {
+    const key = normalize(dir);
+    if (!seen.has(key)) {
+      seen.add(key);
+      detected.push(dir);
+    }
+  };
+
+  for (const rel of DEFAULT_AGENT_SKILL_ROOTS) {
+    const dir = join(homeDir, rel);
+    if (safeIsDirectory(dir)) {
+      pushUnique(dir);
+    }
+  }
+
+  for (const entry of PARENT_DETECTED_SKILL_ROOTS) {
+    const parentDir = join(homeDir, entry.parent);
+    if (safeIsDirectory(parentDir)) {
+      pushUnique(join(homeDir, entry.skills));
+    }
+  }
+
+  if (detected.length > 0) return detected;
   return [join(homeDir, DEFAULT_AGENT_SKILL_ROOTS[0])];
 }
 

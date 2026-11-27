@@ -164,11 +164,13 @@ export class Orchestrator {
     if (req.taskId) {
       task = this.store.getTaskInWorkspace(workspaceId, req.taskId);
       if (task) {
-        // Ensure task worktree exists when dispatching to Dev in a worktree-enabled workspace
+        // Ensure task worktree exists when dispatching to Dev in a worktree-enabled workspace.
+        // Never eagerly create a worktree when handing off to Advisor (unified intake) or Review.
         if (
           workspace.worktreeEnabled &&
           !task.worktreePath &&
-          (toPane.role === 'dev' || req.kind === 'assign') &&
+          (toPane.role === 'dev' ||
+            (req.kind === 'assign' && toPane.role !== 'advisor' && toPane.role !== 'review')) &&
           (await this.gitManager.isGitRepo(workspace.repoPath))
         ) {
           try {
@@ -323,12 +325,16 @@ export class Orchestrator {
     const manualEscalation = req.kind === 'advisor_escalation' && !capExceeded;
     const escalated = capExceeded || manualEscalation;
 
-    // Lazily provision an isolated worktree when dispatching to Dev if repo is a valid Git checkout
+    // Lazily provision an isolated worktree when dispatching to Dev if repo is a valid Git checkout.
+    // Never eagerly provision a worktree for Advisor intake or Review handoffs.
     if (
       !escalated &&
       workspace.worktreeEnabled &&
       !task.worktreePath &&
-      (req.kind === 'assign' || requestedTarget.role === 'dev')
+      (requestedTarget.role === 'dev' ||
+        (req.kind === 'assign' &&
+          requestedTarget.role !== 'advisor' &&
+          requestedTarget.role !== 'review'))
     ) {
       if (await this.gitManager.isGitRepo(workspace.repoPath)) {
         try {
@@ -448,8 +454,13 @@ export class Orchestrator {
     if (escalated) {
       nextStatus = 'review';
     } else if (req.kind === 'assign') {
-      nextStatus = 'active';
-      nextAssignedPaneId = effectiveTarget.id;
+      if (effectiveTarget.role === 'advisor') {
+        // Advisor unified intake: keep task in inbox (or current column) until Advisor assigns Dev
+        nextAssignedPaneId = effectiveTarget.id;
+      } else {
+        nextStatus = 'active';
+        nextAssignedPaneId = effectiveTarget.id;
+      }
     } else if (req.kind === 'review_request' || effectiveTarget.role === 'review') {
       nextStatus = 'review';
     } else if (req.kind === 'review_feedback') {
