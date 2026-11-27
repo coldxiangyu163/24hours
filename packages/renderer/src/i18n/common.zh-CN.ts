@@ -70,6 +70,21 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'copyBtn.copy': '复制',
   'copyBtn.copied': '已复制',
 
+  // ModelCombobox
+  'modelPicker.default': '使用适配器默认模型',
+  'modelPicker.search': '搜索模型或输入 ID',
+  'modelPicker.clear': '清除模型覆盖',
+  'modelPicker.refresh': '刷新模型列表',
+  'modelPicker.custom': '使用自定义模型 ID',
+  'modelPicker.shell': 'Shell 不使用模型',
+  'modelPicker.loading': '正在加载模型…',
+  'modelPicker.cli': '来自本地 CLI 的模型',
+  'modelPicker.fallback': '内置模型列表',
+  'modelPicker.empty': '暂无可列出的模型，可输入自定义模型 ID。',
+  'modelPicker.noMatches': '未找到匹配的模型。',
+  'modelPicker.invalid': '自定义 ID 仅限可打印字符，不能含空白或以连字符开头。',
+  'modelPicker.error': '无法从守护进程加载模型，请刷新重试。',
+
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} 等待输入',
   'notif.paneWaitingInputFallbackBody': '交互式终端需要你输入或确认。',

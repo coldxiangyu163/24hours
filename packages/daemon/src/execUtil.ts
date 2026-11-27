@@ -36,6 +36,7 @@ export async function execFileCapture(
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     timeoutMs?: number;
+    killSignal?: NodeJS.Signals;
     maxBuffer?: number;
     windowsVerbatimArguments?: boolean;
   } = {},
@@ -45,6 +46,7 @@ export async function execFileCapture(
       cwd: options.cwd,
       env: options.env,
       timeout: options.timeoutMs ?? 30_000,
+      killSignal: options.killSignal ?? 'SIGTERM',
       maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
       windowsHide: true,
       windowsVerbatimArguments: options.windowsVerbatimArguments,

@@ -1,0 +1,339 @@
+// @vitest-environment jsdom
+import { act, createElement, type ReactElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_CLI_ADAPTERS,
+  DEFAULT_SQUAD_TEMPLATE,
+  SQUAD_DUAL_REVIEW_TEMPLATE,
+  type WorkspaceConfig,
+} from '@24hours/shared';
+import { NewWorkspaceModal } from '../src/components/layout/NewWorkspaceModal';
+import { OnboardingEmptyState } from '../src/components/layout/OnboardingEmptyState';
+import { SquadSection } from '../src/components/settings/SquadSection';
+import { useAppStore, type AppState } from '../src/store/appStore';
+import { normalizeAdapters } from '../src/utils/format';
+
+const workspace: WorkspaceConfig = {
+  id: 'workspace-1',
+  name: 'Model forms',
+  repoPath: '/repos/model-forms',
+  defaultBranch: 'main',
+  worktreeEnabled: true,
+  maxReviewRounds: 2,
+  draftWaitMs: 15_000,
+  stallTimeoutMs: 600_000,
+  verifyCommands: [],
+  panes: [
+    {
+      ...DEFAULT_SQUAD_TEMPLATE.panes[0],
+      id: 'dev',
+      workspaceId: 'workspace-1',
+      model: 'private/legacy',
+    },
+    {
+      ...DEFAULT_SQUAD_TEMPLATE.panes[1],
+      id: 'terminal',
+      workspaceId: 'workspace-1',
+      adapterId: 'shell',
+      model: 'retired-model',
+    },
+  ],
+  patrols: [],
+  autoStartPanes: true,
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+};
+
+const createPane = vi.fn<AppState['createPane']>().mockResolvedValue(undefined);
+const updatePane = vi.fn<AppState['updatePane']>().mockResolvedValue(undefined);
+const createWorkspace = vi.fn<AppState['createWorkspace']>().mockResolvedValue(workspace);
+const adapterIds = ['claude', 'codex', 'omp', 'agy', 'shell'] as const;
+const adapters = normalizeAdapters({
+  adapters: adapterIds.map((id) => ({ ...DEFAULT_CLI_ADAPTERS[id], detected: true })),
+});
+const catalogModel = { id: 'codex-preview', label: 'Codex Preview', source: 'cli' as const };
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  useAppStore.setState({
+    locale: 'en',
+    activeWorkspace: workspace,
+    adapters,
+    adapterModels: new Map([['codex', {
+      loading: false,
+      result: {
+        adapterId: 'codex',
+        models: [catalogModel],
+        source: 'cli',
+        checkedAt: new Date().toISOString(),
+      },
+    }]]),
+    fetchAdapterModels: vi.fn<AppState['fetchAdapterModels']>().mockResolvedValue(undefined),
+    createPane,
+    updatePane,
+    createWorkspace,
+    inspectRepo: vi.fn<AppState['inspectRepo']>().mockResolvedValue({
+      valid: true, exists: true, isGitRepo: true, hasRepoConfig: false, repoConfigHasExecFields: false,
+    }),
+  });
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  useAppStore.setState(useAppStore.getInitialState(), true);
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function mount(element: ReactElement) {
+  await act(async () => root.render(element));
+}
+
+function field<T extends HTMLElement = HTMLElement>(testId: string): T {
+  const element = host.querySelector<T>(`[data-testid="${testId}"]`);
+  if (!element) throw new Error(`Missing ${testId}`);
+  return element;
+}
+
+async function click(testId: string) {
+  const control = field(testId);
+  await act(async () => control.focus());
+  await act(async () => control.click());
+}
+
+async function type(testId: string, value: string) {
+  const input = field<HTMLInputElement>(testId);
+  await act(async () => {
+    input.focus();
+    // A native edit must bypass React's programmatic value tracker to emit onChange.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function selectAdapter(testId: string, adapterId: string) {
+  const select = field<HTMLSelectElement>(testId);
+  await act(async () => {
+    select.focus();
+    select.value = adapterId;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+async function key(target: Element, key: string, init: KeyboardEventInit = {}) {
+  await act(async () => {
+    target.dispatchEvent(new KeyboardEvent('keydown', {
+      key, bubbles: true, cancelable: true, ...init,
+    }));
+  });
+}
+
+async function commitTypedModel(testId: string, value: string) {
+  await type(testId, value);
+  await key(field<HTMLInputElement>(testId), 'Enter');
+}
+
+async function chooseCatalogModel(input: HTMLInputElement) {
+  await act(async () => input.focus());
+  await key(input, 'ArrowDown');
+  const option = document.getElementById(input.getAttribute('aria-activedescendant') ?? '');
+  expect(option?.textContent).toContain(catalogModel.label);
+  await key(input, 'Enter');
+}
+
+async function nameWorkspace() {
+  await type('workspace-name-input', workspace.name);
+  await type('workspace-repo-input', workspace.repoPath);
+}
+
+describe('squad pane model overrides', () => {
+  it('resets a custom value on an actual adapter change and submits the selected model ID', async () => {
+    await mount(createElement(SquadSection));
+    await click('add-pane-button');
+    await type('pane-form-name', 'Builder');
+    const model = field<HTMLInputElement>('pane-form-model');
+    expect(model.getAttribute('role')).toBe('combobox');
+    expect(model.labels?.[0]?.textContent).toBe('Model Override');
+    await commitTypedModel('pane-form-model', 'internal/claude');
+    await selectAdapter('pane-form-adapter', 'claude');
+    expect(model.value).toBe('internal/claude');
+    await selectAdapter('pane-form-adapter', 'codex');
+    const codexModel = field<HTMLInputElement>('pane-form-model');
+    expect(codexModel.value).toBe('');
+    await chooseCatalogModel(codexModel);
+    expect(codexModel.value).toBe(catalogModel.id);
+    expect(createPane).not.toHaveBeenCalled();
+    await click('pane-form-submit');
+    expect(createPane).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Builder', adapterId: 'codex', model: catalogModel.id,
+    }));
+  });
+
+  it.each([
+    ['private/custom-preview', 'private/custom-preview'],
+    ['', null],
+  ] as const)('edits an existing unlisted model and saves %j as %j', async (value, saved) => {
+    await mount(createElement(SquadSection));
+    await click('edit-pane-dev');
+    expect(field<HTMLInputElement>('pane-form-model').value).toBe('private/legacy');
+    await commitTypedModel('pane-form-model', value);
+    await click('pane-form-submit');
+    expect(updatePane).toHaveBeenCalledWith('dev', expect.objectContaining({ adapterId: 'claude', model: saved }));
+  });
+
+  it('keeps the saved model when a search is dismissed without a selection', async () => {
+    await mount(createElement(SquadSection));
+    await click('edit-pane-dev');
+    await type('pane-form-model', 'unfinished-query');
+    await click('pane-form-submit');
+    expect(updatePane).toHaveBeenCalledWith('dev', expect.objectContaining({ model: 'private/legacy' }));
+  });
+
+  it.each(['codex', 'shell'])('omits the model when creating a pane using the %s default', async (adapterId) => {
+    await mount(createElement(SquadSection));
+    await click('add-pane-button');
+    await type('pane-form-name', 'Extra');
+    await commitTypedModel('pane-form-model', 'internal/claude');
+    await selectAdapter('pane-form-adapter', adapterId);
+    const model = field<HTMLInputElement>('pane-form-model');
+    expect(model.disabled).toBe(adapterId === 'shell');
+    expect(model.value).toBe('');
+    await click('pane-form-submit');
+    expect(createPane).toHaveBeenCalledWith(expect.objectContaining({ adapterId }));
+    expect(createPane.mock.calls[0][0]).not.toHaveProperty('model');
+  });
+
+  it('clears a saved shell pane’s legacy model on update', async () => {
+    await mount(createElement(SquadSection));
+    await click('edit-pane-terminal');
+    const model = field<HTMLInputElement>('pane-form-model');
+    expect(model.disabled).toBe(true);
+    expect(model.value).toBe('');
+    await click('pane-form-submit');
+    expect(updatePane).toHaveBeenCalledWith('terminal', expect.objectContaining({ adapterId: 'shell', model: null }));
+  });
+});
+
+describe('workspace pane model overrides', () => {
+  it('submits independent model selections for duplicate review roles during onboarding', async () => {
+    await mount(createElement(OnboardingEmptyState));
+    await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
+    await nameWorkspace();
+    const first = field<HTMLInputElement>('role-model-review');
+    const second = field<HTMLInputElement>('role-model-review-3');
+    expect(first.id).not.toBe(second.id);
+    expect(first.name).toBe('paneModel-2');
+    expect(second.name).toBe('paneModel-3');
+    expect(first.labels?.[0]?.textContent).toBe('Review A model override');
+    expect(second.labels?.[0]?.textContent).toBe('Review B model override');
+    await commitTypedModel('role-model-review', 'review/private-a');
+    await selectAdapter('role-adapter-review', 'omp');
+    expect(first.value).toBe('review/private-a');
+    await commitTypedModel('role-model-review-3', 'review/old-b');
+    await selectAdapter('role-adapter-review-3', 'codex');
+    const codexModel = field<HTMLInputElement>('role-model-review-3');
+    expect(codexModel.value).toBe('');
+    await chooseCatalogModel(codexModel);
+    await commitTypedModel('role-model-dev', 'dev/old');
+    await selectAdapter('role-adapter-dev', 'shell');
+    expect(field<HTMLInputElement>('role-model-dev').disabled).toBe(true);
+    await act(async () => useAppStore.setState({ adapters: [...adapters] }));
+    expect(first.value).toBe('review/private-a');
+    expect(field<HTMLInputElement>('role-model-review-3').value).toBe(catalogModel.id);
+    await click('create-workspace-submit');
+    expect(createWorkspace).toHaveBeenCalledTimes(1);
+    const payload = createWorkspace.mock.calls[0][0];
+    expect(payload.squadTemplateId).toBe(SQUAD_DUAL_REVIEW_TEMPLATE.id);
+    expect(payload.panes?.map((pane) => [pane.name, pane.adapterId, pane.model])).toEqual([
+      ['Dev', 'shell', undefined],
+      ['Advisor', 'agy', undefined],
+      ['Review A', 'omp', 'review/private-a'],
+      ['Review B', 'codex', catalogModel.id],
+    ]);
+    expect(payload.panes?.[0]).not.toHaveProperty('model');
+    expect(payload.panes?.[1]).not.toHaveProperty('model');
+  });
+
+  it('keeps a template model only for its original model-capable adapter', async () => {
+    const [dev, review, advisor] = DEFAULT_SQUAD_TEMPLATE.panes;
+    useAppStore.setState({
+      newWorkspaceModalOpen: true,
+      adapters: adapters.map((a) => a.id === 'omp' ? { ...a, detected: false } : a),
+      templates: [{ ...DEFAULT_SQUAD_TEMPLATE, panes: [
+        { ...dev, adapterId: 'omp', model: 'omp/only' },
+        { ...review, adapterId: 'shell', model: 'retired-model' },
+        { ...advisor, adapterId: 'claude', model: 'private/template' },
+      ] }],
+    });
+    await mount(createElement(NewWorkspaceModal));
+    await nameWorkspace();
+    expect(field<HTMLSelectElement>('role-adapter-dev').value).toBe('claude');
+    expect(field<HTMLInputElement>('role-model-dev').value).toBe('');
+    expect(field<HTMLInputElement>('role-model-review').disabled).toBe(true);
+    expect(field<HTMLInputElement>('role-model-review').value).toBe('');
+    expect(field<HTMLInputElement>('role-model-advisor').value).toBe('private/template');
+    await click('create-workspace-submit');
+    const panes = createWorkspace.mock.calls[0][0].panes!;
+    expect(panes[0]).not.toHaveProperty('model');
+    expect(panes[1]).not.toHaveProperty('model');
+    expect(panes[2].model).toBe('private/template');
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('defers to trusted repository panes when the adapter selection stays the same', async () => {
+    useAppStore.setState({
+      newWorkspaceModalOpen: true,
+      inspectRepo: vi.fn<AppState['inspectRepo']>().mockResolvedValue({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        hasRepoConfig: true,
+        repoConfigHasExecFields: true,
+        repoConfigSummary: {
+          sourcePath: '.24hours/workspace.json',
+          hasCustomPaneCommands: true,
+          hasPatrols: false,
+          hasVerifyCommands: false,
+        },
+      }),
+    });
+    await mount(createElement(NewWorkspaceModal));
+    await nameWorkspace();
+    await click('workspace-inspect-repo-button');
+    await click('trust-repo-config-checkbox');
+    await selectAdapter('role-adapter-dev', 'claude');
+    await click('create-workspace-submit');
+    const payload = createWorkspace.mock.calls[0][0];
+    expect(payload.trustRepoConfig).toBe(true);
+    expect(payload.panes).toBeUndefined();
+    expect(payload.squadTemplateId).toBeUndefined();
+  });
+
+  it('ignores IME Escape and lets a model popup consume Escape before dismissing the modal', async () => {
+    useAppStore.setState({ newWorkspaceModalOpen: true });
+    await mount(createElement(NewWorkspaceModal));
+    const name = field<HTMLInputElement>('workspace-name-input');
+    await act(async () => name.focus());
+    await key(name, 'Escape', { isComposing: true });
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    await key(name, 'Escape', { keyCode: 229 });
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    const model = field<HTMLInputElement>('role-model-review');
+    await act(async () => model.focus());
+    await key(model, 'ArrowDown');
+    expect(model.getAttribute('aria-expanded')).toBe('true');
+    await key(model, 'Escape');
+    expect(model.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    await key(document.activeElement!, 'Escape');
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+});

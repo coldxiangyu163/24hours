@@ -23,6 +23,10 @@ scripts/
 └── verify-toolchain.mjs           — Verifies node-pty + node:sqlite in BOTH plain Node and Electron
 ```
 
+## Pane models
+
+When creating a workspace or editing a pane in squad settings, search the model field by name, model ID, or provider. The daemon queries installed `omp`, `agy`, and `opencode` clients on its own host and caches each list for five minutes. Refresh the field to check again after changing your CLI configuration. You can also select a suggested preset, enter a custom model ID, or clear the field to use the CLI default.
+
 ## Verified Toolchain & ABI Matrix
 
 Verified on Linux x64 (Arch/Omarchy, Wayland/XWayland):

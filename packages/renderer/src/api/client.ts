@@ -1,5 +1,6 @@
 import {
   API_ROUTES,
+  type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
   type CreateHandoffRequest,
@@ -11,6 +12,7 @@ import {
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type DeleteResponse,
+  type GetAdapterModelsResponse,
   type InspectRepoResponse,
   type ListAlertsResponse,
   type ListHandoffsResponse,
@@ -125,6 +127,11 @@ export class DaemonApiClient {
     const adapters = normalizeAdapters(raw);
     const templates = Array.isArray(raw.templates) ? (raw.templates as SquadTemplate[]) : [];
     return { adapters, templates };
+  }
+
+  getAdapterModels(adapterId: AdapterId, refresh = false): Promise<GetAdapterModelsResponse> {
+    const path = API_ROUTES.adapterModels(adapterId);
+    return this.request<GetAdapterModelsResponse>(refresh ? `${path}?refresh=1` : path);
   }
 
   // --- Workspaces ---

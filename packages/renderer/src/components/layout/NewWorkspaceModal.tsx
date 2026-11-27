@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useId, useRef, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, useId, useMemo, useRef, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -22,6 +22,7 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { ROLE_META, type DetectedAdapter } from '../../utils/format';
+import { ModelCombobox } from '../common/ModelCombobox';
 import { formatPausedRepoConfigFields } from './SecurityBanners';
 
 interface WorkspaceCreatorFormProps {
@@ -30,7 +31,7 @@ interface WorkspaceCreatorFormProps {
   compact?: boolean;
 }
 
-type EditablePaneDraft = Omit<PaneConfig, 'id' | 'workspaceId'>;
+type PaneOverride = Pick<PaneConfig, 'adapterId' | 'model'>;
 
 const TEMPLATE_COPY_KEYS: Record<
   string,
@@ -146,9 +147,7 @@ export function WorkspaceCreatorForm({
   const [branchManuallyEdited, setBranchManuallyEdited] = useState(false);
   const branchManuallyEditedRef = useRef(false);
   const [templateId, setTemplateId] = useState<string>(availableTemplates[0]?.id ?? 'squad-3pane');
-  const [paneDrafts, setPaneDrafts] = useState<EditablePaneDraft[]>(() =>
-    (availableTemplates[0]?.panes ?? []).map((p) => ({ ...p })),
-  );
+  const [paneOverrides, setPaneOverrides] = useState<ReadonlyMap<string, PaneOverride>>(() => new Map());
   const [panesManuallyEdited, setPanesManuallyEdited] = useState(false);
   const [worktreeEnabled, setWorktreeEnabled] = useState(true);
   const [maxReviewRounds, setMaxReviewRounds] = useState<number>(DEFAULT_MAX_REVIEW_ROUNDS);
@@ -216,23 +215,21 @@ export function WorkspaceCreatorForm({
     return () => window.clearTimeout(timer);
   }, [repoPath, inspectedRepo?.path, runInspectRepo]);
 
-  // Sync template pane selection when templateId changes, favoring detected CLIs when defaults are missing
-  useEffect(() => {
-    const tmpl = availableTemplates.find((t) => t.id === templateId) ?? availableTemplates[0];
-    if (!tmpl) return;
-
-    const detectedNonShell = adapters.filter((a) => a.detected && a.id !== 'shell');
-    setPaneDrafts(
-      tmpl.panes.map((p) => {
-        const match = adapters.find((a) => a.id === p.adapterId);
-        if (match?.detected || adapters.length === 0) {
-          return { ...p };
-        }
-        const fallback = detectedNonShell[0]?.id ?? 'shell';
-        return { ...p, adapterId: fallback };
-      }),
-    );
-  }, [templateId, availableTemplates, adapters]);
+  const selectedTemplate =
+    availableTemplates.find((tmpl) => tmpl.id === templateId) ?? availableTemplates[0];
+  const paneDrafts = useMemo(() => {
+    const fallback = adapters.find((a) => a.detected && a.id !== 'shell')?.id ?? 'shell';
+    return (selectedTemplate?.panes ?? []).map((pane, idx) => {
+      const override = paneOverrides.get(`${selectedTemplate?.id}/${idx}`);
+      if (override && (adapters.length === 0 || adapters.some((a) => a.id === override.adapterId))) {
+        return { ...pane, adapterId: override.adapterId, model: override.model };
+      }
+      if (adapters.length === 0 || adapters.some((a) => a.id === pane.adapterId && a.detected)) {
+        return pane;
+      }
+      return { ...pane, adapterId: fallback, model: undefined };
+    });
+  }, [selectedTemplate, adapters, paneOverrides]);
 
   const canBrowseDirectory = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.pickDirectory,
@@ -265,9 +262,10 @@ export function WorkspaceCreatorForm({
     }
   };
 
-  const handlePaneField = (idx: number, patch: Partial<EditablePaneDraft>) => {
+  const handlePaneOverride = (idx: number, override: PaneOverride) => {
     setPanesManuallyEdited(true);
-    setPaneDrafts((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
+    const key = `${selectedTemplate?.id}/${idx}`;
+    setPaneOverrides((previous) => new Map(previous).set(key, override));
   };
 
   const trimmedRepoPath = repoPath.trim();
@@ -313,14 +311,18 @@ export function WorkspaceCreatorForm({
 
     setSubmitting(true);
     try {
-      const selectedTemplate = availableTemplates.find((tmpl) => tmpl.id === templateId);
       await createWorkspace({
         name: name.trim(),
         repoPath: trimmedRepoPath,
         defaultBranch: defaultBranch.trim() || 'main',
-        squadTemplateId: useTrustedRepoPanes ? undefined : templateId,
+        squadTemplateId: useTrustedRepoPanes ? undefined : selectedTemplate?.id,
         reviewMode: useTrustedRepoPanes ? undefined : selectedTemplate?.defaultReviewMode,
-        panes: useTrustedRepoPanes ? undefined : paneDrafts,
+        panes: useTrustedRepoPanes
+          ? undefined
+          : paneDrafts.map(({ model, ...pane }) => {
+              const modelId = pane.adapterId === 'shell' ? '' : model?.trim();
+              return modelId ? { ...pane, model: modelId } : pane;
+            }),
         worktreeEnabled,
         maxReviewRounds: Math.max(1, Math.min(10, Number(maxReviewRounds) || 2)),
         draftWaitMs: DEFAULT_DRAFT_WAIT_MS,
@@ -560,7 +562,7 @@ export function WorkspaceCreatorForm({
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {availableTemplates.map((tmpl) => {
-            const selected = tmpl.id === templateId;
+            const selected = tmpl === selectedTemplate;
             const copyKeys = TEMPLATE_COPY_KEYS[tmpl.id];
             const tmplName = copyKeys ? t(copyKeys.nameKey) : tmpl.name;
             const tmplDesc = copyKeys ? t(copyKeys.descriptionKey) : tmpl.description;
@@ -580,6 +582,7 @@ export function WorkspaceCreatorForm({
                 data-testid={`squad-template-${tmpl.id}`}
                 onClick={() => {
                   setPanesManuallyEdited(true);
+                  if (!selected) setPaneOverrides(new Map());
                   setTemplateId(tmpl.id);
                 }}
                 className={`flex flex-col rounded-lg border px-3 py-2 text-left transition ${
@@ -633,12 +636,10 @@ export function WorkspaceCreatorForm({
           {paneDrafts.map((pane, idx) => {
             const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
             const firstIdxForRole = paneDrafts.findIndex((p) => p.role === pane.role);
-            const adapterTestId =
-              idx === firstIdxForRole
-                ? `role-adapter-${pane.role}`
-                : `role-adapter-${pane.role}-${idx}`;
+            const roleSuffix = idx === firstIdxForRole ? pane.role : `${pane.role}-${idx}`;
             const adapterFieldId = `${formId}-role-adapter-${idx}`;
             const modelFieldId = `${formId}-role-model-${idx}`;
+            const modelLabel = t('newWorkspace.modelOverrideSrOnly', { name: pane.name });
             return (
               <div
                 key={`${pane.role}-${pane.name}-${idx}`}
@@ -667,9 +668,12 @@ export function WorkspaceCreatorForm({
                   <select
                     id={adapterFieldId}
                     name={`paneAdapter-${idx}`}
-                    data-testid={adapterTestId}
+                    data-testid={`role-adapter-${roleSuffix}`}
                     value={pane.adapterId}
-                    onChange={(e) => handlePaneField(idx, { adapterId: e.target.value })}
+                    onChange={(e) => {
+                      const adapterId = e.target.value;
+                      if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
+                    }}
                     className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                   >
                     {adapters.length > 0 ? (
@@ -695,18 +699,19 @@ export function WorkspaceCreatorForm({
 
                 <div className="sm:col-span-4">
                   <label htmlFor={modelFieldId} className="sr-only">
-                    {t('newWorkspace.modelOverrideSrOnly', { name: pane.name })}
+                    {modelLabel}
                   </label>
-                  <input
+                  <ModelCombobox
                     id={modelFieldId}
                     name={`paneModel-${idx}`}
-                    type="text"
-                    value={pane.model ?? ''}
-                    onChange={(e) =>
-                      handlePaneField(idx, { model: e.target.value || undefined })
+                    testId={`role-model-${roleSuffix}`}
+                    label={modelLabel}
+                    adapterId={pane.adapterId}
+                    value={pane.adapterId === 'shell' ? '' : pane.model ?? ''}
+                    onChange={(model) =>
+                      handlePaneOverride(idx, { adapterId: pane.adapterId, model })
                     }
                     placeholder={t('newWorkspace.modelPlaceholder')}
-                    className="font-mono-code w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
               </div>
@@ -813,7 +818,7 @@ export function NewWorkspaceModal() {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         setOpen(false);
       }

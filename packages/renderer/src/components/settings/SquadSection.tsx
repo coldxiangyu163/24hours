@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { ChevronRight, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
@@ -22,6 +22,7 @@ import {
   ROLE_META,
   type DetectedAdapter,
 } from '../../utils/format';
+import { ModelCombobox } from '../common/ModelCombobox';
 import { Switch } from '../common/Switch';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -120,6 +121,8 @@ function PaneInlineEditor({
   onCancel,
 }: PaneInlineEditorProps) {
   const { locale, t } = useI18n();
+  const modelFieldId = useId();
+  const modelLabel = t('settings.squad.fieldModel');
   const advancedConfiguredCount = [
     form.command.trim(),
     form.argsText.trim(),
@@ -215,7 +218,10 @@ function PaneInlineEditor({
             <select
               data-testid="pane-form-adapter"
               value={form.adapterId}
-              onChange={(e) => setForm({ ...form, adapterId: e.target.value })}
+              onChange={(e) => {
+                const adapterId = e.target.value;
+                if (adapterId !== form.adapterId) setForm({ ...form, adapterId, model: '' });
+              }}
               className={INPUT_CLASS}
             >
               {adapters.map((a) => (
@@ -229,15 +235,21 @@ function PaneInlineEditor({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              {t('settings.squad.fieldModel')}
+            <label
+              htmlFor={modelFieldId}
+              className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              {modelLabel}
             </label>
-            <input
-              type="text"
+            <ModelCombobox
+              id={modelFieldId}
+              name="model"
+              testId="pane-form-model"
+              label={modelLabel}
+              adapterId={form.adapterId}
               value={form.model}
-              onChange={(e) => setForm({ ...form, model: e.target.value })}
+              onChange={(model) => setForm({ ...form, model })}
               placeholder={t('settings.squad.adapterDefault')}
-              className={`font-mono-code ${INPUT_CLASS}`}
             />
           </div>
 
@@ -496,7 +508,7 @@ export function SquadSection() {
       adapterId: pane.adapterId,
       command: pane.command ?? '',
       argsText: formatShellArgs(pane.args ?? []),
-      model: pane.model ?? '',
+      model: pane.adapterId === 'shell' ? '' : pane.model ?? '',
       cwd: pane.cwd ?? '',
       tab: pane.tab ?? '',
       envText: formatEnvRecord(pane.env),
@@ -522,6 +534,7 @@ export function SquadSection() {
     const parsedArgs = parseShellArgs(form.argsText);
     const trimmedTab = form.tab.trim();
     const trimmedCwd = form.cwd.trim();
+    const model = form.adapterId === 'shell' ? '' : form.model.trim();
     const hasEnv = Object.keys(parsedEnv).length > 0;
 
     setSaving(true);
@@ -533,7 +546,7 @@ export function SquadSection() {
           adapterId: form.adapterId,
           command: form.command.trim() || undefined,
           args: parsedArgs.length > 0 ? parsedArgs : undefined,
-          model: form.model.trim() || undefined,
+          ...(model ? { model } : {}),
           cwd: trimmedCwd || undefined,
           tab: trimmedTab || undefined,
           env: hasEnv ? parsedEnv : undefined,
@@ -550,7 +563,7 @@ export function SquadSection() {
           adapterId: form.adapterId,
           command: form.command.trim() || null,
           args: parsedArgs.length > 0 ? parsedArgs : null,
-          model: form.model.trim() || null,
+          model: model || null,
           cwd: trimmedCwd || null,
           tab: trimmedTab || null,
           env: hasEnv ? parsedEnv : null,

@@ -44,6 +44,7 @@ export type { TaskDiffResponse };
 export const API_ROUTES = {
   HEALTH: '/api/health',
   ADAPTERS: '/api/adapters',
+  adapterModels: (adapterId: AdapterId) => `/api/adapters/${encodeURIComponent(adapterId)}/models`,
   WORKSPACES: '/api/workspaces',
   WORKSPACES_INSPECT_REPO: '/api/workspaces/inspect-repo',
   HOOK_EVENT: '/api/hooks/event',
@@ -111,6 +112,23 @@ export type GetHealthResponse = DaemonHealth;
 export interface GetAdaptersResponse {
   adapters: CliAdapterPreset[];
   templates: SquadTemplate[];
+}
+
+export interface AdapterModelOption {
+  id: string;
+  label: string;
+  provider?: string;
+  thinkingLevels?: string[];
+  source: 'cli' | 'fallback';
+}
+
+export interface GetAdapterModelsResponse {
+  adapterId: AdapterId;
+  models: AdapterModelOption[];
+  source: AdapterModelOption['source'] | 'none';
+  cached?: boolean;
+  checkedAt: string;
+  warning?: string;
 }
 
 // --- Workspaces ---

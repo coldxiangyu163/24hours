@@ -2,11 +2,15 @@ import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix as pathPosix, win32 as pathWin32 } from 'node:path';
 import {
+  ADAPTER_MODELS_TTL_MS,
   CLI_ADAPTER_LIST,
   resolvePlatformShell,
+  type AdapterId,
   type CliAdapterPreset,
+  type GetAdapterModelsResponse,
 } from '@24hours/shared';
 import { execFileCapture } from './execUtil.js';
+import { discoverAdapterModels, getModelCatalog } from './modelDiscovery.js';
 
 export interface DetectedCliAdapter extends CliAdapterPreset {
   available: boolean;
@@ -224,6 +228,8 @@ export class CliScanner {
   private readonly probeTimeoutMs: number;
   private cached: DetectedCliAdapter[] | null = null;
   private cachedAtMs = 0;
+  private readonly modelCache = new Map<AdapterId, { result: GetAdapterModelsResponse; expiresAt: number }>();
+  private readonly modelRequests = new Map<AdapterId, Promise<GetAdapterModelsResponse>>();
 
   constructor(options: { cacheTtlMs?: number; probeTimeoutMs?: number } = {}) {
     this.cacheTtlMs = options.cacheTtlMs ?? 60_000;
@@ -233,6 +239,7 @@ export class CliScanner {
   clearCache(): void {
     this.cached = null;
     this.cachedAtMs = 0;
+    this.modelCache.clear();
   }
 
   async scan(options: { refresh?: boolean } = {}): Promise<DetectedCliAdapter[]> {
@@ -289,6 +296,38 @@ export class CliScanner {
     this.cached = results;
     this.cachedAtMs = Date.now();
     return results;
+  }
+
+  listModels(adapterId: AdapterId, options: { refresh?: boolean } = {}): Promise<GetAdapterModelsResponse> {
+    const catalog = getModelCatalog(adapterId);
+    if (!catalog) {
+      return Promise.resolve({
+        adapterId,
+        models: [],
+        source: 'none',
+        checkedAt: new Date().toISOString(),
+        cached: false,
+        warning: 'This adapter has no built-in model catalog.',
+      });
+    }
+
+    const pending = this.modelRequests.get(adapterId);
+    if (pending) return pending;
+    const cached = this.modelCache.get(adapterId);
+    if (!options.refresh && cached && Date.now() < cached.expiresAt) {
+      return Promise.resolve({ ...cached.result, cached: true });
+    }
+
+    const request = discoverAdapterModels(catalog, (command) => this.resolveCommand(command))
+      .then((list) => {
+        const completedAt = Date.now();
+        const result = { ...list, adapterId, checkedAt: new Date(completedAt).toISOString(), cached: false };
+        this.modelCache.set(adapterId, { result, expiresAt: completedAt + ADAPTER_MODELS_TTL_MS });
+        return result;
+      })
+      .finally(() => { this.modelRequests.delete(adapterId); });
+    this.modelRequests.set(adapterId, request);
+    return request;
   }
 
   resolveCommand(command: string): string | undefined {

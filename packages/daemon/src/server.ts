@@ -687,6 +687,13 @@ export async function startDaemonServer(
       sendJson(res, 200, payload, corsHeaders);
       return;
     }
+    const parts = pathname.split('/').filter(Boolean).map(decodeSegment);
+    if (method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'adapters' && parts[3] === 'models') {
+      const refresh = url.searchParams.get('refresh');
+      const result = await scanner.listModels(parts[2], { refresh: refresh === '1' || refresh === 'true' });
+      sendJson(res, 200, result, corsHeaders);
+      return;
+    }
 
     // 5a. Inspect repository before workspace creation (MUST precede /api/workspaces/:wid)
     if (method === 'POST' && pathname === API_ROUTES.WORKSPACES_INSPECT_REPO) {
@@ -789,7 +796,6 @@ export async function startDaemonServer(
     }
 
     // 6. Workspace-scoped routes: /api/workspaces/:wid/...
-    const parts = pathname.split('/').filter(Boolean).map(decodeSegment);
     if (parts[0] === 'api' && parts[1] === 'workspaces' && parts.length >= 3) {
       const workspaceId = parts[2];
       const workspace = store.getWorkspace(workspaceId);
