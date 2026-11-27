@@ -55,7 +55,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    24h tasks list
    24h read dev --lines 80
    ```
-2. Act as the unified intake entrypoint: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear scoped work to Dev (this lazily provisions the task worktree and moves the task to `active`):
+2. Act as the unified intake entrypoint with a **strict single-task serial lane**: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear scoped work to Dev (this lazily provisions the task worktree and moves the task to `active`):
+   - **Never preempt an in-flight task**: do NOT interrupt a `working` Dev pane and do NOT dispatch a new task while another task is still in `active` or `review` (unless a human explicitly requests an interrupt). Higher-priority arrivals simply jump to the front of the `inbox` queue and start as soon as the current task reaches `ready` or `done`.
    ```bash
    24h handoff dev "Pick up #N: <clear scope & acceptance criteria>" --task #N --kind assign
    ```
