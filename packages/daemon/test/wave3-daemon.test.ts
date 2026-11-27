@@ -9,6 +9,7 @@ import {
   type MergeAuthority,
   type MergePreviewResponse,
   type MergeTaskResponse,
+  type RecordReviewRequest,
   type RecordReviewResponse,
   type Task,
   type TaskDetailResponse,
@@ -661,7 +662,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(c4.task.reviewVerdicts).toHaveLength(4);
   });
 
-  it('routes reviews to Advisor without flipping status to ready in advisor_synthesizes mode until Advisor decides', async () => {
+  async function createSynthesisReview() {
     const repoDir = initTempGitRepo('main');
     const daemon = await startDaemonServer({
       port: 0,
@@ -682,64 +683,132 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
 
     const [reviewA, reviewB] = ws.panes.filter((p) => p.role === 'review');
     const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
-    const sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const sha = git(repoDir, ['rev-parse', 'HEAD']);
 
     const task = daemon.store.createTask(ws.id, {
       title: 'Synthesized review task',
       status: 'review',
+      maxReviewRounds: 2,
     })!;
+    async function record(
+      reviewerPaneId: string,
+      decision: RecordReviewRequest['decision'],
+      summary: string,
+      options: Pick<RecordReviewRequest, 'headSha' | 'notifyPaneId'> = {},
+    ): Promise<RecordReviewResponse> {
+      const res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reviewerPaneId, decision, summary, ...options }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as RecordReviewResponse;
+    }
+    return { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record };
+  }
 
-    // Review A approves -> stays 'review', routes synthesis summary to Advisor
-    const r1Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reviewerPaneId: reviewA.id,
-        decision: 'approved',
-        summary: 'Logic looks clean',
-        headSha: sha,
-      }),
-    });
-    const r1 = (await r1Res.json()) as RecordReviewResponse;
+  it('persists the first approval, wakes Advisor once for both approvals, and waits for the Advisor decision', async () => {
+    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record } = await createSynthesisReview();
+    const r1 = await record(reviewA.id, 'approved', 'Logic looks clean', { headSha: sha });
     expect(r1.task.status).toBe('review');
     expect(r1.consensusReached).toBe(false);
     expect(r1.pendingReviewerPaneIds).toEqual([reviewB.id]);
-    expect(r1.handoff?.toPaneId).toBe(advisorPane.id);
-    expect(r1.handoff?.message).toContain('Advisor Synthesis');
+    expect(r1.handoff).toBeUndefined();
+    expect(daemon.store.getTask(task.id)?.reviewVerdicts).toEqual([r1.verdict]);
+    const reviewEvents = daemon.store.listTaskEvents(task.id).filter((e) => e.type === 'review_recorded');
+    expect(reviewEvents).toMatchObject([{
+      actor: reviewA.name,
+      payload: { decision: 'approved', headSha: sha, pendingReviewerPaneIds: [reviewB.id] },
+    }]);
+    expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toEqual([]);
 
-    // Review B approves -> STILL stays 'review' (Advisor must synthesize), routes both verdicts to Advisor
-    const r2Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reviewerPaneId: reviewB.id,
-        decision: 'approved',
-        summary: 'Security checks pass',
-        headSha: sha,
-      }),
-    });
-    const r2 = (await r2Res.json()) as RecordReviewResponse;
+    const r2 = await record(reviewB.id, 'approved', 'Security checks pass', { headSha: sha });
     expect(r2.task.status).toBe('review');
     expect(r2.consensusReached).toBe(false);
     expect(r2.pendingReviewerPaneIds).toEqual([]);
     expect(r2.roundVerdicts).toHaveLength(2);
     expect(r2.handoff?.toPaneId).toBe(advisorPane.id);
+    expect(r2.handoff?.message).toContain(`${reviewA.name}=approved (Logic looks clean)`);
+    expect(r2.handoff?.message).toContain(`${reviewB.name}=approved (Security checks pass)`);
+    expect(r2.handoff?.message).toContain('All reviewers reported');
+    expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toHaveLength(1);
 
-    // Advisor finalizes synthesis approval -> flips to 'ready'
-    const r3Res = await fetch(`${daemon.url}${API_ROUTES.taskReview(ws.id, task.id)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reviewerPaneId: advisorPane.id,
-        decision: 'approved',
-        summary: 'Synthesized both reviews; ready for merge',
-        headSha: sha,
-      }),
-    });
-    const r3 = (await r3Res.json()) as RecordReviewResponse;
+    const r3 = await record(advisorPane.id, 'approved', 'Ready for merge', { headSha: sha });
     expect(r3.task.status).toBe('ready');
     expect(r3.consensusReached).toBe(true);
     expect(r3.task.reviewedSha).toBe(sha);
+  });
+
+  it.each([
+    ['changes_requested', 'review_feedback'],
+    ['escalated', 'advisor_escalation'],
+  ] as const)('wakes Advisor on a first %s and reports both verdicts after the second reviewer approves', async (decision, kind) => {
+    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record } = await createSynthesisReview();
+    const first = await record(reviewA.id, decision, 'Check rollback', { headSha: sha });
+    expect(first.escalated).toBe(decision === 'escalated');
+    expect(first.task.status).toBe('review');
+    expect(first.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    expect(first.handoff).toMatchObject({ toPaneId: advisorPane.id, kind });
+    expect(first.handoff?.message).toContain(`${reviewA.name}=${decision} (Check rollback)`);
+    expect(first.handoff?.message).toContain(`Pending reviewers: ${reviewB.name}`);
+
+    const second = await record(reviewB.id, 'approved', 'Tests pass', { headSha: sha });
+    expect(second.task.status).toBe('review');
+    expect(second.consensusReached).toBe(false);
+    expect(second.pendingReviewerPaneIds).toEqual([]);
+    expect(second.handoff?.toPaneId).toBe(advisorPane.id);
+    expect(second.handoff?.message).toContain(`${reviewA.name}=${decision} (Check rollback)`);
+    expect(second.handoff?.message).toContain(`${reviewB.name}=approved (Tests pass)`);
+    expect(second.handoff?.message).toContain('All reviewers reported');
+    expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toHaveLength(2);
+  });
+
+  it('scopes three-reviewer synthesis to the current SHA, including concurrent approvals with implicit HEAD', async () => {
+    const { daemon, ws, sha, reviewA, reviewB, advisorPane, record } = await createSynthesisReview();
+    const reviewC = daemon.store.createPane(ws.id, { role: 'review', name: 'Review C', adapterId: 'shell' })!;
+    const previousSha = 'b'.repeat(40);
+    await record(reviewA.id, 'changes_requested', 'Old finding', { headSha: previousSha });
+    const mixed = await record(reviewB.id, 'approved', 'Old approval', { headSha: previousSha });
+    expect(mixed.pendingReviewerPaneIds).toEqual([reviewC.id]);
+    expect(mixed.handoff?.toPaneId).toBe(advisorPane.id);
+    expect(mixed.handoff?.message).toContain(`${reviewA.name}=changes_requested (Old finding)`);
+    expect(mixed.handoff?.message).toContain(`Pending reviewers: ${reviewC.name}`);
+
+    const approvals = await Promise.all([
+      record(reviewA.id, 'approved', 'Logic checked', { notifyPaneId: advisorPane.id }),
+      record(reviewB.id, 'approved', 'Tests checked'),
+    ]);
+    for (const approval of approvals) {
+      expect(approval.verdict.headSha).toBe(sha);
+      expect(approval.handoff).toBeUndefined();
+    }
+    const final = await record(reviewC.id, 'approved', 'Docs checked');
+    expect(final.task.status).toBe('review');
+    expect(final.pendingReviewerPaneIds).toEqual([]);
+    expect(final.handoff?.toPaneId).toBe(advisorPane.id);
+    expect(final.handoff?.message).toContain('Collected verdicts (3/3)');
+    expect(final.handoff?.message).toContain(`${reviewA.name}=approved (Logic checked)`);
+    expect(final.handoff?.message).toContain(`${reviewB.name}=approved (Tests checked)`);
+    expect(final.handoff?.message).toContain(`${reviewC.name}=approved (Docs checked)`);
+    expect(final.handoff?.message).toContain('All reviewers reported');
+    expect(final.handoff?.message).not.toContain('Old finding');
+  });
+
+  it('sends requested feedback to Dev below the cap and escalates at the cap', async () => {
+    const { ws, sha, reviewA, advisorPane, record } = await createSynthesisReview();
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const first = await record(reviewA.id, 'changes_requested', 'Fix rollback', {
+      headSha: sha, notifyPaneId: devPane.id,
+    });
+    expect(first).toMatchObject({
+      escalated: false, task: { status: 'active' }, handoff: { kind: 'review_feedback', toPaneId: devPane.id },
+    });
+    const second = await record(reviewA.id, 'changes_requested', 'Rollback still fails', {
+      headSha: 'c'.repeat(40), notifyPaneId: devPane.id,
+    });
+    expect(second).toMatchObject({
+      escalated: true, task: { status: 'review' }, handoff: { kind: 'advisor_escalation', toPaneId: advisorPane.id },
+    });
   });
 
   it('clears stale metadata.escalatedToAdvisor and needsHumanReview when consensus approval moves an escalated task to ready', async () => {
