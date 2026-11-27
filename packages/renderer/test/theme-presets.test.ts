@@ -72,6 +72,13 @@ describe('shell and terminal presets', () => {
     }
   });
 
+  it.each(THEME_PRESETS)('$id keeps small sidebar labels and shortcut hints at AA contrast', (preset) => {
+    const color = shellColors(preset);
+    for (const text of ['--text-muted', '--text-faint']) {
+      expect(contrast(color(text), color('--bg-rail')), text).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it('keeps the classic terminal backgrounds of the named presets', () => {
     expect(getThemePreset('tokyo-night').xtermTheme.background).toBe('#1a1b26');
     expect(getThemePreset('catppuccin-mocha').xtermTheme.background).toBe('#1e1e2e');

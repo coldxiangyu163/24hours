@@ -104,6 +104,25 @@ describe.each(['en', 'zh-CN'] as const)('theme commands in %s', (locale) => {
     }
   });
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])('leaves candidate keys to the IME with %j', async (ime) => {
+    await search('北欧');
+    expect(firstResult()?.dataset.testid).toBe('command-item-action-theme-nord');
+    await act(async () => {
+      for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape']) {
+        const event = new KeyboardEvent('keydown', { key, ...ime, bubbles: true, cancelable: true });
+        expect(input.dispatchEvent(event), key).toBe(true);
+      }
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', ...ime, cancelable: true });
+      expect(window.dispatchEvent(escape)).toBe(true);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(useAppStore.getState().themePreset).toBe('light');
+
+    await selectFirst();
+    expect(useAppStore.getState().themePreset).toBe('nord');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('runs every preset by canonical ID and still toggles appearance with the general command', async () => {
     for (const { id, appearance } of THEME_PRESETS) {
       await search(id);

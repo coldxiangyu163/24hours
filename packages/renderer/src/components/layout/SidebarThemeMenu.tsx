@@ -38,14 +38,12 @@ export function SidebarThemeMenu({ collapsed = false }: { collapsed?: boolean })
   };
 
   const handleMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      returnToTrigger();
-      return;
-    }
-    if (event.key === 'Tab') {
-      // Let native tab navigation continue from the sidebar button.
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      // Resume Tab from the trigger so the drawer can wrap at its boundary.
       returnToTrigger();
       return;
     }

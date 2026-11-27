@@ -22,8 +22,8 @@ function click(node: HTMLButtonElement) {
   act(() => node.click());
 }
 
-function press(node: HTMLElement, key: string) {
-  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+function press(node: HTMLElement, key: string, shiftKey = false) {
+  const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true });
   act(() => { node.dispatchEvent(event); });
   return event;
 }
@@ -98,6 +98,20 @@ describe('theme pickers', () => {
     click(button('[data-testid="locale-switch-en"]'));
     expect(menu()).toBeNull();
     expect(useAppStore.getState().themePreset).toBe('everforest-light');
+  });
+
+  it('keeps Tab and Shift+Tab inside the open mobile drawer after dismissing the theme menu', () => {
+    act(() => root.render(createElement(SidebarRail, { mobileOpen: true })));
+    const trigger = button('[data-testid="theme-toggle"]');
+    const first = button('aside button');
+    click(trigger);
+    expect(document.activeElement).toBe(option('everforest-dark'));
+
+    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(true);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(first);
+    expect(press(first, 'Tab', true).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('moves keyboard focus without applying a preset and returns focus on Escape', () => {

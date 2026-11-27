@@ -30,6 +30,10 @@ import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { PANE_STATUS_META } from '../../utils/format';
 
+function isImeKey(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
@@ -638,7 +642,7 @@ export function CommandPalette({
       inputRef.current?.focus();
     });
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isImeKey(e)) {
         e.preventDefault();
         onClose();
       }
@@ -692,10 +696,8 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === 'ArrowDown') {
+              if (isImeKey(e.nativeEvent)) return;
+              if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 if (filtered.length > 0) {
                   setSelectedIndex((idx) => (idx + 1) % filtered.length);

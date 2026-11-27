@@ -31,7 +31,7 @@
   --text-primary: #09090b;
   --text-secondary: #52525b;
   --text-muted: #686871;
-  --text-faint: #71717a;
+  --text-faint: #696972;
   --accent: #047857;
   --accent-fg: #047857;
   color-scheme: light;
@@ -143,8 +143,8 @@
   --bg-terminal: #fdf6e3;
   --text-primary: #44534f;
   --text-secondary: #546257;
-  --text-muted: #626f5e;
-  --text-faint: #68735f;
+  --text-muted: #596653;
+  --text-faint: #5c6858;
   --accent: #506335;
   --accent-fg: #486127;
   color-scheme: light;

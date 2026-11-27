@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   Bell,
   PanelLeftClose,
@@ -164,6 +164,17 @@ export function buildSortedLiveAgents(params: {
   });
 }
 
+function wrapDrawerTab(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)').matches) return;
+  const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled:not([tabindex="-1"])');
+  const first = buttons[0];
+  const last = buttons[buttons.length - 1];
+  if (document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
+
 export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailProps) {
   const { locale, t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
@@ -256,6 +267,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
       <aside
         data-testid="sidebar-rail"
+        onKeyDown={mobileOpen ? wrapDrawerTab : undefined}
         className={`${
           mobileOpen
             ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
@@ -869,8 +881,8 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     isOnline && isWsLive
                       ? 'text-[var(--text-muted)]'
                       : isOnline
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-rose-600 dark:text-rose-400'
+                        ? 'text-amber-800 dark:text-amber-400'
+                        : 'text-rose-700 dark:text-rose-400'
                   }`}
                 >
                   {isOnline
