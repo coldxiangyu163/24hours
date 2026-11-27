@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LATEST_SCHEMA_VERSION = 5 as const;
+export const LATEST_SCHEMA_VERSION = 6 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -306,6 +306,15 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       }
       if (hasTable(db, 'handoffs')) {
         addColumnIfMissing(db, 'handoffs', 'attachments_json', `TEXT NOT NULL DEFAULT '[]'`);
+      }
+    },
+  },
+  {
+    version: 6,
+    name: 'per_pane_session_isolation',
+    up: (db) => {
+      if (hasTable(db, 'panes')) {
+        addColumnIfMissing(db, 'panes', 'session_id', 'TEXT');
       }
     },
   },

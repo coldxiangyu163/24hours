@@ -1,7 +1,20 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type * as NodePty from 'node-pty';
 import {
@@ -40,6 +53,8 @@ const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
 const EXPLICIT_STATUS_GRACE_MS = 400;
 const DRAFT_STATUS_THROTTLE_MS = 1_000;
+const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
+const SESSION_LOG_TAIL_MAX_BYTES = 128 * 1024;
 export const RESIZE_REDRAW_GRACE_MS = 600;
 const RECENT_PROMPT_TEXT_LIMIT = 300;
 
@@ -553,10 +568,12 @@ interface PaneSession {
   lastDraftStatusBroadcastAt: number;
   recentCleanText: string;
   trustPromptAlerted: boolean;
+  logFilePath?: string;
   silenceTimer?: NodeJS.Timeout;
   draftShieldTimer?: NodeJS.Timeout;
   restartTimer?: NodeJS.Timeout;
   stoppedQueueFlushTimer?: NodeJS.Timeout;
+  sessionCaptureTimer?: NodeJS.Timeout;
   pendingDeliveries: Set<PendingDelivery>;
   stoppedQueue: PendingDelivery[];
 }
@@ -634,6 +651,240 @@ export interface ResolvedPaneSpawnSpec {
   command: string;
   args: string[];
   settingsPath?: string;
+  sessionDir?: string;
+  logFilePath?: string;
+  sessionId?: string;
+}
+
+export interface ResolveSpawnSpecOptions {
+  resume?: boolean;
+  hasSiblingInSameCwd?: boolean;
+  sessionDirHasFiles?: boolean;
+  persistedSessionExists?: boolean;
+}
+
+const AGY_CONVERSATION_LOG_RE =
+  /(?:(?:Created|Resuming|Streaming)|(?:Forwarding|Sending)\s+user\s+message\s+to|RerenderAll\)\s+for)\s+conversation\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+const CODEX_SESSION_ID_OUTPUT_RE =
+  /\bsession\s+id:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+const OPENCODE_SESSION_ID_OUTPUT_RE = /\bsession\s+id:\s*(ses_[a-zA-Z0-9_-]{8,})/gi;
+
+function sanitizePathSegment(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+/**
+ * Returns the per-pane isolated session storage directory under `<dataDir>/sessions/<paneId>`
+ * used by adapters with `sessionIsolationMode === 'session_dir'` (`omp`, `pi`).
+ */
+export function resolvePaneSessionDir(dataDir: string, paneId: string): string {
+  return join(resolve(dataDir), 'sessions', sanitizePathSegment(paneId));
+}
+
+/**
+ * Returns the per-pane CLI log file path under `<dataDir>/sessions/<adapter>-<paneId>.log`
+ * used by adapters with `sessionIsolationMode === 'log_capture'` (`agy`).
+ */
+export function resolvePaneLogFilePath(
+  dataDir: string,
+  adapterId: string,
+  paneId: string,
+): string {
+  return join(
+    resolve(dataDir),
+    'sessions',
+    `${sanitizePathSegment(adapterId)}-${sanitizePathSegment(paneId)}.log`,
+  );
+}
+
+/**
+ * Returns `true` when `dirPath` exists and contains at least one non-empty saved session file
+ * (checks up to 2 directory levels deep so both flat and per-cwd subdirectory layouts match).
+ */
+export function hasSavedSessionFiles(dirPath: string, maxDepth = 2): boolean {
+  if (!dirPath || !existsSync(dirPath)) return false;
+
+  const scan = (currentDir: string, depth: number): boolean => {
+    let entries;
+    try {
+      entries = readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (
+        entry.name.startsWith('.') ||
+        entry.name.endsWith('.lock') ||
+        entry.name.endsWith('.tmp')
+      ) {
+        continue;
+      }
+      const fullPath = join(currentDir, entry.name);
+      if (entry.isFile()) {
+        try {
+          if (statSync(fullPath).size > 0) return true;
+        } catch {
+          // ignore transient races
+        }
+      } else if (entry.isDirectory() && depth < maxDepth) {
+        if (scan(fullPath, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+
+  return scan(dirPath, 0);
+}
+
+/**
+ * Extracts the latest active/created/resumed conversation UUID from an `agy` CLI `--log-file`.
+ */
+export function extractAgyConversationIdFromLog(logContent: string): string | undefined {
+  if (!logContent) return undefined;
+  let lastId: string | undefined;
+  AGY_CONVERSATION_LOG_RE.lastIndex = 0;
+  for (const match of logContent.matchAll(AGY_CONVERSATION_LOG_RE)) {
+    if (match[1]) {
+      lastId = match[1].toLowerCase();
+    }
+  }
+  return lastId;
+}
+
+/**
+ * Opportunistically extracts a session ID from clean PTY output for `captured_id` adapters.
+ */
+export function extractCapturedSessionIdFromOutput(
+  adapterId: string,
+  cleanText: string,
+): string | undefined {
+  if (!cleanText) return undefined;
+  if (adapterId === 'codex') {
+    let lastId: string | undefined;
+    CODEX_SESSION_ID_OUTPUT_RE.lastIndex = 0;
+    for (const match of cleanText.matchAll(CODEX_SESSION_ID_OUTPUT_RE)) {
+      if (match[1]) lastId = match[1].toLowerCase();
+    }
+    return lastId;
+  }
+  if (adapterId === 'opencode') {
+    let lastId: string | undefined;
+    OPENCODE_SESSION_ID_OUTPUT_RE.lastIndex = 0;
+    for (const match of cleanText.matchAll(OPENCODE_SESSION_ID_OUTPUT_RE)) {
+      if (match[1]) lastId = match[1];
+    }
+    return lastId;
+  }
+  return undefined;
+}
+
+/**
+ * Checks whether Claude Code has persisted `<sessionId>.jsonl` under `<CLAUDE_CONFIG_DIR|~/.claude>/projects/<project>/`.
+ * Needed because `claude --resume <uuid>` exits with an error if no turn was ever persisted for `<uuid>`.
+ */
+export function claudeSessionFileExists(
+  sessionId: string,
+  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
+): boolean {
+  const trimmed = sessionId.trim();
+  if (!trimmed) return false;
+  const env = options.env ?? process.env;
+  const configDir = env.CLAUDE_CONFIG_DIR?.trim() || join(options.homeDir ?? homedir(), '.claude');
+  const projectsDir = join(configDir, 'projects');
+  if (!existsSync(projectsDir)) return false;
+
+  const targetFile = `${trimmed}.jsonl`;
+  try {
+    const entries = readdirSync(projectsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const candidate = join(projectsDir, entry.name, targetFile);
+      if (existsSync(candidate)) {
+        try {
+          if (statSync(candidate).size > 0) return true;
+        } catch {
+          // ignore transient races
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Checks whether Gemini CLI has persisted a chat session file for `<sessionId>` under `~/.gemini/tmp/<project>/chats/`.
+ * Needed because `gemini --resume <uuid>` fails if no session exists yet for `<uuid>`.
+ */
+export function geminiSessionFileExists(
+  sessionId: string,
+  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
+): boolean {
+  const trimmed = sessionId.trim().toLowerCase();
+  if (!trimmed) return false;
+  const tmpBase = join(options.homeDir ?? homedir(), '.gemini', 'tmp');
+  if (!existsSync(tmpBase)) return false;
+
+  const shortPrefix = trimmed.slice(0, 8);
+  try {
+    const projectDirs = readdirSync(tmpBase, { withFileTypes: true });
+    for (const projectDir of projectDirs) {
+      if (!projectDir.isDirectory()) continue;
+      const chatsDir = join(tmpBase, projectDir.name, 'chats');
+      if (!existsSync(chatsDir)) continue;
+      let files: string[];
+      try {
+        files = readdirSync(chatsDir);
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        const lower = file.toLowerCase();
+        if (!lower.endsWith('.json')) continue;
+        if (lower.includes(trimmed) || lower.endsWith(`-${shortPrefix}.json`)) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function hasExplicitUuidSessionOnDisk(
+  adapterId: string,
+  sessionId: string,
+  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
+): boolean {
+  if (adapterId === 'claude') {
+    return claudeSessionFileExists(sessionId, options);
+  }
+  if (adapterId === 'gemini') {
+    return geminiSessionFileExists(sessionId, options);
+  }
+  return false;
+}
+
+function readLogFileTail(filePath: string, maxBytes = SESSION_LOG_TAIL_MAX_BYTES): string {
+  try {
+    const stats = statSync(filePath);
+    if (stats.size <= 0) return '';
+    if (stats.size <= maxBytes) {
+      return readFileSync(filePath, 'utf8');
+    }
+    const fd = openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(maxBytes);
+      const bytesRead = readSync(fd, buf, 0, maxBytes, stats.size - maxBytes);
+      return buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
 }
 
 function escapePosixSingleQuotes(value: string): string {
@@ -1042,6 +1293,7 @@ export class PtyManager {
           statusSource: 'manual',
           cwd,
           worktreePath: null,
+          sessionId: pane.sessionId,
           cols: DEFAULT_PTY_COLS,
           rows: DEFAULT_PTY_ROWS,
           restartCount: 0,
@@ -1069,6 +1321,7 @@ export class PtyManager {
       session.state.name = pane.name;
       session.state.role = pane.role;
       session.state.adapterId = pane.adapterId;
+      session.state.sessionId = pane.sessionId;
     }
     return session;
   }
@@ -1395,15 +1648,19 @@ export class PtyManager {
    * Resolves the executable and CLI arguments for a pane across all 7 agent adapters + `shell`.
    *
    * Key invariants:
-   * - Custom `pane.command` NEVER bypasses `readOnlyArgs`, `model`, `systemPrompt`, `resumeArgs`,
-   *   or session-scoped hooks for non-shell adapters.
-   * - `codex` places `resume --last` FIRST (`resumePlacement === 'subcommand'`) before flags & `pane.args`.
+   * - Custom `pane.command` NEVER bypasses `readOnlyArgs`, `model`, `systemPrompt`, resume/isolation
+   *   flags, or session-scoped hooks for non-shell adapters.
+   * - Per-pane session isolation prevents duplicate CLIs in the same working directory from
+   *   hijacking each other's sessions on restart (`session_dir` for `omp`/`pi`, `explicit_uuid`
+   *   for `claude`/`gemini`, `log_capture` for `agy`, `captured_id` + sibling guard for `codex`/`opencode`).
+   * - `codex` places `resume <id>` / `resume --last` FIRST (`resumePlacement === 'subcommand'`)
+   *   before flags & `pane.args`.
    * - `claude` attaches session-scoped `--settings <dataDir>/hooks/claude-<paneId>.json`; `agy`
    *   has `supportsScopedSettingsHooks: false` so it is never broken by an unknown `hooks` key.
    */
   resolveSpawnSpecForPane(
     pane: PaneConfig,
-    options: { resume?: boolean } = {},
+    options: ResolveSpawnSpecOptions = {},
   ): ResolvedPaneSpawnSpec {
     const preset = getAdapterPreset(pane.adapterId);
     const hasCustomCommand = Boolean(pane.command && pane.command.trim().length > 0);
@@ -1429,12 +1686,94 @@ export class PtyManager {
     const resolvedCmd = this.scanner.resolveCommand(commandName) ?? commandName;
     const args: string[] = [];
 
-    const shouldResume =
-      Boolean(options.resume) && pane.persistent && Boolean(preset.resumeArgs?.length);
+    const shouldResume = Boolean(options.resume) && pane.persistent;
+    const hasSiblingInSameCwd = Boolean(options.hasSiblingInSameCwd);
+    const subcommandResumeArgs: string[] = [];
+    const flagResumeArgs: string[] = [];
+    const isolationArgs: string[] = [];
+    let sessionDir: string | undefined;
+    let logFilePath: string | undefined;
+    let sessionId: string | undefined;
 
-    // 1. Subcommand-style resume (e.g. `codex resume --last [OPTIONS]`) MUST come first
-    if (shouldResume && preset.resumePlacement === 'subcommand' && preset.resumeArgs) {
-      args.push(...preset.resumeArgs);
+    switch (preset.sessionIsolationMode) {
+      case 'session_dir': {
+        if (pane.persistent && preset.sessionDirFlag) {
+          sessionDir = resolvePaneSessionDir(this.dataDir, pane.id);
+          mkdirSync(sessionDir, { recursive: true });
+          isolationArgs.push(preset.sessionDirFlag, sessionDir);
+          const hasFiles = options.sessionDirHasFiles ?? hasSavedSessionFiles(sessionDir);
+          if (shouldResume && hasFiles && preset.resumeArgs?.length) {
+            flagResumeArgs.push(...preset.resumeArgs);
+          }
+        }
+        break;
+      }
+      case 'log_capture': {
+        if (pane.persistent && preset.logFileFlag) {
+          logFilePath = resolvePaneLogFilePath(this.dataDir, pane.adapterId, pane.id);
+          mkdirSync(dirname(logFilePath), { recursive: true });
+          isolationArgs.push(preset.logFileFlag, logFilePath);
+        }
+        if (shouldResume) {
+          if (pane.sessionId && preset.resumeByIdFlag) {
+            sessionId = pane.sessionId;
+            flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+          } else if (!hasSiblingInSameCwd && preset.resumeArgs?.length) {
+            flagResumeArgs.push(...preset.resumeArgs);
+          }
+        }
+        break;
+      }
+      case 'explicit_uuid': {
+        if (pane.persistent && pane.sessionId) {
+          sessionId = pane.sessionId;
+          const existsOnDisk =
+            options.persistedSessionExists ??
+            hasExplicitUuidSessionOnDisk(pane.adapterId, pane.sessionId);
+          if (shouldResume && existsOnDisk && preset.resumeByIdFlag) {
+            flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+          } else if (preset.sessionIdFlag) {
+            isolationArgs.push(preset.sessionIdFlag, pane.sessionId);
+          }
+        } else if (shouldResume && !hasSiblingInSameCwd && preset.resumeArgs?.length) {
+          flagResumeArgs.push(...preset.resumeArgs);
+        }
+        break;
+      }
+      case 'captured_id': {
+        if (shouldResume) {
+          if (pane.sessionId) {
+            sessionId = pane.sessionId;
+            if (preset.resumePlacement === 'subcommand') {
+              subcommandResumeArgs.push('resume', pane.sessionId);
+            } else if (preset.resumeByIdFlag) {
+              flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+            }
+          } else if (!hasSiblingInSameCwd && preset.resumeArgs?.length) {
+            if (preset.resumePlacement === 'subcommand') {
+              subcommandResumeArgs.push(...preset.resumeArgs);
+            } else {
+              flagResumeArgs.push(...preset.resumeArgs);
+            }
+          }
+        }
+        break;
+      }
+      default: {
+        if (shouldResume && preset.resumeArgs?.length) {
+          if (preset.resumePlacement === 'subcommand') {
+            subcommandResumeArgs.push(...preset.resumeArgs);
+          } else {
+            flagResumeArgs.push(...preset.resumeArgs);
+          }
+        }
+        break;
+      }
+    }
+
+    // 1. Subcommand-style resume (e.g. `codex resume <id>` or `codex resume --last`) MUST come first
+    if (subcommandResumeArgs.length > 0) {
+      args.push(...subcommandResumeArgs);
     }
 
     // 2. Adapter default args
@@ -1442,22 +1781,27 @@ export class PtyManager {
       args.push(...preset.defaultArgs);
     }
 
-    // 3. Regular flag-style resume (`--continue`, `-c`, `--resume latest`)
-    if (shouldResume && preset.resumePlacement !== 'subcommand' && preset.resumeArgs) {
-      args.push(...preset.resumeArgs);
+    // 3. Regular flag-style resume (`--continue`, `--conversation <id>`, `--resume <id>`, `-s <id>`, `-c`)
+    if (flagResumeArgs.length > 0) {
+      args.push(...flagResumeArgs);
     }
 
-    // 4. Read-only / sandbox enforcement (NEVER bypassed by custom pane.command)
+    // 4. Per-pane session isolation args (`--session-dir`, `--log-file`, `--session-id`)
+    if (isolationArgs.length > 0) {
+      args.push(...isolationArgs);
+    }
+
+    // 5. Read-only / sandbox enforcement (NEVER bypassed by custom pane.command)
     if (pane.permissionScope === 'read-only' && preset.readOnlyArgs?.length) {
       args.push(...preset.readOnlyArgs);
     }
 
-    // 5. Model override
+    // 6. Model override
     if (pane.model && pane.model.trim().length > 0 && preset.modelFlag) {
       args.push(preset.modelFlag, pane.model.trim());
     }
 
-    // 6. System prompt (`flag` vs `codex_config`)
+    // 7. System prompt (`flag` vs `codex_config`)
     if (pane.systemPrompt && pane.systemPrompt.trim().length > 0) {
       const promptText = pane.systemPrompt.trim();
       if (preset.systemPromptMode === 'codex_config') {
@@ -1471,7 +1815,7 @@ export class PtyManager {
       }
     }
 
-    // 7. Zero-pollution session-scoped auto-hooks via `--settings` (only for verified adapters)
+    // 8. Zero-pollution session-scoped auto-hooks via `--settings` (only for verified adapters)
     let settingsPath: string | undefined;
     if (
       preset.supportsScopedSettingsHooks === true &&
@@ -1482,12 +1826,19 @@ export class PtyManager {
       args.push(preset.settingsFlag, settingsPath);
     }
 
-    // 8. User-supplied extra args last
+    // 9. User-supplied extra args last
     if (pane.args && pane.args.length > 0) {
       args.push(...pane.args);
     }
 
-    return { command: resolvedCmd, args, settingsPath };
+    return {
+      command: resolvedCmd,
+      args,
+      settingsPath,
+      ...(sessionDir ? { sessionDir } : {}),
+      ...(logFilePath ? { logFilePath } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
   }
 
   private resolveEffectiveStartCwd(pane: PaneConfig, session: PaneSession): string {
@@ -1587,14 +1938,136 @@ export class PtyManager {
     return injectGitHooksPathEnv(merged, this.gitHooksDir, process.platform);
   }
 
+  private hasSiblingPaneInSameCwd(pane: PaneConfig, resolvedCwd: string): boolean {
+    const ws = this.store.getWorkspace(pane.workspaceId);
+    const defaultCwd = ws?.repoPath ? resolve(ws.repoPath) : resolve(process.cwd());
+    const target = resolve(resolvedCwd);
+    const peers = this.store.listPanes(pane.workspaceId);
+
+    for (const peer of peers) {
+      if (peer.id === pane.id) continue;
+      if (peer.adapterId !== pane.adapterId) continue;
+
+      const peerSession = this.sessions.get(peer.id);
+      let peerCwd = defaultCwd;
+      if (peer.cwd && peer.cwd.trim().length > 0) {
+        peerCwd = resolve(peer.cwd.trim());
+      } else if (peerSession?.worktreePath) {
+        peerCwd = resolve(peerSession.worktreePath);
+      } else if (peerSession?.state.cwd) {
+        peerCwd = resolve(peerSession.state.cwd);
+      }
+
+      if (peerCwd === target) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasPersistedPaneSession(pane: PaneConfig): boolean {
+    if (!pane.persistent) return false;
+    const preset = getAdapterPreset(pane.adapterId);
+    if (!preset) return false;
+
+    switch (preset.sessionIsolationMode) {
+      case 'session_dir':
+        return hasSavedSessionFiles(resolvePaneSessionDir(this.dataDir, pane.id));
+      case 'explicit_uuid':
+        return Boolean(
+          pane.sessionId && hasExplicitUuidSessionOnDisk(pane.adapterId, pane.sessionId),
+        );
+      case 'log_capture':
+      case 'captured_id':
+        return Boolean(pane.sessionId);
+      default:
+        return false;
+    }
+  }
+
+  private clearSessionCaptureTimer(session: PaneSession): void {
+    if (session.sessionCaptureTimer) {
+      clearInterval(session.sessionCaptureTimer);
+      session.sessionCaptureTimer = undefined;
+    }
+  }
+
+  private persistCapturedSessionId(session: PaneSession, capturedId: string | undefined): void {
+    if (!capturedId || capturedId === session.state.sessionId) return;
+    const updated = this.store.setPaneSessionId(session.paneId, capturedId);
+    if (updated) {
+      session.state.sessionId = updated.sessionId;
+      this.emitStatus(session);
+    }
+  }
+
+  private capturePaneSessionFromLog(session: PaneSession): string | undefined {
+    if (!session.logFilePath || !existsSync(session.logFilePath)) return undefined;
+    const content = readLogFileTail(session.logFilePath);
+    if (!content) return undefined;
+    const capturedId = extractAgyConversationIdFromLog(content);
+    if (capturedId) {
+      this.persistCapturedSessionId(session, capturedId);
+    }
+    return capturedId;
+  }
+
+  private startSessionLogCapture(session: PaneSession): void {
+    this.clearSessionCaptureTimer(session);
+    if (!session.logFilePath) return;
+    session.sessionCaptureTimer = setInterval(() => {
+      if (this.stopped || !session.ptyProcess || session.state.status === 'exited') {
+        this.clearSessionCaptureTimer(session);
+        return;
+      }
+      this.capturePaneSessionFromLog(session);
+    }, SESSION_LOG_CAPTURE_INTERVAL_MS);
+    session.sessionCaptureTimer.unref();
+  }
+
+  /**
+   * Removes on-disk per-pane session storage & capture logs (used when deleting a pane
+   * or switching a pane to a different CLI adapter). Never called on normal daemon shutdown.
+   */
+  purgePaneSessionFiles(paneId: string): void {
+    const safePaneId = sanitizePathSegment(paneId);
+    const sessionsRoot = join(resolve(this.dataDir), 'sessions');
+    try {
+      rmSync(resolvePaneSessionDir(this.dataDir, paneId), { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+    if (existsSync(sessionsRoot)) {
+      try {
+        const suffix = `-${safePaneId}.log`;
+        for (const entry of readdirSync(sessionsRoot)) {
+          if (entry.endsWith(suffix)) {
+            rmSync(join(sessionsRoot, entry), { force: true });
+          }
+        }
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
+
   startPane(
     workspaceId: string,
     paneId: string,
     options: { resume?: boolean } = {},
   ): PaneRuntimeState {
-    const pane = this.store.getPaneInWorkspace(workspaceId, paneId);
+    let pane = this.store.getPaneInWorkspace(workspaceId, paneId);
     if (!pane) {
       throw new Error(`Pane ${paneId} not found in workspace ${workspaceId}`);
+    }
+
+    const preset = getAdapterPreset(pane.adapterId);
+    if (preset?.sessionIsolationMode === 'explicit_uuid' && pane.persistent && !pane.sessionId) {
+      const generatedId = randomUUID();
+      pane = this.store.setPaneSessionId(pane.id, generatedId) ?? {
+        ...pane,
+        sessionId: generatedId,
+      };
     }
 
     const session = this.getOrCreateSession(pane);
@@ -1606,12 +2079,36 @@ export class PtyManager {
       clearTimeout(session.restartTimer);
       session.restartTimer = undefined;
     }
+    this.clearSessionCaptureTimer(session);
 
     const cwd = this.resolveEffectiveStartCwd(pane, session);
-    const shouldResume = options.resume ?? session.hasLaunchedBefore;
-    const { command, args } = this.resolveSpawnSpecForPane(pane, { resume: shouldResume });
+    const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(pane, cwd);
+    const hasPersisted = this.hasPersistedPaneSession(pane);
+    const shouldResume = options.resume ?? (session.hasLaunchedBefore || hasPersisted);
+    const spawnSpec = this.resolveSpawnSpecForPane(
+      pane,
+      hasSiblingInSameCwd ? { resume: shouldResume, hasSiblingInSameCwd: true } : { resume: shouldResume },
+    );
+
+    if (spawnSpec.logFilePath) {
+      try {
+        mkdirSync(dirname(spawnSpec.logFilePath), { recursive: true });
+        writeFileSync(spawnSpec.logFilePath, '', 'utf8');
+      } catch {
+        // ignore pre-spawn log reset errors
+      }
+      session.logFilePath = spawnSpec.logFilePath;
+    } else {
+      session.logFilePath = undefined;
+    }
+
     const env = this.buildPaneEnv(pane, session, cwd);
-    const spawnTarget = resolvePtySpawnCommand(command, args, process.platform, env);
+    const spawnTarget = resolvePtySpawnCommand(
+      spawnSpec.command,
+      spawnSpec.args,
+      process.platform,
+      env,
+    );
 
     session.manualStop = false;
     session.oscParser.reset();
@@ -1642,6 +2139,7 @@ export class PtyManager {
       pid: proc.pid,
       cwd,
       worktreePath: session.worktreePath ?? null,
+      sessionId: pane.sessionId,
       startedAt: now,
       exitedAt: undefined,
       exitCode: undefined,
@@ -1650,6 +2148,10 @@ export class PtyManager {
     };
 
     this.emitStatus(session);
+
+    if (session.logFilePath) {
+      this.startSessionLogCapture(session);
+    }
 
     proc.onData((chunk) => {
       if (session.ptyProcess !== proc) return;
@@ -1727,6 +2229,15 @@ export class PtyManager {
     const visible = stripAnsi(chunk).replace(CONTROL_CHARS_RE, '').trim();
     if (visible.length === 0) {
       return;
+    }
+
+    // Opportunistically capture printed session IDs for `captured_id` adapters (codex, opencode)
+    const adapterPreset = getAdapterPreset(session.state.adapterId);
+    if (adapterPreset?.sessionIsolationMode === 'captured_id') {
+      const captured = extractCapturedSessionIdFromOutput(session.state.adapterId, visible);
+      if (captured) {
+        this.persistCapturedSessionId(session, captured);
+      }
     }
 
     const nowMs = Date.now();
@@ -1822,6 +2333,8 @@ export class PtyManager {
   }
 
   private handlePtyExit(session: PaneSession, exitCode: number): void {
+    this.capturePaneSessionFromLog(session);
+    this.clearSessionCaptureTimer(session);
     if (session.silenceTimer) {
       clearTimeout(session.silenceTimer);
       session.silenceTimer = undefined;
@@ -1897,6 +2410,9 @@ export class PtyManager {
     const session = this.getOrCreateSession(pane);
     session.manualStop = true;
 
+    this.capturePaneSessionFromLog(session);
+    this.clearSessionCaptureTimer(session);
+
     if (session.restartTimer) {
       clearTimeout(session.restartTimer);
       session.restartTimer = undefined;
@@ -1931,6 +2447,9 @@ export class PtyManager {
       }
     }
 
+    // Final capture in case the CLI flushed session logs right as it exited
+    this.capturePaneSessionFromLog(session);
+
     session.state.pid = undefined;
     session.state.status = 'exited';
     session.state.statusSource = 'manual';
@@ -1945,42 +2464,58 @@ export class PtyManager {
     const pane = this.store.getPaneInWorkspace(workspaceId, paneId);
     const hadLaunched = Boolean(this.sessions.get(paneId)?.hasLaunchedBefore);
     this.stopPane(workspaceId, paneId);
+    const refreshedPane = this.store.getPaneInWorkspace(workspaceId, paneId) ?? pane;
+    const hasPersisted = Boolean(refreshedPane && this.hasPersistedPaneSession(refreshedPane));
     const session = this.sessions.get(paneId);
     if (session) {
       session.state.restartCount += 1;
     }
     return this.startPane(workspaceId, paneId, {
-      resume: Boolean(hadLaunched && (pane?.persistent ?? true)),
+      resume: Boolean((hadLaunched || hasPersisted) && (refreshedPane?.persistent ?? true)),
     });
   }
 
-  removePaneSession(workspaceId: string, paneId: string): void {
+  removePaneSession(
+    workspaceId: string,
+    paneId: string,
+    options: { purgeSessionData?: boolean } = {},
+  ): void {
+    const purgeSessionData = options.purgeSessionData ?? true;
     const session = this.sessions.get(paneId);
-    if (!session) return;
-    session.manualStop = true;
-    if (session.restartTimer) clearTimeout(session.restartTimer);
-    if (session.silenceTimer) clearTimeout(session.silenceTimer);
-    if (session.draftShieldTimer) {
-      clearTimeout(session.draftShieldTimer);
-      session.draftShieldTimer = undefined;
+    if (session) {
+      session.manualStop = true;
+      if (!purgeSessionData) {
+        this.capturePaneSessionFromLog(session);
+      }
+      this.clearSessionCaptureTimer(session);
+      if (session.restartTimer) clearTimeout(session.restartTimer);
+      if (session.silenceTimer) clearTimeout(session.silenceTimer);
+      if (session.draftShieldTimer) {
+        clearTimeout(session.draftShieldTimer);
+        session.draftShieldTimer = undefined;
+      }
+      if (session.stoppedQueueFlushTimer) clearTimeout(session.stoppedQueueFlushTimer);
+      this.cancelPendingDeliveries(session, 'Pane deleted');
+      this.cancelStoppedQueue(session, 'Pane deleted');
+      try {
+        session.ptyProcess?.kill();
+      } catch {
+        // ignore
+      }
+      this.sessions.delete(paneId);
     }
-    if (session.stoppedQueueFlushTimer) clearTimeout(session.stoppedQueueFlushTimer);
-    this.cancelPendingDeliveries(session, 'Pane deleted');
-    this.cancelStoppedQueue(session, 'Pane deleted');
-    try {
-      session.ptyProcess?.kill();
-    } catch {
-      // ignore
-    }
-    this.sessions.delete(paneId);
 
     // Clean up ephemeral scoped Claude hook settings if present
-    const safePaneId = paneId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safePaneId = sanitizePathSegment(paneId);
     const settingsPath = join(resolve(this.dataDir), 'hooks', `claude-${safePaneId}.json`);
     try {
       rmSync(settingsPath, { force: true });
     } catch {
       // ignore cleanup errors
+    }
+
+    if (purgeSessionData) {
+      this.purgePaneSessionFiles(paneId);
     }
   }
 
@@ -2467,7 +3002,7 @@ export class PtyManager {
     this.stopped = true;
     clearInterval(this.stallWatchdogTimer);
     for (const session of [...this.sessions.values()]) {
-      this.removePaneSession(session.workspaceId, session.paneId);
+      this.removePaneSession(session.workspaceId, session.paneId, { purgeSessionData: false });
     }
   }
 }

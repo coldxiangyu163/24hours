@@ -19,6 +19,9 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     modelFlag: '--model',
     resumeArgs: ['--continue'],
     resumePlacement: 'args',
+    sessionIsolationMode: 'explicit_uuid',
+    sessionIdFlag: '--session-id',
+    resumeByIdFlag: '--resume',
     systemPromptFlag: '--append-system-prompt',
     systemPromptMode: 'flag',
     readOnlyArgs: ['--permission-mode', 'plan'],
@@ -46,6 +49,7 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     // from swallowing `resume` as a prompt.
     resumeArgs: ['resume', '--last'],
     resumePlacement: 'subcommand',
+    sessionIsolationMode: 'captured_id',
     // Codex has no `--append-system-prompt` flag; inject via `-c developer_instructions=<toml-string>`.
     systemPromptMode: 'codex_config',
     systemPromptConfigKey: 'developer_instructions',
@@ -65,6 +69,8 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     modelFlag: '-m',
     resumeArgs: ['-c'],
     resumePlacement: 'args',
+    sessionIsolationMode: 'captured_id',
+    resumeByIdFlag: '-s',
     // Empirically verified on opencode 1.19.5 (`opencode agent list`): built-in `plan` primary
     // agent denies file edits (`edit * -> deny`, allowing only plan markdown files).
     // No CLI system-prompt flag exists (`--prompt` is an initial user prompt).
@@ -85,6 +91,9 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     // `-c` is short alias for `--continue` on agy 1.5.x.
     resumeArgs: ['--continue'],
     resumePlacement: 'args',
+    sessionIsolationMode: 'log_capture',
+    logFileFlag: '--log-file',
+    resumeByIdFlag: '--conversation',
     // Empirically verified on agy 1.5.14: `--sandbox` alone restricts terminal commands but does
     // not prevent file edits; pairing with `--mode plan` enforces read-only planning mode.
     readOnlyArgs: ['--mode', 'plan', '--sandbox'],
@@ -109,6 +118,8 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     // Do NOT use `--restore`, which requires a mandatory session path (`--restore=<value>`).
     resumeArgs: ['--continue'],
     resumePlacement: 'args',
+    sessionIsolationMode: 'session_dir',
+    sessionDirFlag: '--session-dir',
     systemPromptFlag: '--append-system-prompt',
     systemPromptMode: 'flag',
     // Empirically verified on omp 19.1.1: `omp` has no `ls` built-in tool, and `find` fails with
@@ -130,6 +141,8 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     modelFlag: '--model',
     resumeArgs: ['--continue'],
     resumePlacement: 'args',
+    sessionIsolationMode: 'session_dir',
+    sessionDirFlag: '--session-dir',
     systemPromptFlag: '--append-system-prompt',
     systemPromptMode: 'flag',
     // Empirically verified on pi 1.1.0 (matches `pi --help` read-only example).
@@ -152,6 +165,9 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     // (`GEMINI_SYSTEM_MD` replaces the entire built-in prompt rather than appending, so omitted).
     resumeArgs: ['--resume', 'latest'],
     resumePlacement: 'args',
+    sessionIsolationMode: 'explicit_uuid',
+    sessionIdFlag: '--session-id',
+    resumeByIdFlag: '--resume',
     readOnlyArgs: ['--approval-mode', 'plan'],
     supportsHooks: true,
     supportsScopedSettingsHooks: false,

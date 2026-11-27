@@ -37,6 +37,14 @@ export {
   ensureCliShim,
   ensureGitPrePushHook,
   ensureClaudeScopedHookSettings,
+  resolvePaneSessionDir,
+  resolvePaneLogFilePath,
+  hasSavedSessionFiles,
+  extractAgyConversationIdFromLog,
+  extractCapturedSessionIdFromOutput,
+  claudeSessionFileExists,
+  geminiSessionFileExists,
+  hasExplicitUuidSessionOnDisk,
   injectGitHooksPathEnv,
   formatAutomatedPtyPayload,
   resolvePtySpawnCommand,
@@ -45,6 +53,7 @@ export {
   type PtyManagerCallbacks,
   type OscStatusSignal,
   type ResolvedPaneSpawnSpec,
+  type ResolveSpawnSpecOptions,
 } from './ptyManager.js';
 export {
   GitManager,

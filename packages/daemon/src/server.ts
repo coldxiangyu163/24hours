@@ -1031,6 +1031,9 @@ export async function startDaemonServer(
               );
               return;
             }
+            if (updated.adapterId !== pane.adapterId) {
+              ptyManager.purgePaneSessionFiles(paneId);
+            }
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
             sendJson(
               res,

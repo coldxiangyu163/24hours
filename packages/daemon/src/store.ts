@@ -475,10 +475,12 @@ export class DaemonStore {
         stallTimeoutMs: workspace.stallTimeoutMs,
         verifyCommands: workspace.verifyCommands,
         autoStartPanes: workspace.autoStartPanes,
-        panes: workspace.panes.map(({ id: _id, workspaceId: _wid, tab, ...rest }) => {
-          const normalizedTab = asTrimmedOptionalString(tab);
-          return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
-        }),
+        panes: workspace.panes.map(
+          ({ id: _id, workspaceId: _wid, sessionId: _sessionId, tab, ...rest }) => {
+            const normalizedTab = asTrimmedOptionalString(tab);
+            return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
+          },
+        ),
         ...(serializedPatrols.length > 0 ? { patrols: serializedPatrols } : {}),
       };
       writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
@@ -521,6 +523,7 @@ export class DaemonStore {
       permissionScope: String(row.permission_scope) as PanePermissionScope,
       autoRestart: toBool(row.auto_restart),
       persistent: toBool(row.persistent),
+      sessionId: asTrimmedOptionalString(row.session_id),
       order: Number(row.sort_order ?? 0),
     };
   }
@@ -1153,13 +1156,14 @@ export class DaemonStore {
     const autoRestart = req.autoRestart ?? existing.autoRestart;
     const persistent = req.persistent ?? existing.persistent;
     const order = req.order ?? existing.order;
+    const adapterChanged = adapterId !== existing.adapterId;
 
     this.db
       .prepare(
         `UPDATE panes SET
           name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
           env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_restart = ?,
-          persistent = ?, sort_order = ?, updated_at = ?
+          persistent = ?, session_id = ?, sort_order = ?, updated_at = ?
          WHERE workspace_id = ? AND id = ?`,
       )
       .run(
@@ -1175,6 +1179,7 @@ export class DaemonStore {
         permissionScope,
         autoRestart ? 1 : 0,
         persistent ? 1 : 0,
+        adapterChanged ? null : (existing.sessionId ?? null),
         order,
         now,
         workspaceId,
@@ -1185,6 +1190,24 @@ export class DaemonStore {
     const updatedWs = this.getWorkspace(workspaceId);
     if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
     return updated;
+  }
+
+  /**
+   * Persists (or clears) a pane's local CLI session/conversation ID in SQLite without
+   * rewriting `.24hours/workspace.json` (session IDs are strictly machine-local runtime state).
+   */
+  setPaneSessionId(paneId: string, sessionId: string | null): PaneConfig | undefined {
+    const existing = this.getPane(paneId);
+    if (!existing) return undefined;
+    const normalized = sessionId ? asTrimmedOptionalString(sessionId) ?? null : null;
+    if ((existing.sessionId ?? null) === normalized) {
+      return existing;
+    }
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE panes SET session_id = ?, updated_at = ? WHERE id = ?')
+      .run(normalized, now, paneId);
+    return this.getPane(paneId);
   }
 
   deletePane(workspaceId: string, paneId: string): boolean {

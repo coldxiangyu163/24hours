@@ -74,6 +74,11 @@ export type AdapterId = KnownAdapterId | (string & {});
 export type CliResumePlacement = 'args' | 'subcommand';
 export type CliSystemPromptMode = 'flag' | 'codex_config';
 export type CliScopedHooksFormat = 'claude' | 'agy';
+export type CliSessionIsolationMode =
+  | 'session_dir'
+  | 'explicit_uuid'
+  | 'log_capture'
+  | 'captured_id';
 
 /**
  * CLI adapter definition for launching interactive agent sessions inside a PTY pane.
@@ -96,6 +101,23 @@ export interface CliAdapterPreset {
    * - `'subcommand'`: subcommand form placed before flags (e.g. `codex resume --last [OPTIONS]`).
    */
   resumePlacement?: CliResumePlacement;
+  /**
+   * Per-pane session isolation & targeted resume strategy so multiple panes using the
+   * same CLI in the same working directory never hijack each other's conversation:
+   * - `'session_dir'`: isolate each pane in `<dataDir>/sessions/<paneId>` via `sessionDirFlag`.
+   * - `'explicit_uuid'`: bind a persisted per-pane UUID via `sessionIdFlag` / `resumeByIdFlag`.
+   * - `'log_capture'`: write per-pane CLI log via `logFileFlag`, capture conversation UUID, resume via `resumeByIdFlag`.
+   * - `'captured_id'`: resume by persisted `pane.sessionId` when captured; avoid shared `--last`/`-c` when sibling panes share `cwd`.
+   */
+  sessionIsolationMode?: CliSessionIsolationMode;
+  /** Flag for per-pane session storage directory (e.g. `--session-dir` for `omp`/`pi`). */
+  sessionDirFlag?: string;
+  /** Flag for binding an explicit UUID on initial session creation (e.g. `--session-id`). */
+  sessionIdFlag?: string;
+  /** Flag for resuming a specific session/conversation ID (e.g. `--resume`, `--conversation`, `-s`). */
+  resumeByIdFlag?: string;
+  /** Flag for writing a per-pane log file used to capture session/conversation IDs (e.g. `--log-file`). */
+  logFileFlag?: string;
   /** Optional CLI flag for passing an initial role/system prompt (when `systemPromptMode === 'flag'`). */
   systemPromptFlag?: string;
   /**
@@ -154,6 +176,8 @@ export interface PaneConfig {
   autoRestart: boolean;
   /** Persistent long-lived session (default true — never wiped between tasks). */
   persistent: boolean;
+  /** Local persisted CLI session/conversation ID bound exclusively to this pane. */
+  sessionId?: string;
   order: number;
 }
 
@@ -183,6 +207,8 @@ export interface PaneRuntimeState {
   /** ISO timestamp until which automated sends are deferred by the human-typing shield. */
   draftProtectedUntil?: string;
   activeTaskId?: string;
+  /** Persisted per-pane CLI session/conversation ID (for isolated resume). */
+  sessionId?: string;
   restartCount: number;
   stalled: boolean;
   statusDetail?: string;

@@ -18,6 +18,8 @@ import {
   ScrollbackBuffer,
   formatAutomatedPtyPayload,
   openDaemonDatabase,
+  resolvePaneLogFilePath,
+  resolvePaneSessionDir,
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
@@ -258,7 +260,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--no-alt-screen',
       ]);
 
-      // 3. agy: `--mode plan --sandbox`, `--continue`, `--model`, and MUST NOT inject `--settings` hooks!
+      // 3. agy: `--mode plan --sandbox`, `--continue` (solo fallback when no sessionId), `--log-file`, `--model`, and MUST NOT inject `--settings` hooks!
       const agySpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_agy',
@@ -267,8 +269,12 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         }),
         { resume: true },
       );
+      const expectedAgyLog = resolvePaneLogFilePath(dataDir, 'agy', 'pane_agy');
+      expect(agySpec.logFilePath).toBe(expectedAgyLog);
       expect(agySpec.args).toEqual([
         '--continue',
+        '--log-file',
+        expectedAgyLog,
         '--mode',
         'plan',
         '--sandbox',
@@ -278,7 +284,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
       expect(agySpec.args).not.toContain('--settings');
       expect(agySpec.settingsPath).toBeUndefined();
 
-      // 4. omp: `--continue`, `--tools read,grep,glob`, `--model`, `--append-system-prompt`
+      // 4. omp: `--continue` (when session dir has files), `--session-dir <paneDir>`, `--tools read,grep,glob`, `--model`, `--append-system-prompt`
       const ompSpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_omp',
@@ -286,10 +292,14 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
           model: 'o3',
           systemPrompt: 'Be concise.',
         }),
-        { resume: true },
+        { resume: true, sessionDirHasFiles: true },
       );
+      const expectedOmpDir = resolvePaneSessionDir(dataDir, 'pane_omp');
+      expect(ompSpec.sessionDir).toBe(expectedOmpDir);
       expect(ompSpec.args).toEqual([
         '--continue',
+        '--session-dir',
+        expectedOmpDir,
         '--tools',
         'read,grep,glob',
         '--model',
@@ -298,7 +308,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         'Be concise.',
       ]);
 
-      // 5. pi: `--continue`, `--tools read,grep,find,ls`, `--model`, `--append-system-prompt`
+      // 5. pi: `--continue` (when session dir has files), `--session-dir <paneDir>`, `--tools read,grep,find,ls`, `--model`, `--append-system-prompt`
       const piSpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_pi',
@@ -306,10 +316,14 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
           model: 'sonnet',
           systemPrompt: 'Read only.',
         }),
-        { resume: true },
+        { resume: true, sessionDirHasFiles: true },
       );
+      const expectedPiDir = resolvePaneSessionDir(dataDir, 'pane_pi');
+      expect(piSpec.sessionDir).toBe(expectedPiDir);
       expect(piSpec.args).toEqual([
         '--continue',
+        '--session-dir',
+        expectedPiDir,
         '--tools',
         'read,grep,find,ls',
         '--model',
