@@ -359,6 +359,7 @@ export interface CreateHandoffRecordInput {
   message: string;
   attachments?: TaskAttachment[];
   round?: number;
+  synthesisHeadSha?: string;
   maxRounds?: number;
   escalatedToAdvisor?: boolean;
   deliveryStatus?: HandoffDeliveryStatus;
@@ -1552,9 +1553,9 @@ export class DaemonStore {
       .prepare(
         `INSERT INTO handoffs (
           id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
-          kind, message, attachments_json, round, max_rounds, escalated_to_advisor, delivery_status,
+          kind, message, attachments_json, round, synthesis_head_sha, max_rounds, escalated_to_advisor, delivery_status,
           respect_draft_shield, wait_for_idle, delivered_at, error, delivery_error, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1568,6 +1569,7 @@ export class DaemonStore {
         input.message,
         JSON.stringify(attachments),
         input.round ?? null,
+        input.synthesisHeadSha ?? null,
         input.maxRounds ?? null,
         input.escalatedToAdvisor ? 1 : 0,
         deliveryStatus,
@@ -1623,15 +1625,32 @@ export class DaemonStore {
     return this.getHandoff(id)!;
   }
 
-  getLatestReviewRequestRound(taskId: string): number {
+  getLatestReviewRequestRound(taskId: string, toPaneId?: string): number {
     const row = this.db
       .prepare(
         `SELECT MAX(round) AS round FROM handoffs
          WHERE task_id = ? AND to_role = 'review' AND (kind = 'review_request' OR from_role = 'dev')
-           AND delivery_status NOT IN ('failed', 'cancelled')`,
+           AND delivery_status NOT IN ('failed', 'cancelled') AND (? IS NULL OR to_pane_id = ?)`,
       )
-      .get(taskId) as Row;
+      .get(taskId, toPaneId ?? null, toPaneId ?? null) as Row;
     return Number(row.round ?? 0);
+  }
+
+  hasApprovalSynthesisReceipt(
+    taskId: string,
+    advisorPaneId: string,
+    round: number,
+    headSha: string | undefined,
+    latestVoteAt: string,
+  ): boolean {
+    const receipt = this.db
+      .prepare(
+        `SELECT 1 FROM handoffs WHERE task_id = ? AND to_pane_id = ? AND round = ?
+           AND kind = 'review_approved' AND synthesis_head_sha = ? AND created_at >= ?
+           AND delivery_status NOT IN ('failed', 'cancelled') LIMIT 1`,
+      )
+      .get(taskId, advisorPaneId, round, headSha ?? '', latestVoteAt);
+    return receipt !== undefined;
   }
 
   listHandoffs(

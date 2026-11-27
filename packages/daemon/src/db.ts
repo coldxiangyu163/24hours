@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LATEST_SCHEMA_VERSION = 6 as const;
+export const LATEST_SCHEMA_VERSION = 7 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -316,6 +316,28 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       if (hasTable(db, 'panes')) {
         addColumnIfMissing(db, 'panes', 'session_id', 'TEXT');
       }
+    },
+  },
+  {
+    version: 7,
+    name: 'synthesis_receipt_head_sha',
+    up: (db) => {
+      if (!hasTable(db, 'handoffs')) return;
+      addColumnIfMissing(db, 'handoffs', 'synthesis_head_sha', 'TEXT');
+      if (!hasTable(db, 'task_events')) return;
+      // Older daemons recorded the vote immediately before creating its summary handoff.
+      // Leave ambiguous timestamps unbound so another SHA's receipt cannot suppress a retry.
+      db.exec(`UPDATE handoffs AS h SET synthesis_head_sha = (
+        SELECT CASE WHEN COUNT(DISTINCT COALESCE(e.payload_json ->> 'headSha', '')) = 1
+                    THEN MIN(COALESCE(e.payload_json ->> 'headSha', '')) END
+        FROM task_events AS e
+        WHERE e.task_id = h.task_id AND e.type = 'review_recorded' AND e.created_at <= h.created_at
+          AND e.payload_json ->> 'round' = h.round AND e.payload_json ->> 'decision' = 'approved'
+          AND e.payload_json ->> 'reviewMode' = 'advisor_synthesizes'
+        GROUP BY e.created_at ORDER BY e.created_at DESC LIMIT 1
+      ) WHERE h.kind = 'review_approved' AND h.from_role = 'review' AND h.to_role = 'advisor'
+          AND instr(h.message, '[Advisor Synthesis R' || h.round || '] ') > 0
+          AND h.delivery_status NOT IN ('failed', 'cancelled')`);
     },
   },
 ];

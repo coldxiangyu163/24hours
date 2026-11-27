@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
+  type CreateHandoffResponse,
   type MergeAuthority,
   type MergePreviewResponse,
   type MergeTaskResponse,
@@ -681,6 +682,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     });
     expect(ws.reviewMode).toBe('advisor_synthesizes');
 
+    const dev = ws.panes.find((p) => p.role === 'dev')!;
     const [reviewA, reviewB] = ws.panes.filter((p) => p.role === 'review');
     const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
     const sha = git(repoDir, ['rev-parse', 'HEAD']);
@@ -700,6 +702,19 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       daemon.ptyManager.startPane(ws.id, paneId);
     }
 
+    async function dispatch(round: number, ...paneIds: string[]): Promise<void> {
+      for (const toPaneId of paneIds) {
+        const res = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fromPaneId: dev.id, toPaneId, kind: 'review_request', message: `Review ${sha}` }),
+        });
+        expect(res.status).toBe(200);
+        const { handoff } = (await res.json()) as CreateHandoffResponse;
+        expect(handoff).toMatchObject({ toPaneId, round, deliveryStatus: 'delivered' });
+      }
+    }
+
     async function record(
       reviewerPaneId: string,
       decision: RecordReviewRequest['decision'],
@@ -714,7 +729,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       expect(res.status).toBe(200);
       return (await res.json()) as RecordReviewResponse;
     }
-    return { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane };
+    return { daemon, ws, task, sha, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch };
   }
 
   it('persists the first approval, wakes Advisor once for both approvals, and waits for the Advisor decision', async () => {
@@ -822,25 +837,12 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
   });
 
   it('collects fresh votes for a reopened round on the same SHA and preserves the earlier ruling', async () => {
-    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane } =
+    const { daemon, ws, task, sha, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch } =
       await createSynthesisReview(4);
-    const dev = ws.panes.find((p) => p.role === 'dev')!;
     const head = { headSha: sha };
     startLocalPane(dev.id);
     startLocalPane(reviewA.id);
     startLocalPane(reviewB.id);
-
-    async function dispatch(round: number) {
-      for (const reviewer of [reviewA, reviewB]) {
-        const { handoff } = await daemon.orchestrator.handoffTask(ws.id, task.id, {
-          fromPaneId: dev.id,
-          toPaneId: reviewer.id,
-          kind: 'review_request',
-          message: `Review ${sha}`,
-        });
-        expect(handoff).toMatchObject({ round, deliveryStatus: 'delivered' });
-      }
-    }
 
     const a1 = await record(reviewA.id, 'approved', 'Initial A', head);
     const b1 = await record(reviewB.id, 'approved', 'Initial B', head);
@@ -848,7 +850,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     const firstRound = [a1.verdict, b1.verdict, ruling.verdict];
     expect(ruling.task).toMatchObject({ status: 'active', reviewRound: 1, reviewVerdicts: firstRound });
 
-    await dispatch(2);
+    await dispatch(2, reviewA.id, reviewB.id);
     const a2 = await record(reviewA.id, 'approved', 'Verified rollback', head);
     expect(a2.verdict.round).toBe(2);
     expect(a2.roundVerdicts).toEqual([a2.verdict]);
@@ -864,7 +866,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
 
     // A direct return to Dev also permits a new dispatch without an intervening Advisor verdict.
     await record(reviewB.id, 'changes_requested', 'Check teardown', { ...head, notifyPaneId: dev.id });
-    await dispatch(3);
+    await dispatch(3, reviewA.id, reviewB.id);
     const a3 = await record(reviewA.id, 'approved', 'Verified teardown', head);
     expect(a3.verdict.round).toBe(3);
     expect(a3.roundVerdicts).toEqual([a3.verdict]);
@@ -935,6 +937,144 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(amended.handoff).toMatchObject({ toPaneId: advisorPane.id, deliveryStatus: 'delivered' });
     expect(amended.handoff?.message).toContain(`${reviewB.name}=approved (Teardown verified)`);
     expect(amended.roundVerdicts).toHaveLength(2);
+  });
+
+  it.each([true, false])('keeps B on R1 on both sides of A’s R2 vote (explicit R1 dispatch: %s)', async (dispatchR1) => {
+    const { daemon, ws, task, sha, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch } =
+      await createSynthesisReview();
+    for (const pane of [dev, reviewA, reviewB, advisorPane]) startLocalPane(pane.id);
+    if (dispatchR1) await dispatch(1, reviewA.id, reviewB.id);
+    const head = { headSha: sha };
+    const a1 = await record(reviewA.id, 'changes_requested', 'Fix rollback', { ...head, notifyPaneId: dev.id });
+    const b1 = await record(reviewB.id, 'approved', 'Initial checks', head);
+    expect(a1.handoff).toMatchObject({ round: 1, toPaneId: dev.id, deliveryStatus: 'delivered' });
+    expect(b1.handoff).toMatchObject({ round: 1, toPaneId: advisorPane.id, deliveryStatus: 'delivered' });
+
+    await dispatch(2, reviewA.id);
+    async function retryB() {
+      const retry = await record(reviewB.id, 'approved', 'Initial checks', head);
+      expect(retry.verdict).toEqual(b1.verdict);
+      expect(retry.roundVerdicts).toEqual([a1.verdict, b1.verdict]);
+      expect(retry.handoff).toBeUndefined();
+    }
+    await retryB();
+    const a2 = await record(reviewA.id, 'approved', 'Rollback verified', head);
+    expect(a2.verdict.round).toBe(2);
+    expect(a2.roundVerdicts).toEqual([a2.verdict]);
+    expect(a2.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    expect(a2.handoff).toBeUndefined();
+    await retryB();
+    expect(daemon.store.getTask(task.id)?.reviewVerdicts).toEqual([a1.verdict, b1.verdict, a2.verdict]);
+
+    await dispatch(2, reviewB.id);
+    const b2 = await record(reviewB.id, 'approved', 'Rechecked rollback', head);
+    expect(b2.handoff).toMatchObject({ round: 2, toPaneId: advisorPane.id, deliveryStatus: 'delivered' });
+    expect(b2.handoff?.message).toContain('Collected verdicts (2/2)');
+    expect(b2.handoff?.message).not.toContain('Initial checks');
+  });
+
+  it('records an early Advisor approval on the newly dispatched round and keeps the old ruling', async () => {
+    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch } =
+      await createSynthesisReview();
+    for (const pane of [reviewA, reviewB, advisorPane]) startLocalPane(pane.id);
+    const head = { headSha: sha };
+    await dispatch(1, reviewA.id, reviewB.id);
+    const a1 = await record(reviewA.id, 'approved', 'Initial A', head);
+    const b1 = await record(reviewB.id, 'approved', 'Initial B', head);
+    const r1 = await record(advisorPane.id, 'changes_requested', 'Provide evidence', head);
+    expect(r1.verdict.round).toBe(1);
+
+    await dispatch(2, reviewA.id, reviewB.id);
+    const r2 = await record(advisorPane.id, 'approved', 'Evidence verified', head);
+    expect(r2.verdict.round).toBe(2);
+    expect(r2.roundVerdicts).toEqual([r2.verdict]);
+    expect(r2.pendingReviewerPaneIds).toEqual([reviewA.id, reviewB.id]);
+    expect(r2.task).toMatchObject({ status: 'ready', reviewedSha: sha });
+
+    const lateA = await record(reviewA.id, 'approved', 'Evidence reproduced', head);
+    expect(lateA.verdict.round).toBe(2);
+    expect(lateA.handoff).toBeUndefined();
+    expect(lateA.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    expect(daemon.store.getTask(task.id)).toMatchObject({
+      status: 'ready', reviewedSha: sha, lastReviewVerdict: r2.verdict,
+      reviewVerdicts: [a1.verdict, b1.verdict, r1.verdict, r2.verdict, lateA.verdict],
+    });
+    const advisorHandoffs = daemon.store.listHandoffs(ws.id, { taskId: task.id }).filter((h) => h.toPaneId === advisorPane.id);
+    expect(advisorHandoffs).toEqual([b1.handoff]);
+  });
+
+  it('redelivers a failed approval summary once, even after a later receipt for another SHA in the same round', async () => {
+    const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane } = await createSynthesisReview();
+    const head = { headSha: sha };
+    await record(reviewA.id, 'approved', 'Logic verified', head);
+    const failed = await record(reviewB.id, 'approved', 'Tests verified', head);
+    expect(failed.handoff).toMatchObject({ toPaneId: advisorPane.id, round: 1, deliveryStatus: 'failed' });
+
+    startLocalPane(advisorPane.id);
+    const otherHead = { headSha: 'c'.repeat(40) };
+    await record(reviewA.id, 'approved', 'Other logic', otherHead);
+    const other = await record(reviewB.id, 'approved', 'Other tests', otherHead);
+    expect(other.handoff).toMatchObject({ round: 1, deliveryStatus: 'delivered' });
+
+    const retry = await record(reviewB.id, 'approved', 'Tests verified', head);
+    expect(retry.verdict).toEqual(failed.verdict);
+    expect(retry.handoff).toMatchObject({ toPaneId: advisorPane.id, round: 1, deliveryStatus: 'delivered' });
+    expect(retry.handoff?.message).toBe(failed.handoff?.message);
+    const again = await record(reviewB.id, 'approved', 'Tests verified', head);
+    expect(again.verdict).toEqual(failed.verdict);
+    expect(again.handoff).toBeUndefined();
+    expect(daemon.store.getTask(task.id)?.reviewVerdicts).toEqual(other.task.reviewVerdicts);
+    expect(daemon.store.listTaskEvents(task.id).filter((e) => e.type === 'review_recorded')).toHaveLength(4);
+    expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toHaveLength(3);
+  });
+
+  it('deduplicates an in-flight summary and redelivers a cancelled update even when an earlier vote set was delivered', async () => {
+    const { daemon, ws, sha, reviewA, reviewB, advisorPane, record, startLocalPane } = await createSynthesisReview();
+    const head = { headSha: sha };
+    startLocalPane(advisorPane.id);
+    await record(reviewA.id, 'approved', 'Initial A', head);
+    const complete = await record(reviewB.id, 'approved', 'Initial B', head);
+    expect(complete.handoff?.deliveryStatus).toBe('delivered');
+    await vi.waitUntil(() => Date.now() > Date.parse(complete.handoff!.createdAt), { interval: 1 });
+
+    daemon.ptyManager.writeInput(advisorPane.id, 'typing', true);
+    const amended = await record(reviewA.id, 'approved', 'Amended A', head);
+    expect(amended.handoff?.deliveryStatus).toBe('waiting_draft_shield');
+    const pendingRetry = await record(reviewB.id, 'approved', 'Initial B', head);
+    expect(pendingRetry.handoff).toBeUndefined();
+
+    daemon.ptyManager.stopPane(ws.id, advisorPane.id);
+    expect(daemon.store.getHandoff(amended.handoff!.id)?.deliveryStatus).toBe('cancelled');
+    daemon.store.updateWorkspace(ws.id, { draftWaitMs: 0 });
+    startLocalPane(advisorPane.id);
+    const retry = await record(reviewB.id, 'approved', 'Initial B', head);
+    expect(retry.handoff?.deliveryStatus).toBe('delivered');
+    expect(retry.handoff?.message).toContain(`${reviewA.name}=approved (Amended A)`);
+    expect(retry.verdict).toEqual(complete.verdict);
+  });
+
+  it('recognizes an already delivered synthesis receipt after upgrading a v6 database', async () => {
+    const { daemon, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane } = await createSynthesisReview();
+    startLocalPane(advisorPane.id);
+    await record(reviewA.id, 'approved', 'Initial A', { headSha: sha });
+    const complete = await record(reviewB.id, 'approved', 'Initial B', { headSha: sha });
+    expect(complete.handoff?.deliveryStatus).toBe('delivered');
+    const path = join(makeTempDir('24h-receipt-upgrade-'), 'v6.sqlite');
+    daemon.database.db.prepare('VACUUM INTO ?').run(path);
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec('ALTER TABLE handoffs DROP COLUMN synthesis_head_sha; DELETE FROM schema_migrations WHERE version = 7');
+    } finally {
+      legacy.close();
+    }
+    const upgraded = openDaemonDatabase(path);
+    try {
+      const store = new DaemonStore(upgraded);
+      expect(store.hasApprovalSynthesisReceipt(task.id, advisorPane.id, 1, sha, complete.verdict.createdAt)).toBe(true);
+      expect(store.hasApprovalSynthesisReceipt(task.id, advisorPane.id, 1, 'c'.repeat(40), complete.verdict.createdAt)).toBe(false);
+    } finally {
+      upgraded.close();
+    }
   });
 
   it('clears stale metadata.escalatedToAdvisor and needsHumanReview when consensus approval moves an escalated task to ready', async () => {
