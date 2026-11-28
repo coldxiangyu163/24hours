@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  API_ROUTES,
   KANBAN_COLUMNS,
   type Alert,
   type HandoffEvent,
@@ -11,6 +12,8 @@ import {
   type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
+import { wsClient } from '../src/api/ws';
+import { saveWorkspaceTabOrder } from '../src/components/panes/splitLayout';
 import { resolveGlobalAppShortcut } from '../src/App';
 import { buildSortedLiveAgents } from '../src/components/layout/SidebarRail';
 import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
@@ -97,13 +100,21 @@ function resetStore() {
   useAppStore.setState({
     activeView: 'board',
     activePaneTab: null,
+    activeWorkspaceTabId: null,
+    workspaceTabOrder: {},
     terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
     focusedPaneId: null,
     maximizedPaneId: null,
+    selectedTaskId: null,
+    splitComparePaneId: null,
+    changesDrawerOpen: false,
     wsStatus: 'disconnected',
     _wsNeedsResync: false,
     activeWorkspaceId: null,
     activeWorkspace: null,
+    loadingSnapshot: false,
+    workspaceSummaries: {},
+    paneStatusSince: {},
     workspaces: [],
     panes: [],
     tasks: [],
@@ -243,6 +254,504 @@ describe('format.ts English copy & adapter capability badges', () => {
 
     const codexLabels = getAdapterBadges(adapters[1]).map((b) => b.label);
     expect(codexLabels).toEqual(['osc-7501']);
+  });
+});
+
+describe('workspace snapshot request ordering', () => {
+  let sessionTime = Date.UTC(2025, 0, 1);
+
+  beforeEach(() => {
+    resetStore();
+    // Each case represents a separate session outside the toast deduplication window.
+    sessionTime += 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(sessionTime);
+    const stored = new Map<string, string>();
+    vi.stubGlobal('window', { localStorage: {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+    } });
+    vi.spyOn(wsClient, 'subscribeWorkspace');
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(new Error('Unexpected GET')));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function snapshot(workspaceId: string, revision = 1): WorkspaceSnapshotResponse {
+    const name = `${workspaceId}-v${revision}`;
+    const dev = makePane({ workspaceId, id: `${workspaceId}-dev`, name: 'Dev' });
+    const review = makePane({ workspaceId, id: `${workspaceId}-review`, name: 'Review', role: 'review', order: 1, tab: 'Reviews' });
+    const workspace = { ...makeWorkspace([dev, review]), id: workspaceId, name };
+    const patrol = makePatrol({ workspaceId, id: `patrol-${name}`, name });
+    const { createdAt, updatedAt } = workspace;
+    return {
+      workspace,
+      panes: workspace.panes.map((p) => ({
+        workspaceId, paneId: p.id, role: p.role, adapterId: p.adapterId, name: `${p.name}-${name}`,
+        status: 'idle', statusSource: 'hook', cwd: workspace.repoPath, cols: 80, rows: 24, restartCount: 0, stalled: false,
+      })),
+      tasks: [{
+        workspaceId, id: `task-${name}`, title: name, description: '', status: 'inbox', priority: 'medium',
+        source: 'manual', labels: [], archived: false, reviewRound: 0, maxReviewRounds: 2, createdAt, updatedAt,
+      }],
+      handoffs: [{
+        workspaceId, id: `handoff-${name}`, toPaneId: dev.id, toRole: 'dev', kind: 'human_note', message: name,
+        escalatedToAdvisor: false, deliveryStatus: 'delivered', respectDraftShield: true, createdAt,
+      }],
+      patrols: [patrol],
+      recentPatrolRuns: [{
+        workspaceId, id: `run-${name}`, patrolId: patrol.id, outcome: 'quiet', durationMs: 1,
+        startedAt: createdAt, finishedAt: updatedAt,
+      }],
+      alerts: [makeAlert({ workspaceId, id: `alert-${name}` })],
+    };
+  }
+
+  function nextResponse() {
+    const response = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(response.promise);
+    return response;
+  }
+
+  function expectRequest(method: string, path: string) {
+    const [url, options] = vi.mocked(fetch).mock.lastCall!;
+    expect(new URL(String(url)).pathname).toBe(path);
+    expect(options?.method ?? 'GET').toBe(method);
+  }
+
+  function pendingGet(workspaceId: string, action: () => Promise<void>) {
+    const response = nextResponse();
+    const finished = action();
+    expectRequest('GET', API_ROUTES.workspace(workspaceId));
+    return {
+      async deliver(snap: WorkspaceSnapshotResponse) {
+        response.resolve(Response.json(snap));
+        await finished;
+      },
+      async fail(message: string) {
+        response.resolve(Response.json({ error: { message } }, { status: 503 }));
+        await finished;
+      },
+    };
+  }
+
+  const select = (id: string) => pendingGet(id, () => useAppStore.getState().selectWorkspace(id));
+  const refresh = (id: string) => pendingGet(id, () => useAppStore.getState().refreshActiveWorkspace());
+
+  function expectSnapshot({ workspace, ...slices }: WorkspaceSnapshotResponse): void {
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspaceId: workspace.id, activeWorkspace: workspace, loadingSnapshot: false, ...slices,
+    });
+  }
+
+  function expectTarget(id: string | null) {
+    expect(useAppStore.getState().activeWorkspaceId).toBe(id);
+    expect(window.localStorage.getItem('24hours:activeWorkspaceId')).toBe(id ?? '');
+    expect(wsClient.subscribeWorkspace).toHaveBeenLastCalledWith(id);
+  }
+
+  function selectReviewOnBoard(id: string) {
+    const store = useAppStore.getState();
+    store.selectWorkspaceTab('group:Reviews');
+    store.setActiveView('board');
+    store.setSelectedTaskId(store.tasks.find((task) => task.workspaceId === id)!.id);
+  }
+
+  it('keeps every A slice and the selected pane after a slow B snapshot arrives', async () => {
+    await select('A').deliver(snapshot('A'));
+    const slowB = select('B');
+    const current = snapshot('A', 2);
+    await select('A').deliver(current);
+    useAppStore.getState().selectWorkspaceTab('group:Reviews');
+    const before = useAppStore.getState();
+    await slowB.deliver(snapshot('B'));
+    expectSnapshot(current);
+    expect(useAppStore.getState()).toMatchObject({ focusedPaneId: 'A-review', activeWorkspaceTabId: 'group:Reviews' });
+    expect(useAppStore.getState()).toBe(before);
+  });
+
+  it('keeps A loading and emits no toast when the superseded B selection fails', async () => {
+    await select('A').deliver(snapshot('A'));
+    const slowB = select('B');
+    const currentA = select('A');
+    await slowB.fail('Obsolete B');
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspaceId: 'A', loadingSnapshot: true, toasts: [] });
+    const current = snapshot('A', 2);
+    await currentA.deliver(current);
+    expectSnapshot(current);
+  });
+
+  it('keeps the newer of two refreshes of A and preserves the user’s active tab', async () => {
+    await select('A').deliver(snapshot('A'));
+    useAppStore.getState().selectWorkspaceTab('group:Reviews');
+    const slow = refresh('A');
+    const current = snapshot('A', 3);
+    await refresh('A').deliver(current);
+    await slow.deliver(snapshot('A', 2));
+    expectSnapshot(current);
+    expect(useAppStore.getState()).toMatchObject({ focusedPaneId: 'A-review', activeWorkspaceTabId: 'group:Reviews' });
+  });
+
+  it.each(['B', 'clear', 'empty list'])('discards pending A requests after switching to %s', async (target) => {
+    const pendingSelection = select('A');
+    const pendingRefresh = refresh('A');
+    expect(useAppStore.getState().loadingSnapshot).toBe(true);
+    if (target === 'B') {
+      await select('B').deliver(snapshot('B'));
+      expectSnapshot(snapshot('B'));
+    } else {
+      if (target === 'clear') {
+        await useAppStore.getState().selectWorkspace(null);
+      } else {
+        vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workspaces: [] }));
+        await useAppStore.getState().fetchWorkspaces();
+      }
+      expect(useAppStore.getState()).toMatchObject({
+        activeWorkspaceId: null, activeWorkspace: null, loadingSnapshot: false, focusedPaneId: null,
+        activeWorkspaceTabId: null, panes: [], tasks: [], handoffs: [], patrols: [], recentPatrolRuns: [], alerts: [],
+      });
+    }
+    const before = useAppStore.getState();
+    await pendingRefresh.deliver(snapshot('A', 2));
+    await pendingSelection.deliver(snapshot('A'));
+    expect(useAppStore.getState()).toBe(before);
+  });
+
+  it.each(['selection', 'refresh before 200', 'refresh before 503'])(
+    'initializes B from its saved order after clicking A Planning during %s', async (winner) => {
+      const a = snapshot('A');
+      const b = snapshot('B', 2);
+      a.workspace.panes[0]!.tab = 'Planning';
+      b.workspace.panes[0]!.tab = 'Planning';
+      await select('A').deliver(a);
+      saveWorkspaceTabOrder('B', ['group:Reviews', 'group:Planning']);
+      const selection = select('B');
+      useAppStore.getState().selectWorkspaceTab('group:Planning');
+      useAppStore.getState().setChangesDrawerOpen(true);
+      useAppStore.setState({ selectedTaskId: a.tasks[0]!.id, maximizedPaneId: 'A-dev', splitComparePaneId: 'A-review' });
+      expect(useAppStore.getState()).toMatchObject({ activeWorkspaceTabId: 'group:Planning', focusedPaneId: 'A-dev' });
+
+      await (winner === 'selection' ? selection : refresh('B')).deliver(b);
+      expectSnapshot(b);
+      expect(useAppStore.getState()).toMatchObject({
+        activeWorkspaceTabId: 'group:Reviews', focusedPaneId: 'B-review', activePaneTab: 'Reviews',
+        selectedTaskId: null, maximizedPaneId: null, splitComparePaneId: null, changesDrawerOpen: false,
+      });
+      if (winner !== 'selection') {
+        const before = useAppStore.getState();
+        if (winner === 'refresh before 200') await selection.deliver(snapshot('B'));
+        else await selection.fail('Obsolete B selection');
+        expect(useAppStore.getState()).toBe(before);
+      }
+    },
+  );
+
+  it('commits the original selection after a WS-triggered B refresh returns 503', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    const selection = select('B');
+    const wsRefresh = vi.spyOn(useAppStore.getState(), 'refreshActiveWorkspace');
+    const background = pendingGet('B', () => {
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated', reason: 'workspace_updated', workspaceId: 'B', ts: b.workspace.updatedAt,
+      });
+      return wsRefresh.mock.results[0]!.value;
+    });
+    const before = useAppStore.getState();
+    await background.fail('B refresh unavailable');
+    expect(useAppStore.getState()).toBe(before);
+    expect(before).toMatchObject({ activeWorkspace: a.workspace, tasks: a.tasks, loadingSnapshot: true, toasts: [] });
+    await selection.deliver(b);
+    expectSnapshot(b);
+    expectTarget('B');
+  });
+
+  it('creates, edits and sends to the displayed A while B is loading', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    const switching = select('B');
+    const store = useAppStore.getState();
+    const created = { ...a.tasks[0]!, id: 'new-in-A', title: 'Still on A' };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ task: created }, { status: 201 }));
+    expect(await store.createTask({ title: created.title })).toEqual(created);
+    expectRequest('POST', API_ROUTES.tasks('A'));
+
+    const edited = { ...created, title: 'Edited on A' };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ task: edited }));
+    await store.updateTask(created.id, { title: edited.title });
+    expectRequest('PATCH', API_ROUTES.task('A', created.id));
+    const handoff = { ...a.handoffs[0]!, id: 'sent-in-A' };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ handoff }));
+    await store.sendPaneMessage('A-dev', { text: 'Still in A' });
+    expectRequest('POST', API_ROUTES.paneSend('A', 'A-dev'));
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspaceId: 'B', activeWorkspace: a.workspace, loadingSnapshot: true,
+      tasks: [edited, ...a.tasks], handoffs: [handoff, ...a.handoffs],
+    });
+
+    store.toggleMaximizePane('A-dev');
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({}));
+    await store.batchUpdatePaneTabs([{ paneId: 'A-dev', tab: 'Planning' }]);
+    expectRequest('PATCH', API_ROUTES.pane('A', 'A-dev'));
+    expect(useAppStore.getState().maximizedPaneId).toBe('A-dev');
+    await switching.deliver(b);
+    expectSnapshot(b);
+  });
+
+  it('isolates late A writes from B and does not hand a stale task back to the composer', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    const store = useAppStore.getState();
+    const taskResponse = nextResponse();
+    const creating = store.createTask({ title: 'Slow A task' });
+    const messageResponse = nextResponse();
+    const sending = store.sendPaneMessage('A-dev', { text: 'Slow A message' });
+    const configResponse = nextResponse();
+    const renaming = store.updateWorkspace({ name: 'Renamed A' });
+    await select('B').deliver(b);
+
+    taskResponse.resolve(Response.json({ task: { ...a.tasks[0], id: 'slow-A', title: 'Slow A task' } }, { status: 201 }));
+    messageResponse.resolve(Response.json({ handoff: a.handoffs[0] }));
+    configResponse.resolve(Response.json({ workspace: { ...a.workspace, name: 'Renamed A' } }));
+    expect(await creating).toBeNull();
+    await Promise.all([sending, renaming]);
+    expectSnapshot(b);
+    expect(useAppStore.getState().workspaces.find((ws) => ws.id === 'A')?.name).toBe('Renamed A');
+  });
+
+  it('preserves the new workspace layout if a pane-tab update is awaiting an older refresh', async () => {
+    await select('A').deliver(snapshot('A'));
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({}));
+    const refreshing = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockImplementationOnce(() => {
+      refreshing.resolve();
+      return response.promise;
+    });
+    const savingTabs = useAppStore.getState().batchUpdatePaneTabs([{ paneId: 'A-dev', tab: 'Planning' }]);
+    await refreshing.promise;
+    expectRequest('GET', API_ROUTES.workspace('A'));
+    await select('B').deliver(snapshot('B'));
+    useAppStore.getState().toggleMaximizePane('B-review');
+    response.resolve(Response.json(snapshot('A', 2)));
+    await savingTabs;
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspace: { id: 'B' }, maximizedPaneId: 'B-review' });
+  });
+
+  it.each(['stay on A', 'switch to C'])('applies A live events and silently refetches on rollback, then %s', async (next) => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    selectReviewOnBoard('A');
+    const switching = select('B');
+    const ts = a.workspace.updatedAt;
+    const live = { ...a.tasks[0]!, id: 'live-A' };
+    const handoff = { ...a.handoffs[0]!, id: 'live-handoff-A' };
+    const alert = makeAlert({ workspaceId: 'A', id: 'live-alert-A' });
+    const pane = { ...a.panes[0]!, status: 'working' as const };
+    const store = useAppStore.getState();
+    store.handleWsEvent({ type: 'board:updated', workspaceId: 'A', reason: 'task_created', task: live, ts });
+    store.handleWsEvent({ type: 'handoff:created', workspaceId: 'A', handoff, ts });
+    store.handleWsEvent({ type: 'alert:created', workspaceId: 'A', alert, ts });
+    store.handleWsEvent({ type: 'pty:status', workspaceId: 'A', paneId: pane.paneId, state: pane, ts });
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspaceId: 'B', activeWorkspace: a.workspace, loadingSnapshot: true, tasks: [live, ...a.tasks],
+      handoffs: [handoff, ...a.handoffs], alerts: [alert, ...a.alerts], panes: [pane, a.panes[1]],
+    });
+
+    const refreshAction = vi.spyOn(useAppStore.getState(), 'refreshActiveWorkspace');
+    const recovery = nextResponse();
+    await switching.fail('B unavailable');
+    expectRequest('GET', API_ROUTES.workspace('A'));
+    expectTarget('A');
+    const resync = refreshAction.mock.results.at(-1)!.value;
+    expect(useAppStore.getState()).toMatchObject({ loadingSnapshot: false, activeWorkspaceTabId: 'group:Reviews', focusedPaneId: 'A-review' });
+    if (next === 'switch to C') await select('C').deliver(snapshot('C'));
+    const onReturn = useAppStore.getState();
+    const missed = { ...live, id: 'missed-while-subscribed-to-B' };
+    const updatedA = { ...a, tasks: [missed, live, ...a.tasks], handoffs: [handoff, ...a.handoffs], alerts: [alert, ...a.alerts], panes: [pane, a.panes[1]!] };
+    recovery.resolve(Response.json(updatedA));
+    await resync;
+    if (next === 'switch to C') {
+      expect(useAppStore.getState()).toBe(onReturn);
+      expectSnapshot(snapshot('C'));
+    } else {
+      expectSnapshot(updatedA);
+      expect(useAppStore.getState()).toMatchObject({ activeWorkspaceTabId: 'group:Reviews', focusedPaneId: 'A-review', selectedTaskId: a.tasks[0]!.id });
+    }
+  });
+
+  it('restores A ownership after B fails, rejects outstanding B data, and posts the next task to A', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    selectReviewOnBoard('A');
+    useAppStore.getState().setChangesDrawerOpen(true);
+    const selection = select('B');
+    const wsRefresh = vi.spyOn(useAppStore.getState(), 'refreshActiveWorkspace');
+    const background = pendingGet('B', () => {
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated', reason: 'task_created', task: b.tasks[0], workspaceId: 'B', ts: b.workspace.updatedAt,
+      });
+      return wsRefresh.mock.results[0]!.value;
+    });
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status', workspaceId: 'B', paneId: 'B-dev', state: b.panes[0]!, ts: b.workspace.updatedAt,
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workspaces: [a.workspace, b.workspace] }));
+    await useAppStore.getState().refreshWorkspaceSummaries();
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspace: a.workspace, tasks: a.tasks, panes: a.panes });
+    await selection.fail('B selection unavailable');
+    expectSnapshot(a);
+    expectTarget('A');
+    const restored = useAppStore.getState();
+    expect(restored).toMatchObject({
+      changesDrawerOpen: true, focusedPaneId: 'A-review', activeWorkspaceTabId: 'group:Reviews',
+      activeView: 'board', selectedTaskId: a.tasks[0]!.id, toasts: [{ tone: 'error', description: 'B selection unavailable' }],
+    });
+    await background.deliver(b);
+    expect(useAppStore.getState()).toBe(restored);
+    const task = { ...a.tasks[0]!, id: 'created-on-A', title: 'After rollback' };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ task }, { status: 201 }));
+    expect(await restored.createTask({ title: task.title })).toEqual(task);
+    const [url, options] = vi.mocked(fetch).mock.lastCall!;
+    expect(new URL(String(url)).pathname).toBe(API_ROUTES.tasks('A'));
+    expect(options?.method).toBe('POST');
+    expect(useAppStore.getState().tasks).toEqual([task, ...a.tasks]);
+  });
+
+  it('clears the target and subscription on initial failure and invalidates a pending refresh', async () => {
+    const selection = select('B');
+    const background = refresh('B');
+    await selection.fail('First selection failed');
+    expectTarget(null);
+    const cleared = useAppStore.getState();
+    expect(cleared).toMatchObject({ activeWorkspace: null, loadingSnapshot: false, tasks: [], focusedPaneId: null,
+      activeWorkspaceTabId: null, toasts: [{ tone: 'error', description: 'First selection failed' }] });
+    await background.deliver(snapshot('B'));
+    expect(useAppStore.getState()).toBe(cleared);
+  });
+
+  it('replaces a removed focused pane and tab with a valid tab in the same workspace', async () => {
+    await select('A').deliver(snapshot('A'));
+    useAppStore.getState().selectWorkspaceTab('group:Reviews');
+    const changed = snapshot('A', 2);
+    changed.workspace.panes = changed.workspace.panes.filter((pane) => pane.id !== 'A-review');
+    changed.panes = changed.panes.filter((pane) => pane.paneId !== 'A-review');
+    await refresh('A').deliver(changed);
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspaceTabId: 'pane:A-dev', focusedPaneId: 'A-dev', activePaneTab: null });
+  });
+
+  describe.each([
+    ['live pane', () => useAppStore.getState().jumpToWorkspacePane('B', 'B-review')],
+    ['task notification', () => useAppStore.getState().handleNotificationTarget({ workspaceId: 'B', taskId: 'task-B-v1' })],
+  ] as const)('%s navigation', (kind, navigate) => {
+    it('leaves the A board, task and focus intact after switching back during the B GET', async () => {
+      await select('A').deliver(snapshot('A'));
+      const pending = pendingGet('B', navigate);
+      await select('A').deliver(snapshot('A', 2));
+      selectReviewOnBoard('A');
+      const board = useAppStore.getState();
+      await pending.deliver(snapshot('B'));
+      expect(useAppStore.getState()).toBe(board);
+      expect(board).toMatchObject({ activeView: 'board', selectedTaskId: 'task-A-v2', focusedPaneId: 'A-review' });
+    });
+
+    it('stays on the A board when selecting B fails', async () => {
+      await select('A').deliver(snapshot('A'));
+      selectReviewOnBoard('A');
+      await pendingGet('B', navigate).fail('B unavailable');
+      expectTarget('A');
+      expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: 'task-A-v1', focusedPaneId: 'A-review' });
+    });
+
+    it('finishes on the first committed B snapshot and leaves subsequent task edits intact on late 503', async () => {
+      await select('A').deliver(snapshot('A'));
+      const b = snapshot('B');
+      const manual = { ...b.tasks[0]!, id: 'manually-opened-B', title: 'Second task' };
+      b.tasks.push(manual);
+      const selecting = vi.spyOn(useAppStore.getState(), 'selectWorkspace');
+      const response = nextResponse();
+      const navigation = navigate();
+      const original = selecting.mock.results.at(-1)!.value;
+      await refresh('B').deliver(b);
+      const state = useAppStore.getState();
+      expect(state).toMatchObject(kind === 'live pane'
+        ? { activeView: 'panes', focusedPaneId: 'B-review' }
+        : { activeView: 'board', selectedTaskId: b.tasks[0]!.id });
+      await navigation;
+      state.setActiveView('board');
+      state.setSelectedTaskId(manual.id);
+      const edited = { ...manual, title: 'Edited in B' };
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ task: edited }));
+      await state.updateTask(manual.id, { title: edited.title });
+      const afterEdit = useAppStore.getState();
+      response.resolve(Response.json({ error: { message: 'Delayed selection error' } }, { status: 503 }));
+      await original;
+      expect(useAppStore.getState()).toBe(afterEdit);
+      expect(afterEdit).toMatchObject({ activeView: 'board', selectedTaskId: manual.id, tasks: [b.tasks[0], edited], toasts: [] });
+    });
+
+    it('respects a newer same-workspace navigation after a refresh commits B', async () => {
+      await select('A').deliver(snapshot('A'));
+      const pending = pendingGet('B', navigate);
+      await refresh('B').deliver(snapshot('B', 2));
+      await useAppStore.getState().handleNotificationTarget({ workspaceId: 'B', view: 'settings' });
+      const newer = useAppStore.getState();
+      await pending.deliver(snapshot('B'));
+      expect(useAppStore.getState()).toBe(newer);
+      expect(newer.activeView).toBe('settings');
+    });
+  });
+
+  it.each(['open task', 'focus pane'])('invalidates a queued notification when the user chooses to %s', async (action) => {
+    await select('A').deliver(snapshot('A'));
+    const b = snapshot('B');
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.activeWorkspace?.id !== 'B' || previous.activeWorkspace?.id === 'B') return;
+      if (action === 'open task') state.setSelectedTaskId(b.tasks[0]!.id);
+      else state.focusPane('B-review', false);
+    });
+    try {
+      const pending = pendingGet('B', () => useAppStore.getState().handleNotificationTarget({ workspaceId: 'B', view: 'settings' }));
+      await pending.deliver(b);
+      expect(useAppStore.getState()).toMatchObject(action === 'open task'
+        ? { activeView: 'board', selectedTaskId: b.tasks[0]!.id }
+        : { activeView: 'board', focusedPaneId: 'B-review' });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('waits for a B snapshot even when an earlier navigation has already requested B', async () => {
+    await select('A').deliver(snapshot('A'));
+    const older = pendingGet('B', () => useAppStore.getState().handleNotificationTarget({ workspaceId: 'B', view: 'settings' }));
+    const newer = pendingGet('B', () => useAppStore.getState().jumpToWorkspacePane('B', 'B-review'));
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspace: { id: 'A' }, activeView: 'board', focusedPaneId: 'A-dev' });
+    await newer.deliver(snapshot('B', 2));
+    const settled = useAppStore.getState();
+    expect(settled).toMatchObject({ activeWorkspace: { id: 'B' }, activeView: 'panes', focusedPaneId: 'B-review' });
+    await older.deliver(snapshot('B'));
+    expect(useAppStore.getState()).toBe(settled);
+  });
+
+  it('only reports the current selection failure when an older refresh rejects', async () => {
+    await select('A').deliver(snapshot('A'));
+    selectReviewOnBoard('A');
+    const obsolete = refresh('A');
+    const current = select('A');
+    await obsolete.fail('Stale refresh failed');
+    expect(useAppStore.getState()).toMatchObject({ loadingSnapshot: true, toasts: [] });
+    await current.fail('Current selection failed');
+    expectTarget('A');
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspace: { id: 'A' }, focusedPaneId: 'A-review', activeWorkspaceTabId: 'group:Reviews',
+      loadingSnapshot: false, toasts: [{ tone: 'error', description: 'Current selection failed' }],
+    });
   });
 });
 
