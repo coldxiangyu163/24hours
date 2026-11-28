@@ -7,10 +7,12 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -39,7 +41,7 @@ import {
   type PaneStatus,
   type StatusSignalSource,
 } from '@24hours/shared';
-import { randomToken } from './execUtil.js';
+import { execFileCapture, randomToken } from './execUtil.js';
 import type { WorktreeCleanupCheckResult } from './gitManager.js';
 import type { CliScanner } from './scanner.js';
 import type { DaemonStore } from './store.js';
@@ -1165,9 +1167,33 @@ export function ensureCliShim(
   };
 }
 
-function isPathInsideOrEqual(candidate: string, baseDir: string): boolean {
-  const normCandidate = resolve(candidate);
-  const normBase = resolve(baseDir);
+async function readProcessCwd(pid: number): Promise<string | undefined> {
+  if (process.platform === 'linux') {
+    try {
+      return await readlink(`/proc/${pid}/cwd`);
+    } catch {
+      return undefined;
+    }
+  }
+  if (process.platform === 'darwin') {
+    const { exitCode, stdout } = await execFileCapture('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+      timeoutMs: 1000,
+    });
+    if (exitCode === 0) return stdout.split('\n').find((field) => field.startsWith('n/'))?.slice(1);
+  }
+  return undefined;
+}
+
+function realpathOrResolve(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function isPathInsideOrEqual(candidate: string, normBase: string): boolean {
+  const normCandidate = realpathOrResolve(candidate);
   if (process.platform === 'win32') {
     const c = normCandidate.toLowerCase();
     const b = normBase.toLowerCase();
@@ -1426,7 +1452,7 @@ export class PtyManager {
         const stillRunningInWorktree =
           Boolean(session.ptyProcess && session.state.status !== 'exited') &&
           Boolean(session.worktreePath) &&
-          isPathInsideOrEqual(session.state.cwd, session.worktreePath!);
+          isPathInsideOrEqual(session.state.cwd, realpathOrResolve(session.worktreePath!));
         if (!stillRunningInWorktree) {
           session.worktreePath = null;
           session.state.worktreePath = null;
@@ -1501,47 +1527,58 @@ export class PtyManager {
   }
 
   /**
-   * Checks for any PTY sessions whose cwd/worktree resides inside `worktreePath` before
-   * `git worktree remove`.
-   *
-   * Safety invariants:
-   * - NEVER kills/stops a running session that is actively `working` / `waiting_input` (or `blocked`)
-   *   OR currently protected by the Human-Typing Draft Shield. When any occupying running session is
-   *   active or protected, leaves all sessions untouched and returns `{ safeToRemove: false, warning }`
-   *   so `GitManager` defers removal cleanly.
-   * - Only when all occupying sessions are `idle` / `done` / `exited` AND not in Draft Shield:
-   *   safely stops running ones, resets `worktreePath = null` & `cwd = repoPath`, and returns
-   *   `{ safeToRemove: true }`.
+   * Prepares sessions for `git worktree remove`. Check the PTY process cwd on Linux and
+   * macOS, falling back to the cached cwd when unavailable. A busy or draft-protected
+   * running occupant defers cleanup for all sessions.
+   * Once safe, stop running cwd occupants and relocate them to the repository root.
+   * For panes with an external cwd that reference this worktree, clear only the worktree
+   * and branch bindings and broadcast their status.
+   * `relocatedPaneIds` contains only panes whose cwd was inside the worktree.
    */
   async releaseWorktreeSessions(
     workspaceId: string,
     worktreePath: string,
     repoPath: string,
   ): Promise<WorktreeCleanupCheckResult> {
-    const resolvedWt = resolve(worktreePath);
+    const resolvedWt = realpathOrResolve(worktreePath);
     const resolvedRepo = resolve(repoPath);
-    const ws = this.store.getWorkspace(workspaceId);
-    const draftWaitMs = ws?.draftWaitMs ?? 15_000;
-    const nowMs = Date.now();
+    const liveCwds = new Map<NodePty.IPty, string | undefined>();
+    // A PTY may start or restart while another cwd probe is pending. Sample each new
+    // process before classification, and never reuse a previous process's cwd for it.
+    for (;;) {
+      const probes: Promise<void>[] = [];
+      for (const session of this.sessions.values()) {
+        if (session.workspaceId !== workspaceId) continue;
+        const proc = session.ptyProcess;
+        const { pid, status } = session.state;
+        if (!proc || status === 'exited' || !pid || pid < 0 || !Number.isSafeInteger(pid) || liveCwds.has(proc)) continue;
+        probes.push(readProcessCwd(pid).then((cwd) => { liveCwds.set(proc, cwd); }));
+      }
+      if (probes.length === 0) break;
+      await Promise.all(probes);
+    }
 
-    const occupying: PaneSession[] = [];
+    const cwdOccupying: PaneSession[] = [];
+    const metadataOnly: PaneSession[] = [];
     for (const session of this.sessions.values()) {
       if (session.workspaceId !== workspaceId) continue;
-      const cwdInside = isPathInsideOrEqual(session.state.cwd, resolvedWt);
-      const wtInside =
-        Boolean(session.worktreePath) && isPathInsideOrEqual(session.worktreePath!, resolvedWt);
-      const stateWtInside =
-        Boolean(session.state.worktreePath) &&
-        isPathInsideOrEqual(session.state.worktreePath!, resolvedWt);
-
-      if (cwdInside || wtInside || stateWtInside) {
-        occupying.push(session);
+      const liveCwd = session.ptyProcess && session.state.status !== 'exited' ? liveCwds.get(session.ptyProcess) : undefined;
+      if (isPathInsideOrEqual(liveCwd ?? session.state.cwd, resolvedWt)) {
+        cwdOccupying.push(session);
+      } else if (
+        (session.worktreePath && isPathInsideOrEqual(session.worktreePath, resolvedWt)) ||
+        (session.state.worktreePath && session.state.worktreePath !== session.worktreePath &&
+          isPathInsideOrEqual(session.state.worktreePath, resolvedWt))
+      ) {
+        metadataOnly.push(session);
       }
     }
 
-    // Phase 1: Check ALL occupying running sessions before stopping any of them
+    // Check all running cwd occupants before changing any session.
+    const draftWaitMs = this.store.getWorkspace(workspaceId)?.draftWaitMs ?? 15_000;
+    const nowMs = Date.now();
     const blockedReasons: string[] = [];
-    for (const session of occupying) {
+    for (const session of cwdOccupying) {
       const isRunning = Boolean(session.ptyProcess && session.state.status !== 'exited');
       if (!isRunning) continue;
 
@@ -1575,11 +1612,10 @@ export class PtyManager {
       };
     }
 
-    // Phase 2: All occupying sessions are idle/done/exited and not draft-protected -> safely release
     const relocatedPaneIds: string[] = [];
     let stoppedAnyProcess = false;
 
-    for (const session of occupying) {
+    for (const session of cwdOccupying) {
       if (session.ptyProcess && session.state.status !== 'exited') {
         stoppedAnyProcess = true;
         this.stopPane(workspaceId, session.paneId);
@@ -1592,6 +1628,13 @@ export class PtyManager {
       session.state.activeTaskId = undefined;
       this.emitStatus(session);
       relocatedPaneIds.push(session.paneId);
+    }
+
+    for (const session of metadataOnly) {
+      session.worktreePath = null;
+      session.state.worktreePath = null;
+      session.activeBranchName = undefined;
+      this.emitStatus(session);
     }
 
     if (stoppedAnyProcess) {
