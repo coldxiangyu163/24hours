@@ -6,7 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
+  type CreateHandoffRequest,
   type CreateHandoffResponse,
+  type CreateWorkspaceRequest,
   type MergeAuthority,
   type MergePreviewResponse,
   type MergeTaskResponse,
@@ -666,11 +668,15 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(c4.task.reviewVerdicts).toHaveLength(4);
   });
 
-  async function createSynthesisReview(maxReviewRounds = 2) {
-    const repoDir = initTempGitRepo('main');
+  async function createReviewFixture({
+    repoPath,
+    reviewMode,
+    squadTemplateId = 'squad-4pane-dual-review',
+    maxReviewRounds = 2,
+  }: Pick<CreateWorkspaceRequest, 'repoPath' | 'reviewMode' | 'squadTemplateId' | 'maxReviewRounds'>) {
     const daemon = await startDaemonServer({
       port: 0,
-      dataDir: makeTempDir('24h-w3-adv-synth-'),
+      dataDir: makeTempDir('24h-w3-review-'),
       dbPath: ':memory:',
       enablePatrolScheduler: false,
       enableAutoStartPanes: false,
@@ -678,20 +684,19 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     handles.push(daemon);
 
     const ws = daemon.store.createWorkspace({
-      name: 'Advisor Synthesizes WS',
-      repoPath: repoDir,
-      squadTemplateId: 'squad-4pane-dual-review', // defaults to reviewMode: 'advisor_synthesizes'
+      name: 'Review WS',
+      repoPath,
+      squadTemplateId,
+      reviewMode,
       worktreeEnabled: false,
     });
-    expect(ws.reviewMode).toBe('advisor_synthesizes');
 
     const dev = ws.panes.find((p) => p.role === 'dev')!;
     const [reviewA, reviewB] = ws.panes.filter((p) => p.role === 'review');
     const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
-    const sha = git(repoDir, ['rev-parse', 'HEAD']);
 
     const task = daemon.store.createTask(ws.id, {
-      title: 'Synthesized review task',
+      title: 'Review task',
       status: 'review',
       maxReviewRounds,
     })!;
@@ -705,20 +710,45 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       daemon.ptyManager.startPane(ws.id, paneId);
     }
 
-    async function requestReview(toPaneId: string, headSha = sha) {
+    async function handoff(request: CreateHandoffRequest): Promise<CreateHandoffResponse> {
       const res = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fromPaneId: dev.id, toPaneId, kind: 'review_request', message: `Review ${headSha}` }),
+        body: JSON.stringify(request),
       });
       expect(res.status).toBe(200);
-      return ((await res.json()) as CreateHandoffResponse).handoff;
+      return (await res.json()) as CreateHandoffResponse;
+    }
+
+    async function requestReview(toPaneId: string, headSha?: string) {
+      const response = await handoff({
+        fromPaneId: dev.id,
+        toPaneId,
+        kind: 'review_request',
+        message: headSha ? `Review ${headSha}` : 'Ready for review',
+      });
+      expect(response).toMatchObject({ escalated: false, task: { status: 'review' } });
+      return response.handoff;
+    }
+
+    async function expectApprovalHandoff(
+      fromPaneId: string,
+      toPaneId: string,
+      status: Task['status'],
+      reviewRound: number,
+    ): Promise<void> {
+      const response = await handoff({ fromPaneId, toPaneId, kind: 'review_approved', message: 'Review approved' });
+      expect(response).toMatchObject({
+        task: { status, reviewRound },
+        escalated: false,
+        handoff: { fromPaneId, toPaneId, kind: 'review_approved', deliveryStatus: 'delivered', escalatedToAdvisor: false },
+      });
     }
 
     async function dispatch(round: number, ...paneIds: string[]): Promise<void> {
       for (const toPaneId of paneIds) {
         const handoff = await requestReview(toPaneId);
-        expect(handoff).toMatchObject({ toPaneId, round, deliveryStatus: 'delivered' });
+        expect(handoff).toMatchObject({ toPaneId, kind: 'review_request', round, deliveryStatus: 'delivered' });
       }
     }
 
@@ -736,8 +766,231 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       expect(res.status).toBe(200);
       return (await res.json()) as RecordReviewResponse;
     }
-    return { daemon, ws, task, sha, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch, requestReview };
+    return { daemon, ws, task, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch, requestReview, handoff, expectApprovalHandoff };
   }
+
+  async function createSynthesisReview(maxReviewRounds = 2) {
+    const repoPath = initTempGitRepo('main');
+    const fixture = await createReviewFixture({ repoPath, maxReviewRounds });
+    expect(fixture.ws.reviewMode).toBe('advisor_synthesizes');
+    return { ...fixture, sha: git(repoPath, ['rev-parse', 'HEAD']) };
+  }
+
+  it('counts reviewer and Advisor feedback once before dispatching both reviewers in round two', async () => {
+    const { daemon, task, sha, dev, reviewA, reviewB, advisorPane, record, handoff, startLocalPane, dispatch } =
+      await createSynthesisReview();
+    for (const pane of [dev, reviewA, reviewB, advisorPane]) startLocalPane(pane.id);
+    await dispatch(1, reviewA.id, reviewB.id);
+    expect(daemon.store.getTask(task.id)).toMatchObject({ status: 'review', reviewRound: 0 });
+
+    const objection = await record(reviewA.id, 'changes_requested', 'Verify rollback', { headSha: sha });
+    expect(objection).toMatchObject({
+      verdict: { round: 1, decision: 'changes_requested' },
+      task: { status: 'review', reviewRound: 1 },
+      escalated: false,
+      handoff: { toPaneId: advisorPane.id, kind: 'review_feedback', round: 1, deliveryStatus: 'delivered' },
+    });
+    const ruling = await record(advisorPane.id, 'changes_requested', 'Add a rollback test', { headSha: sha });
+    expect(ruling).toMatchObject({
+      verdict: { round: 1, decision: 'changes_requested' },
+      task: { status: 'active', reviewRound: 1, reviewVerdicts: [objection.verdict, ruling.verdict] },
+      escalated: false,
+    });
+
+    const feedback = await handoff({
+      fromPaneId: advisorPane.id, toPaneId: dev.id, kind: 'review_feedback', message: 'Add a rollback test',
+    });
+    expect(feedback).toMatchObject({
+      task: { status: 'active', reviewRound: 1, assignedPaneId: dev.id },
+      escalated: false,
+      handoff: { toPaneId: dev.id, kind: 'review_feedback', round: 1, deliveryStatus: 'delivered', escalatedToAdvisor: false },
+    });
+
+    await dispatch(2, reviewA.id, reviewB.id);
+    expect(daemon.store.getTask(task.id)).toMatchObject({ status: 'review', reviewRound: 1 });
+    expect(daemon.store.listTaskEvents(task.id)).not.toContainEqual(expect.objectContaining({ type: 'escalated' }));
+
+    // R2 has a new request and no recorded rejection yet. Its bounce counts once and reaches the cap.
+    const second = await handoff({
+      fromPaneId: reviewA.id, toPaneId: dev.id, kind: 'review_feedback', message: 'R2 still needs a fix',
+    });
+    expect(second).toMatchObject({
+      escalated: true, task: { status: 'review', reviewRound: 2 },
+      handoff: { kind: 'advisor_escalation', round: 2, toPaneId: advisorPane.id },
+    });
+  });
+
+  it('delivers Advisor rework to Dev at the cap and keeps explicit escalation manual', async () => {
+    const { daemon, ws, task, sha, dev, reviewA, reviewB, advisorPane, record, handoff, startLocalPane, dispatch } =
+      await createSynthesisReview(3);
+    daemon.store.updateTask(ws.id, task.id, { status: 'active', reviewRound: 2 });
+    for (const pane of [dev, reviewA, reviewB, advisorPane]) startLocalPane(pane.id);
+    await dispatch(3, reviewA.id, reviewB.id);
+
+    const cap = await record(reviewA.id, 'changes_requested', 'Rollback still fails', { headSha: sha });
+    expect(cap).toMatchObject({
+      task: { status: 'review', reviewRound: 3 },
+      escalated: true,
+      handoff: { toPaneId: advisorPane.id, kind: 'advisor_escalation', round: 3, deliveryStatus: 'delivered' },
+    });
+    const manual = await record(reviewB.id, 'escalated', 'Request an Advisor decision', { headSha: sha });
+    expect(manual).toMatchObject({
+      verdict: { round: 3, decision: 'escalated' },
+      task: { status: 'review', reviewRound: 3 },
+      escalated: true,
+      handoff: { toPaneId: advisorPane.id, kind: 'advisor_escalation', deliveryStatus: 'delivered' },
+    });
+    expect(manual.handoff?.message).toContain('[Advisor Escalation]');
+
+    const rework = await record(advisorPane.id, 'changes_requested', 'Fix rollback in Dev', { headSha: sha, notifyPaneId: dev.id });
+    expect(rework).toMatchObject({
+      verdict: { round: 3, decision: 'changes_requested' },
+      task: { status: 'active', reviewRound: 3 },
+      escalated: false,
+      handoff: { toPaneId: dev.id, kind: 'review_feedback', round: 3, deliveryStatus: 'delivered', escalatedToAdvisor: false },
+    });
+    for (const kind of ['review_feedback', 'assign'] as const) {
+      const response = await handoff({ fromPaneId: advisorPane.id, toPaneId: dev.id, kind, message: 'Fix rollback in Dev' });
+      expect(response).toMatchObject({
+        task: { status: 'active', reviewRound: 3, assignedPaneId: dev.id },
+        escalated: false,
+        handoff: { toPaneId: dev.id, kind, deliveryStatus: 'delivered', escalatedToAdvisor: false },
+      });
+    }
+  });
+
+  it.each([
+    ['single', 'squad-4pane-dual-review'],
+    ['advisor_synthesizes', 'squad-3pane'],
+    ['dual_consensus', 'squad-3pane'],
+  ] as const)('accepts an explicit approval handoff in %s with %s', async (reviewMode, squadTemplateId) => {
+    const { dev, reviewA, startLocalPane, expectApprovalHandoff } = await createReviewFixture({
+      repoPath: makeTempDir('24h-w3-review-workspace-'), reviewMode, squadTemplateId,
+    });
+    startLocalPane(dev.id);
+    await expectApprovalHandoff(reviewA.id, dev.id, 'ready', 0);
+  });
+
+  it.each(['single', 'advisor_synthesizes', 'dual_consensus'] as const)(
+    'preserves done when Dev sends an approval handoff to Review in %s', async (reviewMode) => {
+      const { daemon, ws, task, dev, reviewA, startLocalPane, expectApprovalHandoff } = await createReviewFixture({
+        repoPath: makeTempDir('24h-w3-review-workspace-'), reviewMode, maxReviewRounds: 3,
+      });
+      daemon.store.updateTask(ws.id, task.id, { status: 'done', reviewRound: 3 });
+      startLocalPane(reviewA.id);
+      await expectApprovalHandoff(dev.id, reviewA.id, 'done', 3);
+    },
+  );
+
+  it('keeps Advisor reports in review and forwards authorized synthesis approvals', async () => {
+    const { daemon, ws, task, sha, dev, reviewA, advisorPane, record, startLocalPane, expectApprovalHandoff } = await createSynthesisReview();
+    for (const pane of [dev, reviewA, advisorPane]) startLocalPane(pane.id);
+
+    await expectApprovalHandoff(reviewA.id, advisorPane.id, 'review', 0);
+    await expectApprovalHandoff(dev.id, advisorPane.id, 'review', 0);
+    await expectApprovalHandoff(reviewA.id, dev.id, 'review', 0);
+    await expectApprovalHandoff(advisorPane.id, dev.id, 'ready', 0);
+
+    const approved = await record(advisorPane.id, 'approved', 'Ready for merge', { headSha: sha });
+    expect(approved.task).toMatchObject({ status: 'ready', reviewRound: 1, reviewedSha: sha });
+    await expectApprovalHandoff(dev.id, reviewA.id, 'ready', 1);
+
+    // A report to the Advisor enters review. Its recorded approval can still be forwarded for the task branch.
+    await expectApprovalHandoff(reviewA.id, advisorPane.id, 'review', 1);
+    git(ws.repoPath, ['branch', 'candidate', sha]);
+    daemon.store.updateTask(ws.id, task.id, { branchName: 'candidate' });
+    git(ws.repoPath, ['commit', '--allow-empty', '-m', 'Advance main independently']);
+    await expectApprovalHandoff(reviewA.id, dev.id, 'ready', 1);
+    await expectApprovalHandoff(reviewA.id, advisorPane.id, 'review', 1);
+    git(ws.repoPath, ['switch', 'candidate']);
+    git(ws.repoPath, ['commit', '--allow-empty', '-m', 'Revise the candidate']);
+    await expectApprovalHandoff(reviewA.id, dev.id, 'review', 1);
+  });
+
+  it('requires every reviewer to approve the current Git HEAD and dispatched round before handoff', async () => {
+    const repoPath = initTempGitRepo('main');
+    const { daemon, ws, task, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch, expectApprovalHandoff } =
+      await createReviewFixture({ repoPath, reviewMode: 'dual_consensus', maxReviewRounds: 3 });
+    for (const pane of [dev, reviewA, reviewB]) startLocalPane(pane.id);
+    const forward = (status: Task['status'], round: number) => expectApprovalHandoff(reviewA.id, dev.id, status, round);
+
+    const originalSha = git(repoPath, ['rev-parse', 'HEAD']);
+    await dispatch(1, reviewA.id, reviewB.id);
+    const originalA = await record(reviewA.id, 'approved', 'Initial logic checked');
+    expect(originalA.verdict).toMatchObject({ round: 1, headSha: originalSha });
+    await forward('review', 0);
+
+    // Votes from outside the Review panes cannot stand in for Review B.
+    const advisor = await record(advisorPane.id, 'approved', 'Initial audit checked');
+    expect(advisor.pendingReviewerPaneIds).toEqual([reviewB.id]);
+    await forward('review', 0);
+
+    git(repoPath, ['commit', '--allow-empty', '-m', 'Update candidate during review']);
+    const headSha = git(repoPath, ['rev-parse', 'HEAD']);
+    const b1 = await record(reviewB.id, 'approved', 'Tests on updated candidate');
+    expect(b1.verdict).toMatchObject({ round: 1, headSha });
+    await forward('review', 0);
+
+    const a1 = await record(reviewA.id, 'approved', 'Logic on updated candidate');
+    expect(a1).toMatchObject({
+      consensusReached: true,
+      task: { status: 'ready', reviewRound: 1, reviewedSha: headSha },
+    });
+    daemon.store.updateTask(ws.id, task.id, { status: 'review' });
+    await forward('ready', 1);
+
+    await dispatch(2, reviewA.id, reviewB.id);
+    await forward('review', 1);
+    const a2 = await record(reviewA.id, 'approved', 'Logic on updated candidate');
+    expect(a2).toMatchObject({
+      verdict: { round: 2, headSha },
+      consensusReached: false,
+      pendingReviewerPaneIds: [reviewB.id],
+    });
+    await forward('review', 1);
+    const b2 = await record(reviewB.id, 'approved', 'Tests on updated candidate');
+    expect(b2).toMatchObject({
+      verdict: { round: 2, headSha },
+      consensusReached: true,
+      task: { status: 'ready', reviewRound: 2, reviewedSha: headSha },
+    });
+    daemon.store.updateTask(ws.id, task.id, { status: 'review' });
+    await forward('ready', 2);
+
+    git(repoPath, ['commit', '--allow-empty', '-m', 'Advance HEAD after approval']);
+    daemon.store.updateTask(ws.id, task.id, { status: 'review' });
+    await forward('review', 2);
+  });
+
+  it('requires affirmative votes from the current non-Git round for an approval handoff', async () => {
+    const { daemon, ws, task, dev, reviewA, reviewB, record, startLocalPane, dispatch, expectApprovalHandoff } =
+      await createReviewFixture({
+        repoPath: makeTempDir('24h-w3-review-workspace-'), reviewMode: 'dual_consensus', maxReviewRounds: 3,
+      });
+    for (const pane of [dev, reviewA, reviewB]) startLocalPane(pane.id);
+    const forward = (status: Task['status'], round: number) => expectApprovalHandoff(reviewA.id, dev.id, status, round);
+
+    await dispatch(1, reviewA.id, reviewB.id);
+    await record(reviewA.id, 'approved', 'Initial logic checked');
+    const initial = await record(reviewB.id, 'approved', 'Initial tests checked');
+    expect(initial.verdict.headSha).toBeUndefined();
+    expect(initial.task).toMatchObject({ status: 'ready', reviewRound: 1 });
+    daemon.store.updateTask(ws.id, task.id, { status: 'review' });
+    await forward('ready', 1);
+
+    await dispatch(2, reviewA.id, reviewB.id);
+    await forward('review', 1);
+    const a2 = await record(reviewA.id, 'approved', 'New logic checked');
+    expect(a2.verdict.round).toBe(2);
+    const b2 = await record(reviewB.id, 'changes_requested', 'Add a missing test');
+    expect(b2).toMatchObject({
+      verdict: { round: 2, decision: 'changes_requested' },
+      consensusReached: false,
+      task: { status: 'active', reviewRound: 2 },
+    });
+    daemon.store.updateTask(ws.id, task.id, { status: 'review' });
+    await forward('review', 2);
+  });
 
   it('persists the first approval, wakes Advisor once for both approvals, and waits for the Advisor decision', async () => {
     const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record } = await createSynthesisReview();

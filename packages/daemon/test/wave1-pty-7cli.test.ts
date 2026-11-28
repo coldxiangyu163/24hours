@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
   BRACKETED_PASTE,
+  DEFAULT_CLI_ADAPTERS,
   type HandoffEvent,
   type PaneBufferResponse,
   type PaneConfig,
@@ -23,6 +24,7 @@ import {
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { computePromptSubmitDelayMs } from '../src/ptyManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -92,31 +94,86 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
     expect(tracker.isEnabled()).toBe(false);
   });
 
-  it('wraps multiline automated delivery in \\x1b[200~...\\x1b[201~ inside a real PTY after \\x1b[?2004h', async () => {
+  it.each(['omp', 'pi'] as const)('gives %s multiline prompts with attachments time to settle', (adapterId) => {
+    const options = { adapterId, baseDelayMs: 60, bracketedPasteEnabled: true };
+    const delayFor = (text: string) => computePromptSubmitDelayMs({ ...options, text });
+    expect(delayFor('Review the patch')).toBe(60);
+
+    const prompt = 'Review the patch\nUse the current HEAD';
+    const multilineDelay = delayFor(prompt);
+    expect(multilineDelay).toBeGreaterThanOrEqual(150);
+
+    const attachmentPath = `/repo/${'artifacts/verification/'.repeat(32)}review.txt`;
+    const withAttachment = `${prompt}\n\n[Attachments (1)]\n- [file] review.txt -> ${attachmentPath}`;
+    expect(delayFor(withAttachment)).toBeGreaterThan(multilineDelay);
+    expect(delayFor(withAttachment)).toBeLessThan(500);
+  });
+
+  it('keeps shell submits immediate except for bracketed multiline pastes', () => {
+    const shell = { adapterId: 'shell', baseDelayMs: DEFAULT_CLI_ADAPTERS.shell.promptSubmitDelayMs ?? 40 };
+    const longLine = 'x'.repeat(20_000);
+    expect(computePromptSubmitDelayMs({ ...shell, text: longLine, bracketedPasteEnabled: true })).toBe(0);
+    expect(computePromptSubmitDelayMs({ ...shell, text: `${longLine}\nnext`, bracketedPasteEnabled: false })).toBe(0);
+    expect(computePromptSubmitDelayMs({ ...shell, text: 'first\nnext', bracketedPasteEnabled: true })).toBeGreaterThanOrEqual(80);
+  });
+
+  it('scales bracketed paste waits by UTF-8 bytes and logical line breaks up to 500ms', () => {
+    const options = { adapterId: 'codex', baseDelayMs: 60, bracketedPasteEnabled: true };
+    const delayFor = (text: string) => computePromptSubmitDelayMs({ ...options, text });
+    expect(delayFor('é'.repeat(128))).toBe(60);
+    const longerDelay = delayFor('é'.repeat(129));
+    expect(longerDelay).toBeGreaterThanOrEqual(80);
+    expect(longerDelay).toBe(delayFor('x'.repeat(258)));
+    expect(delayFor('é'.repeat(512))).toBeGreaterThan(longerDelay);
+    expect(delayFor('é'.repeat(10_000))).toBe(500);
+
+    const threeLinesDelay = delayFor('a\nb\nc');
+    expect(threeLinesDelay).toBeGreaterThan(delayFor('a\nb c'));
+    expect(delayFor('a\r\nb\r\nc')).toBe(threeLinesDelay);
+    expect(delayFor('a\rb\rc')).toBe(threeLinesDelay);
+    expect(computePromptSubmitDelayMs({ ...options, baseDelayMs: 95, text: 'a\nb' })).toBeGreaterThanOrEqual(95);
+  });
+
+  it('scales very long unbracketed text with a positive base delay', () => {
+    const options = { adapterId: 'pi', baseDelayMs: 60, bracketedPasteEnabled: false };
+    const delayFor = (text: string) => computePromptSubmitDelayMs({ ...options, text });
+    expect(delayFor('x'.repeat(1_024))).toBe(60);
+    const longerDelay = delayFor('x'.repeat(2_048));
+    expect(longerDelay).toBeGreaterThan(60);
+    expect(delayFor('x'.repeat(4_096))).toBeGreaterThan(longerDelay);
+    expect(delayFor('x'.repeat(20_000))).toBe(500);
+  });
+
+  it('keeps long single-line submits immediate with a non-positive base delay', () => {
+    const options = { adapterId: 'pi', text: 'x'.repeat(20_000) };
+    expect(computePromptSubmitDelayMs({ ...options, baseDelayMs: -5, bracketedPasteEnabled: false })).toBe(0);
+    expect(computePromptSubmitDelayMs({ ...options, baseDelayMs: 0, bracketedPasteEnabled: true })).toBe(0);
+  });
+
+  it('frames a multiline prompt with attachments and delays Enter in a real PTY', async () => {
     const dataDir = makeTempDir('24h-bp-pty-');
     const repoDir = initTempGitRepo();
-    const captureFile = join(dataDir, 'captured-stdin.hex');
+    const captureFile = join(dataDir, 'captured-stdin.json');
 
     // Tiny Node TUI probe that enables bracketed paste, captures raw stdin bytes, and exits
     const probeScript = join(dataDir, 'bp-probe.mjs');
     writeFileSync(
       probeScript,
       `
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 if (process.stdin.isTTY) process.stdin.setRawMode(true);
+process.stdin.setEncoding('utf8');
 process.stdout.write('\\x1b[?2004hREADY\\n');
 let buf = '';
 process.stdin.on('data', (chunk) => {
-  buf += chunk.toString('utf8');
-  if (buf.includes('\\x1b[201~') && buf.includes('\\r')) {
-    writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(buf), 'utf8');
+  buf += chunk;
+  if (buf.endsWith(${JSON.stringify(BRACKETED_PASTE.END + '\r')})) {
+    const captureFile = ${JSON.stringify(captureFile)};
+    writeFileSync(captureFile + '.tmp', JSON.stringify(buf), 'utf8');
+    renameSync(captureFile + '.tmp', captureFile);
     process.exit(0);
   }
 });
-setTimeout(() => {
-  writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(buf), 'utf8');
-  process.exit(0);
-}, 4000);
 `,
       'utf8',
     );
@@ -138,12 +195,12 @@ setTimeout(() => {
         {
           name: 'BP Probe',
           role: 'custom',
-          adapterId: 'shell',
+          adapterId: 'pi',
           command: process.execPath,
           args: [probeScript],
           permissionScope: 'workspace-write',
           autoRestart: false,
-          persistent: true,
+          persistent: false,
           order: 0,
         },
       ],
@@ -151,21 +208,51 @@ setTimeout(() => {
     const paneId = ws.panes[0].id;
 
     daemon.ptyManager.startPane(ws.id, paneId);
-    await waitFor(
+    const ready = await waitFor(
       () => daemon.ptyManager.isBracketedPasteEnabled(paneId),
       (enabled) => enabled === true,
     );
+    expect(ready).toBe(true);
 
-    await daemon.orchestrator.sendToPane(ws.id, paneId, {
-      text: 'first line\nsecond line',
-      submit: true,
-      respectDraftShield: false,
+    const name = `${'review-evidence-'.repeat(8)}summary.txt`;
+    const path = join(dataDir, name);
+    writeFileSync(path, 'review details\n', 'utf8');
+
+    // Time the actual PTY writes independently of when the child process is scheduled to read them.
+    const session = daemon.ptyManager['sessions'].get(paneId)!;
+    const proc = session.ptyProcess!;
+    const write = proc.write.bind(proc);
+    const writeTimes: number[] = [];
+    const writeSpy = vi.spyOn(proc, 'write').mockImplementation((input) => {
+      writeTimes.push(performance.now());
+      write(input);
     });
+    try {
+      const handoff = await daemon.orchestrator.sendToPane(ws.id, paneId, {
+        text: 'first line\nsecond line',
+        attachments: [{ id: 'review-evidence', kind: 'file', name, path }],
+        submit: true,
+        respectDraftShield: false,
+      });
+      expect(handoff.message).toContain(path);
+      const payload = `${BRACKETED_PASTE.START}${handoff.message}${BRACKETED_PASTE.END}`;
+      const expectedDelayMs = computePromptSubmitDelayMs({
+        baseDelayMs: DEFAULT_CLI_ADAPTERS.pi.promptSubmitDelayMs ?? 40,
+        adapterId: 'pi',
+        text: handoff.message,
+        bracketedPasteEnabled: true,
+      });
+      expect(writeSpy.mock.calls).toEqual([[payload]]);
+      expect(session.lastPromptSubmitAtMs).toBe(0);
 
-    await waitFor(() => existsSync(captureFile), (ok) => ok === true, 4_000);
-    const captured = JSON.parse(readFileSync(captureFile, 'utf8')) as string;
-    expect(captured).toContain(`${BRACKETED_PASTE.START}first line\nsecond line${BRACKETED_PASTE.END}`);
-    expect(captured).toContain('\r');
+      expect(await waitFor(() => existsSync(captureFile), (ok) => ok, 4_000)).toBe(true);
+      expect(JSON.parse(readFileSync(captureFile, 'utf8'))).toBe(`${payload}\r`);
+      expect(writeSpy.mock.calls).toEqual([[payload], ['\r']]);
+      expect(writeTimes[1] - writeTimes[0]).toBeGreaterThanOrEqual(expectedDelayMs - 5);
+      expect(session.lastPromptSubmitAtMs).toBeGreaterThan(0);
+    } finally {
+      writeSpy.mockRestore();
+    }
   });
 });
 

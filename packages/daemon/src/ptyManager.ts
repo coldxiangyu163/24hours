@@ -412,6 +412,47 @@ export function formatAutomatedPtyPayload(text: string, bracketedPasteEnabled: b
   return `${BRACKETED_PASTE.START}${normalized}${BRACKETED_PASTE.END}`;
 }
 
+const MAX_PROMPT_SUBMIT_DELAY_MS = 500;
+
+/** Time to let a paste settle before sending the automated Enter key. */
+export function computePromptSubmitDelayMs({
+  baseDelayMs,
+  adapterId,
+  text,
+  bracketedPasteEnabled,
+}: {
+  baseDelayMs: number;
+  adapterId: string;
+  text: string;
+  bracketedPasteEnabled: boolean;
+}): number {
+  const bracketedMultiline = bracketedPasteEnabled && (text.includes('\n') || text.includes('\r'));
+  if (baseDelayMs <= 0 && !bracketedMultiline) return 0;
+
+  const byteThreshold = bracketedPasteEnabled ? 256 : 1_024;
+  const extraBytes = Math.max(0, Buffer.byteLength(text, 'utf8') - byteThreshold);
+  if (!bracketedMultiline && extraBytes === 0) return baseDelayMs;
+
+  let minimumDelayMs = baseDelayMs;
+  if (bracketedPasteEnabled) {
+    const pasteMinimumMs = adapterId === 'omp' || adapterId === 'pi' ? 150 : 80;
+    minimumDelayMs = Math.max(baseDelayMs, pasteMinimumMs);
+  }
+
+  let delayMs = minimumDelayMs + Math.ceil(extraBytes / 32);
+  if (bracketedMultiline && delayMs < MAX_PROMPT_SUBMIT_DELAY_MS) {
+    let lineBreaks = 0;
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      if (char === '\n' || (char === '\r' && text[i + 1] !== '\n')) {
+        lineBreaks++;
+      }
+    }
+    delayMs += (lineBreaks - 1) * 4;
+  }
+  return Math.min(MAX_PROMPT_SUBMIT_DELAY_MS, delayMs);
+}
+
 /**
  * O(chunk_length) incremental ring scrollback buffer capped by both line count and total bytes.
  * Avoids full-buffer `split('\n')` allocations on every PTY output chunk.
@@ -2864,7 +2905,8 @@ export class PtyManager {
     pending: PendingDelivery,
     isInitialCall: boolean,
   ): AutomatedSendUpdate {
-    if (!session.ptyProcess || session.state.status === 'exited') {
+    const proc = session.ptyProcess;
+    if (!proc || session.state.status === 'exited') {
       this.cleanupPending(session, pending);
       const msg = 'Pane exited before delivery';
       const res: AutomatedSendUpdate = {
@@ -2937,31 +2979,32 @@ export class PtyManager {
 
     // 3. Deliver text directly into the interactive PTY (with Bracketed Paste framing when active)
     this.cleanupPending(session, pending);
-    const pane = this.store.getPane(session.paneId);
-    const preset = pane ? getAdapterPreset(pane.adapterId) : undefined;
-    const bpEnabled = session.bracketedPaste.isEnabled();
-    const isMultiline = pending.text.includes('\n') || pending.text.includes('\r');
-    const payload = formatAutomatedPtyPayload(pending.text, bpEnabled);
-    const baseDelayMs = preset?.promptSubmitDelayMs ?? 40;
-    const submitDelayMs =
-      bpEnabled && isMultiline ? Math.max(baseDelayMs, 50) : baseDelayMs;
-
+    const bracketedPasteEnabled = session.bracketedPaste.isEnabled();
+    const payload = formatAutomatedPtyPayload(pending.text, bracketedPasteEnabled);
+    let submitDelayMs: number | undefined;
     if (pending.submit) {
-      session.lastPromptSubmitAtMs = Date.now();
+      const adapterId = this.store.getPane(session.paneId)?.adapterId ?? '';
+      submitDelayMs = computePromptSubmitDelayMs({
+        baseDelayMs: getAdapterPreset(adapterId)?.promptSubmitDelayMs ?? 40,
+        adapterId,
+        text: pending.text,
+        bracketedPasteEnabled,
+      });
     }
 
-    session.ptyProcess.write(payload);
-    if (pending.submit) {
+    proc.write(payload);
+    if (submitDelayMs !== undefined) {
       if (submitDelayMs <= 0) {
-        session.ptyProcess.write('\r');
+        proc.write('\r');
+        session.lastPromptSubmitAtMs = Date.now();
       } else {
-        const proc = session.ptyProcess;
         const submitTimer = setTimeout(() => {
           if (session.ptyProcess === proc) {
             try {
               proc.write('\r');
+              session.lastPromptSubmitAtMs = Date.now();
             } catch {
-              // ignore if exited right after write
+              // The PTY can exit before its exit event is processed.
             }
           }
         }, submitDelayMs);

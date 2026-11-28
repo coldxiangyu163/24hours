@@ -182,7 +182,7 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     supportsHooks: false,
     supportsScopedSettingsHooks: false,
     supportsOscStatus: true,
-    promptSubmitDelayMs: 20,
+    promptSubmitDelayMs: 0,
     recommendedRoles: ['custom', 'dev', 'review', 'advisor'],
   },
 } as const;
