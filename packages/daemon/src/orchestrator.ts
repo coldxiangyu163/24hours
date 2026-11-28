@@ -279,17 +279,14 @@ export class Orchestrator {
 
   private countedFeedbackRound(task: Task, fromPane?: PaneConfig): number | undefined {
     if (task.reviewRound === 0) return undefined;
-    const paneRound = fromPane?.role === 'review' ? this.store.getLatestReviewRequestRound(task.id, fromPane.id) : 0;
-    if (!paneRound && this.store.getLatestReviewRequestRound(task.id) > task.reviewRound) return undefined;
-
-    const firstRound = paneRound || task.reviewRound;
-    let counted: number | undefined;
-    for (const vote of this.reviewVerdicts(task)) {
-      if (vote.decision === 'approved' || vote.round < firstRound || vote.round > task.reviewRound) continue;
-      if (paneRound && vote.reviewerPaneId !== fromPane?.id) continue;
-      counted = Math.max(counted ?? 0, vote.round);
+    if (fromPane?.role === 'review') {
+      const paneRound = this.store.getLatestReviewRequestRound(task.id, fromPane.id);
+      if (paneRound > 0) return paneRound <= task.reviewRound ? paneRound : undefined;
     }
-    return counted;
+    if (this.store.getLatestReviewRequestRound(task.id) > task.reviewRound) return undefined;
+    const counted = this.reviewVerdicts(task).some((vote) =>
+      vote.round === task.reviewRound && vote.decision !== 'approved');
+    return counted ? task.reviewRound : undefined;
   }
 
   private async resolveReviewHead(task: Task, repoPath: string): Promise<ReviewHead> {
@@ -313,6 +310,7 @@ export class Orchestrator {
     const mode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
     const reviewers = workspace.panes.filter((p) => p.role === 'review');
     let approved = mode === 'single' || reviewers.length < 2;
+    let approvalBinding: Pick<Task, 'reviewRound' | 'reviewedSha'> | undefined;
     if (!approved) {
       const head = await this.resolveReviewHead(task, workspace.repoPath);
       // Votes, round or merge status may have changed during the Git lookup.
@@ -342,13 +340,19 @@ export class Orchestrator {
             !matchesReviewHead(head, vote.headSha));
           approved = !boundGitTask || (Boolean(head.sha) && reviewedHeadMatches && !hasStaleVote);
         }
+        if (approved && fromPane?.role === 'advisor') {
+          const reviewedSha = head.sha ?? task.reviewedSha;
+          if (task.reviewRound !== round || task.reviewedSha !== reviewedSha) {
+            approvalBinding = { reviewRound: round, reviewedSha };
+          }
+        }
       } else {
         approved = reviewers.every(hasApproved);
       }
     }
     const status = approved ? 'ready' : 'review';
-    if (task.status === status) return task;
-    return this.store.updateTask(workspace.id, taskId, { status }, fromPane?.name ?? 'daemon') ?? task;
+    if (task.status === status && !approvalBinding) return task;
+    return this.store.updateTask(workspace.id, taskId, { status, ...approvalBinding }, fromPane?.name ?? 'daemon') ?? task;
   }
 
   /**
@@ -399,7 +403,8 @@ export class Orchestrator {
     if (isReviewBounce && countedRound === undefined && !(advisorRework && shouldEscalateReview(reviewRound, maxRounds))) {
       reviewRound += 1;
     }
-    const capExceeded = !advisorRework && (isReviewBounce || isReviewSubmit) && shouldEscalateReview(reviewRound, maxRounds);
+    const capExceeded = countedRound === undefined && !advisorRework && (isReviewBounce || isReviewSubmit) &&
+      shouldEscalateReview(reviewRound, maxRounds);
 
     const manualEscalation = req.kind === 'advisor_escalation' && !capExceeded;
     const escalated = capExceeded || manualEscalation;
@@ -647,10 +652,13 @@ export class Orchestrator {
     panes: ReadonlyMap<string, PaneConfig>,
     mode: ReviewMode,
     taskRequestRound: number,
-    isLateApproval: boolean,
+    confirmsApprovedRound: boolean,
   ): number {
     const latestRound = shaVerdicts.reduce((latest, vote) => Math.max(latest, vote.round), 0);
-    const currentRound = Math.max(1, shaVerdicts.length ? latestRound : task.reviewRound + 1);
+    // A direct Advisor handoff can complete a round before any formal vote exists for its SHA.
+    const currentRound = confirmsApprovedRound
+      ? Math.max(1, task.reviewRound)
+      : Math.max(1, shaVerdicts.length ? latestRound : task.reviewRound + 1);
     if (reviewer.role === 'advisor') return Math.max(currentRound, taskRequestRound);
 
     // Without evidence tying this SHA to an older dispatch, collect the vote in its active round.
@@ -669,7 +677,7 @@ export class Orchestrator {
         minimumRound = currentRound;
       }
     }
-    if (isLateApproval) return currentRound;
+    if (confirmsApprovedRound) return currentRound;
     const advisorDecided = mode === 'advisor_synthesizes' && shaVerdicts.some(
       (vote) => vote.round === latestRound && panes.get(vote.reviewerPaneId)?.role === 'advisor',
     );
@@ -753,12 +761,14 @@ export class Orchestrator {
     const isNonAdvisorSynthesis =
       isMultiReview && reviewMode === 'advisor_synthesizes' && reviewerPane.role !== 'advisor';
     const synthesisAdvisor = isNonAdvisorSynthesis ? advisorPane : undefined;
-    const isLateApproval =
-      isNonAdvisorSynthesis &&
+    const confirmsApprovedRound =
+      isMultiReview && reviewMode === 'advisor_synthesizes' &&
       isApproval && !staleApproval && requestRound <= task.reviewRound &&
       (task.status === 'ready' || task.status === 'done') &&
       resolvedHeadSha !== undefined &&
       task.reviewedSha === resolvedHeadSha;
+    const isLateApproval = confirmsApprovedRound && reviewerPane.role !== 'advisor';
+    const appliesApproval = canApprove && !isLateApproval;
 
     const sameSha = (a?: string, b?: string): boolean => (a ?? '') === (b ?? '');
     const upsertVerdict = (
@@ -844,7 +854,7 @@ export class Orchestrator {
       if (advisorRulingAtCap) {
         verdictRound = task.reviewRound;
       } else if (requestRound > 0 || (reviewMode === 'advisor_synthesizes' && resolvedHeadSha !== undefined)) {
-        verdictRound = this.resolveReviewRound(task, reviewerPane, shaVerdicts, paneById, reviewMode, requestRound, isLateApproval);
+        verdictRound = this.resolveReviewRound(task, reviewerPane, shaVerdicts, paneById, reviewMode, requestRound, confirmsApprovedRound);
       } else if (shaVerdicts.length > 0) {
         const latestRound = shaVerdicts.reduce((latest, vote) => Math.max(latest, vote.round), 0);
         const resubmittedWithoutSha = resolvedHeadSha === undefined && shaVerdicts.some(
@@ -940,7 +950,7 @@ export class Orchestrator {
       }
     }
 
-    if (isApproval && !isLateApproval && task.status !== 'done') {
+    if (appliesApproval) {
       nextStatus = consensusReached ? 'ready' : 'review';
       if (consensusReached) {
         nextRound = Math.max(task.reviewRound, verdictRound);
@@ -961,7 +971,7 @@ export class Orchestrator {
           status: nextStatus,
           reviewRound: nextRound,
           reviewedSha: nextReviewedSha,
-          lastReviewVerdict: isLateApproval ? task.lastReviewVerdict : verdict,
+          lastReviewVerdict: isApproval && !appliesApproval ? task.lastReviewVerdict : verdict,
           reviewVerdicts: updatedVerdicts,
           ...(escalated
             ? {

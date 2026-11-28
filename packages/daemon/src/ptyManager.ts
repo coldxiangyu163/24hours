@@ -634,7 +634,7 @@ interface PaneSession {
   stoppedQueueFlushTimer?: NodeJS.Timeout;
   sessionCaptureTimer?: NodeJS.Timeout;
   submitTimer?: NodeJS.Timeout;
-  drainingSubmitQueue?: NodePty.IPty;
+  drainingDeliveries?: NodePty.IPty;
   pendingDeliveries: Set<PendingDelivery>;
   submitQueue: Set<PendingDelivery>;
   stoppedQueue: PendingDelivery[];
@@ -2297,13 +2297,11 @@ export class PtyManager {
     if (!session.ptyProcess || session.state.status === 'exited') return;
     if (session.stoppedQueue.length === 0) return;
 
-    const deliveries =
-      session.submitTimer || session.submitQueue.size > 0
-        ? session.submitQueue
-        : session.pendingDeliveries;
-    for (const pending of session.stoppedQueue) {
-      deliveries.add(pending);
+    const queued = new Set(session.stoppedQueue);
+    for (const pending of session.submitQueue) {
+      queued.add(pending);
     }
+    session.submitQueue = queued;
     session.stoppedQueue.length = 0;
     this.drainPendingDeliveries(session);
   }
@@ -2905,12 +2903,13 @@ export class PtyManager {
         opts.onUpdate(res);
         return res;
       }
-    } else if (session.submitTimer || session.submitQueue.size > 0) {
-      session.submitQueue.add(pending);
     } else {
-      const waiting = session.pendingDeliveries;
-      waiting.add(pending);
-      return this.publishDeliveryUpdate(pending, this.attemptDelivery(session, pending, proc, waiting));
+      if (session.submitTimer || session.submitQueue.size > 0 || session.stoppedQueue.length > 0) {
+        session.submitQueue.add(pending);
+      } else {
+        session.pendingDeliveries.add(pending);
+      }
+      this.drainPendingDeliveries(session);
     }
 
     if (pending.update) return pending.update;
@@ -2923,45 +2922,45 @@ export class PtyManager {
 
   private drainPendingDeliveries(session: PaneSession): void {
     const proc = session.ptyProcess;
-    if (!proc || session.submitTimer || session.drainingSubmitQueue === proc) return;
+    if (!proc || session.drainingDeliveries === proc) return;
 
-    if (session.submitQueue.size > 0) this.drainSubmitQueue(session, proc);
-
-    const waiting = session.pendingDeliveries;
-    for (const pending of waiting) {
-      if (
-        session.ptyProcess !== proc ||
-        session.state.status === 'exited' ||
-        session.submitTimer ||
-        session.submitQueue.size > 0 ||
-        session.pendingDeliveries !== waiting
-      ) {
-        return;
-      }
-      if (
-        pending.draftTimer ||
-        (pending.update?.deliveryStatus === 'waiting_idle' &&
-          session.state.status !== 'idle' &&
-          session.state.status !== 'done')
-      ) {
-        continue;
-      }
-      this.publishDeliveryUpdate(pending, this.attemptDelivery(session, pending, proc, waiting));
-    }
-  }
-
-  private drainSubmitQueue(session: PaneSession, proc: NodePty.IPty): void {
-    session.drainingSubmitQueue = proc;
+    session.drainingDeliveries = proc;
     try {
-      while (session.ptyProcess === proc && session.state.status !== 'exited' && !session.submitTimer) {
-        // Only messages queued behind a submission have to wait for the head.
+      while (
+        session.ptyProcess === proc &&
+        session.state.status !== 'exited' &&
+        !session.submitTimer &&
+        session.stoppedQueue.length === 0
+      ) {
+        const waiting = session.pendingDeliveries;
         const queued = session.submitQueue;
-        const pending = queued.values().next().value;
-        if (!pending || pending.draftTimer) break;
+        if (waiting.size === 0 && queued.size === 0) break;
 
-        const update = this.attemptDelivery(session, pending, proc, queued);
+        const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+        const remainingMs = getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs);
+        const idle = session.state.status === 'idle' || session.state.status === 'done';
+
+        // Independent waiters predate the submit queue and can run as soon as they are eligible.
+        let pending: PendingDelivery | undefined;
+        for (const waiter of waiting) {
+          if (
+            (waiter.draftTimer && remainingMs > 0) ||
+            (waiter.update?.deliveryStatus === 'waiting_idle' && !idle)
+          ) {
+            continue;
+          }
+          pending = waiter;
+          break;
+        }
+
+        const deliveries = pending ? waiting : queued;
+        pending ??= queued.values().next().value;
+        if (!pending || (pending.draftTimer && remainingMs > 0)) break;
+
+        const update = this.attemptDelivery(session, pending, proc, deliveries, remainingMs);
         this.publishDeliveryUpdate(pending, update);
         if (
+          deliveries === queued &&
           update.deliveryStatus === 'waiting_idle' &&
           session.state.status !== 'idle' &&
           session.state.status !== 'done'
@@ -2970,7 +2969,7 @@ export class PtyManager {
         }
       }
     } finally {
-      if (session.drainingSubmitQueue === proc) session.drainingSubmitQueue = undefined;
+      if (session.drainingDeliveries === proc) session.drainingDeliveries = undefined;
     }
   }
 
@@ -2979,16 +2978,15 @@ export class PtyManager {
     pending: PendingDelivery,
     proc: NodePty.IPty,
     deliveries: Set<PendingDelivery>,
+    remainingMs: number,
   ): AutomatedSendUpdate {
-    const ws = this.store.getWorkspace(session.workspaceId);
-    const draftWaitMs = ws?.draftWaitMs ?? 15_000;
+    if (pending.draftTimer) {
+      clearTimeout(pending.draftTimer);
+      pending.draftTimer = undefined;
+    }
 
     // 1. Check Human-Typing Shield
-    if (
-      pending.respectDraftShield &&
-      isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs)
-    ) {
-      const remainingMs = getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs);
+    if (pending.respectDraftShield && remainingMs > 0) {
       const draftTimer = setTimeout(() => {
         if (session.ptyProcess !== proc || pending.draftTimer !== draftTimer) return;
         if (deliveries !== session.pendingDeliveries && deliveries !== session.submitQueue) return;
