@@ -68,7 +68,8 @@ export {
   type WorkingTreeChangesOptions,
   type WorktreeCleanupCheckResult,
 } from './gitManager.js';
-export { Orchestrator, formatAttachmentsBlock } from './orchestrator.js';
+export { Orchestrator } from './orchestrator.js';
+export { formatAttachmentsBlock } from './handoffMessage.js';
 export { PatrolEngine } from './patrolEngine.js';
 export {
   startDaemonServer,

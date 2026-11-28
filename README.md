@@ -6,7 +6,7 @@ Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench
 
 - **5-State Kanban Only**: `inbox` -> `active` -> `review` -> `ready` -> `done` (plus `archived` boolean filter). No rigid 13-state FSM or mandatory plan ceremony.
 - **Persistent Interactive PTY Panes**: Real long-lived terminals (`dev`, `review`, `advisor`, or custom roles) powered by `node-pty` and `@xterm/xterm`. Never silently wipes agent context between tasks.
-- **Native Pane-to-Pane Handoffs**: Bounded review loop (`maxReviewRounds = 2` by default) with automatic escalation to the `advisor` pane, protected by a human-typing shield (`draftWaitMs = 15000`).
+- **Native Pane-to-Pane Handoffs**: Bounded review loop (`maxReviewRounds = 2` by default) with automatic escalation to the `advisor` pane, protected by a human-typing shield (`draftWaitMs = 15000`). In `advisor_synthesizes` mode, the Advisor receives a summary when every Review pane approves the same SHA in the same round. Change requests and escalations can reach the Advisor immediately. A reviewer’s existing vote stays with its round when another pane receives a new dispatch. A first vote on the SHA can complete the active round after a failed dispatch. The Advisor can rule before the reviewers report. Approval retries use delivery receipts for the exact set of decisions and summaries.
 - **Quiet-by-Default Patrols**: Background triggers record `quiet` vs `triggered` runs with output-hash deduplication so zero LLM tokens are spent when nothing changed.
 - **Worktree Isolation & SHA-Bound Merge Gate**: Automated coding stays isolated in Git worktrees with optional verify commands and explicit human SHA-bound merge approval. `24hours` never auto-pushes.
 

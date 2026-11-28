@@ -359,6 +359,7 @@ export interface CreateHandoffRecordInput {
   message: string;
   attachments?: TaskAttachment[];
   round?: number;
+  synthesisKey?: string;
   maxRounds?: number;
   escalatedToAdvisor?: boolean;
   deliveryStatus?: HandoffDeliveryStatus;
@@ -1552,9 +1553,9 @@ export class DaemonStore {
       .prepare(
         `INSERT INTO handoffs (
           id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
-          kind, message, attachments_json, round, max_rounds, escalated_to_advisor, delivery_status,
+          kind, message, attachments_json, round, synthesis_key, max_rounds, escalated_to_advisor, delivery_status,
           respect_draft_shield, wait_for_idle, delivered_at, error, delivery_error, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1568,6 +1569,7 @@ export class DaemonStore {
         input.message,
         JSON.stringify(attachments),
         input.round ?? null,
+        input.synthesisKey ?? null,
         input.maxRounds ?? null,
         input.escalatedToAdvisor ? 1 : 0,
         deliveryStatus,
@@ -1621,6 +1623,32 @@ export class DaemonStore {
       .run(nextStatus, nextDeliveredAt, nextError, nextError, id);
 
     return this.getHandoff(id)!;
+  }
+
+  getLatestReviewRequestRound(taskId: string, toPaneId?: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(round) AS round FROM handoffs
+         WHERE task_id = ? AND to_role = 'review' AND (kind = 'review_request' OR from_role = 'dev')
+           AND delivery_status NOT IN ('failed', 'cancelled') AND (? IS NULL OR to_pane_id = ?)`,
+      )
+      .get(taskId, toPaneId ?? null, toPaneId ?? null) as Row;
+    return Number(row.round ?? 0);
+  }
+
+  getSynthesisDeliveryState(
+    taskId: string,
+    advisorPaneId: string,
+    synthesisKey: string,
+  ): 'active_or_delivered' | 'failed_only' | 'none' {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(delivery_status NOT IN ('failed', 'cancelled')) AS active
+         FROM handoffs WHERE task_id = ? AND to_pane_id = ? AND synthesis_key = ?`,
+      )
+      .get(taskId, advisorPaneId, synthesisKey) as { active: number | null };
+    if (row.active === null) return 'none';
+    return row.active === 1 ? 'active_or_delivered' : 'failed_only';
   }
 
   listHandoffs(
