@@ -55,8 +55,9 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    24h tasks list
    24h read dev --lines 80
    ```
-2. Act as the unified intake entrypoint with a **strict single-task serial lane**: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear scoped work to Dev (this lazily provisions the task worktree and moves the task to `active`):
-   - **Never preempt an in-flight task**: do NOT interrupt a `working` Dev pane and do NOT dispatch a new task while another task is still in `active` or `review` (unless a human explicitly requests an interrupt). Higher-priority arrivals simply jump to the front of the `inbox` queue and start as soon as the current task reaches `ready` or `done`.
+2. Act as the unified intake entrypoint with a **strict merge-before-next serial lane**: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear scoped work to Dev (this lazily provisions the task worktree and moves the task to `active`):
+   - **Never preempt an in-flight task or branch off stale `main`**: do NOT interrupt a `working` Dev pane and do NOT dispatch a new task while another task is still in `active`, `review`, or unmerged `ready` (unless a human explicitly requests an interrupt). Higher-priority arrivals simply jump to the front of the `inbox` queue and start only after the current task is merged into local `main` (`done`), ensuring every new worktree branches off the latest `main` without overlapping conflicts.
+   - **Merge locally before picking up the next task**: when `mergeAuthority` is `advisor` or `either`, run `24h tasks merge #N --sha <headSha> --cleanup` (never `git push`) immediately after review verification passes, then dispatch the next `inbox` task. When `mergeAuthority` is `human`, keep the next task in `inbox` until the human merges the `ready` task into `main`.
    ```bash
    24h handoff dev "Pick up #N: <clear scope & acceptance criteria>" --task #N --kind assign
    ```
