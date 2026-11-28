@@ -1629,7 +1629,8 @@ export class DaemonStore {
     const row = this.db
       .prepare(
         `SELECT MAX(round) AS round FROM handoffs
-         WHERE task_id = ? AND to_role = 'review' AND (kind = 'review_request' OR from_role = 'dev')
+         WHERE task_id = ? AND to_role = 'review'
+           AND (kind = 'review_request' OR (from_role = 'dev' AND kind <> 'review_approved'))
            AND delivery_status NOT IN ('failed', 'cancelled') AND (? IS NULL OR to_pane_id = ?)`,
       )
       .get(taskId, toPaneId ?? null, toPaneId ?? null) as Row;

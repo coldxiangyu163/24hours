@@ -412,6 +412,47 @@ export function formatAutomatedPtyPayload(text: string, bracketedPasteEnabled: b
   return `${BRACKETED_PASTE.START}${normalized}${BRACKETED_PASTE.END}`;
 }
 
+const MAX_PROMPT_SUBMIT_DELAY_MS = 500;
+
+/** Time to let a paste settle before sending the automated Enter key. */
+export function computePromptSubmitDelayMs({
+  baseDelayMs,
+  adapterId,
+  text,
+  bracketedPasteEnabled,
+}: {
+  baseDelayMs: number;
+  adapterId: string;
+  text: string;
+  bracketedPasteEnabled: boolean;
+}): number {
+  const bracketedMultiline = bracketedPasteEnabled && (text.includes('\n') || text.includes('\r'));
+  if (baseDelayMs <= 0 && !bracketedMultiline) return 0;
+
+  const byteThreshold = bracketedPasteEnabled ? 256 : 1_024;
+  const extraBytes = Math.max(0, Buffer.byteLength(text, 'utf8') - byteThreshold);
+  if (!bracketedMultiline && extraBytes === 0) return baseDelayMs;
+
+  let minimumDelayMs = baseDelayMs;
+  if (bracketedPasteEnabled) {
+    const pasteMinimumMs = adapterId === 'omp' || adapterId === 'pi' ? 150 : 80;
+    minimumDelayMs = Math.max(baseDelayMs, pasteMinimumMs);
+  }
+
+  let delayMs = minimumDelayMs + Math.ceil(extraBytes / 32);
+  if (bracketedMultiline && delayMs < MAX_PROMPT_SUBMIT_DELAY_MS) {
+    let lineBreaks = 0;
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      if (char === '\n' || (char === '\r' && text[i + 1] !== '\n')) {
+        lineBreaks++;
+      }
+    }
+    delayMs += (lineBreaks - 1) * 4;
+  }
+  return Math.min(MAX_PROMPT_SUBMIT_DELAY_MS, delayMs);
+}
+
 /**
  * O(chunk_length) incremental ring scrollback buffer capped by both line count and total bytes.
  * Avoids full-buffer `split('\n')` allocations on every PTY output chunk.
@@ -557,8 +598,11 @@ interface PendingDelivery {
   waitForIdle: boolean;
   idleTimeoutMs: number;
   createdAtMs: number;
-  timer?: NodeJS.Timeout;
+  draftTimer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
+  update?: AutomatedSendUpdate;
+  publishingUpdate?: boolean;
+  deferredUpdates?: AutomatedSendUpdate[];
   onUpdate: (update: AutomatedSendUpdate) => void;
 }
 
@@ -573,6 +617,7 @@ interface PaneSession {
   hookToken: string;
   seq: number;
   manualStop: boolean;
+  removing?: boolean;
   hasLaunchedBefore: boolean;
   worktreePath: string | null;
   activeBranchName?: string;
@@ -588,7 +633,10 @@ interface PaneSession {
   restartTimer?: NodeJS.Timeout;
   stoppedQueueFlushTimer?: NodeJS.Timeout;
   sessionCaptureTimer?: NodeJS.Timeout;
+  submitTimer?: NodeJS.Timeout;
+  drainingDeliveries?: NodePty.IPty;
   pendingDeliveries: Set<PendingDelivery>;
+  submitQueue: Set<PendingDelivery>;
   stoppedQueue: PendingDelivery[];
 }
 
@@ -1352,6 +1400,7 @@ export class PtyManager {
         recentCleanText: '',
         trustPromptAlerted: false,
         pendingDeliveries: new Set(),
+        submitQueue: new Set(),
         stoppedQueue: [],
       };
       this.sessions.set(pane.id, session);
@@ -1690,12 +1739,16 @@ export class PtyManager {
       }
     }
 
+    if (status === 'exited') {
+      this.cancelPendingDeliveries(session, 'Pane exited before delivery');
+    }
+
     if (changed) {
       this.emitStatus(session);
     }
 
     if (status === 'idle' || status === 'done') {
-      this.flushIdleDeliveries(session);
+      this.drainPendingDeliveries(session);
     }
   }
 
@@ -2111,8 +2164,9 @@ export class PtyManager {
     paneId: string,
     options: { resume?: boolean } = {},
   ): PaneRuntimeState {
+    if (this.stopped) throw new Error('PTY manager stopped');
     let pane = this.store.getPaneInWorkspace(workspaceId, paneId);
-    if (!pane) {
+    if (!pane || this.sessions.get(paneId)?.removing) {
       throw new Error(`Pane ${paneId} not found in workspace ${workspaceId}`);
     }
 
@@ -2170,6 +2224,7 @@ export class PtyManager {
     session.bracketedPaste.reset();
     session.recentCleanText = '';
     session.trustPromptAlerted = false;
+    session.lastPromptSubmitAtMs = 0;
     session.lastResizeAtMs = 0;
 
     const proc = pty.spawn(spawnTarget.file, spawnTarget.args, {
@@ -2242,10 +2297,13 @@ export class PtyManager {
     if (!session.ptyProcess || session.state.status === 'exited') return;
     if (session.stoppedQueue.length === 0) return;
 
-    const queued = session.stoppedQueue.splice(0, session.stoppedQueue.length);
-    for (const pending of queued) {
-      this.attemptDelivery(session, pending, false);
+    const queued = new Set(session.stoppedQueue);
+    for (const pending of session.submitQueue) {
+      queued.add(pending);
     }
+    session.submitQueue = queued;
+    session.stoppedQueue.length = 0;
+    this.drainPendingDeliveries(session);
   }
 
   private handlePtyOutput(session: PaneSession, chunk: string): void {
@@ -2419,7 +2477,7 @@ export class PtyManager {
     this.cancelPendingDeliveries(session, 'Pane exited before delivery');
     this.emitStatus(session);
 
-    if (session.manualStop || this.stopped) {
+    if (session.ptyProcess || session.manualStop || this.stopped) {
       return;
     }
 
@@ -2487,8 +2545,6 @@ export class PtyManager {
       session.stoppedQueueFlushTimer = undefined;
     }
 
-    this.cancelPendingDeliveries(session, 'Pane stopped');
-
     const proc = session.ptyProcess;
     session.ptyProcess = undefined;
     session.bracketedPaste.reset();
@@ -2510,6 +2566,7 @@ export class PtyManager {
     session.state.statusSource = 'manual';
     session.state.exitedAt = new Date().toISOString();
     session.state.stalled = false;
+    this.cancelPendingDeliveries(session, 'Pane stopped');
     this.emitStatus(session);
 
     return { ...session.state };
@@ -2537,7 +2594,9 @@ export class PtyManager {
   ): void {
     const purgeSessionData = options.purgeSessionData ?? true;
     const session = this.sessions.get(paneId);
+    if (session?.removing) return;
     if (session) {
+      session.removing = true;
       session.manualStop = true;
       if (!purgeSessionData) {
         this.capturePaneSessionFromLog(session);
@@ -2549,14 +2608,19 @@ export class PtyManager {
         clearTimeout(session.draftShieldTimer);
         session.draftShieldTimer = undefined;
       }
-      if (session.stoppedQueueFlushTimer) clearTimeout(session.stoppedQueueFlushTimer);
-      this.cancelPendingDeliveries(session, 'Pane deleted');
-      this.cancelStoppedQueue(session, 'Pane deleted');
+      if (session.stoppedQueueFlushTimer) {
+        clearTimeout(session.stoppedQueueFlushTimer);
+        session.stoppedQueueFlushTimer = undefined;
+      }
+      const proc = session.ptyProcess;
+      session.ptyProcess = undefined;
       try {
-        session.ptyProcess?.kill();
+        proc?.kill();
       } catch {
         // ignore
       }
+      this.cancelPendingDeliveries(session, 'Pane deleted');
+      this.cancelStoppedQueue(session, 'Pane deleted');
       this.sessions.delete(paneId);
     }
 
@@ -2773,11 +2837,12 @@ export class PtyManager {
    * - Human-Typing Shield (`draftWaitMs`)
    * - Optional `waitForIdle`
    * - Bracketed Paste framing (`\x1b[200~...\x1b[201~`) for multiline payloads
+   * - Per-pane FIFO writes while an automated submit is pending
    */
   sendAutomatedMessage(opts: AutomatedSendOptions): AutomatedSendUpdate {
-    const pane = this.store.getPaneInWorkspace(opts.workspaceId, opts.paneId);
-    if (!pane) {
-      const msg = `Pane ${opts.paneId} not found`;
+    const pane = this.stopped ? undefined : this.store.getPaneInWorkspace(opts.workspaceId, opts.paneId);
+    if (!pane || this.sessions.get(opts.paneId)?.removing) {
+      const msg = this.stopped ? 'PTY manager stopped' : `Pane ${opts.paneId} not found`;
       const res: AutomatedSendUpdate = {
         deliveryStatus: 'failed',
         error: msg,
@@ -2801,8 +2866,8 @@ export class PtyManager {
       onUpdate: opts.onUpdate,
     };
 
-    const isStopped = !session.ptyProcess || session.state.status === 'exited';
-    if (isStopped) {
+    const proc = session.ptyProcess;
+    if (!proc || session.state.status === 'exited') {
       const wantQueue =
         opts.queueIfStopped === true ||
         opts.deliveryMode === 'queue_if_stopped' ||
@@ -2812,13 +2877,6 @@ export class PtyManager {
         session.stoppedQueue.push(pending);
         try {
           this.startPane(opts.workspaceId, opts.paneId);
-          const res: AutomatedSendUpdate = {
-            deliveryStatus: 'queued',
-            error: null,
-            deliveryError: null,
-          };
-          opts.onUpdate(res);
-          return res;
         } catch (err) {
           const idx = session.stoppedQueue.indexOf(pending);
           if (idx !== -1) session.stoppedQueue.splice(idx, 1);
@@ -2833,73 +2891,116 @@ export class PtyManager {
           opts.onUpdate(res);
           return res;
         }
-      }
-
-      if (wantQueue) {
+      } else if (wantQueue) {
         session.stoppedQueue.push(pending);
+      } else {
+        const msg = `Pane "${pane.name}" (${pane.id}) is stopped. Start the pane or enable queueIfStopped to queue delivery.`;
         const res: AutomatedSendUpdate = {
-          deliveryStatus: 'queued',
-          error: null,
-          deliveryError: null,
+          deliveryStatus: 'failed',
+          error: msg,
+          deliveryError: msg,
         };
         opts.onUpdate(res);
         return res;
       }
-
-      const msg = `Pane "${pane.name}" (${pane.id}) is stopped. Start the pane or enable queueIfStopped to queue delivery.`;
-      const res: AutomatedSendUpdate = {
-        deliveryStatus: 'failed',
-        error: msg,
-        deliveryError: msg,
-      };
-      opts.onUpdate(res);
-      return res;
+    } else {
+      if (session.submitTimer || session.submitQueue.size > 0 || session.stoppedQueue.length > 0) {
+        session.submitQueue.add(pending);
+      } else {
+        session.pendingDeliveries.add(pending);
+      }
+      this.drainPendingDeliveries(session);
     }
 
-    return this.attemptDelivery(session, pending, true);
+    if (pending.update) return pending.update;
+    return this.publishDeliveryUpdate(pending, {
+      deliveryStatus: 'queued',
+      error: null,
+      deliveryError: null,
+    });
+  }
+
+  private drainPendingDeliveries(session: PaneSession): void {
+    const proc = session.ptyProcess;
+    if (!proc || session.drainingDeliveries === proc) return;
+
+    session.drainingDeliveries = proc;
+    try {
+      while (
+        session.ptyProcess === proc &&
+        session.state.status !== 'exited' &&
+        !session.submitTimer &&
+        session.stoppedQueue.length === 0
+      ) {
+        const waiting = session.pendingDeliveries;
+        const queued = session.submitQueue;
+        if (waiting.size === 0 && queued.size === 0) break;
+
+        const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+        const remainingMs = getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs);
+        const idle = session.state.status === 'idle' || session.state.status === 'done';
+
+        // Independent waiters predate the submit queue and can run as soon as they are eligible.
+        let pending: PendingDelivery | undefined;
+        for (const waiter of waiting) {
+          if (
+            (waiter.draftTimer && remainingMs > 0) ||
+            (waiter.update?.deliveryStatus === 'waiting_idle' && !idle)
+          ) {
+            continue;
+          }
+          pending = waiter;
+          break;
+        }
+
+        const deliveries = pending ? waiting : queued;
+        pending ??= queued.values().next().value;
+        if (!pending || (pending.draftTimer && remainingMs > 0)) break;
+
+        const update = this.attemptDelivery(session, pending, proc, deliveries, remainingMs);
+        this.publishDeliveryUpdate(pending, update);
+        if (
+          deliveries === queued &&
+          update.deliveryStatus === 'waiting_idle' &&
+          session.state.status !== 'idle' &&
+          session.state.status !== 'done'
+        ) {
+          break;
+        }
+      }
+    } finally {
+      if (session.drainingDeliveries === proc) session.drainingDeliveries = undefined;
+    }
   }
 
   private attemptDelivery(
     session: PaneSession,
     pending: PendingDelivery,
-    isInitialCall: boolean,
+    proc: NodePty.IPty,
+    deliveries: Set<PendingDelivery>,
+    remainingMs: number,
   ): AutomatedSendUpdate {
-    if (!session.ptyProcess || session.state.status === 'exited') {
-      this.cleanupPending(session, pending);
-      const msg = 'Pane exited before delivery';
-      const res: AutomatedSendUpdate = {
-        deliveryStatus: 'failed',
-        error: msg,
-        deliveryError: msg,
-      };
-      pending.onUpdate(res);
-      return res;
+    if (pending.draftTimer) {
+      clearTimeout(pending.draftTimer);
+      pending.draftTimer = undefined;
     }
 
-    const ws = this.store.getWorkspace(session.workspaceId);
-    const draftWaitMs = ws?.draftWaitMs ?? 15_000;
-
     // 1. Check Human-Typing Shield
-    if (
-      pending.respectDraftShield &&
-      isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs)
-    ) {
-      const remainingMs = getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs);
-      session.pendingDeliveries.add(pending);
-      if (pending.timer) clearTimeout(pending.timer);
-      pending.timer = setTimeout(() => {
-        pending.timer = undefined;
-        this.attemptDelivery(session, pending, false);
+    if (pending.respectDraftShield && remainingMs > 0) {
+      const draftTimer = setTimeout(() => {
+        if (session.ptyProcess !== proc || pending.draftTimer !== draftTimer) return;
+        if (deliveries !== session.pendingDeliveries && deliveries !== session.submitQueue) return;
+        pending.draftTimer = undefined;
+        this.drainPendingDeliveries(session);
       }, remainingMs + 25);
-      pending.timer.unref();
+      pending.draftTimer = draftTimer;
+      draftTimer.unref();
 
-      const res: AutomatedSendUpdate = {
+      return {
         deliveryStatus: 'waiting_draft_shield',
         error: null,
         deliveryError: null,
       };
-      if (!isInitialCall) pending.onUpdate(res);
-      return res;
     }
 
     // 2. Check waitForIdle
@@ -2908,113 +3009,150 @@ export class PtyManager {
       session.state.status !== 'idle' &&
       session.state.status !== 'done'
     ) {
-      session.pendingDeliveries.add(pending);
       if (!pending.idleTimer) {
         const elapsed = Date.now() - pending.createdAtMs;
         const remainingTimeout = Math.max(50, pending.idleTimeoutMs - elapsed);
-        pending.idleTimer = setTimeout(() => {
+        const idleTimer = setTimeout(() => {
+          if (session.ptyProcess !== proc || pending.idleTimer !== idleTimer) return;
+          if (deliveries !== session.pendingDeliveries && deliveries !== session.submitQueue) return;
           pending.idleTimer = undefined;
-          if (session.pendingDeliveries.has(pending)) {
-            this.cleanupPending(session, pending);
-            const msg = `Timed out waiting for pane ${session.paneId} to become idle`;
-            pending.onUpdate({
-              deliveryStatus: 'failed',
-              error: msg,
-              deliveryError: msg,
-            });
-          }
+          deliveries.delete(pending);
+          this.clearPendingDeliveryTimers(pending);
+          const msg = `Timed out waiting for pane ${session.paneId} to become idle`;
+          this.publishDeliveryUpdate(pending, {
+            deliveryStatus: 'failed',
+            error: msg,
+            deliveryError: msg,
+          });
+          if (deliveries === session.submitQueue) this.drainPendingDeliveries(session);
         }, remainingTimeout);
-        pending.idleTimer.unref();
+        pending.idleTimer = idleTimer;
+        idleTimer.unref();
       }
-      const res: AutomatedSendUpdate = {
+      return {
         deliveryStatus: 'waiting_idle',
         error: null,
         deliveryError: null,
       };
-      if (!isInitialCall) pending.onUpdate(res);
-      return res;
     }
 
     // 3. Deliver text directly into the interactive PTY (with Bracketed Paste framing when active)
-    this.cleanupPending(session, pending);
-    const pane = this.store.getPane(session.paneId);
-    const preset = pane ? getAdapterPreset(pane.adapterId) : undefined;
-    const bpEnabled = session.bracketedPaste.isEnabled();
-    const isMultiline = pending.text.includes('\n') || pending.text.includes('\r');
-    const payload = formatAutomatedPtyPayload(pending.text, bpEnabled);
-    const baseDelayMs = preset?.promptSubmitDelayMs ?? 40;
-    const submitDelayMs =
-      bpEnabled && isMultiline ? Math.max(baseDelayMs, 50) : baseDelayMs;
-
+    deliveries.delete(pending);
+    this.clearPendingDeliveryTimers(pending);
+    const bracketedPasteEnabled = session.bracketedPaste.isEnabled();
+    const payload = formatAutomatedPtyPayload(pending.text, bracketedPasteEnabled);
+    let submitDelayMs: number | undefined;
     if (pending.submit) {
-      session.lastPromptSubmitAtMs = Date.now();
+      const adapterId = this.store.getPane(session.paneId)?.adapterId ?? '';
+      submitDelayMs = computePromptSubmitDelayMs({
+        baseDelayMs: getAdapterPreset(adapterId)?.promptSubmitDelayMs ?? 40,
+        adapterId,
+        text: pending.text,
+        bracketedPasteEnabled,
+      });
     }
 
-    session.ptyProcess.write(payload);
-    if (pending.submit) {
-      if (submitDelayMs <= 0) {
-        session.ptyProcess.write('\r');
-      } else {
-        const proc = session.ptyProcess;
-        const submitTimer = setTimeout(() => {
-          if (session.ptyProcess === proc) {
+    try {
+      proc.write(payload);
+      if (submitDelayMs !== undefined) {
+        if (submitDelayMs <= 0) {
+          proc.write('\r');
+          session.lastPromptSubmitAtMs = Date.now();
+        } else {
+          const submitTimer = setTimeout(() => {
+            if (session.ptyProcess !== proc || session.submitTimer !== submitTimer) return;
             try {
               proc.write('\r');
-            } catch {
-              // ignore if exited right after write
+            } catch (err) {
+              this.cancelPendingDeliveries(
+                session,
+                `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`,
+              );
+              return;
             }
-          }
-        }, submitDelayMs);
-        submitTimer.unref();
+            session.lastPromptSubmitAtMs = Date.now();
+            session.submitTimer = undefined;
+            this.drainPendingDeliveries(session);
+          }, submitDelayMs);
+          session.submitTimer = submitTimer;
+          submitTimer.unref();
+        }
       }
+    } catch (err) {
+      const msg = `Failed to write automated input to pane ${session.paneId}: ${String(err)}`;
+      this.cancelPendingDeliveries(session, msg);
+      return { deliveryStatus: 'failed', error: msg, deliveryError: msg };
     }
 
-    const deliveredAt = new Date().toISOString();
-    const res: AutomatedSendUpdate = {
+    return {
       deliveryStatus: 'delivered',
-      deliveredAt,
+      deliveredAt: new Date().toISOString(),
       error: null,
       deliveryError: null,
     };
-    pending.onUpdate(res);
-    return res;
   }
 
-  private flushIdleDeliveries(session: PaneSession): void {
-    for (const pending of [...session.pendingDeliveries]) {
-      if (!pending.timer) {
-        this.attemptDelivery(session, pending, false);
+  private publishDeliveryUpdate(
+    pending: PendingDelivery,
+    update: AutomatedSendUpdate,
+  ): AutomatedSendUpdate {
+    if (pending.update?.deliveryStatus === update.deliveryStatus) return pending.update;
+    pending.update = update;
+
+    // A delivery callback can synchronously stop the pane and cancel its own pending entry.
+    if (pending.publishingUpdate) {
+      (pending.deferredUpdates ??= []).push(update);
+      return update;
+    }
+
+    pending.publishingUpdate = true;
+    try {
+      pending.onUpdate(update);
+      if (pending.deferredUpdates) {
+        for (const deferred of pending.deferredUpdates) pending.onUpdate(deferred);
       }
+      return pending.update;
+    } finally {
+      pending.publishingUpdate = false;
+      pending.deferredUpdates = undefined;
     }
   }
 
-  private cleanupPending(session: PaneSession, pending: PendingDelivery): void {
-    if (pending.timer) {
-      clearTimeout(pending.timer);
-      pending.timer = undefined;
+  private clearPendingDeliveryTimers(pending: PendingDelivery): void {
+    if (pending.draftTimer) {
+      clearTimeout(pending.draftTimer);
+      pending.draftTimer = undefined;
     }
     if (pending.idleTimer) {
       clearTimeout(pending.idleTimer);
       pending.idleTimer = undefined;
     }
-    session.pendingDeliveries.delete(pending);
   }
 
   private cancelPendingDeliveries(session: PaneSession, reason: string): void {
-    for (const pending of [...session.pendingDeliveries]) {
-      this.cleanupPending(session, pending);
-      pending.onUpdate({
-        deliveryStatus: 'cancelled',
-        error: reason,
-        deliveryError: reason,
-      });
+    if (session.submitTimer) {
+      clearTimeout(session.submitTimer);
+      session.submitTimer = undefined;
     }
+    const waiting = session.pendingDeliveries;
+    const queued = session.submitQueue;
+    if (waiting.size === 0 && queued.size === 0) return;
+
+    session.pendingDeliveries = new Set();
+    session.submitQueue = new Set();
+    this.cancelDeliveries(waiting, reason);
+    this.cancelDeliveries(queued, reason);
   }
 
   private cancelStoppedQueue(session: PaneSession, reason: string): void {
     const queued = session.stoppedQueue.splice(0, session.stoppedQueue.length);
-    for (const pending of queued) {
-      pending.onUpdate({
+    this.cancelDeliveries(queued, reason);
+  }
+
+  private cancelDeliveries(deliveries: Iterable<PendingDelivery>, reason: string): void {
+    for (const pending of deliveries) {
+      this.clearPendingDeliveryTimers(pending);
+      this.publishDeliveryUpdate(pending, {
         deliveryStatus: 'cancelled',
         error: reason,
         deliveryError: reason,

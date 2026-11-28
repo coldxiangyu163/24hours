@@ -2,10 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
   BRACKETED_PASTE,
+  DEFAULT_CLI_ADAPTERS,
   type HandoffEvent,
   type PaneBufferResponse,
   type PaneConfig,
@@ -23,6 +25,7 @@ import {
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { computePromptSubmitDelayMs } from '../src/ptyManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -53,7 +56,7 @@ async function waitFor<T>(
   const deadline = Date.now() + timeoutMs;
   let last: T = await check();
   while (!predicate(last) && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await delay(intervalMs);
     last = await check();
   }
   return last;
@@ -67,6 +70,120 @@ afterEach(async () => {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
+
+async function createRawPtyProbe(adapterId: 'omp' | 'pi', draftWaitMs?: number) {
+  const dataDir = makeTempDir('24h-bp-pty-');
+  const probeScript = join(dataDir, 'bp-probe.mjs');
+  const capturePrefix = join(dataDir, 'captured-stdin-');
+  writeFileSync(
+    probeScript,
+    `
+import { renameSync, writeFileSync } from 'node:fs';
+const captureFile = ${JSON.stringify(capturePrefix)} + process.pid + '.json';
+process.stdin.setRawMode(true);
+process.stdin.setEncoding('utf8');
+let input = '';
+process.stdin.on('data', (chunk) => {
+  input += chunk;
+  writeFileSync(captureFile + '.tmp', JSON.stringify(input), 'utf8');
+  renameSync(captureFile + '.tmp', captureFile);
+});
+process.stdout.write('\\x1b[?2004hRAW_PTY_READY ' + process.pid + '\\n');
+`,
+    'utf8',
+  );
+
+  // The probe gets its executable and script path after the adapter's CLI flags.
+  const isWindows = process.platform === 'win32';
+  const command = join(dataDir, isWindows ? 'bp-probe.cmd' : 'bp-probe');
+  writeFileSync(
+    command,
+    isWindows
+      ? '@echo off\r\n:args\r\nif not "%~3"=="" (\r\n  shift\r\n  goto args\r\n)\r\n"%~1" "%~2"\r\n'
+      : '#!/bin/sh\nwhile [ "$#" -gt 2 ]; do shift; done\nexec "$1" "$2"\n',
+    { mode: 0o755 },
+  );
+
+  const daemon = await startDaemonServer({
+    port: 0,
+    dataDir,
+    dbPath: ':memory:',
+    enablePatrolScheduler: false,
+    enableAutoStartPanes: false,
+  });
+  handles.push(daemon);
+  const ws = daemon.store.createWorkspace({
+    name: 'BP PTY WS',
+    repoPath: initTempGitRepo(),
+    worktreeEnabled: false,
+    draftWaitMs,
+    panes: [
+      {
+        name: 'BP Probe',
+        role: 'custom',
+        adapterId,
+        command,
+        args: [process.execPath, probeScript],
+        permissionScope: 'workspace-write',
+        autoRestart: false,
+        persistent: false,
+        order: 0,
+      },
+    ],
+  });
+  const paneId = ws.panes[0].id;
+
+  let lastProbePid: number | undefined;
+  async function waitForReady(): Promise<number> {
+    const probePid = await waitFor(
+      () => {
+        if (!daemon.ptyManager.isBracketedPasteEnabled(paneId)) return undefined;
+        const lines = daemon.ptyManager.getPaneBuffer(paneId, 4).lines;
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const ready = /^RAW_PTY_READY (\d+)$/.exec(lines[i]);
+          if (ready) return Number(ready[1]);
+        }
+        return undefined;
+      },
+      (pid) => pid !== undefined && pid !== lastProbePid,
+      2_000,
+    );
+    expect(probePid).toBeDefined();
+    expect(probePid).not.toBe(lastProbePid);
+    lastProbePid = probePid;
+    return probePid!;
+  }
+
+  function readInput(pid: number): string {
+    const file = `${capturePrefix}${pid}.json`;
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : '';
+  }
+
+  return { daemon, dataDir, workspaceId: ws.id, paneId, waitForReady, readInput };
+}
+
+async function startRawPtyProbe(adapterId: 'omp' | 'pi', draftWaitMs?: number) {
+  const probe = await createRawPtyProbe(adapterId, draftWaitMs);
+  probe.daemon.ptyManager.startPane(probe.workspaceId, probe.paneId);
+  return { ...probe, pid: await probe.waitForReady() };
+}
+
+function observePtyWrites(daemon: DaemonServerHandle, paneId: string) {
+  const session = daemon.ptyManager['sessions'].get(paneId)!;
+  const proc = session.ptyProcess!;
+  const write = proc.write.bind(proc);
+  const times: { monotonicMs: number; epochMs: number; lastSubmitAtMs: number }[] = [];
+  // Observe daemon writes independently of when the child is scheduled to read them.
+  const spy = vi.spyOn(proc, 'write').mockImplementation((input) => {
+    times.push({
+      monotonicMs: performance.now(),
+      epochMs: Date.now(),
+      lastSubmitAtMs: session.lastPromptSubmitAtMs,
+    });
+    write(input);
+  });
+  return { session, spy, times };
+}
 
 describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
   it('tracks \\x1b[?2004h / \\x1b[?2004l across arbitrary chunk boundaries and wraps multiline payloads', () => {
@@ -92,80 +209,312 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
     expect(tracker.isEnabled()).toBe(false);
   });
 
-  it('wraps multiline automated delivery in \\x1b[200~...\\x1b[201~ inside a real PTY after \\x1b[?2004h', async () => {
-    const dataDir = makeTempDir('24h-bp-pty-');
-    const repoDir = initTempGitRepo();
-    const captureFile = join(dataDir, 'captured-stdin.hex');
+  it.each(['omp', 'pi'] as const)('gives %s multiline prompts with attachments time to settle', (adapterId) => {
+    const options = { adapterId, baseDelayMs: 60, bracketedPasteEnabled: true };
+    const delayFor = (text: string) => computePromptSubmitDelayMs({ ...options, text });
+    expect(delayFor('Review the patch')).toBe(60);
 
-    // Tiny Node TUI probe that enables bracketed paste, captures raw stdin bytes, and exits
-    const probeScript = join(dataDir, 'bp-probe.mjs');
-    writeFileSync(
-      probeScript,
-      `
-import { writeFileSync } from 'node:fs';
-if (process.stdin.isTTY) process.stdin.setRawMode(true);
-process.stdout.write('\\x1b[?2004hREADY\\n');
-let buf = '';
-process.stdin.on('data', (chunk) => {
-  buf += chunk.toString('utf8');
-  if (buf.includes('\\x1b[201~') && buf.includes('\\r')) {
-    writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(buf), 'utf8');
-    process.exit(0);
-  }
-});
-setTimeout(() => {
-  writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(buf), 'utf8');
-  process.exit(0);
-}, 4000);
-`,
-      'utf8',
-    );
+    const prompt = 'Review the patch\nUse the current HEAD';
+    const multilineDelay = delayFor(prompt);
+    expect(multilineDelay).toBeGreaterThanOrEqual(150);
 
-    const daemon = await startDaemonServer({
-      port: 0,
-      dataDir,
-      dbPath: ':memory:',
-      enablePatrolScheduler: false,
-      enableAutoStartPanes: false,
-    });
-    handles.push(daemon);
+    const attachmentPath = `/repo/${'artifacts/verification/'.repeat(32)}review.txt`;
+    const withAttachment = `${prompt}\n\n[Attachments (1)]\n- [file] review.txt -> ${attachmentPath}`;
+    expect(delayFor(withAttachment)).toBeGreaterThan(multilineDelay);
+    expect(delayFor(withAttachment)).toBeLessThan(500);
+  });
 
-    const ws = daemon.store.createWorkspace({
-      name: 'BP PTY WS',
-      repoPath: repoDir,
-      worktreeEnabled: false,
-      panes: [
-        {
-          name: 'BP Probe',
-          role: 'custom',
-          adapterId: 'shell',
-          command: process.execPath,
-          args: [probeScript],
-          permissionScope: 'workspace-write',
-          autoRestart: false,
-          persistent: true,
-          order: 0,
-        },
-      ],
-    });
-    const paneId = ws.panes[0].id;
+  it('keeps shell submits immediate except for bracketed multiline pastes', () => {
+    const shell = { adapterId: 'shell', baseDelayMs: DEFAULT_CLI_ADAPTERS.shell.promptSubmitDelayMs ?? 40 };
+    const longLine = 'x'.repeat(20_000);
+    expect(computePromptSubmitDelayMs({ ...shell, text: longLine, bracketedPasteEnabled: true })).toBe(0);
+    expect(computePromptSubmitDelayMs({ ...shell, text: `${longLine}\nnext`, bracketedPasteEnabled: false })).toBe(0);
+    expect(computePromptSubmitDelayMs({ ...shell, text: 'first\nnext', bracketedPasteEnabled: true })).toBeGreaterThanOrEqual(80);
+  });
 
-    daemon.ptyManager.startPane(ws.id, paneId);
-    await waitFor(
-      () => daemon.ptyManager.isBracketedPasteEnabled(paneId),
-      (enabled) => enabled === true,
-    );
+  it('scales bracketed paste waits by UTF-8 bytes and logical line breaks up to 500ms', () => {
+    const options = { adapterId: 'codex', baseDelayMs: 60, bracketedPasteEnabled: true };
+    const delayFor = (text: string) => computePromptSubmitDelayMs({ ...options, text });
+    expect(delayFor('é'.repeat(128))).toBe(60);
+    const longerDelay = delayFor('é'.repeat(129));
+    expect(longerDelay).toBeGreaterThanOrEqual(80);
+    expect(longerDelay).toBe(delayFor('x'.repeat(258)));
+    expect(delayFor('é'.repeat(512))).toBeGreaterThan(longerDelay);
+    expect(delayFor('é'.repeat(10_000))).toBe(500);
 
-    await daemon.orchestrator.sendToPane(ws.id, paneId, {
-      text: 'first line\nsecond line',
-      submit: true,
+    const threeLinesDelay = delayFor('a\nb\nc');
+    expect(threeLinesDelay).toBeGreaterThan(delayFor('a\nb c'));
+    expect(delayFor('a\r\nb\r\nc')).toBe(threeLinesDelay);
+    expect(delayFor('a\rb\rc')).toBe(threeLinesDelay);
+    expect(computePromptSubmitDelayMs({ ...options, baseDelayMs: 95, text: 'a\nb' })).toBeGreaterThanOrEqual(95);
+  });
+
+  it('scales very long unbracketed text with a positive base delay', () => {
+    const options = { adapterId: 'pi', baseDelayMs: 60, bracketedPasteEnabled: false };
+    const delayFor = (text: string) => computePromptSubmitDelayMs({ ...options, text });
+    expect(delayFor('x'.repeat(1_024))).toBe(60);
+    const longerDelay = delayFor('x'.repeat(2_048));
+    expect(longerDelay).toBeGreaterThan(60);
+    expect(delayFor('x'.repeat(4_096))).toBeGreaterThan(longerDelay);
+    expect(delayFor('x'.repeat(20_000))).toBe(500);
+  });
+
+  it('keeps long single-line submits immediate with a non-positive base delay', () => {
+    const options = { adapterId: 'pi', text: 'x'.repeat(20_000) };
+    expect(computePromptSubmitDelayMs({ ...options, baseDelayMs: -5, bracketedPasteEnabled: false })).toBe(0);
+    expect(computePromptSubmitDelayMs({ ...options, baseDelayMs: 0, bracketedPasteEnabled: true })).toBe(0);
+  });
+
+  it('frames a multiline prompt with attachments and delays Enter in a real PTY', async () => {
+    const { daemon, dataDir, workspaceId, paneId, pid, readInput } = await startRawPtyProbe('pi');
+
+    const name = `${'review-evidence-'.repeat(8)}summary.txt`;
+    const path = join(dataDir, name);
+    writeFileSync(path, 'review details\n', 'utf8');
+
+    const { session, spy, times } = observePtyWrites(daemon, paneId);
+    try {
+      const handoff = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'first line\nsecond line',
+        attachments: [{ id: 'review-evidence', kind: 'file', name, path }],
+        submit: true,
+        respectDraftShield: false,
+      });
+      expect(handoff.message).toContain(path);
+      const payload = `${BRACKETED_PASTE.START}${handoff.message}${BRACKETED_PASTE.END}`;
+      const expectedDelayMs = computePromptSubmitDelayMs({
+        baseDelayMs: DEFAULT_CLI_ADAPTERS.pi.promptSubmitDelayMs ?? 40,
+        adapterId: 'pi',
+        text: handoff.message,
+        bracketedPasteEnabled: true,
+      });
+      expect(handoff.deliveryStatus).toBe('delivered');
+      expect(spy.mock.calls).toEqual([[payload]]);
+      expect(session.lastPromptSubmitAtMs).toBe(0);
+
+      const expected = `${payload}\r`;
+      expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
+      expect(spy.mock.calls).toEqual([[payload], ['\r']]);
+      expect(times[1].monotonicMs - times[0].monotonicMs).toBeGreaterThanOrEqual(expectedDelayMs - 5);
+      expect(session.lastPromptSubmitAtMs).toBeGreaterThanOrEqual(times[1].epochMs);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('serializes a large attachment paste and a short follow-up in a real omp PTY', async () => {
+    const { daemon, dataDir, workspaceId, paneId, pid, readInput } = await startRawPtyProbe('omp');
+    const path = join(dataDir, 'review-evidence.txt');
+    writeFileSync(path, 'review details\n', 'utf8');
+    const { session, spy, times } = observePtyWrites(daemon, paneId);
+    try {
+      const first = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: `${'x'.repeat(127)}\n`.repeat((18 * 1024) / 128),
+        attachments: [{ id: 'review-evidence', kind: 'file', name: 'review-evidence.txt', path }],
+        respectDraftShield: false,
+      });
+      expect(first.deliveryStatus).toBe('delivered');
+      expect(first.message).toContain(path);
+      const paste = `${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`;
+
+      // Exercise the production submit timer on a real PTY by sending within the paste-settle window.
+      await delay(110);
+      const second = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'Check the result',
+        respectDraftShield: false,
+      });
+      expect(second.deliveryStatus).toBe('queued');
+      expect(second.deliveredAt).toBeUndefined();
+      expect(daemon.store.getHandoff(second.id)?.deliveryStatus).toBe('queued');
+      expect(spy.mock.calls).toEqual([[paste]]);
+      expect(session.lastPromptSubmitAtMs).toBe(0);
+
+      const expected = `${paste}\r${second.message}\r`;
+      expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
+      expect(spy.mock.calls).toEqual([[paste], ['\r'], [second.message], ['\r']]);
+      expect(times[1].monotonicMs - times[0].monotonicMs).toBeGreaterThanOrEqual(495);
+      const baseDelayMs = DEFAULT_CLI_ADAPTERS.omp.promptSubmitDelayMs ?? 40;
+      expect(times[3].monotonicMs - times[2].monotonicMs).toBeGreaterThanOrEqual(baseDelayMs - 5);
+      expect(times[2].lastSubmitAtMs).toBeGreaterThanOrEqual(times[1].epochMs);
+      expect(times[2].lastSubmitAtMs).toBeLessThanOrEqual(times[2].epochMs);
+      expect(session.lastPromptSubmitAtMs).toBeGreaterThanOrEqual(times[3].epochMs);
+      expect(session.lastPromptSubmitAtMs).toBeLessThanOrEqual(Date.now());
+      const delivered = daemon.store.getHandoff(second.id);
+      expect(delivered?.deliveryStatus).toBe('delivered');
+      expect(Date.parse(delivered!.deliveredAt!)).toBeGreaterThanOrEqual(times[2].epochMs);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('delivers an eligible prompt ahead of an independent idle wait', async () => {
+    const { daemon, workspaceId, paneId, pid, readInput } = await startRawPtyProbe('omp');
+    daemon.ptyManager.reportStatus(workspaceId, paneId, 'working', 'hook');
+    const waiting = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+      text: 'Run after idle',
+      waitForIdle: true,
       respectDraftShield: false,
     });
+    expect(waiting.deliveryStatus).toBe('waiting_idle');
 
-    await waitFor(() => existsSync(captureFile), (ok) => ok === true, 4_000);
-    const captured = JSON.parse(readFileSync(captureFile, 'utf8')) as string;
-    expect(captured).toContain(`${BRACKETED_PASTE.START}first line\nsecond line${BRACKETED_PASTE.END}`);
-    expect(captured).toContain('\r');
+    const immediate = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+      text: 'Run now',
+      respectDraftShield: false,
+    });
+    expect(immediate.deliveryStatus).toBe('delivered');
+
+    daemon.ptyManager.reportStatus(workspaceId, paneId, 'idle', 'hook');
+    expect(daemon.store.getHandoff(waiting.id)?.deliveryStatus).toBe('waiting_idle');
+    const expected = `${immediate.message}\r${waiting.message}\r`;
+    expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
+    expect(daemon.store.getHandoff(waiting.id)?.deliveryStatus).toBe('delivered');
+  });
+
+  it('delivers eligible independent waiters before prompts queued during a submit', async () => {
+    const { daemon, workspaceId, paneId, pid, readInput } = await startRawPtyProbe('omp', 3_000);
+    daemon.ptyManager.reportStatus(workspaceId, paneId, 'working', 'hook');
+    const idleWaiter = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+      text: 'after idle',
+      waitForIdle: true,
+      respectDraftShield: false,
+    });
+    expect(idleWaiter.deliveryStatus).toBe('waiting_idle');
+
+    const draft = 'human draft ';
+    expect(daemon.ptyManager.writeInput(paneId, draft)).toBe(true);
+    const draftWaiter = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+      text: 'after draft',
+    });
+    expect(draftWaiter.deliveryStatus).toBe('waiting_draft_shield');
+
+    const immediate = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+      text: `run now\n${'x'.repeat(12 * 1024)}`,
+      respectDraftShield: false,
+    });
+    expect(immediate.deliveryStatus).toBe('delivered');
+    const later = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+      text: 'later',
+      respectDraftShield: false,
+    });
+    expect(later.deliveryStatus).toBe('queued');
+
+    // Release both waiters during the paste delay, before the draft waiter's timer fires.
+    daemon.store.updateWorkspace(workspaceId, { draftWaitMs: 0 });
+    daemon.ptyManager.reportStatus(workspaceId, paneId, 'idle', 'hook');
+    const paste = `${BRACKETED_PASTE.START}${immediate.message}${BRACKETED_PASTE.END}`;
+    const expected = `${draft}${paste}\r${idleWaiter.message}\r${draftWaiter.message}\r${later.message}\r`;
+    expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
+    for (const handoff of [idleWaiter, draftWaiter, later]) {
+      expect(daemon.store.getHandoff(handoff.id)?.deliveryStatus).toBe('delivered');
+    }
+  });
+
+  it('keeps queued input in order while the head waits for the draft shield and idle', async () => {
+    const { daemon, workspaceId, paneId, pid, readInput } = await startRawPtyProbe('omp', 350);
+    const updateSpy = vi.spyOn(daemon.store, 'updateHandoff');
+    try {
+      const first = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'first',
+        respectDraftShield: false,
+      });
+      const head = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'after idle',
+        waitForIdle: true,
+      });
+      const tail = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'draft',
+        submit: false,
+        respectDraftShield: false,
+      });
+      expect(head.deliveryStatus).toBe('queued');
+      expect(tail.deliveryStatus).toBe('queued');
+
+      daemon.ptyManager.reportStatus(workspaceId, paneId, 'working', 'hook');
+      expect(daemon.ptyManager.writeInput(paneId, ' human')).toBe(true);
+      const waiting = await waitFor(
+        () => daemon.store.getHandoff(head.id)?.deliveryStatus,
+        (status) => status === 'waiting_idle',
+        2_000,
+      );
+      expect(waiting).toBe('waiting_idle');
+      expect(updateSpy.mock.calls).toContainEqual([
+        head.id,
+        expect.objectContaining({ deliveryStatus: 'waiting_draft_shield' }),
+      ]);
+      const firstInput = `${first.message} human\r`;
+      expect(await waitFor(() => readInput(pid), (input) => input === firstInput, 1_000)).toBe(firstInput);
+      expect(daemon.store.getHandoff(tail.id)?.deliveryStatus).toBe('queued');
+
+      daemon.ptyManager.reportStatus(workspaceId, paneId, 'idle', 'hook');
+      const expected = `${firstInput}${head.message}\r${tail.message}`;
+      expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
+      expect(daemon.store.getHandoff(head.id)?.deliveryStatus).toBe('delivered');
+      expect(daemon.store.getHandoff(tail.id)?.deliveryStatus).toBe('delivered');
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('cancels unsent input when stopped and keeps stale writes out of the restarted omp PTY', async () => {
+    const { daemon, workspaceId, paneId, waitForReady, readInput } = await startRawPtyProbe('omp');
+    const { session, spy } = observePtyWrites(daemon, paneId);
+    try {
+      const longText = 'a'.repeat(18 * 1024);
+      const first = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: `before stop\n${longText}`,
+        respectDraftShield: false,
+      });
+      const queued = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'cancel this draft',
+        submit: false,
+        respectDraftShield: false,
+      });
+      expect(first.deliveryStatus).toBe('delivered');
+      expect(queued.deliveryStatus).toBe('queued');
+      expect(session.submitTimer).toBeDefined();
+
+      const statuses: HandoffEvent['deliveryStatus'][] = [];
+      let updating = false;
+      const cancelled = daemon.ptyManager.sendAutomatedMessage({
+        workspaceId,
+        paneId,
+        handoffId: 'stop-during-update',
+        text: 'cancel this prompt',
+        onUpdate: ({ deliveryStatus }) => {
+          expect(updating).toBe(false);
+          updating = true;
+          statuses.push(deliveryStatus);
+          if (deliveryStatus === 'queued') {
+            expect(daemon.ptyManager.stopPane(workspaceId, paneId).status).toBe('exited');
+          }
+          updating = false;
+        },
+      });
+      expect(cancelled.deliveryStatus).toBe('cancelled');
+      expect(statuses).toEqual(['queued', 'cancelled']);
+      expect(session.submitTimer).toBeUndefined();
+      expect(daemon.store.getHandoff(queued.id)).toMatchObject({
+        deliveryStatus: 'cancelled',
+        deliveryError: 'Pane stopped',
+      });
+
+      daemon.ptyManager.restartPane(workspaceId, paneId);
+      const replacementPid = await waitForReady();
+      expect(session.lastPromptSubmitAtMs).toBe(0);
+      const replacement = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: `after restart\n${longText}`,
+        respectDraftShield: false,
+      });
+      expect(replacement.deliveryStatus).toBe('delivered');
+      // Waiting for the replacement's long-paste submit also covers the original timer's deadline.
+      const expected = `${BRACKETED_PASTE.START}${replacement.message}${BRACKETED_PASTE.END}\r`;
+      expect(await waitFor(() => readInput(replacementPid), (input) => input === expected, 2_000)).toBe(expected);
+      expect(spy.mock.calls).toEqual([[`${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`]]);
+      expect(daemon.store.getHandoff(first.id)?.deliveryStatus).toBe('delivered');
+      expect(daemon.store.getHandoff(queued.id)?.deliveryStatus).toBe('cancelled');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -548,6 +897,49 @@ setTimeout(() => { clearInterval(timer); process.exit(0); }, 5000);
 });
 
 describe('Wave 1 Stopped-pane delivery & autoStartPanes daemon startup', () => {
+  it.each(['before the startup flush', 'during the first submit delay'] as const)(
+    'replays stopped prompts in order when a live prompt arrives %s',
+    async (arrival) => {
+      const { daemon, workspaceId, paneId, waitForReady, readInput } = await createRawPtyProbe('omp');
+      const first = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: `A\n${'a'.repeat(12 * 1024)}`,
+        queueIfStopped: true,
+        respectDraftShield: false,
+      });
+      const second = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'B',
+        queueIfStopped: true,
+        respectDraftShield: false,
+      });
+      expect([first.deliveryStatus, second.deliveryStatus]).toEqual(['queued', 'queued']);
+
+      daemon.ptyManager.startPane(workspaceId, paneId);
+      const paste = `${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`;
+      let probePid: number | undefined;
+      if (arrival === 'during the first submit delay') {
+        const pid = await waitForReady();
+        probePid = pid;
+        expect(await waitFor(() => readInput(pid), (input) => input === paste, 2_000, 10)).toBe(paste);
+        await delay(110);
+      }
+      const third = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+        text: 'C',
+        respectDraftShield: false,
+      });
+      expect(third.deliveryStatus).toBe('queued');
+
+      const pid = probePid ?? (await waitForReady());
+      const expected = `${paste}\r${second.message}\r${third.message}\r`;
+      expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
+      for (const handoff of [first, second, third]) {
+        expect(daemon.store.getHandoff(handoff.id)).toMatchObject({
+          deliveryStatus: 'delivered',
+          deliveredAt: expect.any(String),
+        });
+      }
+    },
+  );
+
   it('returns explicit failed + deliveryError when pane is stopped by default, and queues + auto-flushes when queueIfStopped is true', async () => {
     const dataDir = makeTempDir('24h-stopped-');
     const repoDir = initTempGitRepo();

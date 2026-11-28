@@ -78,6 +78,12 @@ Every 24hours-managed PTY pane automatically gets a cross-platform `24h` shim pr
 24h hook Stop --detail "Finished build"                 # Scoped lifecycle hook (exits 0 silently outside 24hours panes)
 ```
 
+In a multi-review workspace, the Advisor decides when a task is ready in `advisor_synthesizes` mode. An Advisor’s `review_approved` handoff records the completed round and, for a Git task, the current commit. A reviewer can use the same handoff kind to report a vote to the Advisor. In `dual_consensus` mode, every Review pane must approve the current round. For Git tasks, the votes must also match the task branch HEAD. A Review pane can return feedback to Dev for its dispatched round even after another pane has completed that round.
+
+A late approval report preserves a valid Advisor decision for the current round and task HEAD. An approval for an older commit on a bound task, or for a completed task, is kept in the review history and preserves the task’s status and last effective verdict. Approval notices for completed tasks preserve the recipient's active task and working directory.
+
+On startup, each pane delivers messages queued while it was stopped in their original order, ahead of later submissions. Automated sends wait for the preceding paste's Enter before writing the next payload. Stopping the pane cancels messages waiting behind that submission.
+
 ## Remote Access & Cross-Device Usage
 
 Run the daemon 24/7 on a Linux/macOS/Windows host and control it from a MacBook, tablet, or remote browser:
