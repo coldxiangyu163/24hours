@@ -10,6 +10,10 @@ Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench
 - **Quiet-by-Default Patrols**: Background triggers record `quiet` vs `triggered` runs with output-hash deduplication so zero LLM tokens are spent when nothing changed.
 - **Worktree Isolation & SHA-Bound Merge Gate**: Automated coding stays isolated in Git worktrees with optional verify commands and explicit human SHA-bound merge approval. `24hours` never auto-pushes.
 
+## Appearance
+
+Choose a preset in **Settings → General** to see its workspace and terminal colors together. The sidebar theme menu and the command palette apply the same preset to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
+
 ## Monorepo Layout
 
 ```

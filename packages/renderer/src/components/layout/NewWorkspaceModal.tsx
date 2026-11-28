@@ -597,7 +597,7 @@ export function WorkspaceCreatorForm({
                       {t('shell.paneCountShort', { count: tmpl.panes.length })}
                     </span>
                     {selected && (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
                     )}
                   </div>
                 </div>

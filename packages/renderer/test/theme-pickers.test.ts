@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+import { act, createElement, Fragment } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SidebarRail } from '../src/components/layout/SidebarRail';
+import { GeneralSection } from '../src/components/settings/GeneralSection';
+import { translate } from '../src/i18n';
+import { useAppStore } from '../src/store/appStore';
+import { THEME_PRESETS, type ThemePresetId } from '../src/theme/presets';
+
+function button(selector: string): HTMLButtonElement {
+  const node = document.querySelector<HTMLButtonElement>(selector);
+  if (!node) throw new Error(`Missing button ${selector}`);
+  return node;
+}
+
+const setting = (id: ThemePresetId) => button(`[data-testid="theme-switch-${id}"]`);
+const option = (id: ThemePresetId) => button(`[role="menuitemradio"][data-preset="${id}"]`);
+const menu = () => document.querySelector<HTMLElement>('[role="menu"]');
+
+function click(node: HTMLButtonElement) {
+  act(() => node.click());
+}
+
+function press(node: HTMLElement, key: string, shiftKey = false) {
+  const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true });
+  act(() => { node.dispatchEvent(event); });
+  return event;
+}
+
+describe('theme pickers', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const originalState = useAppStore.getInitialState();
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    useAppStore.setState({ locale: 'en', railCollapsed: false });
+    useAppStore.getState().setThemePreset('everforest-dark');
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    useAppStore.getState().setThemePreset(originalState.themePreset);
+    useAppStore.setState(originalState, true);
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['en', 'zh-CN'] as const)('selects every settings preview in %s', (locale) => {
+    useAppStore.setState({ locale });
+    act(() => root.render(createElement(GeneralSection)));
+
+    const switches = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid^="theme-switch-"]'));
+    expect(switches).toHaveLength(8);
+    expect(setting('everforest-dark').getAttribute('aria-pressed')).toBe('true');
+    for (const preset of THEME_PRESETS) {
+      const choice = setting(preset.id);
+      expect(choice.textContent).toContain(translate(locale, `theme.preset.${preset.id}`));
+      expect(choice.querySelector(`[data-theme="${preset.id}"][aria-hidden="true"]`)).not.toBeNull();
+      click(choice);
+      expect(switches.filter((item) => item.getAttribute('aria-pressed') === 'true')).toEqual([choice]);
+      expect(useAppStore.getState().themePreset).toBe(preset.id);
+      expect(document.documentElement.dataset.theme).toBe(preset.id);
+    }
+  });
+
+  it.each([false, true])('keeps the rail and settings in sync with railCollapsed=%s', (railCollapsed) => {
+    useAppStore.setState({ railCollapsed });
+    act(() => root.render(createElement(Fragment, null, createElement(SidebarRail), createElement(GeneralSection))));
+    click(setting('nord'));
+
+    const trigger = button('[data-testid="theme-toggle"]');
+    click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-controls')).toBe(menu()?.id);
+    expect(menu()?.querySelectorAll('[role="menuitemradio"]')).toHaveLength(8);
+    expect(menu()?.querySelector('[aria-checked="true"]')).toBe(option('nord'));
+    expect(document.activeElement).toBe(option('nord'));
+    for (const preset of THEME_PRESETS) {
+      expect(option(preset.id).querySelector(`[data-theme="${preset.id}"]`)).not.toBeNull();
+    }
+
+    click(option('everforest-light'));
+    expect(menu()).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    expect(setting('everforest-light').getAttribute('aria-pressed')).toBe('true');
+    expect(useAppStore.getState().theme).toBe('light');
+
+    click(trigger);
+    expect(menu()?.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(option('everforest-light'));
+    click(button('[data-testid="locale-switch-en"]'));
+    expect(menu()).toBeNull();
+    expect(useAppStore.getState().themePreset).toBe('everforest-light');
+  });
+
+  it('keeps Tab and Shift+Tab inside the open mobile drawer after dismissing the theme menu', () => {
+    act(() => root.render(createElement(SidebarRail, { mobileOpen: true })));
+    const trigger = button('[data-testid="theme-toggle"]');
+    const first = button('aside button');
+    click(trigger);
+    expect(document.activeElement).toBe(option('everforest-dark'));
+
+    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(true);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(first);
+    expect(press(first, 'Tab', true).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('moves keyboard focus without applying a preset and returns focus on Escape', () => {
+    act(() => root.render(createElement(SidebarRail)));
+    const trigger = button('[data-testid="theme-toggle"]');
+    act(() => trigger.focus());
+    press(trigger, 'ArrowUp');
+    expect(document.activeElement).toBe(option('everforest-light'));
+    press(option('everforest-light'), 'ArrowDown');
+    expect(document.activeElement).toBe(option('everforest-dark'));
+    press(option('everforest-dark'), 'ArrowUp');
+    expect(document.activeElement).toBe(option('everforest-light'));
+    press(option('everforest-light'), 'Home');
+    expect(document.activeElement).toBe(option('everforest-dark'));
+    press(option('everforest-dark'), 'End');
+    expect(document.activeElement).toBe(option('everforest-light'));
+    expect(option('everforest-dark').getAttribute('aria-checked')).toBe('true');
+    expect(press(option('everforest-light'), 'Escape').defaultPrevented).toBe(true);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(useAppStore.getState().themePreset).toBe('everforest-dark');
+
+    press(trigger, 'ArrowDown');
+    expect(document.activeElement).toBe(option('everforest-dark'));
+    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(false);
+    expect(menu()).toBeNull();
+  });
+});

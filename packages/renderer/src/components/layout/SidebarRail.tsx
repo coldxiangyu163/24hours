@@ -1,14 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   Bell,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Radar,
   Settings,
   SlidersHorizontal,
-  Sun,
   X,
 } from 'lucide-react';
 import {
@@ -24,6 +22,7 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import { SidebarThemeMenu } from './SidebarThemeMenu';
 
 interface SidebarRailProps {
   mobileOpen?: boolean;
@@ -165,6 +164,17 @@ export function buildSortedLiveAgents(params: {
   });
 }
 
+function wrapDrawerTab(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)').matches) return;
+  const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled:not([tabindex="-1"])');
+  const first = buttons[0];
+  const last = buttons[buttons.length - 1];
+  if (document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
+
 export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailProps) {
   const { locale, t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
@@ -172,8 +182,6 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
-  const theme = useAppStore((s) => s.theme);
-  const toggleTheme = useAppStore((s) => s.toggleTheme);
 
   const workspaces = useAppStore((s) => s.workspaces);
   const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
@@ -259,6 +267,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
       <aside
         data-testid="sidebar-rail"
+        onKeyDown={mobileOpen ? wrapDrawerTab : undefined}
         className={`${
           mobileOpen
             ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
@@ -797,23 +806,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             )}
           </button>
 
-          {/* Bottom Daemon Status + Compact Theme Toggle */}
+          {/* Daemon status and theme chooser */}
           {effectiveCollapsed ? (
             <>
-              <button
-                type="button"
-                data-testid="theme-toggle"
-                onClick={toggleTheme}
-                className="flex w-full items-center justify-center rounded-md py-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                title={theme === 'dark' ? t('shell.switchToLight') : t('shell.switchToDark')}
-                aria-label={theme === 'dark' ? t('shell.switchToLight') : t('shell.switchToDark')}
-              >
-                {theme === 'dark' ? (
-                  <Sun className="h-3.5 w-3.5" />
-                ) : (
-                  <Moon className="h-3.5 w-3.5" />
-                )}
-              </button>
+              <SidebarThemeMenu collapsed />
               <button
                 type="button"
                 data-testid="daemon-status"
@@ -885,8 +881,8 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     isOnline && isWsLive
                       ? 'text-[var(--text-muted)]'
                       : isOnline
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-rose-600 dark:text-rose-400'
+                        ? 'text-amber-800 dark:text-amber-400'
+                        : 'text-rose-700 dark:text-rose-400'
                   }`}
                 >
                   {isOnline
@@ -897,20 +893,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 </span>
               </button>
 
-              <button
-                type="button"
-                data-testid="theme-toggle"
-                onClick={toggleTheme}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                title={theme === 'dark' ? t('shell.switchToLight') : t('shell.switchToDark')}
-                aria-label={theme === 'dark' ? t('shell.switchToLight') : t('shell.switchToDark')}
-              >
-                {theme === 'dark' ? (
-                  <Sun className="h-3.5 w-3.5" />
-                ) : (
-                  <Moon className="h-3.5 w-3.5" />
-                )}
-              </button>
+              <SidebarThemeMenu />
             </div>
           )}
         </div>
