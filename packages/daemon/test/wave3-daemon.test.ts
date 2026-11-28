@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
+  HOOK_ENV_VARS,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type CreateWorkspaceRequest,
@@ -673,7 +674,8 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     reviewMode,
     squadTemplateId = 'squad-4pane-dual-review',
     maxReviewRounds = 2,
-  }: Pick<CreateWorkspaceRequest, 'repoPath' | 'reviewMode' | 'squadTemplateId' | 'maxReviewRounds'>) {
+    worktreeEnabled = false,
+  }: Pick<CreateWorkspaceRequest, 'repoPath' | 'reviewMode' | 'squadTemplateId' | 'maxReviewRounds' | 'worktreeEnabled'>) {
     const daemon = await startDaemonServer({
       port: 0,
       dataDir: makeTempDir('24h-w3-review-'),
@@ -688,7 +690,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       repoPath,
       squadTemplateId,
       reviewMode,
-      worktreeEnabled: false,
+      worktreeEnabled,
     });
 
     const dev = ws.panes.find((p) => p.role === 'dev')!;
@@ -700,18 +702,18 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       status: 'review',
       maxReviewRounds,
     })!;
-    function startLocalPane(paneId: string): void {
+    function startLocalPane(paneId: string, script = 'process.stdin.resume()') {
       daemon.store.updatePane(ws.id, paneId, {
         adapterId: 'shell',
         command: process.execPath,
-        args: ['-e', 'process.stdin.resume()'],
+        args: ['-e', script],
         autoRestart: false,
       });
-      daemon.ptyManager.startPane(ws.id, paneId);
+      return daemon.ptyManager.startPane(ws.id, paneId);
     }
 
-    async function handoff(request: CreateHandoffRequest): Promise<CreateHandoffResponse> {
-      const res = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
+    async function handoff(request: CreateHandoffRequest, taskId = task.id): Promise<CreateHandoffResponse> {
+      const res = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, taskId)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(request),
@@ -882,8 +884,84 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     },
   );
 
-  it('keeps Advisor reports in review and forwards authorized synthesis approvals', async () => {
-    const { daemon, ws, task, sha, dev, reviewA, advisorPane, record, startLocalPane, expectApprovalHandoff } = await createSynthesisReview();
+  it('delivers approval notices for a done task without rebinding working Dev or creating a worktree', async () => {
+    const repoPath = initTempGitRepo();
+    const { daemon, ws, task: taskDone, dev, reviewA, advisorPane, handoff, startLocalPane } =
+      await createReviewFixture({ repoPath, worktreeEnabled: true });
+    daemon.store.updateTask(ws.id, taskDone.id, { status: 'done' });
+    const taskActive = daemon.store.createTask(ws.id, { title: 'Active implementation' })!;
+    const assignmentMessage = 'Implement the next change';
+    const assignment = await handoff({
+      fromPaneId: advisorPane.id,
+      toPaneId: dev.id,
+      kind: 'assign',
+      message: assignmentMessage,
+      queueIfStopped: true,
+    }, taskActive.id);
+    expect(assignment).toMatchObject({
+      task: { status: 'active', worktreePath: expect.any(String), branchName: expect.any(String) },
+      handoff: { deliveryStatus: 'queued' },
+    });
+    const worktreePath = assignment.task.worktreePath!;
+    const branchName = assignment.task.branchName!;
+    const worktrees = git(repoPath, ['worktree', 'list', '--porcelain']);
+    const { pid } = startLocalPane(dev.id, `
+      const { createInterface } = require('node:readline');
+      createInterface({ input: process.stdin, terminal: false }).on('line', (line) => {
+        console.log('\\nReceived in ' + process.cwd() + ': ' + line);
+      });
+      console.log('Dev test pane ready');
+    `);
+    const receiptPrefix = `Received in ${realpathSync(worktreePath)}: `;
+    function receipts() {
+      const { lines } = daemon.ptyManager.getPaneBuffer(dev.id);
+      return lines.filter((line) => line.startsWith(receiptPrefix)).map((line) => line.slice(receiptPrefix.length));
+    }
+    await expect.poll(receipts).toContain(assignmentMessage);
+    daemon.ptyManager.handleHookEvent({ workspaceId: ws.id, paneId: dev.id, event: 'UserPromptSubmit' });
+
+    async function expectNotice(notice: CreateHandoffResponse['handoff'], message: string) {
+      expect(notice).toMatchObject({
+        taskId: taskDone.id,
+        fromPaneId: reviewA.id,
+        toPaneId: dev.id,
+        kind: 'review_approved',
+        deliveryStatus: 'delivered',
+      });
+      expect(notice.message).toContain(`Task: ${taskDone.id}`);
+      expect(notice.message).toContain(message);
+      await expect.poll(() => receipts().slice(-2)).toEqual([`[Task: ${taskDone.id}]`, message]);
+
+      expect(daemon.store.getTask(taskDone.id)).toMatchObject({
+        status: 'done', worktreePath: undefined, branchName: undefined,
+      });
+      expect(git(repoPath, ['worktree', 'list', '--porcelain'])).toBe(worktrees);
+      const response = await fetch(`${daemon.url}${API_ROUTES.panes(ws.id)}`);
+      expect(response.status).toBe(200);
+      expect((await response.json()).panes).toContainEqual(expect.objectContaining({
+        paneId: dev.id, activeTaskId: taskActive.id, worktreePath, cwd: worktreePath, pid, status: 'working',
+      }));
+      expect(daemon.ptyManager.buildPaneEnvForTest(daemon.store.getPane(dev.id)!, worktreePath)).toMatchObject({
+        [HOOK_ENV_VARS.TASK_ID]: taskActive.id,
+        [HOOK_ENV_VARS.WORKTREE_PATH]: worktreePath,
+        [HOOK_ENV_VARS.BRANCH_NAME]: branchName,
+      });
+    }
+
+    const message = 'Review completed for the merged change';
+    const response = await handoff({ fromPaneId: reviewA.id, toPaneId: dev.id, kind: 'review_approved', message });
+    expect(response).toMatchObject({ task: { id: taskDone.id, status: 'done' }, escalated: false });
+    await expectNotice(response.handoff, message);
+
+    const text = 'Additional approval notes for the merged change';
+    const direct = await daemon.orchestrator.sendToPane(ws.id, dev.id, {
+      fromPaneId: reviewA.id, taskId: taskDone.id, kind: 'review_approved', text,
+    });
+    await expectNotice(direct, text);
+  });
+
+  it('keeps reports in review until an authorized Advisor approval and preserves ready afterwards', async () => {
+    const { sha, dev, reviewA, advisorPane, record, startLocalPane, expectApprovalHandoff } = await createSynthesisReview();
     for (const pane of [dev, reviewA, advisorPane]) startLocalPane(pane.id);
 
     await expectApprovalHandoff(reviewA.id, advisorPane.id, 'review', 0);
@@ -895,16 +973,91 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(approved.task).toMatchObject({ status: 'ready', reviewRound: 1, reviewedSha: sha });
     await expectApprovalHandoff(dev.id, reviewA.id, 'ready', 1);
 
-    // A report to the Advisor enters review. Its recorded approval can still be forwarded for the task branch.
-    await expectApprovalHandoff(reviewA.id, advisorPane.id, 'review', 1);
-    git(ws.repoPath, ['branch', 'candidate', sha]);
-    daemon.store.updateTask(ws.id, task.id, { branchName: 'candidate' });
-    git(ws.repoPath, ['commit', '--allow-empty', '-m', 'Advance main independently']);
-    await expectApprovalHandoff(reviewA.id, dev.id, 'ready', 1);
-    await expectApprovalHandoff(reviewA.id, advisorPane.id, 'review', 1);
-    git(ws.repoPath, ['switch', 'candidate']);
-    git(ws.repoPath, ['commit', '--allow-empty', '-m', 'Revise the candidate']);
-    await expectApprovalHandoff(reviewA.id, dev.id, 'review', 1);
+    await expectApprovalHandoff(reviewA.id, advisorPane.id, 'ready', 1);
+  });
+
+  it('preserves current Advisor synthesis on late reports and rechecks the branch HEAD and round on forwarding', async () => {
+    const repoPath = initTempGitRepo();
+    const { daemon, ws, task, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch, expectApprovalHandoff } =
+      await createReviewFixture({ repoPath, worktreeEnabled: true, maxReviewRounds: 3 });
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(ws, task);
+    const sha1 = git(worktreePath, ['rev-parse', 'HEAD']);
+    for (const pane of [dev, reviewA, reviewB, advisorPane]) startLocalPane(pane.id);
+    await dispatch(1, reviewA.id, reviewB.id);
+
+    const a = await record(reviewA.id, 'approved', 'Logic verified', { headSha: sha1 });
+    expect(a.task.status).toBe('review');
+    const ruling = await record(advisorPane.id, 'approved', 'Ready for merge', { headSha: sha1 });
+    expect(ruling.task).toMatchObject({ status: 'ready', reviewRound: 1, reviewedSha: sha1 });
+    const late = await record(reviewB.id, 'approved', 'Tests verified', { headSha: sha1 });
+    expect(late).toMatchObject({
+      verdict: { round: 1, headSha: sha1, decision: 'approved' },
+      task: { status: 'ready', reviewRound: 1, reviewedSha: sha1, lastReviewVerdict: ruling.verdict },
+    });
+    expect(late.task.reviewVerdicts).toEqual([a.verdict, ruling.verdict, late.verdict]);
+
+    git(repoPath, ['commit', '--allow-empty', '-m', 'Advance main independently']);
+    await expectApprovalHandoff(reviewB.id, advisorPane.id, 'ready', 1);
+    await expectApprovalHandoff(reviewB.id, dev.id, 'ready', 1);
+
+    git(worktreePath, ['commit', '--allow-empty', '-m', 'Revise the reviewed branch']);
+    const sha2 = git(worktreePath, ['rev-parse', 'HEAD']);
+    for (const [fromPane, toPane] of [[reviewB, dev], [reviewB, advisorPane], [advisorPane, dev]]) {
+      // Exercise each forwarding path starting with the persisted approval for sha1.
+      daemon.store.updateTask(ws.id, task.id, { status: 'ready' });
+      await expectApprovalHandoff(fromPane.id, toPane.id, 'review', 1);
+      expect(daemon.store.getTask(task.id)).toMatchObject({ status: 'review', reviewedSha: sha1 });
+    }
+
+    await dispatch(2, reviewA.id, reviewB.id);
+    const current = await record(advisorPane.id, 'approved', 'Revised branch verified', { headSha: sha2 });
+    expect(current).toMatchObject({
+      consensusReached: true,
+      task: { status: 'ready', reviewRound: 2, reviewedSha: sha2 },
+    });
+    await expectApprovalHandoff(advisorPane.id, dev.id, 'ready', 2);
+
+    await dispatch(3, reviewA.id, reviewB.id);
+    await expectApprovalHandoff(reviewB.id, dev.id, 'review', 2);
+    await expectApprovalHandoff(reviewB.id, advisorPane.id, 'review', 2);
+  });
+
+  it('records the last explicit dual approval after the bound branch advances without making it ready', async () => {
+    const repoPath = initTempGitRepo();
+    const { daemon, ws, task, reviewA, reviewB, record } = await createReviewFixture({
+      repoPath, reviewMode: 'dual_consensus', worktreeEnabled: true,
+    });
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(ws, task);
+    const sha1 = git(worktreePath, ['rev-parse', 'HEAD']);
+    const a = await record(reviewA.id, 'approved', 'Initial logic verified', { headSha: sha1 });
+    expect(a.task.status).toBe('review');
+    expect(a.task.reviewedSha).toBeUndefined();
+
+    git(worktreePath, ['commit', '--allow-empty', '-m', 'Advance the task branch during review']);
+    const sha2 = git(worktreePath, ['rev-parse', 'HEAD']);
+    const stale = await record(reviewB.id, 'approved', 'Initial tests verified', { headSha: sha1 });
+    expect(stale).toMatchObject({
+      verdict: { reviewerPaneId: reviewB.id, decision: 'approved', headSha: sha1, round: 1 },
+      consensusReached: false,
+      task: { status: 'review', reviewRound: 0 },
+    });
+    expect(stale.task.reviewedSha).toBe(a.task.reviewedSha);
+    expect(daemon.store.getTask(task.id)).toMatchObject({
+      status: 'review', reviewedSha: a.task.reviewedSha, reviewVerdicts: [a.verdict, stale.verdict],
+    });
+    expect(daemon.store.listAlerts(ws.id)).not.toContainEqual(expect.objectContaining({ kind: 'merge_ready', taskId: task.id }));
+
+    await record(reviewA.id, 'approved', 'Updated logic verified', { headSha: sha2 });
+    const current = await record(reviewB.id, 'approved', 'Updated tests verified', { headSha: sha2 });
+    expect(current).toMatchObject({ consensusReached: true, task: { status: 'ready', reviewedSha: sha2 } });
+
+    daemon.store.updateTask(ws.id, task.id, { status: 'done' });
+    const readyAlerts = () => daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'merge_ready' && alert.taskId === task.id);
+    const before = readyAlerts();
+    const archivedVote = await record(reviewB.id, 'approved', 'Late report for the old commit', { headSha: sha1 });
+    expect(archivedVote).toMatchObject({ consensusReached: false, task: { status: 'done', reviewedSha: sha2 } });
+    expect(archivedVote.task.reviewVerdicts).toContainEqual(archivedVote.verdict);
+    expect(readyAlerts()).toEqual(before);
   });
 
   it('requires every reviewer to approve the current Git HEAD and dispatched round before handoff', async () => {
@@ -1255,6 +1408,47 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(retry.handoff).toBeUndefined();
     expect(retry.task.reviewVerdicts?.filter((v) => v.reviewerPaneId === reviewB.id)).toEqual([b1.verdict, b2.verdict]);
     expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toEqual(handoffs);
+  });
+
+  it.each([2, 3])('delivers B’s R2 feedback when only A receives R3 (%s completed rounds)', async (completedRound) => {
+    const { daemon, task, sha, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch, handoff } =
+      await createSynthesisReview(3);
+    for (const pane of [dev, reviewA, reviewB, advisorPane]) startLocalPane(pane.id);
+    const head = { headSha: sha };
+    await record(advisorPane.id, 'changes_requested', 'Add a rollback test', head);
+    await dispatch(2, reviewA.id, reviewB.id);
+    await record(reviewA.id, 'changes_requested', 'Rollback still fails', head);
+    await dispatch(3, reviewA.id);
+    if (completedRound === 3) {
+      const ruling = await record(advisorPane.id, 'changes_requested', 'Verify another rollback path', head);
+      expect(ruling).toMatchObject({ verdict: { round: 3 }, escalated: false });
+    }
+    expect(daemon.store.getTask(task.id)?.reviewRound).toBe(completedRound);
+
+    const delivery = {
+      fromPaneId: reviewB.id, toPaneId: dev.id, kind: 'review_feedback',
+      round: 2, maxRounds: 3, deliveryStatus: 'delivered', escalatedToAdvisor: false,
+    };
+    const objection = await record(reviewB.id, 'changes_requested', 'Cover rollback after a timeout', {
+      ...head, notifyPaneId: dev.id,
+    });
+    expect(objection).toMatchObject({
+      verdict: { round: 2, decision: 'changes_requested', headSha: sha },
+      task: { status: 'active', reviewRound: completedRound },
+      escalated: false,
+      handoff: delivery,
+    });
+    expect(objection.handoff?.message).toContain('[Review R2/3 Changes Requested]');
+
+    const feedback = await handoff({
+      fromPaneId: reviewB.id, toPaneId: dev.id, kind: 'review_feedback', message: 'Timeout reproduction from round two',
+    });
+    expect(feedback).toMatchObject({
+      task: { status: 'active', reviewRound: completedRound, assignedPaneId: dev.id },
+      escalated: false,
+      handoff: delivery,
+    });
+    expect(daemon.store.listTaskEvents(task.id)).not.toContainEqual(expect.objectContaining({ type: 'escalated' }));
   });
 
   it.each([

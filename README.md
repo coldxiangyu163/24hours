@@ -80,6 +80,10 @@ Every 24hours-managed PTY pane automatically gets a cross-platform `24h` shim pr
 
 In a multi-review workspace, the Advisor decides when a task is ready in `advisor_synthesizes` mode. A reviewer can send a `review_approved` handoff to report a vote to the Advisor. In `dual_consensus` mode, every Review pane must approve the current round. For Git tasks, the votes must also match the task branch HEAD. Forwarding a recorded change request to Dev keeps the same round, including when the Advisor returns a task at the review cap.
 
+A late approval report preserves a valid Advisor decision for the current round and task HEAD. A vote for an older commit on a bound task stays in its review history. Approval notices for completed tasks preserve the recipient's active task and working directory.
+
+Automated sends to one pane wait for the preceding paste's Enter before writing the next payload. Stopping the pane cancels messages waiting behind that submission.
+
 ## Remote Access & Cross-Device Usage
 
 Run the daemon 24/7 on a Linux/macOS/Windows host and control it from a MacBook, tablet, or remote browser:
