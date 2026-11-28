@@ -1,5 +1,7 @@
 import {
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -41,7 +43,6 @@ import {
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { TaskCard } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
-import { NewTaskModal } from './NewTaskModal';
 
 interface BoardViewProps {
   newTaskModalOpen: boolean;
@@ -116,6 +117,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
   const alerts = useAppStore((s) => s.alerts);
@@ -135,6 +137,23 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
   const [quickDragOver, setQuickDragOver] = useState(false);
   const [quickCreating, setQuickCreating] = useState(false);
+  const quickWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
+  // Each visit owns its callbacks, including a return to the same workspace.
+  const quickDraft = useMemo(
+    () => ({ workspaceId: quickWorkspaceId, active: false, creating: false }),
+    [quickWorkspaceId],
+  );
+
+  useLayoutEffect(() => {
+    quickDraft.active = true;
+    setQuickTitle('');
+    setQuickAttachments([]);
+    setQuickDragOver(false);
+    setQuickCreating(false);
+    return () => {
+      quickDraft.active = false;
+    };
+  }, [quickDraft]);
 
   const [filterOpen, setFilterOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -204,6 +223,9 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
+  const quickCreateDisabled = quickCreating || activeWorkspace.id !== activeWorkspaceId;
+  const ownsQuickDraft = () =>
+    quickDraft.active && useAppStore.getState().activeWorkspaceId === quickDraft.workspaceId;
 
   const roleQuickPanes = [devPane, reviewPane, advisorPane].filter(
     (p): p is NonNullable<typeof p> => Boolean(p),
@@ -247,48 +269,59 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
 
   const handleQuickCreate = async (dispatchImmediately: boolean) => {
     const trimmed = quickTitle.trim();
-    if (!trimmed || quickCreating) return;
+    if (!trimmed || quickDraft.creating || !quickDraft.workspaceId || !ownsQuickDraft()) return;
+    quickDraft.creating = true;
     setQuickCreating(true);
+    const targetPane = dispatchImmediately ? intakePane : undefined;
+    let created: Task | null = null;
     try {
-      const created = await createTask({
+      created = await createTask({
         title: trimmed,
-        status: 'inbox',
+        status: targetPane?.role === 'dev' ? 'active' : 'inbox',
         priority: 'medium',
         source: 'manual',
         ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
-      });
-      if (created) {
-        const sentAttachments = quickAttachments;
+      }, quickDraft.workspaceId);
+      if (!created) return;
+
+      if (ownsQuickDraft()) {
         setQuickTitle('');
         setQuickAttachments([]);
-        if (dispatchImmediately && intakePane) {
-          const isAdvisor = intakePane.role === 'advisor';
-          void handoffTask(created.id, {
-            toPaneId: intakePane.id,
-            kind: 'assign',
-            message: isAdvisor
-              ? `New incoming task "${created.title}": inspect the board and codebase, triage/split if needed, and assign Dev via \`24h handoff dev ... --kind assign\`.`
-              : `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
-            ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}),
-            respectDraftShield: true,
-          });
-        }
       }
+      if (!targetPane) return;
+
+      await handoffTask(created.id, {
+        toPaneId: targetPane.id,
+        kind: 'assign',
+        message: targetPane.role === 'advisor'
+          ? `New incoming task "${created.title}": inspect the board and codebase, triage/split if needed, and assign Dev via \`24h handoff dev ... --kind assign\`.`
+          : `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
+        ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
+        respectDraftShield: true,
+      }, created.workspaceId);
+    } catch (error) {
+      pushToast({
+        title: t(created ? 'toast.task.handoffFailed' : 'toast.task.createFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error',
+      });
     } finally {
-      setQuickCreating(false);
+      quickDraft.creating = false;
+      if (ownsQuickDraft()) setQuickCreating(false);
     }
   };
 
   const handleQuickPaste = async (e: ClipboardEvent<HTMLInputElement>) => {
+    if (quickCreateDisabled) return;
     const pasted = await readNativeAttachmentsOnPaste(e);
-    if (pasted.length > 0) {
+    if (pasted.length > 0 && ownsQuickDraft()) {
       setQuickAttachments((prev) => mergeAttachments(prev, pasted));
     }
   };
 
   const handleQuickAttachClick = async () => {
     const picked = await pickNativeAttachments(activeWorkspace.repoPath);
-    if (picked.length > 0) {
+    if (picked.length > 0 && ownsQuickDraft()) {
       setQuickAttachments((prev) => mergeAttachments(prev, picked));
     }
   };
@@ -298,13 +331,15 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     e.preventDefault();
     e.stopPropagation();
     setQuickDragOver(false);
+    if (quickCreateDisabled) return;
     const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
-    if (dropped.length > 0) {
+    if (dropped.length > 0 && ownsQuickDraft()) {
       setQuickAttachments((prev) => mergeAttachments(prev, dropped));
     }
   };
 
   const handleQuickInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || quickCreateDisabled) return;
     if (e.key === 'Escape') {
       if (quickTitle) {
         setQuickTitle('');
@@ -392,13 +427,12 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
 
   return (
     <div data-testid="board-view" className="flex min-h-0 flex-1 flex-col bg-[var(--bg-app)]">
-      {/* Single-Row h-11 Operator Command Toolbar */}
       <div
         onDragOver={(e) => {
           if (!isFileDragEvent(e.dataTransfer)) return;
           e.preventDefault();
-          e.dataTransfer.dropEffect = 'copy';
-          setQuickDragOver(true);
+          e.dataTransfer.dropEffect = quickCreateDisabled ? 'none' : 'copy';
+          setQuickDragOver(!quickCreateDisabled);
         }}
         onDragLeave={(e) => {
           if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
@@ -407,14 +441,15 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
         onDrop={(e) => {
           void handleQuickDrop(e);
         }}
-        className={`shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] transition ${
-          quickDragOver ? 'bg-[var(--accent-soft)]/35' : ''
+        className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--border-subtle)] px-3 py-2 transition-colors sm:px-4 ${
+          quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
         }`}
       >
-      <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:h-11 sm:flex-nowrap sm:px-4 sm:py-0">
-        {/* Left: Inline Quick-Create & Dispatch Bar */}
-        <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
-          <div className="relative flex min-w-0 flex-1 items-center">
+        <div
+          aria-busy={quickCreateDisabled}
+          className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-1.5"
+        >
+          <div className="relative flex min-w-0 flex-[1_1_14rem] items-center">
             <Sparkles
               aria-hidden="true"
               className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--accent-fg)] opacity-80"
@@ -423,23 +458,24 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
               type="text"
               data-testid="board-quick-create-input"
               value={quickTitle}
-              disabled={quickCreating}
+              readOnly={quickCreateDisabled}
               onChange={(e) => setQuickTitle(e.target.value)}
               onPaste={(e) => {
                 void handleQuickPaste(e);
               }}
               onKeyDown={handleQuickInputKeyDown}
-              placeholder={t('board.quickCreate.placeholder', {
-                shortcut: modKey,
-                name: intakePane?.name ?? 'Advisor',
-              })}
+              placeholder={
+                intakePane
+                  ? t('board.quickCreate.placeholder', { shortcut: modKey, name: intakePane.name })
+                  : t('board.quickCreate.submitTitle')
+              }
               aria-label={t('board.quickCreate.aria')}
-              className="h-7 w-full min-w-[160px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
+              className="h-7 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
             />
             <button
               type="button"
               data-testid="board-quick-create-attach"
-              disabled={quickCreating}
+              disabled={quickCreateDisabled}
               onClick={() => void handleQuickAttachClick()}
               title={t('board.attachments.toolbarButtonTitle')}
               aria-label={t('board.attachments.toolbarButtonTitle')}
@@ -454,14 +490,14 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           </div>
 
           {quickTitle.trim().length > 0 && (
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex max-w-full items-center gap-1">
               <button
                 type="button"
                 data-testid="board-quick-create-submit"
-                disabled={quickCreating}
+                disabled={quickCreateDisabled}
                 title={t('board.quickCreate.submitTitle')}
                 onClick={() => void handleQuickCreate(false)}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50"
               >
                 <span>{t('board.quickCreate.add')}</span>
               </button>
@@ -469,24 +505,25 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                 <button
                   type="button"
                   data-testid="board-quick-create-dispatch"
-                  disabled={quickCreating}
+                  disabled={quickCreateDisabled}
                   title={t('board.quickCreate.dispatchTitle', {
                     shortcut: modKey,
                     name: intakePane.name,
                   })}
                   onClick={() => void handleQuickCreate(true)}
-                  className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 text-[11px] font-medium text-white shadow-2xs transition hover:brightness-110 disabled:opacity-50"
+                  className="inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md bg-[var(--accent-fg)] px-2.5 text-[11px] font-medium text-[var(--bg-surface)] shadow-2xs transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50 dark:bg-[var(--accent)]"
                 >
                   <Send className="h-2.5 w-2.5 shrink-0" />
-                  <span>{t('board.quickCreate.dispatchTo', { name: intakePane.name })}</span>
+                  <span className="truncate">
+                    {t('board.quickCreate.dispatchTo', { name: intakePane.name })}
+                  </span>
                 </button>
               )}
             </div>
           )}
         </div>
 
-        {/* Right: Role Status Jump Pills + Filter Popover + Detailed New + Squad */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {roleQuickPanes.length > 0 && (
             <div className="hidden items-center gap-1 border-r border-[var(--border-subtle)] pr-2 xl:flex">
               {roleQuickPanes.map((pane) => {
@@ -672,22 +709,24 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
             <span className="hidden sm:inline">{t('board.toolbar.squad')}</span>
           </button>
         </div>
-      </div>
 
-      {quickAttachments.length > 0 && (
-        <div
-          data-testid="board-quick-create-attachments-row"
-          className="border-t border-[var(--border-subtle)]/70 bg-[var(--bg-rail)]/50 px-3 py-1.5 sm:px-4"
-        >
-          <NativeAttachmentStrip
-            attachments={quickAttachments}
-            onChange={setQuickAttachments}
-            defaultPath={activeWorkspace.repoPath}
-            compact
-            testIdPrefix="board-quick-attachments"
-          />
-        </div>
-      )}
+        {quickAttachments.length > 0 && (
+          <div
+            data-testid="board-quick-create-attachments-row"
+            className="min-w-0 basis-full border-t border-[var(--border-subtle)] pt-1.5"
+          >
+            <NativeAttachmentStrip
+              attachments={quickAttachments}
+              onChange={(next) => {
+                if (ownsQuickDraft()) setQuickAttachments(next);
+              }}
+              readOnly={quickCreateDisabled}
+              defaultPath={activeWorkspace.repoPath}
+              compact
+              testIdPrefix="board-quick-attachments"
+            />
+          </div>
+        )}
       </div>
 
       {/* Slim Single-Line Rose Escalation Strip (Task Escalations Only) */}
@@ -1053,9 +1092,6 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           );
         })}
       </div>
-
-      {/* Modals & Slide-Over Drawer */}
-      <NewTaskModal open={newTaskModalOpen} onClose={() => setNewTaskModalOpen(false)} />
 
       {selectedTask && (
         <TaskDetailDrawer

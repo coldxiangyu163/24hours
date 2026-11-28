@@ -93,6 +93,7 @@ export function App() {
   const daemonUrl = useAppStore((s) => s.daemonUrl);
   const authToken = useAppStore((s) => s.authToken);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const workspaces = useAppStore((s) => s.workspaces);
   const loadingWorkspaces = useAppStore((s) => s.loadingWorkspaces);
 
@@ -109,6 +110,8 @@ export function App() {
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
+  const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
 
   // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {
@@ -194,7 +197,7 @@ export function App() {
 
       e.preventDefault();
       if (action === 'toggle-palette') {
-        setCommandPaletteOpen((open) => !open);
+        if (!taskDialogVisible) setCommandPaletteOpen((open) => !open);
         return;
       }
       if (action === 'toggle-sidebar') {
@@ -289,7 +292,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setActiveView, mobileNavOpen]);
+  }, [setActiveView, mobileNavOpen, taskDialogVisible]);
 
   // Initial data bootstrap & WebSocket connection
   useEffect(() => {
@@ -371,12 +374,14 @@ export function App() {
       style={appShellStyle}
       className="flex h-full w-full max-w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
     >
-      <SidebarRail
-        mobileOpen={mobileNavOpen}
-        onCloseMobile={() => setMobileNavOpen(false)}
-      />
+      <div className="contents" inert={taskDialogVisible}>
+        <SidebarRail
+          mobileOpen={mobileNavOpen}
+          onCloseMobile={() => setMobileNavOpen(false)}
+        />
+      </div>
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={taskDialogVisible}>
         <InsecureNetworkBanner />
         <TopBar
           onQuickNewTask={() => setNewTaskModalOpen(true)}
@@ -430,8 +435,9 @@ export function App() {
       />
       <NewWorkspaceModal />
       <ShortcutsAboutModal />
-      {activeView !== 'board' && activeWorkspace && (
+      {hasTaskWorkspace && (
         <NewTaskModal
+          key={activeWorkspace.id}
           open={newTaskModalOpen}
           onClose={() => setNewTaskModalOpen(false)}
         />

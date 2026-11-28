@@ -91,15 +91,19 @@ export const BOARD_EN = {
 
   // NewTaskModal
   'board.newTaskModal.closeAria': 'Close new task modal',
-  'board.newTaskModal.titlePlaceholder': 'Task title',
+  'board.newTaskModal.titlePlaceholder': 'Task title (auto-filled from first line if empty)',
   'board.newTaskModal.titleAria': 'Task title',
   'board.newTaskModal.descPlaceholder':
     'Add description, reproduction notes, or acceptance criteria...',
   'board.newTaskModal.descAria': 'Task description',
+  'board.newTaskModal.emptyContent': 'Enter a title or describe the task.',
+  'board.newTaskModal.createFailed': 'Couldn’t create the task. Try again.',
+  'board.newTaskModal.closeHint': 'to close',
   'board.newTaskModal.initialColumnAria': 'Initial column',
   'board.newTaskModal.initialColumnTitle': 'Initial Kanban column',
-  'board.newTaskModal.dispatchedStartsActive': 'Dispatched to Dev starts in In Progress',
-  'board.newTaskModal.advisorStartsInbox': 'Routed to Advisor starts in Inbox for triage & assignment',
+  'board.newTaskModal.dispatchedStartsActive': 'Send to Dev and start in In Progress.',
+  'board.newTaskModal.advisorStartsInbox': 'Send to Advisor for triage in the Inbox.',
+  'board.newTaskModal.queueHint': 'Add to {column} without dispatching.',
   'board.newTaskModal.labelsPlaceholder': 'Labels (a, b)',
   'board.newTaskModal.branchPlaceholder': 'Branch (auto)',
   'board.newTaskModal.branchAria': 'Branch name',
