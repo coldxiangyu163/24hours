@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import {
+  ADAPTER_MODELS_TTL_MS,
   DEFAULT_DAEMON_URL,
   SQUAD_TEMPLATES,
+  type AdapterId,
   type Alert,
   type CreateHandoffRequest,
   type CreatePaneRequest,
@@ -9,6 +11,7 @@ import {
   type CreateTaskRequest,
   type CreateWorkspaceRequest,
   type DaemonHealth,
+  type GetAdapterModelsResponse,
   type HandoffEvent,
   type InspectRepoResponse,
   type PaneRuntimeState,
@@ -266,6 +269,15 @@ function applyLocaleToDocument(locale: Locale): void {
   document.documentElement.lang = locale;
 }
 
+export interface AdapterModelsState {
+  loading: boolean;
+  result?: GetAdapterModelsResponse;
+  error?: string;
+  expiresAt?: number;
+}
+
+const pendingModelRequests = new Map<AdapterId, Promise<void>>();
+
 export interface AppState {
   // UI Shell
   theme: ThemeMode;
@@ -301,6 +313,7 @@ export interface AppState {
   _wsNeedsResync: boolean;
   adapters: DetectedAdapter[];
   adaptersLoading: boolean;
+  adapterModels: ReadonlyMap<AdapterId, AdapterModelsState>;
   templates: SquadTemplate[];
 
   // Workspace Data
@@ -356,6 +369,7 @@ export interface AppState {
   setWsStatus: (status: WsConnectionStatus) => void;
   fetchHealth: () => Promise<DaemonHealth | null>;
   fetchAdapters: (refresh?: boolean) => Promise<void>;
+  fetchAdapterModels: (adapterId: AdapterId, refresh?: boolean) => Promise<void>;
   fetchWorkspaces: () => Promise<void>;
   refreshWorkspaceSummaries: () => Promise<void>;
   selectWorkspace: (workspaceId: string | null) => Promise<void>;
@@ -521,6 +535,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   _wsNeedsResync: false,
   adapters: [],
   adaptersLoading: false,
+  adapterModels: new Map(),
   templates: [...SQUAD_TEMPLATES],
 
   loadingWorkspaces: false,
@@ -845,6 +860,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     writeStorage(STORAGE_KEYS.daemonUrl, daemonUrl);
     writeStorage(STORAGE_KEYS.authToken, authToken);
     apiClient.setConfig(daemonUrl, authToken);
+    if (get().daemonUrl !== daemonUrl || get().authToken !== authToken) {
+      pendingModelRequests.clear();
+      set({ daemonUrl, authToken, adapterModels: new Map() });
+    }
 
     if (window.twentyFourHours?.setDaemonTarget) {
       try {
@@ -861,7 +880,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    set({ daemonUrl, authToken });
+    if (get().daemonUrl !== daemonUrl || get().authToken !== authToken) return;
     wsClient.connect(daemonUrl, authToken);
     await Promise.all([get().fetchHealth(), get().fetchAdapters(), get().fetchWorkspaces()]);
     get().pushToast({
@@ -949,6 +968,33 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       }
     }
+  },
+
+  fetchAdapterModels: (adapterId, refresh = false) => {
+    if (!adapterId || adapterId === 'shell') return Promise.resolve();
+    const pending = pendingModelRequests.get(adapterId);
+    if (pending) return pending;
+    const previous = get().adapterModels.get(adapterId);
+    if (!refresh && (previous?.expiresAt ?? 0) > Date.now()) return Promise.resolve();
+
+    const update = (entry: AdapterModelsState) =>
+      set((state) => ({ adapterModels: new Map(state.adapterModels).set(adapterId, entry) }));
+    const request = apiClient.getAdapterModels(adapterId, refresh).then(
+      (result): AdapterModelsState => ({
+        result,
+        loading: false,
+        expiresAt: Math.min(Date.now(), Date.parse(result.checkedAt)) + ADAPTER_MODELS_TTL_MS,
+      }),
+      (err): AdapterModelsState => ({ result: previous?.result, loading: false, error: getErrorMessage(err) }),
+    ).then((entry) => {
+      // A daemon or credential switch invalidates even an outstanding request for the same adapter.
+      if (pendingModelRequests.get(adapterId) !== request) return;
+      pendingModelRequests.delete(adapterId);
+      update(entry);
+    });
+    pendingModelRequests.set(adapterId, request);
+    update({ ...previous, loading: true, error: undefined });
+    return request;
   },
 
   fetchWorkspaces: async () => {

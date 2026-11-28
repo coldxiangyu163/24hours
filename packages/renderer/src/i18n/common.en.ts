@@ -68,6 +68,23 @@ export const COMMON_EN = {
   'copyBtn.copy': 'Copy',
   'copyBtn.copied': 'Copied',
 
+  // ModelCombobox
+  'modelPicker.default': 'Adapter default',
+  'modelPicker.search': 'Search models or enter an ID',
+  'modelPicker.clear': 'Clear model override',
+  'modelPicker.refresh': 'Refresh models',
+  'modelPicker.clearFor': 'Clear model for {name}',
+  'modelPicker.refreshFor': 'Refresh models for {name}',
+  'modelPicker.custom': 'Use custom model ID',
+  'modelPicker.shell': 'Shell does not use a model',
+  'modelPicker.loading': 'Loading models…',
+  'modelPicker.cli': 'Models from the local CLI',
+  'modelPicker.fallback': 'Built-in model list',
+  'modelPicker.empty': 'No models listed. Enter a custom model ID.',
+  'modelPicker.noMatches': 'No matching models.',
+  'modelPicker.invalid': 'Custom IDs use printable characters without whitespace or a leading hyphen.',
+  'modelPicker.error': 'Could not load models from the daemon. Refresh to try again.',
+
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} waiting for input',
   'notif.paneWaitingInputFallbackBody': 'Interactive pane requires your input.',

@@ -71,6 +71,11 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+/** Model selectors are single CLI arguments. Reject option prefixes, whitespace and nonprintable Unicode. */
+export function isValidModelSelector(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && !value.startsWith('-') && !/[\p{C}\p{Z}]/u.test(value);
+}
+
 function isValidPaneTab(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
