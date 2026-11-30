@@ -9,7 +9,7 @@
   "main": "packages/electron/out/main/index.js",
   "engines": {
     "node": ">=24.0.0",
-    "pnpm": ">=10.0.0"
+    "pnpm": ">=10.26.0"
   },
   "scripts": {
     "dev": "pnpm --filter @24hours/shared build && pnpm --parallel --filter @24hours/daemon --filter @24hours/electron dev",

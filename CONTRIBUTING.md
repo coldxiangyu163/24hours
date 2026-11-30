@@ -3,7 +3,7 @@
 ## Local development
 
 - Node.js 24 or newer. Use `nvm use` to select the version pinned in [`.nvmrc`](.nvmrc).
-- pnpm 10 or newer. Use pnpm 12.11.2 to match CI and the current lockfile.
+- pnpm 10.26.0 or newer for `allowBuilds` in `pnpm-workspace.yaml`, which allows `node-pty` to compile. Use pnpm 12.11.2 to match CI and the current lockfile.
 - Git on `PATH`.
 
 From the repository root, install dependencies and build the workspace.
