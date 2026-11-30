@@ -12,7 +12,7 @@ Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench
 
 The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail.
 
-Choose a target workspace in the new task dialog. To correct a task’s destination later, open the card or task details menu and select **Transfer to another workspace**. The task and its attachments move to the destination inbox. Unmerged commits, local changes, and a running pane using the task worktree block transfer.
+Choose a target workspace in the new task dialog. To correct a task’s destination later, open the card or task details menu and select **Transfer to another workspace**. The task and its attachments move to the destination inbox. Worktree changes, unmerged commits, terminal occupancy, and in-flight task operations can block a transfer. Deleting or transferring a task retires its number in the source workspace.
 
 ## Appearance
 

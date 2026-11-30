@@ -568,11 +568,6 @@ export async function startDaemonServer(
     },
   });
 
-  const publishTaskDeleted = (task: Task): void => {
-    ptyManager.clearActiveTaskForTaskId(task.workspaceId, task.id);
-    broadcastBoardUpdated(task.workspaceId, 'task_deleted', task);
-  };
-
   const patrolEngine = new PatrolEngine({
     store,
     orchestrator,
@@ -1248,11 +1243,10 @@ export async function startDaemonServer(
             return;
           }
           if (method === 'DELETE') {
-            if (!store.deleteTask(workspaceId, taskId)) {
+            if (!orchestrator.deleteTask(task)) {
               sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskRef} not found.`, undefined, corsHeaders);
               return;
             }
-            publishTaskDeleted(task);
             sendJson(res, 200, { deleted: true }, corsHeaders);
             return;
           }
@@ -1296,7 +1290,9 @@ export async function startDaemonServer(
             return;
           }
           if (action === 'verify' && method === 'POST') {
-            const result = await gitManager.verifyTask(workspace, task);
+            const result = await orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+              gitManager.verifyTask(workspace, currentTask),
+            );
             sendJson(res, 200, result, corsHeaders);
             return;
           }
@@ -1472,10 +1468,12 @@ export async function startDaemonServer(
                 return;
               }
 
-              const result = await gitManager.mergeTask(workspace, task, validated.data, {
-                actor: 'advisor',
-                actorPaneId: callerPane.id,
-              });
+              const result = await orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+                gitManager.mergeTask(workspace, currentTask, validated.data, {
+                  actor: 'advisor',
+                  actorPaneId: callerPane.id,
+                }),
+              );
               sendJson(res, 200, result, corsHeaders);
               return;
             }
@@ -1505,9 +1503,9 @@ export async function startDaemonServer(
               return;
             }
 
-            const result = await gitManager.mergeTask(workspace, task, validated.data, {
-              actor: 'human',
-            });
+            const result = await orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+              gitManager.mergeTask(workspace, currentTask, validated.data, { actor: 'human' }),
+            );
             sendJson(res, 200, result, corsHeaders);
             return;
           }

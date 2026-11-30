@@ -128,7 +128,7 @@ export const BOARD_EN = {
   'board.transferTask.error.generic': 'Couldn’t transfer the task. Try again.',
   'board.transferTask.error.dirty': 'This task’s worktree has uncommitted changes. Resolve them before transferring.',
   'board.transferTask.error.ahead': 'This task’s branch has commits that haven’t been merged into the default branch.',
-  'board.transferTask.error.in_use': 'A terminal pane is still using this task’s worktree. Move the pane out of the worktree and try again.',
+  'board.transferTask.error.in_use': 'A task operation is in progress, or a terminal may still be using its worktree. Wait for the operation or close the terminal before retrying.',
   'board.transferTask.error.unverifiable': 'The task’s Git state could not be verified. Check its branch and worktree before trying again.',
 
   // Review verdict decisions

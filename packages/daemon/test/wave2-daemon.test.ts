@@ -146,6 +146,8 @@ describe('Wave 2: SQLite Migration v3 + PaneConfig.tab persistence', () => {
     expect(listSchemaMigrations(db1.db).map((m) => m.version)).toEqual(
       Array.from({ length: LATEST_SCHEMA_VERSION }, (_, i) => i + 1),
     );
+    const watermark = db1.db.prepare('SELECT last_task_seq FROM workspaces WHERE id = ?');
+    expect(watermark.get('ws_v2')?.last_task_seq).toBe(0);
 
     const paneCols = (
       db1.db.prepare('PRAGMA table_info(panes)').all() as Array<{ name: string }>

@@ -1246,6 +1246,20 @@ export class DaemonStore {
     return rows.map((row) => this.mapTask(row));
   }
 
+  *taskAttachmentPaths(): IterableIterator<string> {
+    const rows = this.db
+      .prepare(`SELECT attachments_json FROM tasks WHERE attachments_json <> '[]'`)
+      .iterate();
+    for (const row of rows) {
+      const attachments = parseJson<TaskAttachment[]>(row.attachments_json, []);
+      if (!Array.isArray(attachments)) continue;
+      for (const attachment of attachments) {
+        const path = typeof attachment?.path === 'string' ? attachment.path.trim() : '';
+        if (path) yield path;
+      }
+    }
+  }
+
   getTask(taskId: string): Task | undefined {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Row | undefined;
     return row ? this.mapTask(row) : undefined;
@@ -1311,10 +1325,19 @@ export class DaemonStore {
     const maxReviewRounds = req.maxReviewRounds ?? workspace.maxReviewRounds;
     const conclusion = asTrimmedOptionalString(req.conclusion) ?? null;
 
-    const maxSeqRow = this.db
-      .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM tasks WHERE workspace_id = ?')
-      .get(workspaceId) as Row | undefined;
-    const seq = Number(maxSeqRow?.max_seq ?? 0) + 1;
+    const seqRow = this.db
+      .prepare(
+        `UPDATE workspaces
+         SET last_task_seq = MAX(
+           last_task_seq,
+           COALESCE((SELECT MAX(seq) FROM tasks WHERE workspace_id = workspaces.id), 0)
+         ) + 1
+         WHERE id = ?
+         RETURNING last_task_seq`,
+      )
+      .get(workspaceId);
+    if (!seqRow) throw new Error(`Workspace ${workspaceId} disappeared during task creation.`);
+    const seq = Number(seqRow.last_task_seq);
 
     const attachments = normalizeAttachments(req.attachments);
     this.db

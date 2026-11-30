@@ -8,6 +8,8 @@ import WebSocket, { type RawData } from 'ws';
 import {
   API_ROUTES,
   type PaneConfig,
+  type CreateHandoffRequest,
+  type CreateHandoffResponse,
   type ReviewVerdict,
   type TaskAttachment,
   type TaskDetailResponse,
@@ -15,6 +17,7 @@ import {
   type WsBoardUpdatedEvent,
   type WsServerEvent,
 } from '@24hours/shared';
+import { runCli } from '../../cli/src/index.js';
 import { execFileCapture } from '../src/execUtil.js';
 import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
 
@@ -85,6 +88,29 @@ function move(daemon: DaemonServerHandle, workspaceId: string, taskRef: string, 
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+function assign(daemon: DaemonServerHandle, workspaceId: string, taskRef: string, payload: CreateHandoffRequest) {
+  return fetch(`${daemon.url}${API_ROUTES.taskHandoff(workspaceId, taskRef)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+async function deleteViaCli(daemon: DaemonServerHandle, workspaceId: string, taskRef: string) {
+  const statuses: number[] = [];
+  const exitCode = await runCli(['tasks', 'delete', taskRef, '--yes', '--json', '--workspace', workspaceId, '--url', daemon.url], {
+    env: {},
+    stdout: () => {},
+    stderr: () => {},
+    fetchImpl: async (input, init) => {
+      const response = await fetch(input, init);
+      if (init?.method === 'DELETE') statuses.push(response.status);
+      return response;
+    },
+  });
+  return { exitCode, statuses };
 }
 
 async function expectConflict(response: Response, reason: string): Promise<void> {
@@ -307,6 +333,42 @@ describe('task transfer API', () => {
     }
   });
 
+  it.each(['delete', 'transfer'] as const)('cancels a stopped source Advisor assignment on %s', async (action) => {
+    const { daemon, source, target } = await fixture();
+    const sourceAdvisor = daemon.store.createPane(source.id, { ...target.panes[0], order: 1 })!;
+    const kept = daemon.store.createTask(source.id, { title: 'Keep queued' })!;
+    const removed = daemon.store.createTask(source.id, { title: 'Remove queued' })!;
+    const queue = async (taskId: string, message: string) => {
+      const response = await assign(daemon, source.id, taskId, {
+        toPaneId: sourceAdvisor.id, kind: 'assign', message, queueIfStopped: true,
+      });
+      expect(response.status).toBe(200);
+      const { handoff } = await response.json() as CreateHandoffResponse;
+      expect(handoff.deliveryStatus).toBe('queued');
+      return handoff.id;
+    };
+    const keptId = await queue(kept.id, 'KEEP_QUEUED_ASSIGNMENT');
+    const removedId = await queue(removed.id, 'CANCEL_QUEUED_ASSIGNMENT');
+
+    if (action === 'transfer') {
+      daemon.ptyManager.startPane(target.id, target.panes[0].id);
+      const response = await move(daemon, source.id, removed.id, { targetWorkspaceId: target.id, dispatchToAdvisor: true });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ handoff: { toPaneId: target.panes[0].id, deliveryStatus: 'delivered' } });
+    } else {
+      const response = await fetch(`${daemon.url}${API_ROUTES.task(source.id, removed.id)}`, { method: 'DELETE' });
+      expect(response.status).toBe(200);
+    }
+    expect(daemon.ptyManager.getPaneState(sourceAdvisor).activeTaskId).toBeUndefined();
+    expect(daemon.store.getHandoff(removedId)).toMatchObject({ deliveryStatus: 'cancelled', deliveryError: expect.any(String) });
+
+    daemon.ptyManager.startPane(source.id, sourceAdvisor.id);
+    await vi.waitFor(() => expect(daemon.ptyManager.getPaneRawScrollback(sourceAdvisor.id)).toContain('KEEP_QUEUED_ASSIGNMENT'));
+    expect(daemon.store.getHandoff(keptId)?.deliveryStatus).toBe('delivered');
+    expect(daemon.store.getHandoff(removedId)?.deliveryStatus).toBe('cancelled');
+    expect(daemon.ptyManager.getPaneRawScrollback(sourceAdvisor.id)).not.toContain('CANCEL_QUEUED_ASSIGNMENT');
+  });
+
   it.each(['README.md', 'untracked.txt'])('blocks transfer when %s contains uncommitted work', async (filename) => {
     const { daemon, source, target } = await fixture();
     const task = daemon.store.createTask(source.id, { title: 'Dirty worktree' })!;
@@ -335,6 +397,59 @@ describe('task transfer API', () => {
     expect(daemon.store.getTask(task.id)?.branchName).toBe(branchName);
     expect(daemon.store.listTasks(target.id)).toEqual([]);
     expect(git(source.repoPath, ['show-ref', '--verify', '--hash', `refs/heads/${branchName}`])).toBe(headSha);
+  });
+
+  it.each(['ahead', 'dirty'] as const)('refuses %s changes made while the PTY guard is in progress', async (reason) => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Checkout changed during occupancy scan' })!;
+    const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    const scanEntered = Promise.withResolvers<void>();
+    const finishScan = Promise.withResolvers<void>();
+    vi.spyOn(daemon.ptyManager, 'findOccupiedWorktree').mockImplementationOnce(async () => {
+      scanEntered.resolve();
+      await finishScan.promise;
+      return undefined;
+    });
+
+    const inFlight = move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    let headSha = '';
+    const changedFile = join(worktreePath, 'README.md');
+    try {
+      await scanEntered.promise;
+      if (reason === 'ahead') {
+        git(worktreePath, ['commit', '--allow-empty', '-m', 'Concurrent external work']);
+        headSha = git(worktreePath, ['rev-parse', 'HEAD']);
+      } else {
+        writeFileSync(changedFile, 'Concurrent external work\n');
+      }
+    } finally {
+      finishScan.resolve();
+    }
+
+    await expectConflict(await inFlight, reason);
+    expect(daemon.store.getTask(task.id)).toMatchObject({ worktreePath, branchName });
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    if (reason === 'ahead') expect(git(worktreePath, ['rev-parse', 'HEAD'])).toBe(headSha);
+    else expect(readFileSync(changedFile, 'utf8')).toBe('Concurrent external work\n');
+  });
+
+  it('keeps the source association when an external commit lands during the final Git check', async () => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Checkout changed during final check' })!;
+    const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    let ancestryChecks = 0;
+    daemon.gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+      const result = await execFileCapture('git', args, { cwd, timeoutMs });
+      if (args[0] === 'rev-list' && args[1] === '--max-count=1' && ++ancestryChecks === 2) {
+        git(worktreePath, ['commit', '--allow-empty', '-m', 'Commit during final Git check']);
+      }
+      return result;
+    });
+
+    await expectConflict(await move(daemon, source.id, task.id, { targetWorkspaceId: target.id }), 'unverifiable');
+    expect(daemon.store.getTask(task.id)).toMatchObject({ worktreePath, branchName });
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    expect(git(worktreePath, ['log', '-1', '--format=%s'])).toBe('Commit during final Git check');
   });
 
   it('fails closed for a missing default branch, a missing task branch and a foreign checkout', async () => {
@@ -472,24 +587,62 @@ describe('task transfer API', () => {
     expect(board.updates).toEqual([]);
   });
 
-  it('moves only once across concurrent requests and uses source fields edited during the Git guard', async () => {
+  it('rejects overlapping transfers and handoffs, and moves fields edited during the guard', async () => {
     const { daemon, source, target } = await fixture();
     git(source.repoPath, ['branch', 'feature']);
     const task = daemon.store.createTask(source.id, { title: 'Initial title', branchName: 'feature' })!;
     const gitGuard = pauseGitGuard(daemon);
     const first = move(daemon, source.id, `#${task.seq}`, { targetWorkspaceId: target.id });
-    const second = move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
     try {
-      await gitGuard.waitFor(2);
+      await gitGuard.waitFor(1);
+      await expectConflict(await move(daemon, source.id, task.id, { targetWorkspaceId: target.id }), 'in_use');
+      await expectConflict(await assign(daemon, source.id, `#${task.seq}`, {
+        toPaneId: source.panes[0].id, kind: 'assign', message: 'Concurrent assignment',
+      }), 'in_use');
       daemon.store.updateTask(source.id, task.id, { title: 'Latest title', description: 'Latest description' });
     } finally {
       gitGuard.resume();
     }
-    const responses = await Promise.all([first, second]);
-    expect(responses.map((response) => response.status).sort()).toEqual([200, 404]);
-    expect(await responses.find((response) => response.status === 404)!.json()).toMatchObject({ error: { code: 'TASK_NOT_FOUND' } });
+    expect((await first).status).toBe(200);
+    expect((await move(daemon, source.id, `#${task.seq}`, { targetWorkspaceId: target.id })).status).toBe(404);
     expect(daemon.store.listTasks(target.id)).toMatchObject([{ title: 'Latest title', description: 'Latest description' }]);
     expect(daemon.store.getTask(task.id)).toBeUndefined();
+  });
+
+  it('blocks transfer and deletion while a handoff is provisioning its worktree', async () => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Assign with worktree' })!;
+    const provisioning = Promise.withResolvers<void>();
+    const finishAdd = Promise.withResolvers<void>();
+    daemon.gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+      const result = await execFileCapture('git', args, { cwd, timeoutMs });
+      if (args[0] === 'worktree' && args[1] === 'add') {
+        provisioning.resolve();
+        await finishAdd.promise;
+      }
+      return result;
+    });
+
+    const assigning = assign(daemon, source.id, task.id, {
+      toPaneId: source.panes[0].id, kind: 'assign', message: 'Please work on this', queueIfStopped: true,
+    });
+    try {
+      await provisioning.promise;
+      const beforeTransfer = daemon.store.getTask(task.id);
+      expect(beforeTransfer?.worktreePath).toBeUndefined();
+      await expectConflict(await move(daemon, source.id, `#${task.seq}`, { targetWorkspaceId: target.id }), 'in_use');
+      await expectConflict(await fetch(`${daemon.url}${API_ROUTES.task(source.id, task.id)}`, { method: 'DELETE' }), 'in_use');
+    } finally {
+      finishAdd.resolve();
+    }
+
+    const response = await assigning;
+    expect(response.status).toBe(200);
+    const { task: assigned, handoff } = await response.json() as CreateHandoffResponse;
+    expect(handoff.deliveryStatus).toBe('queued');
+    expect(assigned.worktreePath && existsSync(assigned.worktreePath)).toBe(true);
+    expect(daemon.store.getTask(task.id)?.worktreePath).toBe(assigned.worktreePath);
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
   });
 
   it('aborts when the task checkout association changes during the guard', async () => {
@@ -519,7 +672,7 @@ describe('task transfer API', () => {
       await gitGuard.waitFor(1);
       expect(daemon.store.deleteTask(source.id, task.id)).toBe(true);
       const replacement = daemon.store.createTask(source.id, { title: 'Replacement task' })!;
-      expect(replacement.seq).toBe(task.seq);
+      expect(replacement.seq).toBe(task.seq! + 1);
     } finally {
       gitGuard.resume();
     }
@@ -528,6 +681,26 @@ describe('task transfer API', () => {
     expect(await response.json()).toMatchObject({ error: { code: 'TASK_NOT_FOUND' } });
     expect(daemon.store.listTasks(source.id)).toMatchObject([{ title: 'Replacement task' }]);
     expect(daemon.store.listTasks(target.id)).toEqual([]);
+  });
+
+  it.each(['delete', 'transfer'] as const)('treats stale #N retries as 404 after %s of the highest number', async (action) => {
+    const { daemon, source, target } = await fixture();
+    daemon.store.createTask(source.id, { title: 'Earlier task' });
+    const removed = daemon.store.createTask(source.id, { title: 'Highest task' })!;
+    const taskRef = `#${removed.seq}`;
+    if (action === 'delete') {
+      expect(await deleteViaCli(daemon, source.id, taskRef)).toEqual({ exitCode: 0, statuses: [200] });
+    } else {
+      expect((await move(daemon, source.id, taskRef, { targetWorkspaceId: target.id })).status).toBe(200);
+    }
+
+    const replacement = daemon.store.createTask(source.id, { title: 'New highest task' })!;
+    expect(replacement.seq).toBe(removed.seq! + 1);
+    const retry = await move(daemon, source.id, taskRef, { targetWorkspaceId: target.id });
+    expect(retry.status).toBe(404);
+    expect(await retry.json()).toMatchObject({ error: { code: 'TASK_NOT_FOUND' } });
+    expect(await deleteViaCli(daemon, source.id, taskRef)).toEqual({ exitCode: 1, statuses: [404] });
+    expect(daemon.store.getTask(replacement.id)).toMatchObject({ title: replacement.title, workspaceId: source.id });
   });
 
   it('deletes by #N, broadcasts the resolved ID once, and returns 404 for a missing task', async () => {

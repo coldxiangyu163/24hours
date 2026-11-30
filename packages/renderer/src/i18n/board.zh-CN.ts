@@ -129,7 +129,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.transferTask.error.generic': '转移任务失败，请重试。',
   'board.transferTask.error.dirty': '此任务的 Worktree 有未提交的修改，请处理后再转移。',
   'board.transferTask.error.ahead': '此任务的分支有尚未合入默认分支的提交。',
-  'board.transferTask.error.in_use': '终端窗格仍在使用此任务的 Worktree，请退出该目录后重试。',
+  'board.transferTask.error.in_use': '此任务有操作正在进行，或终端仍可能占用其 Worktree。请等待操作结束或关闭终端后重试。',
   'board.transferTask.error.unverifiable': '无法确认此任务的 Git 状态，请检查分支和 Worktree 后重试。',
 
   // Review verdict decisions

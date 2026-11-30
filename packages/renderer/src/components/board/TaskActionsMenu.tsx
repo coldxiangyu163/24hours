@@ -199,7 +199,7 @@ export function TaskActionsMenu({
             </button>
           )}
           <div role="separator" className="my-1 border-t border-[var(--border-subtle)]" />
-          <button type="button" role="menuitem" tabIndex={-1} data-testid="task-delete-button" className={`${ITEM_CLASS} font-medium text-rose-600 dark:text-rose-400`} onClick={() => choose('delete')}>
+          <button type="button" role="menuitem" tabIndex={-1} data-testid="task-delete-button" className={`${ITEM_CLASS} font-medium text-rose-700 dark:text-rose-300`} onClick={() => choose('delete')}>
             <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />
             {t('board.drawer.deleteTask')}
           </button>
