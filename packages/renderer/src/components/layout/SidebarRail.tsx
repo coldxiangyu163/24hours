@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   Bell,
+  ChevronRight,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -12,8 +13,6 @@ import {
 import {
   APP_NAME,
   APP_VERSION,
-  type AdapterId,
-  type PaneRole,
   type PaneRuntimeState,
   type PaneStatus,
   type WorkspaceConfig,
@@ -29,33 +28,28 @@ interface SidebarRailProps {
   onCloseMobile?: () => void;
 }
 
-export interface LiveAgentItem {
-  workspaceId: string;
-  workspaceName: string;
-  isActiveWorkspace: boolean;
+interface WorkspaceAgent {
   paneId: string;
   name: string;
-  role: PaneRole;
-  adapterId: AdapterId;
   status: PaneStatus;
   statusSince?: number;
-  statusDetail?: string;
 }
 
-const AGENT_URGENCY_RANK: Record<PaneStatus, number> = {
-  blocked: 0,
-  waiting_input: 1,
-  working: 2,
-  done: 3,
-  idle: 4,
-  exited: 5,
+type WorkspaceAggregateStatus = 'blocked' | 'waiting_input' | 'working';
+
+const WORKSPACE_STATUS_DOTS: Record<WorkspaceAggregateStatus, string> = {
+  blocked: 'bg-rose-600 dark:bg-rose-500',
+  waiting_input: 'bg-amber-700 dark:bg-amber-500 animate-pulse',
+  working: 'bg-emerald-700 dark:bg-emerald-500 status-pulse-working',
 };
 
+const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
+
 const WORKSPACE_AVATAR_TONES = [
-  'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-300 border-emerald-500/20',
-  'bg-sky-500/[0.12] text-sky-700 dark:text-sky-300 border-sky-500/20',
-  'bg-amber-500/[0.12] text-amber-700 dark:text-amber-300 border-amber-500/20',
-  'bg-violet-500/[0.12] text-violet-700 dark:text-violet-300 border-violet-500/20',
+  'bg-emerald-500/[0.12] text-emerald-800 dark:text-emerald-300 border-emerald-500/20',
+  'bg-sky-500/[0.12] text-sky-800 dark:text-sky-300 border-sky-500/20',
+  'bg-amber-500/[0.12] text-amber-800 dark:text-amber-300 border-amber-500/20',
+  'bg-violet-500/[0.12] text-violet-800 dark:text-violet-300 border-violet-500/20',
   'bg-zinc-500/[0.14] text-zinc-700 dark:text-zinc-300 border-zinc-500/20',
 ] as const;
 
@@ -82,86 +76,82 @@ function formatCompactDuration(sinceMs: number | undefined, nowMs: number): stri
   return `${hrs}h`;
 }
 
-/**
- * Pure cross-workspace Live Agents aggregator sorted by operator urgency:
- * `blocked > waiting_input > working > done > idle > exited`, then active workspace first.
- */
-export function buildSortedLiveAgents(params: {
+export function buildWorkspaceAgentGroups({
+  workspaces,
+  displayedWorkspaceId,
+  activePanes,
+  workspaceSummaries,
+  paneStatusSince,
+}: {
   workspaces: readonly WorkspaceConfig[];
-  activeWorkspace: WorkspaceConfig | null;
+  displayedWorkspaceId: string | null;
   activePanes: readonly PaneRuntimeState[];
   workspaceSummaries: Readonly<Record<string, WorkspaceRuntimeSummary>>;
-  paneStatusSince?: Readonly<Record<string, number>>;
-}): LiveAgentItem[] {
-  const { workspaces, activeWorkspace, activePanes, workspaceSummaries, paneStatusSince = {} } =
-    params;
-
-  const effectiveWorkspaces: WorkspaceConfig[] =
-    workspaces.length > 0 ? [...workspaces] : activeWorkspace ? [activeWorkspace] : [];
-
-  const items: LiveAgentItem[] = [];
-  const seenPaneIds = new Set<string>();
-  const wsOrder = new Map<string, number>();
-
-  effectiveWorkspaces.forEach((ws, wsIdx) => {
-    wsOrder.set(ws.id, wsIdx);
-    const isActive = ws.id === activeWorkspace?.id;
-    const runtimeList = isActive
+  paneStatusSince: Readonly<Record<string, number>>;
+}) {
+  return workspaces.map((workspace) => {
+    const runtimeList = workspace.id === displayedWorkspaceId
       ? activePanes
-      : (workspaceSummaries[ws.id]?.panes ?? []);
-    const runtimeById = new Map(runtimeList.map((r) => [r.paneId, r]));
+      : (workspaceSummaries[workspace.id]?.panes ?? []);
+    const runtimeById = new Map(runtimeList.map((pane) => [pane.paneId, pane]));
+    const agents: WorkspaceAgent[] = [...workspace.panes]
+      .sort((a, b) => a.order - b.order)
+      .map((pane) => {
+        const runtime = runtimeById.get(pane.id);
+        runtimeById.delete(pane.id);
+        return {
+          paneId: pane.id,
+          name: runtime?.name ?? pane.name,
+          status: runtime?.status ?? 'exited',
+          statusSince: paneStatusSince[pane.id],
+        };
+      });
 
-    const sortedConfigs = ws.panes.slice().sort((a, b) => a.order - b.order);
-    for (const cfg of sortedConfigs) {
-      if (seenPaneIds.has(cfg.id)) continue;
-      seenPaneIds.add(cfg.id);
-      const rt = runtimeById.get(cfg.id);
-      items.push({
-        workspaceId: ws.id,
-        workspaceName: ws.name,
-        isActiveWorkspace: isActive,
-        paneId: cfg.id,
-        name: rt?.name ?? cfg.name,
-        role: rt?.role ?? cfg.role,
-        adapterId: rt?.adapterId ?? cfg.adapterId,
-        status: rt?.status ?? 'exited',
-        statusSince: paneStatusSince[cfg.id],
-        statusDetail: rt?.statusDetail,
+    for (const pane of runtimeById.values()) {
+      agents.push({
+        paneId: pane.paneId,
+        name: pane.name,
+        status: pane.status,
+        statusSince: paneStatusSince[pane.paneId],
       });
     }
 
-    // Include any runtime pane not yet mirrored in workspace.panes
-    for (const rt of runtimeList) {
-      if (seenPaneIds.has(rt.paneId)) continue;
-      seenPaneIds.add(rt.paneId);
-      items.push({
-        workspaceId: ws.id,
-        workspaceName: ws.name,
-        isActiveWorkspace: isActive,
-        paneId: rt.paneId,
-        name: rt.name,
-        role: rt.role,
-        adapterId: rt.adapterId,
-        status: rt.status,
-        statusSince: paneStatusSince[rt.paneId],
-        statusDetail: rt.statusDetail,
-      });
-    }
+    return { workspace, agents };
   });
+}
 
-  const paneIndex = new Map<string, number>();
-  items.forEach((item, idx) => paneIndex.set(item.paneId, idx));
-
-  return items.sort((a, b) => {
-    const rankDiff = AGENT_URGENCY_RANK[a.status] - AGENT_URGENCY_RANK[b.status];
-    if (rankDiff !== 0) return rankDiff;
-    if (a.isActiveWorkspace !== b.isActiveWorkspace) {
-      return a.isActiveWorkspace ? -1 : 1;
+export function getWorkspaceAggregateStatus(
+  agents: readonly Pick<WorkspaceAgent, 'status'>[],
+): WorkspaceAggregateStatus | null {
+  let status: WorkspaceAggregateStatus | null = null;
+  for (const agent of agents) {
+    if (agent.status === 'blocked') return 'blocked';
+    if (agent.status === 'waiting_input' || (agent.status === 'working' && status === null)) {
+      status = agent.status;
     }
-    const wsDiff = (wsOrder.get(a.workspaceId) ?? 0) - (wsOrder.get(b.workspaceId) ?? 0);
-    if (wsDiff !== 0) return wsDiff;
-    return (paneIndex.get(a.paneId) ?? 0) - (paneIndex.get(b.paneId) ?? 0);
-  });
+  }
+  return status;
+}
+
+export function isWorkspaceExpanded(
+  workspaceId: string,
+  selectedWorkspaceId: string | null,
+  overrides: Readonly<Record<string, boolean>>,
+): boolean {
+  const override = overrides[workspaceId];
+  return typeof override === 'boolean' ? override : workspaceId === selectedWorkspaceId;
+}
+
+function loadWorkspaceExpansion(): Record<string, boolean> {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(EXPANDED_WORKSPACES_KEY) ?? '{}');
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return Object.fromEntries(Object.entries(value).filter(([, entry]) => typeof entry === 'boolean'));
+    }
+  } catch {
+    // Keep selection-based defaults when storage is unavailable or invalid.
+  }
+  return {};
 }
 
 function wrapDrawerTab(event: KeyboardEvent<HTMLElement>) {
@@ -186,6 +176,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const workspaces = useAppStore((s) => s.workspaces);
   const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const paneStatusSince = useAppStore((s) => s.paneStatusSince);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
@@ -204,6 +195,22 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const daemonUrl = useAppStore((s) => s.daemonUrl);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [expandedWorkspaces, setExpandedWorkspaces] = useState(loadWorkspaceExpansion);
+  const drawerRef = useRef<HTMLElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!mobileOpen || window.matchMedia?.('(min-width: 48rem)').matches) return;
+    const drawer = drawerRef.current;
+    const opener = document.activeElement;
+    drawerCloseRef.current?.focus();
+    return () => {
+      const focused = document.activeElement;
+      if (opener instanceof HTMLElement && (focused === document.body || drawer?.contains(focused))) {
+        opener.focus();
+      }
+    };
+  }, [mobileOpen]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -218,24 +225,27 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     [workspaces, activeWorkspace],
   );
 
-  const liveAgents = useMemo(
-    () =>
-      buildSortedLiveAgents({
-        workspaces: effectiveWorkspaces,
-        activeWorkspace,
-        activePanes: panes,
-        workspaceSummaries,
-        paneStatusSince,
-      }),
-    [effectiveWorkspaces, activeWorkspace, panes, workspaceSummaries, paneStatusSince],
+  const displayedWorkspaceId = activeWorkspace?.id ?? null;
+  const workspaceGroups = useMemo(
+    () => buildWorkspaceAgentGroups({
+      workspaces: effectiveWorkspaces,
+      displayedWorkspaceId,
+      activePanes: panes,
+      workspaceSummaries,
+      paneStatusSince,
+    }),
+    [effectiveWorkspaces, displayedWorkspaceId, panes, workspaceSummaries, paneStatusSince],
   );
 
-  const runningAgentCount = liveAgents.filter((a) => a.status !== 'exited').length;
-  const hasAttentionAgent = liveAgents.some(
-    (a) => a.status === 'blocked' || a.status === 'waiting_input',
-  );
-  const hasWorkingAgent = liveAgents.some((a) => a.status === 'working');
-  const showWorkspaceTag = effectiveWorkspaces.length > 1;
+  const setWorkspaceExpanded = (workspaceId: string, expanded: boolean) => {
+    const next = { ...expandedWorkspaces, [workspaceId]: expanded };
+    setExpandedWorkspaces(next);
+    try {
+      window.localStorage.setItem(EXPANDED_WORKSPACES_KEY, JSON.stringify(next));
+    } catch {
+      // The drawer can still honor the override for this session.
+    }
+  };
 
   const unackedAlertCount = alerts.filter((a) => !a.acknowledged).length;
   const activeReadyCount = tasks.filter((item) => !item.archived && item.status === 'ready').length;
@@ -266,6 +276,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
       )}
 
       <aside
+        ref={drawerRef}
+        role={mobileOpen ? 'dialog' : undefined}
+        aria-modal={mobileOpen || undefined}
+        aria-label={mobileOpen ? t('shell.primaryNav') : undefined}
         data-testid="sidebar-rail"
         onKeyDown={mobileOpen ? wrapDrawerTab : undefined}
         className={`${
@@ -315,27 +329,27 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           {/* Mobile drawer close button */}
           {mobileOpen && (
             <button
+              ref={drawerCloseRef}
               type="button"
               data-testid="mobile-nav-close"
               onClick={closeDrawer}
               aria-label={t('shell.closeNavMenu')}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
+              className="sidebar-drawer-close flex size-10 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
             >
               <X className="h-4 w-4" />
             </button>
           )}
         </div>
 
-        {/* Zone 1: Workspaces Direct Flat List (1:1 with Alt+1..9) */}
         <section
           aria-label={t('shell.workspaces')}
           data-testid="sidebar-workspaces"
-          className={`shrink-0 border-b border-[var(--border-subtle)] ${
+          className={`sidebar-workspace-tree flex min-h-0 flex-1 flex-col ${
             effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
           }`}
         >
           {!effectiveCollapsed && (
-            <div className="mb-1 flex items-center justify-between px-1.5">
+            <div className="mb-1 flex shrink-0 items-center justify-between px-1.5">
               <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">
                 {t('shell.workspaces')}
               </span>
@@ -371,121 +385,218 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             </div>
           )}
 
-          <div
-            className={`space-y-0.5 overflow-y-auto ${
-              effectiveCollapsed ? 'max-h-44' : 'max-h-44'
-            }`}
-          >
-            {effectiveWorkspaces.map((ws, idx) => {
-              const isSelected = ws.id === activeWorkspace?.id;
+          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain">
+            {workspaceGroups.map(({ workspace: ws, agents }, idx) => {
+              const isSelected = ws.id === displayedWorkspaceId;
+              const isExpanded = isWorkspaceExpanded(
+                ws.id,
+                displayedWorkspaceId ?? activeWorkspaceId,
+                expandedWorkspaces,
+              );
               const summary = workspaceSummaries[ws.id];
-              const readyCount = isSelected
-                ? activeReadyCount
-                : (summary?.readyTaskCount ?? 0);
-              const totalPanes = ws.panes.length;
-              const runningPanes = isSelected
-                ? panes.filter((p) => p.status !== 'exited').length
-                : (summary?.runningPaneCount ?? 0);
+              const readyCount = isSelected ? activeReadyCount : (summary?.readyTaskCount ?? 0);
+              const runningPanes = !isSelected && summary && !summary.panes
+                ? summary.runningPaneCount
+                : agents.filter((agent) => agent.status !== 'exited').length;
+              const aggregateStatus = getWorkspaceAggregateStatus(agents);
+              const aggregateLabel = aggregateStatus && t('shell.workspaceAgentStatus', {
+                status: getPaneStatusLabel(aggregateStatus, locale),
+              });
+              const runningLabel = t('shell.workspaceRunningRatio', { running: runningPanes, total: agents.length });
+              const readyLabel = t('shell.readyToMergeCount', { count: readyCount });
               const shortcutHint = idx < 9 ? ` (Alt+${idx + 1})` : '';
-              const tooltip = `${ws.name}${shortcutHint}\n${ws.defaultBranch}${
+              const workspaceLabel = `${ws.name}${shortcutHint} · ${runningLabel} · ${readyLabel}${
+                aggregateLabel ? ` · ${aggregateLabel}` : ''
+              }`;
+              const tooltip = `${workspaceLabel}\n${ws.defaultBranch}${
                 ws.worktreeEnabled ? ' · worktree' : ''
               } · ${ws.repoPath}`;
+              const agentsId = `workspace-agents-${ws.id}`;
+              const workspaceParams = { workspace: ws.name };
+              const toggleLabel = t(
+                isExpanded ? 'shell.collapseWorkspaceAgents' : 'shell.expandWorkspaceAgents',
+                workspaceParams,
+              );
+              const dotClass = aggregateStatus && WORKSPACE_STATUS_DOTS[aggregateStatus];
 
               return (
-                <button
-                  key={ws.id}
-                  type="button"
-                  data-testid={`workspace-option-${ws.id}`}
-                  onClick={() => {
-                    closeDrawer();
-                    if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
-                      if (activeView === 'settings' || activeView === 'patrols') {
-                        setActiveView('panes');
-                      }
-                    } else {
-                      void selectWorkspace(ws.id);
-                    }
-                  }}
-                  title={tooltip}
-                  className={`group relative flex w-full items-center rounded-md text-left transition ${
-                    effectiveCollapsed
-                      ? 'justify-center p-1'
-                      : 'justify-between gap-2 px-2 py-1.5'
-                  } ${
-                    isSelected
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {isSelected && !effectiveCollapsed && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r-full bg-[var(--accent)]"
-                    />
-                  )}
+                <div key={ws.id}>
+                  <div className="flex items-stretch gap-0.5">
+                    {!effectiveCollapsed && (
+                      <button
+                        type="button"
+                        data-testid={`workspace-toggle-${ws.id}`}
+                        aria-expanded={isExpanded}
+                        aria-controls={agentsId}
+                        aria-label={toggleLabel}
+                        title={toggleLabel}
+                        onClick={() => setWorkspaceExpanded(ws.id, !isExpanded)}
+                        className="flex w-11 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-6 pointer-coarse:min-w-11"
+                      >
+                        <ChevronRight
+                          aria-hidden="true"
+                          className={`size-3.5 transition-transform ${isExpanded ? 'rotate-90' : ''}`}
+                        />
+                      </button>
+                    )}
 
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={`relative flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border text-[10.5px] font-semibold leading-none ${getWorkspaceAvatarTone(
-                        ws.id,
-                      )} ${
-                        isSelected && effectiveCollapsed
-                          ? 'ring-1 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-rail)]'
-                          : ''
+                    <button
+                      type="button"
+                      data-testid={`workspace-option-${ws.id}`}
+                      aria-current={isSelected || undefined}
+                      aria-label={workspaceLabel}
+                      title={tooltip}
+                      onClick={() => {
+                        closeDrawer();
+                        if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
+                          if (activeView === 'settings' || activeView === 'patrols') {
+                            setActiveView('panes');
+                          }
+                        } else {
+                          void selectWorkspace(ws.id);
+                        }
+                      }}
+                      className={`relative flex min-w-0 flex-1 items-center rounded-md text-left transition ${
+                        effectiveCollapsed
+                          ? 'justify-center p-1'
+                          : 'min-h-11 justify-between gap-1.5 px-2 py-1.5 md:min-h-8 md:pointer-coarse:min-h-11'
+                      } ${
+                        isSelected
+                          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      {getWorkspaceInitial(ws.name)}
-                      {effectiveCollapsed && readyCount > 0 && (
+                      {isSelected && !effectiveCollapsed && (
                         <span
                           aria-hidden="true"
-                          className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500"
+                          className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
                         />
                       )}
-                    </span>
 
-                    {!effectiveCollapsed && (
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[12px] font-medium leading-tight">
-                            {ws.name}
-                          </span>
-                          {ws.worktreeEnabled && (
-                            <span className="font-mono-code shrink-0 text-[9.5px] text-[var(--text-faint)]">
-                              {t('shell.worktreeShort')}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`relative flex size-5 shrink-0 items-center justify-center rounded-[5px] border text-[10.5px] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
+                            isSelected && effectiveCollapsed
+                              ? 'ring-1 ring-[var(--accent-fg)] ring-offset-1 ring-offset-[var(--bg-rail)]'
+                              : ''
+                          }`}
+                        >
+                          {getWorkspaceInitial(ws.name)}
+                          {effectiveCollapsed && (dotClass || readyCount > 0) && (
+                            <span
+                              aria-hidden="true"
+                              title={aggregateLabel || readyLabel}
+                              className={`absolute -right-1 -top-1 size-[11px] rounded-full border-2 border-[var(--bg-rail)] ${dotClass || 'bg-emerald-500'}`}
+                            />
+                          )}
+                        </span>
+
+                        {!effectiveCollapsed && (
+                          <>
+                            <span className="truncate text-[12px] font-medium leading-tight">{ws.name}</span>
+                            {ws.worktreeEnabled && (
+                              <span className="font-mono-code shrink-0 text-[9.5px] text-[var(--text-muted)]">
+                                {t('shell.worktreeShort')}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </span>
+
+                      {!effectiveCollapsed && (
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {dotClass && (
+                            <span
+                              aria-hidden="true"
+                              title={aggregateLabel ?? undefined}
+                              className={`size-[7px] rounded-full ${dotClass}`}
+                            />
+                          )}
+                          {agents.length > 0 && (
+                            <span title={runningLabel} className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
+                              {runningPanes}/{agents.length}
                             </span>
                           )}
-                        </div>
-                      </div>
-                    )}
+                          {readyCount > 0 && (
+                            <span
+                              title={readyLabel}
+                              className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[10px] font-semibold leading-none text-[var(--text-primary)]"
+                            >
+                              {readyCount}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </button>
                   </div>
 
                   {!effectiveCollapsed && (
-                    <div className="flex shrink-0 items-center gap-1">
-                      {readyCount > 0 ? (
-                        <span
-                          title={t('shell.readyToMergeCount', { count: readyCount })}
-                          className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent-fg)]"
-                        >
-                          {readyCount}
-                        </span>
-                      ) : totalPanes > 0 ? (
-                        <span
-                          title={t('shell.workspaceRunningRatio', {
-                            running: runningPanes,
-                            total: totalPanes,
-                          })}
-                          className={`font-mono-code tabular-nums text-[10px] ${
-                            runningPanes > 0
-                              ? 'text-[var(--text-muted)]'
-                              : 'text-[var(--text-faint)]'
-                          }`}
-                        >
-                          {runningPanes}/{totalPanes}
-                        </span>
-                      ) : null}
+                    <div
+                      id={agentsId}
+                      role="group"
+                      aria-label={t('shell.workspaceAgents', workspaceParams)}
+                      hidden={!isExpanded}
+                      className="ml-[18px] mt-0.5 mb-1 space-y-0.5 border-l border-[var(--border-subtle)] pl-2.5"
+                    >
+                      {isExpanded && (agents.length > 0 ? agents.map((agent) => {
+                        const statusMeta = PANE_STATUS_META[agent.status];
+                        const statusLabel = getPaneStatusLabel(agent.status, locale);
+                        const duration = agent.status === 'working'
+                          ? formatCompactDuration(agent.statusSince, nowMs)
+                          : null;
+                        const isFocused = activeView === 'panes' && isSelected && focusedPaneId === agent.paneId;
+                        const label = t('shell.jumpToAgentTitle', {
+                          name: agent.name,
+                          workspace: ws.name,
+                          status: statusLabel,
+                        });
+                        const statusClass = agent.status === 'blocked'
+                          ? 'font-semibold text-rose-700 dark:text-rose-300'
+                          : agent.status === 'waiting_input'
+                            ? 'font-semibold text-amber-800 dark:text-amber-300'
+                            : statusMeta.textClass;
+
+                        return (
+                          <button
+                            key={agent.paneId}
+                            type="button"
+                            data-testid={`live-agent-${agent.paneId}`}
+                            aria-current={isFocused || undefined}
+                            aria-label={label}
+                            title={label}
+                            onClick={() => {
+                              closeDrawer();
+                              void jumpToWorkspacePane(ws.id, agent.paneId);
+                            }}
+                            className={`flex min-h-11 w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left transition md:min-h-7 md:pointer-coarse:min-h-11 ${
+                              isFocused
+                                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                                : 'hover:bg-[var(--bg-elevated)]/65'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span aria-hidden="true" className={`size-[7px] shrink-0 rounded-full ${statusMeta.dotClass}`} />
+                              <span className={`truncate text-[12px] leading-tight ${
+                                agent.status === 'exited'
+                                  ? 'text-[var(--text-muted)]'
+                                  : 'font-medium text-[var(--text-primary)]'
+                              }`}>
+                                {agent.name}
+                              </span>
+                            </span>
+                            <span className={`font-mono-code tabular-nums shrink-0 text-[10px] ${statusClass}`}>
+                              {duration ?? statusLabel}
+                            </span>
+                          </button>
+                        );
+                      }) : (
+                        <p className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
+                          {t('shell.noLiveAgents')}
+                        </p>
+                      ))}
                     </div>
                   )}
-                </button>
+                </div>
               );
             })}
 
@@ -521,143 +632,6 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           </div>
         </section>
 
-        {/* Zone 2: Live Agents Real-Time Pulse Radar */}
-        <section
-          aria-label={t('shell.liveAgents')}
-          data-testid="sidebar-live-agents"
-          className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
-            effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
-          }`}
-        >
-          {!effectiveCollapsed && (
-            <div className="mb-1 flex shrink-0 items-center justify-between px-1.5">
-              <div className="flex items-center gap-1.5">
-                <span
-                  aria-hidden="true"
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    hasAttentionAgent
-                      ? 'bg-amber-500 animate-pulse'
-                      : hasWorkingAgent
-                        ? 'bg-emerald-500 status-pulse-working'
-                        : runningAgentCount > 0
-                          ? 'bg-emerald-500/70'
-                          : 'bg-zinc-400/60 dark:bg-zinc-600'
-                  }`}
-                />
-                <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">
-                  {t('shell.liveAgents')}
-                </span>
-              </div>
-              {liveAgents.length > 0 && (
-                <span className="font-mono-code tabular-nums text-[10px] text-[var(--text-faint)]">
-                  {runningAgentCount}/{liveAgents.length}
-                </span>
-              )}
-            </div>
-          )}
-
-          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-            {liveAgents.length === 0 ? (
-              !effectiveCollapsed && (
-                <div className="px-2 py-3 text-[11px] text-[var(--text-faint)]">
-                  {t('shell.noLiveAgents')}
-                </div>
-              )
-            ) : (
-              (effectiveCollapsed ? liveAgents.slice(0, 6) : liveAgents).map((agent) => {
-                const statusMeta = PANE_STATUS_META[agent.status] ?? PANE_STATUS_META.idle;
-                const statusLabel = getPaneStatusLabel(agent.status, locale);
-                const duration =
-                  agent.status === 'working' ||
-                  agent.status === 'waiting_input' ||
-                  agent.status === 'blocked'
-                    ? formatCompactDuration(agent.statusSince, nowMs)
-                    : null;
-                const isFocused =
-                  activeView === 'panes' &&
-                  agent.isActiveWorkspace &&
-                  focusedPaneId === agent.paneId;
-
-                const rightLabel =
-                  agent.status === 'blocked' || agent.status === 'waiting_input'
-                    ? statusLabel
-                    : duration ?? statusLabel;
-
-                return (
-                  <button
-                    key={`${agent.workspaceId}:${agent.paneId}`}
-                    type="button"
-                    data-testid={`live-agent-${agent.paneId}`}
-                    onClick={() => {
-                      closeDrawer();
-                      void jumpToWorkspacePane(agent.workspaceId, agent.paneId);
-                    }}
-                    title={t('shell.jumpToAgentTitle', {
-                      name: agent.name,
-                      workspace: agent.workspaceName,
-                      status: statusLabel,
-                    })}
-                    className={`group flex w-full items-center rounded-md text-left transition ${
-                      effectiveCollapsed
-                        ? 'justify-center py-1.5'
-                        : 'justify-between gap-1.5 px-2 py-1.5'
-                    } ${
-                      isFocused
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="flex h-3 w-3 shrink-0 items-center justify-center">
-                        <span
-                          className={`h-[7px] w-[7px] shrink-0 rounded-full ${statusMeta.dotClass}`}
-                        />
-                      </span>
-                      {!effectiveCollapsed && (
-                        <div className="flex min-w-0 items-baseline gap-1.5">
-                          <span
-                            className={`truncate text-[12px] leading-tight ${
-                              agent.status === 'exited'
-                                ? 'text-[var(--text-muted)]'
-                                : 'font-medium text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {agent.name}
-                          </span>
-                          {showWorkspaceTag && !agent.isActiveWorkspace && (
-                            <span className="truncate text-[10px] text-[var(--text-faint)]">
-                              {agent.workspaceName}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {!effectiveCollapsed && (
-                      <span
-                        className={`font-mono-code tabular-nums shrink-0 text-[10px] ${
-                          agent.status === 'blocked'
-                            ? 'font-semibold text-rose-600 dark:text-rose-400'
-                            : agent.status === 'waiting_input'
-                              ? 'font-semibold text-amber-600 dark:text-amber-400'
-                              : agent.status === 'working'
-                                ? 'font-medium text-[var(--accent-fg)]'
-                                : agent.status === 'exited'
-                                  ? 'text-[var(--text-faint)]'
-                                  : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        {rightLabel}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </section>
-
-        {/* Zone 3: Compact Footer Utilities */}
         <div
           className={`shrink-0 space-y-0.5 border-t border-[var(--border-subtle)] ${
             effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'

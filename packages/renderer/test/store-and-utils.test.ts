@@ -15,7 +15,7 @@ import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { saveWorkspaceTabOrder } from '../src/components/panes/splitLayout';
 import { resolveGlobalAppShortcut } from '../src/App';
-import { buildSortedLiveAgents } from '../src/components/layout/SidebarRail';
+import { buildWorkspaceAgentGroups, getWorkspaceAggregateStatus, isWorkspaceExpanded } from '../src/components/layout/SidebarRail';
 import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
 import { formatStageDelta } from '../src/components/board/TaskDetailDrawer';
 import { suggestSmartTabForRole } from '../src/components/settings/SquadSection';
@@ -1038,13 +1038,14 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     });
   });
 
-  it('aggregates cross-workspace Live Agents by urgency, syncs non-active pty:status into workspaceSummaries, and jumps across workspaces', async () => {
+  it('keeps workspace and configured pane order while adding runtime-only panes', () => {
     const ws1Dev = makePane({ id: 'p-1-dev', workspaceId: 'ws-1', name: 'Dev', role: 'dev', order: 0 });
     const ws1Rev = makePane({ id: 'p-1-rev', workspaceId: 'ws-1', name: 'Review', role: 'review', order: 1 });
     const ws2Dev = makePane({ id: 'p-2-dev', workspaceId: 'ws-2', name: 'API Dev', role: 'dev', order: 0 });
     const ws2Adv = makePane({ id: 'p-2-adv', workspaceId: 'ws-2', name: 'API Adv', role: 'advisor', order: 1 });
 
-    const ws1: WorkspaceConfig = { ...makeWorkspace([ws1Dev, ws1Rev]), id: 'ws-1', name: 'alpha' };
+    const transient = makePane({ id: 'p-2-extra', workspaceId: 'ws-2', name: 'Extra' });
+    const ws1: WorkspaceConfig = { ...makeWorkspace([ws1Rev, ws1Dev]), id: 'ws-1', name: 'alpha' };
     const ws2: WorkspaceConfig = { ...makeWorkspace([ws2Dev, ws2Adv]), id: 'ws-2', name: 'beta' };
 
     const makeRuntime = (
@@ -1065,28 +1066,70 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
       stalled: false,
     });
 
-    const sorted = buildSortedLiveAgents({
-      workspaces: [ws1, ws2],
-      activeWorkspace: ws1,
-      activePanes: [makeRuntime(ws1Dev, 'idle'), makeRuntime(ws1Rev, 'working')],
+    const groups = buildWorkspaceAgentGroups({
+      workspaces: [ws2, ws1],
+      displayedWorkspaceId: 'ws-1',
+      activePanes: [makeRuntime(ws1Rev, 'working')],
       workspaceSummaries: {
+        'ws-1': {
+          runningPaneCount: 1, openTaskCount: 0, enabledPatrolCount: 0,
+          panes: [makeRuntime(ws1Dev, 'blocked')],
+        },
         'ws-2': {
-          runningPaneCount: 2,
-          openTaskCount: 1,
-          enabledPatrolCount: 0,
-          panes: [makeRuntime(ws2Dev, 'waiting_input'), makeRuntime(ws2Adv, 'blocked')],
+          runningPaneCount: 3, openTaskCount: 1, enabledPatrolCount: 0,
+          panes: [makeRuntime(transient, 'blocked'), makeRuntime(ws2Adv, 'waiting_input'), makeRuntime(ws2Dev, 'idle')],
         },
       },
+      paneStatusSince: { [ws1Rev.id]: 55 },
     });
 
-    expect(sorted.map((item) => `${item.paneId}:${item.status}`)).toEqual([
-      'p-2-adv:blocked',
-      'p-2-dev:waiting_input',
-      'p-1-rev:working',
-      'p-1-dev:idle',
+    expect(groups.map(({ workspace, agents }) => [workspace.id, ...agents.map(({ paneId, status }) => `${paneId}:${status}`)])).toEqual([
+      ['ws-2', 'p-2-dev:idle', 'p-2-adv:waiting_input', 'p-2-extra:blocked'],
+      ['ws-1', 'p-1-dev:exited', 'p-1-rev:working'],
     ]);
+    expect(groups[1]?.agents[1]?.statusSince).toBe(55);
+  });
 
-    // Cross-workspace pty:status updates workspaceSummaries without mutating active workspace panes
+  it('picks the most urgent workspace status regardless of pane order', () => {
+    const working = { status: 'working' } as const;
+    const waiting = { status: 'waiting_input' } as const;
+    const blocked = { status: 'blocked' } as const;
+    const idle = { status: 'idle' } as const;
+    expect(getWorkspaceAggregateStatus([working, blocked, waiting])).toBe('blocked');
+    expect(getWorkspaceAggregateStatus([waiting, idle, working])).toBe('waiting_input');
+    expect(getWorkspaceAggregateStatus([idle, working])).toBe('working');
+    expect(getWorkspaceAggregateStatus([idle, { status: 'done' }, { status: 'exited' }])).toBeNull();
+    expect(getWorkspaceAggregateStatus([])).toBeNull();
+  });
+
+  it('defaults to expanding the selected workspace and honors both override values', () => {
+    expect(isWorkspaceExpanded('ws-1', 'ws-1', {})).toBe(true);
+    expect(isWorkspaceExpanded('ws-2', 'ws-1', {})).toBe(false);
+    expect(isWorkspaceExpanded('ws-1', 'ws-1', { 'ws-1': false })).toBe(false);
+    expect(isWorkspaceExpanded('ws-2', 'ws-1', { 'ws-2': true })).toBe(true);
+  });
+
+  it('syncs pty:status to the background workspace and jumps to its target pane', async () => {
+    const ws1Dev = makePane({ id: 'p-1-dev', name: 'Dev' });
+    const ws2Dev = makePane({ id: 'p-2-dev', workspaceId: 'ws-2', name: 'Dev' });
+    const ws2Adv = makePane({ id: 'p-2-adv', workspaceId: 'ws-2', name: 'Advisor', role: 'advisor', order: 1 });
+    const ws1 = makeWorkspace([ws1Dev]);
+    const ws2 = { ...makeWorkspace([ws2Dev, ws2Adv]), id: 'ws-2' };
+    const makeRuntime = (pane: PaneConfig, status: PaneRuntimeState['status']): PaneRuntimeState => ({
+      paneId: pane.id,
+      workspaceId: pane.workspaceId,
+      name: pane.name,
+      role: pane.role,
+      adapterId: pane.adapterId,
+      status,
+      statusSource: 'hook',
+      cwd: '/tmp/repo',
+      cols: 120,
+      rows: 36,
+      restartCount: 0,
+      stalled: false,
+    });
+
     useAppStore.setState({
       activeWorkspaceId: 'ws-1',
       activeWorkspace: ws1,

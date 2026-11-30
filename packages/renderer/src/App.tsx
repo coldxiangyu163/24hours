@@ -113,6 +113,16 @@ export function App() {
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
 
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const desktop = window.matchMedia('(min-width: 48rem)');
+    const closeOnDesktop = (event: MediaQueryListEvent) => {
+      if (event.matches) setMobileNavOpen(false);
+    };
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
+  }, [mobileNavOpen]);
+
   // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {
     const bridge = window.twentyFourHours;

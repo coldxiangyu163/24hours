@@ -182,6 +182,24 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.sidebar-workspace-tree button:focus-visible,
+.sidebar-drawer-close:focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .sidebar-workspace-tree button:focus-visible,
+  .sidebar-drawer-close:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .sidebar-workspace-tree button[aria-current='true']:not(:focus-visible) {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+}
+
 .model-picker-option[aria-selected='true'] {
   background-color: var(--bg-elevated);
   outline: 2px solid var(--accent-fg);
