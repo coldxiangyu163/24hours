@@ -2854,7 +2854,17 @@ export class PtyManager {
   stopWorkspacePanes(workspaceId: string): void {
     for (const session of [...this.sessions.values()]) {
       if (session.workspaceId === workspaceId) {
+        const wasRunning = session.ptyProcess !== undefined && session.state.status !== 'exited';
         this.removePaneSession(workspaceId, session.paneId);
+        if (wasRunning) {
+          session.state.pid = undefined;
+          session.state.status = 'exited';
+          session.state.statusSource = 'manual';
+          session.state.exitedAt = new Date().toISOString();
+          session.state.stalled = false;
+          session.state.draftProtectedUntil = undefined;
+          this.emitStatus(session);
+        }
       }
     }
   }

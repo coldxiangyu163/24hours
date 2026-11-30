@@ -56,6 +56,7 @@ import {
   type WsAlertUpdatedEvent,
   type WsPatrolUpdatedEvent,
   type WsServerEvent,
+  type WsWorkspaceUpdatedEvent,
 } from '../src/index.js';
 
 describe('@24hours/shared contracts', () => {
@@ -817,6 +818,76 @@ describe('@24hours/shared contracts', () => {
     expect(validateUpdatePaneRequest({ tab: '   ' }).ok).toBe(false);
     expect(validateUpdatePaneRequest({ tab: overlongTab }).ok).toBe(false);
     expect(validateUpdatePaneRequest({ tab: 42 }).ok).toBe(false);
+  });
+
+  it('validates and parses workspace:updated WebSocket server events', () => {
+    expect(WS_SERVER_EVENT_TYPES).toContain('workspace:updated');
+
+    const event: WsWorkspaceUpdatedEvent = {
+      type: 'workspace:updated',
+      workspaceId: 'ws_1',
+      action: 'created',
+      ts: '2026-01-01T00:00:00.000Z',
+    };
+    const workspace: WorkspaceConfig = {
+      id: event.workspaceId,
+      name: 'Project',
+      repoPath: '/tmp/project',
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      maxReviewRounds: DEFAULT_MAX_REVIEW_ROUNDS,
+      draftWaitMs: DEFAULT_DRAFT_WAIT_MS,
+      stallTimeoutMs: 60_000,
+      verifyCommands: [],
+      panes: [],
+      patrols: [],
+      autoStartPanes: false,
+      createdAt: event.ts,
+      updatedAt: event.ts,
+    };
+
+    const validEvents: WsServerEvent[] = [
+      event,
+      { ...event, workspace },
+      { ...event, action: 'updated' },
+      { ...event, action: 'updated', workspace },
+      { ...event, action: 'deleted' },
+    ];
+    for (const validEvent of validEvents) {
+      const raw = JSON.stringify(validEvent);
+      expect(isWsServerEvent(validEvent), raw).toBe(true);
+      expect(parseWsServerEvent(raw)).toEqual({ ok: true, data: validEvent });
+    }
+
+    for (const invalidEvent of [
+      { ...event, action: 'renamed' },
+      { ...event, action: undefined },
+      { ...event, workspaceId: ' \t' },
+      { ...event, workspaceId: 1 },
+      { ...event, workspaceId: undefined },
+      { ...event, ts: ' \t' },
+      { ...event, ts: 1 },
+      { ...event, ts: undefined },
+      { ...event, workspace: null },
+      { ...event, workspace: 'ws_1' },
+      { ...event, workspace: [] },
+      { ...event, workspace: {} },
+      { ...event, workspace: { ...workspace, id: 'ws_2' } },
+      { ...event, workspace: { ...workspace, name: ' \t' } },
+      { ...event, workspace: { ...workspace, name: undefined } },
+      { ...event, workspace: { ...workspace, repoPath: ' \t' } },
+      { ...event, workspace: { ...workspace, repoPath: undefined } },
+      { ...event, workspace: { ...workspace, panes: {} } },
+      { ...event, workspace: { ...workspace, panes: undefined } },
+      { ...event, workspace: { ...workspace, patrols: {} } },
+      { ...event, workspace: { ...workspace, patrols: undefined } },
+      { ...event, action: 'deleted', workspace },
+    ]) {
+      const raw = JSON.stringify(invalidEvent);
+      expect(isWsServerEvent(invalidEvent), raw).toBe(false);
+      expect(parseWsServerEvent(raw).ok, raw).toBe(false);
+    }
+    expect(isWsServerEvent({ ...event, workspace: undefined })).toBe(true);
   });
 
   it('validates patrol:updated and alert:updated WebSocket server events', () => {

@@ -5,6 +5,7 @@ import type {
   PatrolConfig,
   PatrolRun,
   Task,
+  WorkspaceConfig,
 } from './domain.js';
 
 /**
@@ -12,7 +13,7 @@ import type {
  *
  * Core event names:
  * - Client -> Server: `pty:input`, `pty:resize`, `pty:subscribe`, `pty:unsubscribe`, `workspace:subscribe`, `ping`
- * - Server -> Client: `pty:data`, `pty:status`, `board:updated`, `handoff:created`, `patrol:run`, `patrol:updated`, `alert:created`, `alert:updated`, `pong`, `error`
+ * - Server -> Client: `pty:data`, `pty:status`, `board:updated`, `workspace:updated`, `handoff:created`, `patrol:run`, `patrol:updated`, `alert:created`, `alert:updated`, `pong`, `error`
  */
 
 export interface WsPtyInputMessage {
@@ -96,6 +97,16 @@ export interface WsBoardUpdatedEvent {
   ts: string;
 }
 
+export type WorkspaceUpdateAction = 'created' | 'updated' | 'deleted';
+
+export interface WsWorkspaceUpdatedEvent {
+  type: 'workspace:updated';
+  workspaceId: string;
+  action: WorkspaceUpdateAction;
+  workspace?: WorkspaceConfig;
+  ts: string;
+}
+
 export interface WsHandoffCreatedEvent {
   type: 'handoff:created';
   workspaceId: string;
@@ -150,6 +161,7 @@ export type WsServerEvent =
   | WsPtyDataEvent
   | WsPtyStatusEvent
   | WsBoardUpdatedEvent
+  | WsWorkspaceUpdatedEvent
   | WsHandoffCreatedEvent
   | WsPatrolRunEvent
   | WsPatrolUpdatedEvent
@@ -174,6 +186,7 @@ export const WS_SERVER_EVENT_TYPES: readonly WsServerEventType[] = [
   'pty:data',
   'pty:status',
   'board:updated',
+  'workspace:updated',
   'handoff:created',
   'patrol:run',
   'patrol:updated',

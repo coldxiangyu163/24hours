@@ -1001,6 +1001,26 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
       );
     case 'board:updated':
       return isNonEmptyString(value.workspaceId) && typeof value.reason === 'string';
+    case 'workspace:updated': {
+      if (
+        !isNonEmptyString(value.workspaceId) ||
+        !isNonEmptyString(value.ts) ||
+        (value.action !== 'created' && value.action !== 'updated' && value.action !== 'deleted')
+      ) {
+        return false;
+      }
+      const { workspace } = value;
+      if (workspace === undefined) return true;
+      return (
+        value.action !== 'deleted' &&
+        isRecord(workspace) &&
+        workspace.id === value.workspaceId &&
+        isNonEmptyString(workspace.name) &&
+        isNonEmptyString(workspace.repoPath) &&
+        Array.isArray(workspace.panes) &&
+        Array.isArray(workspace.patrols)
+      );
+    }
     case 'handoff:created':
       return isNonEmptyString(value.workspaceId) && isRecord(value.handoff);
     case 'patrol:run':

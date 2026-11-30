@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CLI_ADAPTERS, type AlertKind } from '@24hours/shared';
 import {
   CliScanner,
@@ -141,6 +141,72 @@ describe('SQLite DaemonStore CRUD & persistence', () => {
     expect(store2.listTasks(ws.id, { includeArchived: true })).toHaveLength(0);
     expect(store2.listAlerts(ws.id)).toHaveLength(0);
     db2.close();
+  });
+
+  it('advances the workspace revision for pane CRUD within one tick and across clock rollback', () => {
+    const db = openDaemonDatabase(':memory:');
+    const store = new DaemonStore(db);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-02T00:00:00.000Z'));
+    try {
+      const workspace = store.createWorkspace({ name: 'Versioned', repoPath: makeTempDir('24h-versioned-'), panes: [] });
+      let previous = Date.parse(workspace.updatedAt);
+      const readNext = () => {
+        const updated = store.getWorkspace(workspace.id)!;
+        expect(Date.parse(updated.updatedAt)).toBeGreaterThan(previous);
+        previous = Date.parse(updated.updatedAt);
+        return updated;
+      };
+
+      const pane = store.createPane(workspace.id, { name: 'Initial pane', role: 'dev', adapterId: 'shell' })!;
+      expect(readNext().panes).toEqual([pane]);
+      store.updatePane(workspace.id, pane.id, { name: 'Renamed pane' });
+      expect(readNext().panes).toMatchObject([{ name: 'Renamed pane' }]);
+
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      store.updateWorkspace(workspace.id, { name: 'Renamed workspace' });
+      expect(readNext().name).toBe('Renamed workspace');
+      store.setWorkspaceRepoConfigTrust(workspace.id, false);
+      expect(readNext().repoConfigTrusted).toBe(false);
+
+      expect(store.deletePane(workspace.id, pane.id)).toBe(true);
+      const afterDelete = readNext();
+      expect(afterDelete.panes).toEqual([]);
+      expect(store.updatePane(workspace.id, pane.id, { name: 'Missing' })).toBeUndefined();
+      expect(store.deletePane(workspace.id, pane.id)).toBe(false);
+      expect(store.getWorkspace(workspace.id)?.updatedAt).toBe(afterDelete.updatedAt);
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
+  it('advances the parent config revision for patrol CRUD and leaves it stable on patrol runs', () => {
+    const db = openDaemonDatabase(':memory:');
+    const store = new DaemonStore(db);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-02T00:00:00.000Z'));
+    try {
+      const workspace = store.createWorkspace({ name: 'Patrol workspace', repoPath: makeTempDir('24h-patrol-version-'), panes: [] });
+      const patrol = store.createPatrol(workspace.id, {
+        name: 'Repo check', kind: 'command', command: 'echo ok', intervalSeconds: 60,
+      })!;
+      const afterCreate = store.getWorkspace(workspace.id)!;
+      expect(Date.parse(afterCreate.updatedAt)).toBeGreaterThan(Date.parse(workspace.updatedAt));
+      store.updatePatrol(workspace.id, patrol.id, { enabled: false });
+      const afterUpdate = store.getWorkspace(workspace.id)!;
+      expect(Date.parse(afterUpdate.updatedAt)).toBeGreaterThan(Date.parse(afterCreate.updatedAt));
+      expect(afterUpdate.patrols).toMatchObject([{ id: patrol.id, enabled: false }]);
+      store.updatePatrolLastRun(patrol.id, { lastRunAt: new Date().toISOString(), lastOutcome: 'quiet' });
+      expect(store.getWorkspace(workspace.id)?.updatedAt).toBe(afterUpdate.updatedAt);
+      expect(store.deletePatrol(workspace.id, patrol.id)).toBe(true);
+      const afterDelete = store.getWorkspace(workspace.id)!;
+      expect(Date.parse(afterDelete.updatedAt)).toBeGreaterThan(Date.parse(afterUpdate.updatedAt));
+      expect(afterDelete.patrols).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
   });
 
   it('guards untrusted .24hours/workspace.json executable fields until explicitly trusted and only syncs back when opted in', () => {

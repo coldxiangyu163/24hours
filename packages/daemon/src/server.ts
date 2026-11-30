@@ -41,8 +41,10 @@ import {
   type PatrolUpdateAction,
   type ReportPaneStatusRequest,
   type Task,
+  type WorkspaceConfig,
   type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
+  type WorkspaceUpdateAction,
   type WsPtyDataEvent,
   type WsServerEvent,
 } from '@24hours/shared';
@@ -418,6 +420,20 @@ export async function startDaemonServer(
         sendWs(client.ws, event);
       }
     }
+  };
+
+  const broadcastWorkspaceUpdated = (
+    workspaceId: string,
+    action: WorkspaceUpdateAction,
+    workspace?: WorkspaceConfig,
+  ): void => {
+    broadcastWorkspace(workspaceId, {
+      type: 'workspace:updated',
+      workspaceId,
+      action,
+      ...(workspace !== undefined ? { workspace } : {}),
+      ts: new Date().toISOString(),
+    });
   };
 
   const broadcastBoardUpdated = (
@@ -865,6 +881,7 @@ export async function startDaemonServer(
         for (const patrol of workspace.patrols) {
           patrolEngine.syncPatrol(patrol);
         }
+        broadcastWorkspaceUpdated(workspace.id, 'created', workspace);
         if (workspace.autoStartPanes && enableAutoStartPanes) {
           for (const pane of workspace.panes) {
             try {
@@ -938,6 +955,7 @@ export async function startDaemonServer(
             );
             return;
           }
+          broadcastWorkspaceUpdated(workspaceId, 'updated', updated);
           broadcastBoardUpdated(workspaceId, 'workspace_updated');
           sendJson(res, 200, { workspace: updated }, corsHeaders);
           return;
@@ -946,6 +964,9 @@ export async function startDaemonServer(
           patrolEngine.removeWorkspacePatrols(workspaceId);
           ptyManager.stopWorkspacePanes(workspaceId);
           const deleted = store.deleteWorkspace(workspaceId);
+          if (deleted) {
+            broadcastWorkspaceUpdated(workspaceId, 'deleted');
+          }
           sendJson(res, 200, { deleted }, corsHeaders);
           return;
         }
@@ -984,6 +1005,7 @@ export async function startDaemonServer(
           patrolEngine.syncPatrol(patrol);
           broadcastPatrolUpdated(workspaceId, patrol.id, 'created', patrol);
         }
+        broadcastWorkspaceUpdated(workspaceId, 'updated', result.workspace);
         broadcastBoardUpdated(workspaceId, 'workspace_updated');
         sendJson(res, 200, { workspace: result.workspace }, corsHeaders);
         return;
@@ -1069,6 +1091,7 @@ export async function startDaemonServer(
               );
               return;
             }
+            broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
             const runtime = validated.data.startImmediately
               ? ptyManager.startPane(workspaceId, pane.id)
               : ptyManager.getPaneState(pane);
@@ -1124,6 +1147,7 @@ export async function startDaemonServer(
             if (updated.adapterId !== pane.adapterId) {
               ptyManager.purgePaneSessionFiles(paneId);
             }
+            broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
             sendJson(
               res,
@@ -1136,6 +1160,9 @@ export async function startDaemonServer(
           if (method === 'DELETE') {
             ptyManager.removePaneSession(workspaceId, paneId);
             const deleted = store.deletePane(workspaceId, paneId);
+            if (deleted) {
+              broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
+            }
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
             sendJson(res, 200, { deleted }, corsHeaders);
             return;
