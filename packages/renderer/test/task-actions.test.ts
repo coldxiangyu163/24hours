@@ -3,10 +3,13 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
-import { BoardView } from '../src/components/board/BoardView';
+import { wsClient } from '../src/api/ws';
 import { translate } from '../src/i18n';
 import { useAppStore } from '../src/store/appStore';
+
+vi.mock('../src/components/panes/PanesView', () => ({ PanesView: () => null }));
 
 const timestamp = '2026-11-27T00:00:00.000Z';
 const initialState = useAppStore.getState();
@@ -76,6 +79,7 @@ function getTask(workspaceId: string, taskId: string): Task {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
+  vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
   vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async (workspaceId, taskId) => ({
     task: getTask(workspaceId, taskId), events: [], handoffs: [],
   }));
@@ -90,6 +94,7 @@ beforeEach(async () => {
   }));
   useAppStore.setState({
     locale: 'en',
+    activeView: 'board',
     activeWorkspaceId: source.id,
     activeWorkspace: source,
     workspaces: [source, advisorTarget, queueTarget],
@@ -97,11 +102,14 @@ beforeEach(async () => {
     selectedTaskId: null,
     pushToast: vi.fn(),
     refreshWorkspaceSummaries: vi.fn().mockResolvedValue(undefined),
+    fetchHealth: vi.fn().mockResolvedValue(undefined),
+    fetchAdapters: vi.fn().mockResolvedValue(undefined),
+    fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
   });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  await act(() => root.render(createElement(BoardView, { newTaskModalOpen: false, setNewTaskModalOpen: vi.fn() })));
+  await act(() => root.render(createElement(App)));
 });
 
 afterEach(async () => {
@@ -126,9 +134,9 @@ function click(id: string) {
   return act(() => byId(id).click());
 }
 
-function press(element: Element, key: string, shiftKey = false) {
+function press(element: Element, key: string, modifiers: KeyboardEventInit = {}) {
   return act(() => {
-    element.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }));
+    element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers }));
   });
 }
 
@@ -146,6 +154,69 @@ async function openActions(origin: 'card' | 'drawer') {
 }
 
 describe('task actions', () => {
+  it.each(['top bar', 'Ctrl+K'] as const)('replaces the command palette opened via %s with the new-task dialog', async (entry) => {
+    if (entry === 'top bar') {
+      await click('command-palette-trigger');
+    } else {
+      await press(document.body, 'k', { ctrlKey: true });
+      await press(byId('command-palette-input'), 'k', { ctrlKey: true });
+      expect(query('command-palette')).toBeNull();
+      await press(document.body, 'k', { ctrlKey: true });
+    }
+    expect(query('command-palette')).not.toBeNull();
+    await click('command-item-action-new-task');
+    expect(query('command-palette')).toBeNull();
+    expect(query('new-task-modal')).not.toBeNull();
+  });
+
+  it('blocks command and task creation while keeping an unsaved drawer title', async () => {
+    await click(card(inboxTask));
+    const title = byId<HTMLInputElement>('drawer-title-input');
+    const draft = 'Keep this draft title';
+    await act(() => {
+      title.focus();
+      Reflect.set(HTMLInputElement.prototype, 'value', draft, title);
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(query('drawer-save-button')).not.toBeNull();
+
+    await press(title, 'k', { ctrlKey: true });
+    expect(query('command-palette')).toBeNull();
+    expect(document.activeElement).toBe(title);
+    await click('command-palette-trigger');
+    expect(query('command-palette')).toBeNull();
+    await click('topbar-new-task');
+    expect(query('new-task-modal')).toBeNull();
+    expect(byId<HTMLInputElement>('drawer-title-input').value).toBe(draft);
+    expect(query('drawer-save-button')).not.toBeNull();
+    expect(apiClient.updateTask).not.toHaveBeenCalled();
+  });
+
+  it('keeps About as the only modal after keyboard activation of the top-bar command button', async () => {
+    await click('command-palette-trigger');
+    await click('command-item-action-shortcuts-about');
+    const about = byId('shortcuts-about-modal');
+    const commands = byId<HTMLButtonElement>('command-palette-trigger');
+    await act(() => {
+      commands.focus();
+      // Model the activation click Chromium sends for Space on a focused button.
+      commands.click();
+    });
+    expect(query('command-palette')).toBeNull();
+    expect(Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'))).toEqual([about]);
+  });
+
+  it('blocks palette task creation when a notification opens a task detail drawer', async () => {
+    await click('command-palette-trigger');
+    await act(() => useAppStore.getState().handleNotificationTarget({ workspaceId: source.id, taskId: inboxTask.id }));
+    const drawer = byId('task-detail-drawer');
+
+    await click('command-item-action-new-task');
+    expect(query('command-palette')).toBeNull();
+    expect(query('new-task-modal')).toBeNull();
+    expect(query('task-detail-drawer')).toBe(drawer);
+  });
+
   it.each([inboxTask, doneTask])('keeps the $id card body and anchored menu independently operable', async (task) => {
     if (task.status === 'done') await click('toggle-done-column');
     const trigger = byId<HTMLButtonElement>(cardMenu(task));
@@ -211,7 +282,8 @@ describe('task actions', () => {
     await click('task-delete-button');
     const confirmation = byId('confirm-dialog');
     expect(confirmation.parentElement).toBe(document.body);
-    expect(byId<HTMLButtonElement>('new-task-button').disabled).toBe(true);
+    await click('topbar-new-task');
+    expect(query('new-task-modal')).toBeNull();
     expect(confirmation.textContent).toContain(inboxTask.title);
     expect(apiClient.deleteTask).not.toHaveBeenCalled();
     const cancel = byId('confirm-dialog-cancel');
@@ -227,6 +299,11 @@ describe('task actions', () => {
     expect(document.activeElement).toBe(trigger);
     expect(query(card(inboxTask))).not.toBeNull();
     expect(apiClient.deleteTask).not.toHaveBeenCalled();
+
+    if (origin === 'drawer') await press(trigger, 'Escape');
+    await click('topbar-new-task');
+    expect(query('new-task-modal')).not.toBeNull();
+    await press(byId('task-title-input'), 'Escape');
 
     await openActions(origin);
     await click('task-delete-button');
@@ -247,13 +324,14 @@ describe('task transfer', () => {
     expect(modal.open).toBe(true);
     expect(modal.getAttribute('aria-modal')).toBe('true');
     expect(modal.parentElement).toBe(document.body);
-    expect(byId<HTMLButtonElement>('new-task-button').disabled).toBe(true);
+    await click('topbar-new-task');
+    expect(query('new-task-modal')).toBeNull();
     expect(Array.from(selector().options, (option) => option.value)).toEqual([advisorTarget.id, queueTarget.id]);
     expect(selector().labels?.[0]?.textContent).toBe('Target workspace');
     expect(dispatchAdvisor().checked).toBe(true);
     expect(dispatchAdvisor().disabled).toBe(false);
     expect(document.activeElement).toBe(selector());
-    await press(selector(), 'Tab', true);
+    await press(selector(), 'Tab', { shiftKey: true });
     expect(document.activeElement).toBe(submitTransfer());
     await press(submitTransfer(), 'Tab');
     expect(document.activeElement).toBe(selector());

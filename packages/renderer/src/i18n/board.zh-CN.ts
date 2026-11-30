@@ -22,7 +22,6 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.quickCreate.dispatchTo': '交给 {name}',
   'board.toolbar.filter': '筛选',
   'board.toolbar.filterTitle': '搜索与筛选任务（/）',
-  'board.toolbar.detailedNew': '详细',
   'board.toolbar.squad': '团队',
   'board.toolbar.squadTitle': '配置团队窗格与运行时',
   'board.toolbar.jumpRoleTitle': '跳转到 {name}（{status}）',
