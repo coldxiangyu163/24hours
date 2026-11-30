@@ -2,9 +2,10 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PaneRuntimeState, WorkspaceConfig } from '@24hours/shared';
+import type { ListWorkspacesResponse, PaneRuntimeState, WorkspaceConfig } from '@24hours/shared';
+import { apiClient } from '../src/api/client';
 import { SidebarRail } from '../src/components/layout/SidebarRail';
-import { useAppStore } from '../src/store/appStore';
+import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 function workspace(id: string, name: string): WorkspaceConfig {
   return {
@@ -105,9 +106,11 @@ describe('sidebar workspace tree', () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    resetWorkspaceSync();
     useAppStore.setState(originalState, true);
     localStorage.clear();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -235,5 +238,36 @@ describe('sidebar workspace tree', () => {
     expect(host.querySelector('[data-testid="workspace-option-delta"]')).toBeNull();
     expect(item('workspace-option-alpha').getAttribute('aria-current')).toBe('true');
     expect(selectWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live workspace and running badge when a delayed list updates the mounted sidebar', async () => {
+    const delta = workspace('delta', 'Live workspace');
+    const list = Promise.withResolvers<ListWorkspacesResponse>();
+    vi.spyOn(apiClient, 'listWorkspaces').mockReturnValueOnce(list.promise);
+    render();
+    const pending = useAppStore.getState().refreshWorkspaceSummaries();
+    act(() => {
+      const { handleWsEvent } = useAppStore.getState();
+      handleWsEvent({ type: 'workspace:updated', workspaceId: delta.id, action: 'created', workspace: delta, ts: delta.updatedAt });
+      handleWsEvent({
+        type: 'pty:status', workspaceId: beta.id, paneId: betaRuntime.paneId,
+        state: { ...betaRuntime, status: 'working' }, ts: beta.updatedAt,
+      });
+    });
+    click('workspace-toggle-beta');
+
+    await act(async () => {
+      list.resolve({
+        workspaces: [alpha, beta],
+        summaries: { beta: { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, panes: [{ ...betaRuntime, status: 'exited' }] } },
+      });
+      await pending;
+    });
+
+    expect(item('workspace-option-alpha').getAttribute('aria-current')).toBe('true');
+    expect(item('workspace-option-delta').getAttribute('aria-label')).toContain('Live workspace');
+    expect(host.querySelector('[data-testid="workspace-option-gamma"]')).toBeNull();
+    expect(item('workspace-option-beta').getAttribute('aria-label')).toContain('1/1 active');
+    expect(item('live-agent-beta-dev').textContent).toContain('Working');
   });
 });
