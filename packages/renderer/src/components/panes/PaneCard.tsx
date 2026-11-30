@@ -9,7 +9,6 @@ import {
   Play,
   RotateCw,
   Search,
-  Send,
   Shield,
   Square,
   X,
@@ -114,7 +113,6 @@ export interface PaneCardProps {
   isPaneVisible?: boolean;
   layoutKey?: string;
   onFocus: () => void;
-  onQuickSend: () => void;
 }
 
 export function PaneCard({
@@ -131,7 +129,6 @@ export function PaneCard({
   isPaneVisible = true,
   layoutKey,
   onFocus,
-  onQuickSend,
 }: PaneCardProps) {
   const { locale, t } = useI18n();
   const paneAction = useAppStore((s) => s.paneAction);
@@ -365,19 +362,6 @@ export function PaneCard({
                 title={t('panes.card.restartTitle')}
               >
                 <RotateCw className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                data-testid={`pane-quicksend-${config.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onQuickSend();
-                }}
-                className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                title={t('panes.card.quickSendTitle')}
-              >
-                <Send className="h-3 w-3" />
               </button>
             </div>
 

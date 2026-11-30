@@ -54,7 +54,6 @@ export type GlobalAppShortcutAction =
   | 'toggle-palette'
   | 'toggle-sidebar'
   | 'toggle-zoom'
-  | 'toggle-handoff'
   | 'toggle-changes'
   | 'prev-tab'
   | 'next-tab'
@@ -82,11 +81,10 @@ export function resolveGlobalAppShortcut(e: {
     return null;
   }
 
-  // Cmd/Ctrl+Shift+B/Z/J/D -> toggle sidebar / zoom-or-exit-compare / handoff dock / changes drawer
+  // Cmd/Ctrl+Shift+B/Z/D -> toggle sidebar / zoom-or-exit-compare / changes drawer
   if (mod && e.shiftKey && !e.altKey) {
     if (lower === 'b') return 'toggle-sidebar';
     if (lower === 'z') return 'toggle-zoom';
-    if (lower === 'j') return 'toggle-handoff';
     if (lower === 'd') return 'toggle-changes';
     return null;
   }
@@ -233,11 +231,6 @@ export function App() {
       }
       if (action === 'toggle-sidebar') {
         useAppStore.getState().toggleRailCollapsed();
-        return;
-      }
-      if (action === 'toggle-handoff') {
-        const st = useAppStore.getState();
-        st.setHandoffDockOpen(!st.handoffDockOpen);
         return;
       }
       if (action === 'toggle-changes') {

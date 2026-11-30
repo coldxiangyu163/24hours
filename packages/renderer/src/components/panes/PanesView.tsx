@@ -65,7 +65,6 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
-  const setQuickSendTargetPaneId = useAppStore((s) => s.setQuickSendTargetPaneId);
 
   const isCompactViewport = useIsCompactViewport();
   const stageRef = useRef<HTMLDivElement>(null);
@@ -338,7 +337,6 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     isPaneVisible={paneVisible}
                     layoutKey={layoutSignature}
                     onFocus={() => focusPane(cfg.id, false)}
-                    onQuickSend={() => setQuickSendTargetPaneId(cfg.id)}
                   />
                 </div>
               );

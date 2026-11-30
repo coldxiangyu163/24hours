@@ -236,6 +236,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(html).toContain('Ctrl+K');
     expect(html).toContain('Ctrl+,');
     expect(html).toContain('Ctrl+Shift+C');
+    expect(html).not.toContain('Ctrl+Shift+J');
     expect(html).toContain('F11');
     expect(html).toContain('F12');
     expect(html).toContain('Ctrl+Shift+I');
@@ -259,6 +260,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).toContain('切换工作区');
     expect(zhElectronHtml).toContain('设置与环境');
     expect(zhElectronHtml).toContain('向当前终端发送 SIGINT');
+    expect(zhElectronHtml).not.toContain('底部指令坞');
     expect(zhElectronHtml).toContain('系统托盘');
 
     // Desktop-only mode always renders Electron Desktop subtitle, Desktop Window section & tray footer
@@ -285,6 +287,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       macSections[0].rows.find((r) => r.label === 'Switch top tab (Panes & Board)')?.keys,
     ).toEqual(['⌘1–9']);
     expect(macSections[1].rows.find((r) => r.label === 'Copy / Paste')?.keys).toEqual(['⌘C', '⌘V']);
+    expect(macSections[1].rows.flatMap((row) => row.keys)).not.toContain('⇧⌘J');
     expect(macSections[2].rows.find((r) => r.label === 'Toggle Fullscreen')?.keys).toEqual(['⌃⌘F']);
     expect(macSections[2].rows.find((r) => r.label === 'Toggle DevTools')?.keys).toEqual(['⌥⌘I']);
 
@@ -376,6 +379,14 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
         },
       ],
     });
+    const paletteHtml = renderToStaticMarkup(createElement(CommandPalette, {
+      open: true,
+      onClose: vi.fn(),
+      onNewTask: vi.fn(),
+      onNewPatrol: vi.fn(),
+    }));
+    expect(paletteHtml).toContain('data-testid="command-item-layout-toggle-changes"');
+    expect(paletteHtml).not.toContain('data-testid="command-item-layout-toggle-handoff-dock"');
 
     const sidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
     expect(sidebarHtml).toContain('src="./favicon.svg"');
@@ -528,20 +539,12 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       }),
     ).toBe('toggle-zoom');
 
-    expect(
-      resolveGlobalAppShortcut({
-        key: 'J',
-        ctrlKey: true,
-        metaKey: false,
-        altKey: false,
-        shiftKey: true,
-      }),
-    ).toBe('toggle-handoff');
-
     // Never intercepts terminal keys (e.g. Ctrl+C, Ctrl+J newline, Ctrl+R) or invalid modifier combos
     for (const evt of [
       { key: 'c', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
       { key: 'j', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+      { key: 'J', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true },
+      { key: 'J', ctrlKey: false, metaKey: true, altKey: false, shiftKey: true },
       { key: 'r', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
       { key: ',', ctrlKey: true, metaKey: false, altKey: true, shiftKey: false },
       { key: ',', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true },

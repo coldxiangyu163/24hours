@@ -951,14 +951,6 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
       focusedPaneId: 'p-2',
       splitComparePaneId: null,
     });
-
-    // Quick-send automatically opens the bottom handoff dock
-    useAppStore.setState({ handoffDockOpen: false, quickSendTargetPaneId: null });
-    useAppStore.getState().setQuickSendTargetPaneId('p-2');
-    expect(useAppStore.getState()).toMatchObject({
-      quickSendTargetPaneId: 'p-2',
-      handoffDockOpen: true,
-    });
   });
 
   it('clamps and resets terminalFontSize and forwards queueIfStopped/deliveryMode on send & handoff', async () => {

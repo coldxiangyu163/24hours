@@ -48,7 +48,6 @@ export const PANES_EN = {
   'panes.card.interruptTitle': 'Interrupt (Ctrl+C)',
   'panes.card.stopTitle': 'Stop pane',
   'panes.card.restartTitle': 'Restart pane',
-  'panes.card.quickSendTitle': 'Send message / handoff to this pane',
   'panes.card.searchTitle': 'Search terminal (Cmd/Ctrl+F)',
   'panes.card.restoreTitle': 'Restore layout',
   'panes.card.maximizeTitle': 'Maximize pane',
@@ -66,27 +65,7 @@ export const PANES_EN = {
   'panes.terminal.jumpBottom': 'Jump to Bottom',
   'panes.terminal.jumpBottomTitle': 'Jump to latest output',
 
-  // QuickHandoffBar — Composer, options & activity popover
-  'panes.handoff.optionsTitle': 'Delivery & Task Options',
-  'panes.handoff.closeOptionsTitle': 'Close options (Esc)',
-  'panes.handoff.linkedTask': 'Linked Task',
-  'panes.handoff.linkedTaskTitle':
-    'Optionally link a task to route through task handoff tracking & review rounds',
-  'panes.handoff.noLinkedTask': 'No linked task',
-  'panes.handoff.kindLabel': 'Handoff Kind',
-  'panes.handoff.kindOption.human_note': 'Human Note',
-  'panes.handoff.kindOption.assign': 'Assign Task',
-  'panes.handoff.kindOption.review_request': 'Review Request',
-  'panes.handoff.kindOption.advisor_guidance': 'Advisor Guidance',
-  'panes.handoff.kindOption.advisor_escalation': 'Escalate',
-  'panes.handoff.draftShield': 'Draft Shield',
-  'panes.handoff.draftShieldTitle':
-    'Defer delivery if human typed recently in target pane',
-  'panes.handoff.waitIdle': 'Wait Idle',
-  'panes.handoff.waitIdleTitle': 'Queue until target pane reports idle or done',
-  'panes.handoff.queueIfStopped': 'Queue if stopped',
-  'panes.handoff.queueIfStoppedTitle':
-    'Queue message if target pane is stopped instead of failing immediately',
+  // QuickHandoffBar — Activity timeline
   'panes.handoff.activity': 'Activity',
   'panes.handoff.activityTitle': 'Activity',
   'panes.handoff.activityToggleTitle': 'View live handoff activity',
@@ -97,24 +76,6 @@ export const PANES_EN = {
   'panes.handoff.fromDaemon': 'daemon',
   'panes.handoff.fromPatrol': 'patrol',
   'panes.handoff.escalated': 'Escalated',
-  'panes.handoff.toLabel': 'To:',
-  'panes.handoff.targetPaneTitle': 'Target pane',
-  'panes.handoff.paneFallback': 'pane',
-  'panes.handoff.placeholder': 'Send guidance to {target}… ({shortcut})',
-  'panes.handoff.optionsToggleTitle': 'Delivery & Task Options',
-  'panes.handoff.optionsToggleWithShieldTitle':
-    'Delivery & Task Options (Draft Shield ON)',
-  'panes.handoff.draftShieldActiveDot': 'Draft Shield active',
-  'panes.handoff.customOptionsActiveDot': 'Custom task/delivery options active',
-  'panes.handoff.nudgeAdvisor': 'Nudge Advisor',
-  'panes.handoff.nudgeAdvisorTitle': 'Nudge Advisor to check active panes',
-  'panes.handoff.send': 'Send',
-  'panes.handoff.sendTitle': 'Send ({shortcut})',
-  'panes.handoff.sendToTarget': 'Send to {target}',
-  'panes.handoff.toggleDockTitle': 'Toggle command dock for {target} ({shortcut})',
-  'panes.handoff.pinDockTitle': 'Pin command dock open',
-  'panes.handoff.unpinDockTitle': 'Unpin command dock',
-  'panes.handoff.collapseDockTitle': 'Collapse command dock (Esc)',
 
   // Changes & Merge Companion Drawer
   'panes.changes.ariaLabel': 'Changes and Merge Gate companion drawer',
