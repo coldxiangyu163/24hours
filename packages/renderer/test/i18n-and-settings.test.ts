@@ -462,7 +462,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
   });
 
   it('shortens home-directory binary paths with ~/ while keeping full absolute path in tooltip', () => {
-    expect(formatDisplayBinaryPath('/home/coldxiangyu/.local/bin/claude')).toBe(
+    expect(formatDisplayBinaryPath('/home/dev/.local/bin/claude')).toBe(
       '~/.local/bin/claude',
     );
     expect(formatDisplayBinaryPath('/Users/alice/.nvm/bin/codex')).toBe('~/.nvm/bin/codex');
@@ -478,14 +478,14 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
           description: 'Anthropic coding CLI',
           detected: true,
           version: '1.0.24',
-          binaryPath: '/home/coldxiangyu/.local/bin/claude',
+          binaryPath: '/home/dev/.local/bin/claude',
           capabilities: { hooks: true, osc: true, resume: true, readOnly: true },
         },
       ],
     });
     const html = renderToStaticMarkup(createElement(AdaptersSection));
     expect(html).toContain('>~/.local/bin/claude<');
-    expect(html).toContain('title="点击复制：/home/coldxiangyu/.local/bin/claude"');
+    expect(html).toContain('title="点击复制：/home/dev/.local/bin/claude"');
   });
 
   it('localizes DaemonConnectionSection wsStatus and renders consistent 3-card headings', () => {
@@ -558,7 +558,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const wsActive = makeWorkspace({
       id: 'ws-alpha',
       name: 'PulseLedger Core',
-      repoPath: '/home/coldxiangyu/projects/pulseledger',
+      repoPath: '/home/dev/projects/pulseledger',
       defaultBranch: 'main',
       worktreeEnabled: true,
       mergeAuthority: 'human',
@@ -574,7 +574,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     });
 
     // Helper unit checks
-    expect(formatCompactHomePath('/home/coldxiangyu/projects/pulseledger')).toBe(
+    expect(formatCompactHomePath('/home/dev/projects/pulseledger')).toBe(
       '~/projects/pulseledger',
     );
     expect(formatCompactHomePath('/Users/alice/work/billing-api')).toBe('~/work/billing-api');

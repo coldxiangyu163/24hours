@@ -2,7 +2,7 @@
 # 24hours desktop workbench lifecycle script (start / stop / restart / status / logs)
 #
 # Safe to symlink anywhere on PATH, e.g.:
-#   ln -sf /home/coldxiangyu/personal/project/24hours/scripts/24hours.sh ~/.local/bin/24hours-app
+#   ln -sf /path/to/24hours/scripts/24hours.sh ~/.local/bin/24hours-app
 #
 # Usage:
 #   24hours.sh start   [--ui | --daemon] [--fg] [--build]
