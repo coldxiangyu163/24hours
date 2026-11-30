@@ -64,12 +64,13 @@ describe('shell and terminal presets', () => {
     expect(contrast(xtermTheme.foreground, xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it.each(THEME_PRESETS)('$id meets AA for white button labels and body text on all three reading surfaces', (preset) => {
+  it.each(THEME_PRESETS)('$id keeps action labels and body text readable in every state', (preset) => {
     const color = shellColors(preset);
     const accent = color('--accent');
-    expect(contrast('#ffffff', accent), 'accent button').toBeGreaterThanOrEqual(4.5);
+    expect(contrast('#ffffff', accent), 'ready and pending accent button').toBeGreaterThanOrEqual(5.48);
     expect(contrast('#ffffff', accent, (channel) => channel * 1.1), 'hovered accent button and shortcut').toBeGreaterThanOrEqual(4.5);
     expect(contrast('#ffffff', accent, (channel) => channel * 0.92 + 0.08), 'shortcut on 8% white').toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color('--text-secondary'), color('--bg-elevated')), 'unavailable action').toBeGreaterThanOrEqual(4.5);
     for (const surface of ['--bg-app', '--bg-surface', '--bg-terminal']) {
       expect(contrast(color('--text-primary'), color(surface)), surface).toBeGreaterThanOrEqual(4.5);
     }

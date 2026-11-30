@@ -319,17 +319,32 @@ describe('NewTaskModal', () => {
     await fill(destination(), other.id);
     expect(route('none').checked).toBe(true);
     await fill(title(), 'Keep my draft');
+    expectAccentAction(submit());
+    const shortcut = get('kbd', submit()).textContent;
     await act(() => useAppStore.setState({ workspaces: [workspace] }));
     expect(destination().selectedOptions[0]?.textContent).toBe('Workspace no longer available');
     expect(submit().disabled).toBe(true);
-    expect(submit().classList.contains('disabled:cursor-not-allowed')).toBe(true);
-    expect(submit().classList.contains('cursor-wait')).toBe(false);
+    expect([...submit().classList]).toEqual(expect.arrayContaining([
+      'cursor-not-allowed', 'border-[var(--border-default)]', 'bg-[var(--bg-elevated)]',
+      'text-[var(--text-secondary)]', 'forced-colors:border-[GrayText]', 'forced-colors:text-[GrayText]',
+    ]));
+    expect(submit().classList.contains('bg-[var(--accent)]')).toBe(false);
+    expect(submit().querySelector('kbd')).toBeNull();
+    await click(submit());
     await enter(title(), { ctrlKey: true });
+    await enter(title(), { metaKey: true });
     expect(apiClient.createTask).not.toHaveBeenCalled();
     expect(title().value).toBe('Keep my draft');
     await fill(destination(), workspace.id);
     expect(submit().disabled).toBe(false);
+    expectAccentAction(submit());
+    expect(get('kbd', submit()).textContent).toBe(shortcut);
     expect(route('none').checked).toBe(true);
+    await enter(title(), { ctrlKey: true });
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: 'Keep my draft', status: 'inbox',
+    }));
+    expect(handoffTask).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -531,7 +546,8 @@ describe('BoardView quick create', () => {
     expect(quick().value).toBe('');
   });
 
-  it('keeps text and attachments after a failed create and clears both after creation despite a dispatch failure', async () => {
+  it.each(['en', 'zh-CN'] as const)('shows busy feedback and preserves the draft on failed create in %s', async (locale) => {
+    await act(() => useAppStore.setState({ locale }));
     const create = Promise.withResolvers<TaskResponse>();
     vi.mocked(apiClient.createTask).mockReturnValueOnce(create.promise);
     handoffTask.mockRejectedValueOnce(new Error('Dispatch failed'));
@@ -544,12 +560,21 @@ describe('BoardView quick create', () => {
     expect(pending.disabled).toBe(true);
     expect(pending.getAttribute('aria-busy')).toBe('true');
     expectAccentAction(pending);
+    expect(get('span[aria-hidden="false"]', pending).textContent).toBe(translate(locale, 'board.newTaskModal.creating'));
+    expect(pending.querySelector('svg.lucide-loader-circle[aria-hidden="true"]')?.classList.contains('motion-reduce:animate-none')).toBe(true);
+    expect(pending.querySelector('svg.lucide-send')).toBeNull();
+    await click(pending);
+    expect(apiClient.createTask).toHaveBeenCalledTimes(1);
     await act(() => create.reject(new Error('Create failed')));
     expect(quick().value).toBe('  Preserve this  ');
     expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
     expect(handoffTask).not.toHaveBeenCalled();
 
-    await click(byId('board-quick-create-dispatch'));
+    const retry = byId<HTMLButtonElement>('board-quick-create-dispatch');
+    expect(retry.disabled).toBe(false);
+    expect(get('span[aria-hidden="false"]', retry).textContent).toBe(translate(locale, 'board.quickCreate.dispatchTo', { name: 'advisor' }));
+    expect(retry.querySelector('svg.lucide-send')).not.toBeNull();
+    await click(retry);
     expect(apiClient.createTask).toHaveBeenCalledTimes(2);
     expect(apiClient.createTask).toHaveBeenLastCalledWith(workspace.id, expect.objectContaining({
       title: 'Preserve this', source: 'manual', attachments: [attachment],

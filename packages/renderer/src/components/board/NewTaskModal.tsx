@@ -525,14 +525,16 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 type="submit"
                 data-testid="create-task-submit"
                 disabled={submitting || !selectedWorkspace}
-                className={`group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border border-transparent bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] forced-colors:focus-visible:outline-[Highlight] ${
-                  submitting ? 'cursor-wait' : 'cursor-pointer disabled:cursor-not-allowed'
+                className={`group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
+                  !submitting && !selectedWorkspace
+                    ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]'
+                    : `border-transparent bg-[var(--accent)] text-white forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${submitting ? 'cursor-wait' : 'cursor-pointer'}`
                 }`}
               >
                 <span>
                   {submitting ? t('board.newTaskModal.creating') : t('board.newTaskModal.create')}
                 </span>
-                {!submitting && (
+                {!submitting && selectedWorkspace && (
                   <kbd aria-hidden="true" className="font-mono-code hidden rounded border border-white/40 bg-white/8 px-1 py-0.5 text-[0.625rem] font-normal leading-none text-white group-hover/task-submit:bg-transparent @[21rem]:inline forced-colors:border-[ButtonText] forced-colors:text-[ButtonText]">
                     {submitShortcut}
                   </kbd>

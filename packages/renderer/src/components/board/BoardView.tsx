@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
   Filter,
+  Loader2,
   Paperclip,
   Radar,
   Search,
@@ -612,18 +613,30 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   data-testid="board-quick-create-dispatch"
                   disabled={quickCreateDisabled}
                   aria-busy={quickCreating}
-                  title={t('board.quickCreate.dispatchTitle', {
+                  title={quickCreateDisabled ? undefined : t('board.quickCreate.dispatchTitle', {
                     shortcut: modKey,
                     name: intakePane.name,
                   })}
                   onClick={() => void handleQuickCreate(true)}
-                  className={`inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md border border-transparent bg-[var(--accent)] px-2.5 text-[0.6875rem] font-medium text-white shadow-2xs enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] forced-colors:focus-visible:outline-[Highlight] ${
-                    quickCreating ? 'cursor-wait' : 'cursor-pointer disabled:cursor-not-allowed'
+                  className={`inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md border px-2.5 text-[0.6875rem] font-medium enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
+                    quickCreateDisabled && !quickCreating
+                      ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]'
+                      : `border-transparent bg-[var(--accent)] text-white shadow-2xs forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${quickCreating ? 'cursor-wait' : 'cursor-pointer'}`
                   }`}
                 >
-                  <Send className="h-2.5 w-2.5 shrink-0" />
-                  <span className="truncate">
-                    {t('board.quickCreate.dispatchTo', { name: intakePane.name })}
+                  {quickCreating ? (
+                    <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  ) : (
+                    <Send className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  )}
+                  {/* Both labels reserve space so the toolbar does not reflow during submission. */}
+                  <span className="grid min-w-0">
+                    <span aria-hidden={quickCreating} className="col-start-1 row-start-1 truncate aria-hidden:invisible">
+                      {t('board.quickCreate.dispatchTo', { name: intakePane.name })}
+                    </span>
+                    <span aria-hidden={!quickCreating} className="col-start-1 row-start-1 truncate aria-hidden:invisible">
+                      {t('board.newTaskModal.creating')}
+                    </span>
                   </span>
                 </button>
               )}
