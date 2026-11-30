@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_CLI_ADAPTERS } from '@24hours/shared';
+import { DEFAULT_CLI_ADAPTERS, type AlertKind } from '@24hours/shared';
 import {
   CliScanner,
   DaemonStore,
@@ -201,6 +201,161 @@ describe('SQLite DaemonStore CRUD & persistence', () => {
     expect(existsSync(join(cleanRepo, '.24hours', 'workspace.json'))).toBe(false);
 
     db.close();
+  });
+});
+
+describe('SQLite DaemonStore task alerts', () => {
+  function createFixture(store: DaemonStore) {
+    const workspace = store.createWorkspace({ name: 'Source', repoPath: makeTempDir('24h-alerts-') });
+    const task = store.createTask(workspace.id, { title: 'Task with alerts' })!;
+    const createAlert = (
+      kind: AlertKind,
+      scope: { workspaceId?: string; taskId?: string; paneId?: string } = { taskId: task.id },
+    ) =>
+      store.createAlert({
+        workspaceId: workspace.id,
+        kind,
+        severity: 'warning',
+        title: 'Task alert',
+        message: 'Task requires attention',
+        ...scope,
+      });
+    return { workspace, task, createAlert };
+  }
+
+  it('acknowledges only unread alerts for the requested workspace, task, and kinds', () => {
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const { workspace, task, createAlert } = createFixture(store);
+      const otherWorkspace = store.createWorkspace({
+        name: 'Other workspace',
+        repoPath: makeTempDir('24h-alerts-'),
+      });
+      const otherTask = store.createTask(workspace.id, { title: 'Other task' })!;
+      const escalated = createAlert('review_escalated');
+      const ready = createAlert('merge_ready');
+      const failed = createAlert('verify_failed');
+      const alreadyRead = createAlert('merge_ready');
+      const otherTaskAlert = createAlert('merge_ready', { taskId: otherTask.id });
+      const otherWorkspaceAlert = createAlert('merge_ready', {
+        workspaceId: otherWorkspace.id,
+        taskId: task.id,
+      });
+      const paneOnly = createAlert('merge_ready', { paneId: workspace.panes[0].id });
+      const existingTimestamp = '2000-01-01T00:00:00.000Z';
+      db.db
+        .prepare('UPDATE alerts SET acknowledged = 1, acknowledged_at = ? WHERE id = ?')
+        .run(existingTimestamp, alreadyRead.id);
+
+      expect(store.acknowledgeAlertsByTask(workspace.id, task.id, [])).toEqual([]);
+      expect(store.getAlert(ready.id)).toEqual(ready);
+      expect(store.acknowledgeAlertsByTask(workspace.id, 'missing-task')).toEqual([]);
+
+      const kinds = ['review_escalated', 'merge_ready'] as const;
+      const acknowledged = store.acknowledgeAlertsByTask(workspace.id, task.id, kinds);
+      expect(acknowledged.map((alert) => alert.id).sort()).toEqual([escalated.id, ready.id].sort());
+      const timestamp = acknowledged[0]?.acknowledgedAt;
+      expect(timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      for (const alert of acknowledged) {
+        expect(alert).toMatchObject({ acknowledged: true, acknowledgedAt: timestamp });
+      }
+      expect(store.acknowledgeAlertsByTask(workspace.id, task.id, kinds)).toEqual([]);
+
+      expect(store.acknowledgeAlertsByTask(workspace.id, task.id)).toEqual([
+        { ...failed, acknowledged: true, acknowledgedAt: expect.any(String) },
+      ]);
+      expect(store.acknowledgeAlertsByTask(workspace.id, task.id)).toEqual([]);
+      expect(store.getAlert(alreadyRead.id)?.acknowledgedAt).toBe(existingTimestamp);
+      for (const alert of [otherTaskAlert, otherWorkspaceAlert, paneOnly]) {
+        expect(store.getAlert(alert.id)).toEqual(alert);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('acknowledges every alert kind only when task deletion succeeds', () => {
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const { workspace, task, createAlert } = createFixture(store);
+      const ready = createAlert('merge_ready');
+      const failed = createAlert('verify_failed');
+      const taskRef = `#${task.seq}`;
+
+      store.updateTask(workspace.id, task.id, { status: 'done', archived: true });
+      expect(store.getAlert(ready.id)).toEqual(ready);
+
+      db.db.exec(`CREATE TRIGGER ignore_task_delete BEFORE DELETE ON tasks
+        BEGIN SELECT RAISE(IGNORE); END`);
+      expect(store.deleteTaskWithAlerts(workspace.id, taskRef)).toEqual({
+        deleted: false,
+        acknowledgedAlerts: [],
+      });
+      expect(store.getTask(task.id)).toBeDefined();
+      expect(store.getAlert(ready.id)).toEqual(ready);
+      expect(store.getAlert(failed.id)).toEqual(failed);
+      db.db.exec('DROP TRIGGER ignore_task_delete');
+
+      const result = store.deleteTaskWithAlerts(workspace.id, taskRef);
+      expect(result.deleted).toBe(true);
+      expect(result.acknowledgedAlerts.map((alert) => alert.id).sort()).toEqual(
+        [ready.id, failed.id].sort(),
+      );
+      expect(store.getTask(task.id)).toBeUndefined();
+      for (const alert of result.acknowledgedAlerts) {
+        expect(alert.acknowledged).toBe(true);
+        expect(store.getAlert(alert.id)).toEqual(alert);
+      }
+      expect(store.deleteTaskWithAlerts(workspace.id, taskRef)).toEqual({
+        deleted: false,
+        acknowledgedAlerts: [],
+      });
+      expect(store.deleteTask(workspace.id, taskRef)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('commits source alert acknowledgements with transfer and rolls them back on failed deletion', () => {
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const { workspace, task, createAlert } = createFixture(store);
+      const target = store.createWorkspace({ name: 'Target', repoPath: makeTempDir('24h-alerts-') });
+      const escalated = createAlert('review_escalated');
+      const failed = createAlert('verify_failed');
+
+      db.db.exec(`CREATE TRIGGER reject_task_delete BEFORE DELETE ON tasks
+        BEGIN SELECT RAISE(ABORT, 'cannot delete source'); END`);
+      expect(() => store.transferTask(workspace, task, target.id)).toThrow('cannot delete source');
+      expect(store.getTask(task.id)).toEqual(task);
+      expect(store.listTasks(target.id)).toEqual([]);
+      expect(store.getAlert(escalated.id)).toEqual(escalated);
+      expect(store.getAlert(failed.id)).toEqual(failed);
+      db.db.exec('DROP TRIGGER reject_task_delete');
+
+      expect(store.transferTask(workspace, task, target.id)).toMatchObject({
+        source: { id: task.id },
+        task: { workspaceId: target.id, title: task.title },
+        acknowledgedAlerts: expect.arrayContaining([
+          expect.objectContaining({ id: escalated.id, acknowledged: true }),
+          expect.objectContaining({ id: failed.id, acknowledged: true }),
+        ]),
+      });
+      expect(store.getTask(task.id)).toBeUndefined();
+      for (const alert of [escalated, failed]) {
+        expect(store.getAlert(alert.id)).toMatchObject({
+          workspaceId: workspace.id,
+          taskId: task.id,
+          acknowledged: true,
+        });
+      }
+      expect(store.listAlerts(target.id)).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 });
 

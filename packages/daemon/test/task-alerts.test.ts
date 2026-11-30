@@ -1,0 +1,598 @@
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request, type IncomingMessage } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket, { type RawData } from 'ws';
+import {
+  API_ROUTES,
+  type Alert,
+  type AlertKind,
+  type MergePreviewResponse,
+  type MergeStrategy,
+  type MergeTaskResponse,
+  type HandoffKind,
+  type PaneConfig,
+  type RecordReviewRequest,
+  type RecordReviewResponse,
+  type ReviewMode,
+  type Task,
+  type TaskResponse,
+  type TaskStatus,
+  type UpdateTaskRequest,
+  type WsServerEvent,
+} from '@24hours/shared';
+import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+
+const daemons: DaemonServerHandle[] = [];
+const tempDirs: string[] = [];
+const paneDefaults = {
+  adapterId: 'shell', autoRestart: false, persistent: false,
+} as const;
+
+async function streamTaskMutation<T>(
+  daemon: DaemonServerHandle,
+  path: string,
+  method: 'PATCH' | 'POST',
+  payload: object,
+  beforeBody: () => Promise<void>,
+): Promise<{ status: number | undefined; body: T }> {
+  const routeRead = Promise.withResolvers<void>();
+  const resolveTask = daemon.store.resolveTask.bind(daemon.store);
+  const spy = vi.spyOn(daemon.store, 'resolveTask').mockImplementationOnce((...args) => {
+    const task = resolveTask(...args);
+    routeRead.resolve();
+    return task;
+  });
+  const json = JSON.stringify(payload);
+  const pending = request(`${daemon.url}${path}`, {
+    method, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json) },
+  });
+  const response = once(pending, 'response') as Promise<[IncomingMessage]>;
+  void response.catch(() => {});
+  try {
+    pending.flushHeaders();
+    await routeRead.promise;
+    await beforeBody();
+    pending.end(json);
+    const [completed] = await response;
+    completed.setEncoding('utf8');
+    let body = '';
+    for await (const chunk of completed) body += chunk;
+    return { status: completed.statusCode, body: JSON.parse(body) as T };
+  } finally {
+    pending.destroy();
+    spy.mockRestore();
+  }
+}
+
+function failAcknowledgement(daemon: DaemonServerHandle): () => void {
+  daemon.database.db.exec(`
+    CREATE TEMP TRIGGER fail_alert_ack BEFORE UPDATE OF acknowledged ON alerts
+    WHEN OLD.acknowledged = 0 AND NEW.acknowledged = 1
+    BEGIN SELECT RAISE(ABORT, 'injected alert acknowledgement failure'); END
+  `);
+  return () => daemon.database.db.exec('DROP TRIGGER fail_alert_ack');
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function initRepo(repo: string): string {
+  git(repo, ['init', '-b', 'main']);
+  git(repo, ['config', 'user.name', '24hours Test']);
+  git(repo, ['config', 'user.email', 'test@24hours.local']);
+  git(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+  return git(repo, ['rev-parse', 'HEAD']);
+}
+
+async function subscribe(daemon: DaemonServerHandle, workspaceId: string) {
+  const socket = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}${API_ROUTES.WS}`);
+  const events: WsServerEvent[] = [];
+  socket.on('message', (raw) => events.push(JSON.parse(raw.toString()) as WsServerEvent));
+  await once(socket, 'open');
+  socket.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId }));
+  const flush = () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const onMessage = (raw: RawData) => {
+      if ((JSON.parse(raw.toString()) as WsServerEvent).type !== 'pong') return;
+      socket.off('message', onMessage);
+      resolve();
+    };
+    socket.on('message', onMessage);
+    socket.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+    return promise;
+  };
+  await flush();
+  return {
+    events,
+    flush,
+    updates: () => events.filter((event) => event.type === 'alert:updated'),
+  };
+}
+
+async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes', withAdvisor = true) {
+  const root = mkdtempSync(join(tmpdir(), '24h-task-alerts-'));
+  tempDirs.push(root);
+  const sourceDir = join(root, 'source');
+  const targetDir = join(root, 'target');
+  mkdirSync(sourceDir);
+  mkdirSync(targetDir);
+  const daemon = await startDaemonServer({
+    host: '127.0.0.1', port: 0, dbPath: ':memory:', dataDir: join(root, 'data'),
+    authToken: '', enableAutoStartPanes: false, enablePatrolScheduler: false,
+  });
+  daemons.push(daemon);
+  const { store } = daemon;
+  const workspace = store.createWorkspace({
+    name: 'Source', repoPath: sourceDir, worktreeEnabled: false, maxReviewRounds: 3, reviewMode,
+    panes: [
+      { ...paneDefaults, name: 'Dev', role: 'dev', permissionScope: 'workspace-write', order: 0 },
+      { ...paneDefaults, name: 'Review A', role: 'review', permissionScope: 'read-only', order: 1 },
+      { ...paneDefaults, name: 'Review B', role: 'review', permissionScope: 'read-only', order: 2 },
+      ...(withAdvisor ? [{
+        ...paneDefaults, name: 'Advisor', role: 'advisor', permissionScope: 'read-only', order: 3,
+      } as const] : []),
+    ],
+  });
+  const target = store.createWorkspace({ name: 'Target', repoPath: targetDir, panes: [] });
+  const [dev, reviewA, reviewB, advisor] = workspace.panes;
+  const ws = await subscribe(daemon, workspace.id);
+  const task = (status: TaskStatus, metadata?: Task['metadata']) =>
+    store.createTask(workspace.id, { title: `${status} task`, status, metadata })!;
+  const alert = (task: Task, kind: AlertKind) => store.createAlert({
+    workspaceId: task.workspaceId, taskId: task.id, kind, severity: 'info', title: kind, message: '',
+  });
+  const send = (path: string, method: string, body: object) => fetch(`${daemon.url}${path}`, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const mutate = async (path: string, method: string, body: object): Promise<Task> => {
+    const response = await send(path, method, body);
+    expect(response.status).toBe(200);
+    return ((await response.json()) as TaskResponse).task;
+  };
+  const patch = (task: Task, body: UpdateTaskRequest) =>
+    mutate(API_ROUTES.task(workspace.id, task.id), 'PATCH', body);
+  const review = (task: Task, pane: PaneConfig, decision: RecordReviewRequest['decision']) =>
+    mutate(API_ROUTES.taskReview(workspace.id, task.id), 'POST', {
+      reviewerPaneId: pane.id, decision, summary: decision,
+    });
+  const handoff = (task: Task, from: PaneConfig, to: PaneConfig, kind: HandoffKind) =>
+    mutate(API_ROUTES.taskHandoff(workspace.id, task.id), 'POST', {
+      fromPaneId: from.id, toPaneId: to.id, kind, message: kind, queueIfStopped: true,
+    });
+  const expectAcknowledged = async (updated: Alert[], untouched: Alert[] = []) => {
+    await ws.flush();
+    const updates = ws.updates();
+    expect(updates.map(({ alert }) => alert.id).sort()).toEqual(updated.map(({ id }) => id).sort());
+    for (const event of updates) {
+      expect(event.workspaceId).toBe(workspace.id);
+      expect(event.alert).toMatchObject({ acknowledged: true, acknowledgedAt: expect.any(String) });
+      expect(event.alert).toEqual(store.getAlert(event.alert.id));
+    }
+    for (const original of untouched) expect(store.getAlert(original.id)).toEqual(original);
+  };
+  return { daemon, workspace, target, dev, reviewA, reviewB, advisor, ws, task, alert, send, patch, review, handoff, expectAcknowledged };
+}
+
+afterEach(async () => {
+  while (daemons.length > 0) await daemons.pop()!.stop();
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+describe('task alert lifecycle', () => {
+  it.each(['advisor_synthesizes', 'dual_consensus'] as const)(
+    'acknowledges escalation before %s publishes merge readiness', async (mode) => {
+      const f = await fixture(mode);
+      const task = f.task('review');
+      await f.handoff(task, f.reviewA, f.advisor, 'advisor_escalation');
+      const escalation = f.daemon.store.listAlerts(f.workspace.id).find((alert) => alert.kind === 'review_escalated')!;
+      const input = f.alert(task, 'human_input_needed');
+      expect(escalation).toMatchObject({ taskId: task.id, acknowledged: false });
+
+      if (mode === 'dual_consensus') {
+        expect((await f.review(task, f.reviewA, 'approved')).status).toBe('review');
+        expect(f.daemon.store.getAlert(escalation.id)).toEqual(escalation);
+      }
+      const approver = mode === 'dual_consensus' ? f.reviewB : f.advisor;
+      expect(await f.review(task, approver, 'approved')).toMatchObject({
+        status: 'ready', metadata: { escalatedToAdvisor: false },
+      });
+      await f.expectAcknowledged([escalation], [input]);
+      const readiness = f.daemon.store.listAlerts(f.workspace.id).find((alert) => alert.kind === 'merge_ready')!;
+      expect(readiness).toMatchObject({ taskId: task.id, acknowledged: false });
+      expect(f.ws.events.filter((event) =>
+        (event.type === 'alert:updated' && event.alert.id === escalation.id) ||
+        (event.type === 'alert:created' && event.alert.id === readiness.id),
+      ).map(({ type }) => type)).toEqual(['alert:updated', 'alert:created']);
+    },
+  );
+
+  const patches: Array<{ status: TaskStatus; change: UpdateTaskRequest; kinds: AlertKind[] }> = [
+    { status: 'ready', change: { status: 'done' }, kinds: ['review_escalated', 'merge_ready'] },
+    { status: 'active', change: { archived: true }, kinds: ['review_escalated', 'merge_ready'] },
+    { status: 'ready', change: { status: 'review' }, kinds: ['merge_ready'] },
+    { status: 'ready', change: { status: 'active' }, kinds: ['merge_ready'] },
+    { status: 'ready', change: { status: 'inbox' }, kinds: ['merge_ready'] },
+    { status: 'review', change: { status: 'ready' }, kinds: ['review_escalated'] },
+  ];
+
+  it.each(patches)(
+    'acknowledges $kinds on PATCH from $status to $change', async ({ status, change, kinds }) => {
+      const f = await fixture();
+      const task = f.task(status);
+      const alerts = [f.alert(task, 'review_escalated'), f.alert(task, 'merge_ready'), f.alert(task, 'human_input_needed')];
+      expect(await f.patch(task, change)).toMatchObject(change);
+      await f.patch(task, change);
+      await f.expectAcknowledged(
+        alerts.filter((alert) => kinds.includes(alert.kind)),
+        alerts.filter((alert) => !kinds.includes(alert.kind)),
+      );
+    },
+  );
+
+  it('uses the status at the time a streamed PATCH body finishes', async () => {
+    const f = await fixture();
+    const task = f.task('active');
+    const path = API_ROUTES.task(f.workspace.id, task.id);
+    const readiness: Alert[] = [];
+    const completed = await streamTaskMutation<TaskResponse>(f.daemon, path, 'PATCH', { status: 'review' }, async () => {
+      expect((await f.patch(task, { status: 'ready' })).status).toBe('ready');
+      readiness.push(f.alert(task, 'merge_ready'));
+    });
+
+    expect(completed.status).toBe(200);
+    expect(completed.body.task.status).toBe('review');
+    expect(f.daemon.store.getTask(task.id)?.status).toBe('review');
+    await f.expectAcknowledged(readiness);
+  });
+
+  it('clears both legacy alert kinds when an already archived task is explicitly archived again', async () => {
+    const f = await fixture();
+    const task = f.task('review');
+    expect((await f.patch(task, { archived: true })).archived).toBe(true);
+    const escalation = f.alert(task, 'review_escalated');
+    const readiness = f.alert(task, 'merge_ready');
+    const unrelated = f.alert(task, 'human_input_needed');
+
+    expect((await f.patch(task, { archived: true })).archived).toBe(true);
+    await f.expectAcknowledged([escalation, readiness], [unrelated]);
+    expect(f.daemon.store.listTaskEvents(task.id).filter((event) => event.type === 'archived')).toHaveLength(1);
+  });
+
+  it.each(['PATCH', 'Advisor approval'] as const)('rolls back %s when alert acknowledgement fails', async (via) => {
+    const f = await fixture();
+    const { store } = f.daemon;
+    const task = f.task('review', { escalatedToAdvisor: true });
+    const escalation = f.alert(task, 'review_escalated');
+    const before = store.getTask(task.id);
+    const history = store.listTaskEvents(task.id);
+    const send = via === 'PATCH'
+      ? () => f.send(API_ROUTES.task(f.workspace.id, task.id), 'PATCH', { status: 'ready' })
+      : () => f.send(API_ROUTES.taskReview(f.workspace.id, task.id), 'POST', {
+          reviewerPaneId: f.advisor.id, decision: 'approved', summary: 'Approved with checks',
+        });
+    const recover = failAcknowledgement(f.daemon);
+    const failed = await send();
+
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain('injected alert acknowledgement failure');
+    expect(store.getTask(task.id)).toEqual(before);
+    expect(store.listTaskEvents(task.id)).toEqual(history);
+    await f.expectAcknowledged([], [escalation]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated' || event.type === 'alert:created')).toEqual([]);
+
+    recover();
+    const retry = await send();
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ task: { status: 'ready' } });
+    expect(store.listTaskEvents(task.id).filter((event) => event.type === 'status_changed')).toHaveLength(1);
+    if (via === 'Advisor approval') {
+      expect(store.getTask(task.id)?.reviewVerdicts).toMatchObject([{ decision: 'approved', reviewerPaneId: f.advisor.id }]);
+      expect(store.listTaskEvents(task.id).filter((event) => event.type === 'review_recorded')).toHaveLength(1);
+    }
+    await f.expectAcknowledged([escalation]);
+  });
+
+  it.each([
+    { kind: 'review_recorded', table: 'task_events', column: 'type' },
+    { kind: 'merge_ready', table: 'alerts', column: 'kind' },
+  ])('rolls back approval when inserting $kind fails, then records it once on retry', async ({ kind, table, column }) => {
+    const f = await fixture();
+    const { database, store } = f.daemon;
+    const headSha = initRepo(f.workspace.repoPath);
+    const task = f.task('review', { escalatedToAdvisor: true });
+    const before = store.updateTask(f.workspace.id, task.id, { branchName: 'main' });
+    const escalation = f.alert(task, 'review_escalated');
+    const history = store.listTaskEvents(task.id);
+    const request: RecordReviewRequest = {
+      reviewerPaneId: f.advisor.id, decision: 'approved', headSha, summary: 'Approved with checks',
+    };
+    const approve = () => f.send(API_ROUTES.taskReview(f.workspace.id, task.id), 'POST', request);
+    database.db.exec(`CREATE TEMP TRIGGER fail_review_insert BEFORE INSERT ON ${table}
+      WHEN NEW.${column} = '${kind}' BEGIN SELECT RAISE(ABORT, 'injected review insert failure'); END`);
+
+    const failed = await approve();
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain('injected review insert failure');
+    expect(store.getTask(task.id)).toEqual(before);
+    expect(store.listTaskEvents(task.id)).toEqual(history);
+    expect(store.listAlerts(f.workspace.id)).toEqual([escalation]);
+    const published = () => f.ws.events.filter((event) =>
+      event.type === 'alert:updated' || event.type === 'alert:created' || event.type === 'board:updated',
+    );
+    await f.ws.flush();
+    expect(published()).toEqual([]);
+
+    database.db.exec('DROP TRIGGER fail_review_insert');
+    const retried = await approve();
+    expect(retried.status).toBe(200);
+    const { verdict, task: updated } = (await retried.json()) as RecordReviewResponse;
+    expect(verdict).toMatchObject({ decision: 'approved', headSha, summary: request.summary });
+    expect(updated).toMatchObject({ status: 'ready', reviewedSha: headSha, reviewVerdicts: [verdict] });
+    expect(store.listTaskEvents(task.id).filter((event) => event.type === 'review_recorded')).toMatchObject([
+      { payload: { decision: 'approved', headSha } },
+    ]);
+    const readiness = store.listAlerts(f.workspace.id, { unacknowledgedOnly: true });
+    expect(readiness).toMatchObject([{ taskId: task.id, kind: 'merge_ready', acknowledged: false }]);
+    await f.expectAcknowledged([escalation]);
+    expect(published()).toMatchObject([
+      { type: 'alert:updated', alert: { id: escalation.id, acknowledged: true } },
+      { type: 'alert:created', alert: { id: readiness[0].id, kind: 'merge_ready', acknowledged: false } },
+      { type: 'board:updated', reason: 'task_updated', task: { id: task.id, status: 'ready' } },
+    ]);
+  });
+
+  it('previews and retries the original squash after Git removed its worktree and SQLite rolled back', async () => {
+    const f = await fixture();
+    const { store } = f.daemon;
+    const workspace = store.updateWorkspace(f.workspace.id, { worktreeEnabled: true, defaultBranch: 'main' })!;
+    const repo = workspace.repoPath;
+    initRepo(repo);
+    const task = f.task('ready');
+    const { worktreePath, branchName } = await f.daemon.gitManager.ensureTaskWorktree(workspace, task);
+    writeFileSync(join(worktreePath, 'task-change.txt'), 'change for SQLite rollback test\n');
+    git(worktreePath, ['add', 'task-change.txt']);
+    git(worktreePath, ['commit', '-m', 'Implement task change']);
+    const expectedHeadSha = git(worktreePath, ['rev-parse', 'HEAD']);
+    const escalation = f.alert(task, 'review_escalated');
+    const readiness = f.alert(task, 'merge_ready');
+    const input = f.alert(task, 'human_input_needed');
+    const before = store.getTask(task.id);
+    const history = store.listTaskEvents(task.id);
+    const send = (sha = expectedHeadSha, strategy: MergeStrategy = 'squash') => f.send(API_ROUTES.taskMerge(workspace.id, task.id), 'POST', {
+      expectedHeadSha: sha, strategy, confirmHumanApproval: true, cleanupWorktree: true,
+    });
+    await f.ws.flush();
+    f.ws.events.length = 0;
+    const recover = failAcknowledgement(f.daemon);
+    const failed = await send();
+
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain('injected alert acknowledgement failure');
+    expect(store.getTask(task.id)).toEqual(before);
+    expect(store.listTaskEvents(task.id)).toEqual(history);
+    await f.expectAcknowledged([], [escalation, readiness, input]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated' || event.type === 'alert:created')).toEqual([]);
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(git(repo, ['branch', '--list', branchName])).toBe('');
+    expect(git(repo, ['show', 'HEAD:task-change.txt'])).toBe('change for SQLite rollback test');
+    const mergedSha = git(repo, ['rev-parse', 'HEAD']);
+
+    recover();
+    const wrongSha = `${expectedHeadSha[0] === '0' ? '1' : '0'}${expectedHeadSha.slice(1)}`;
+    const rejected = await send(wrongSha);
+    expect(rejected.status).toBe(409);
+    expect(await rejected.text()).toContain('SHA_MISMATCH');
+    const loadPreview = () => fetch(`${f.daemon.url}${API_ROUTES.taskMergePreview(workspace.id, task.id)}`);
+    git(repo, ['branch', branchName, mergedSha]);
+    const changedBranch = await loadPreview();
+    expect(changedBranch.status).toBe(409);
+    expect(await changedBranch.text()).toContain('MERGE_FINALIZATION_PENDING');
+    git(repo, ['branch', '-d', branchName]);
+
+    store.updateTask(workspace.id, task.id, { branchName: 'other-checkout' });
+    const changedCheckout = await loadPreview();
+    expect(changedCheckout.status).toBe(409);
+    expect(await changedCheckout.text()).toContain('The task checkout changed');
+    store.updateTask(workspace.id, task.id, { branchName });
+
+    git(repo, ['commit', '--allow-empty', '-m', 'Another commit after the squash']);
+    const targetSha = git(repo, ['rev-parse', 'HEAD']);
+    writeFileSync(join(repo, 'uncommitted.txt'), 'Unrelated local change\n');
+    const response = await loadPreview();
+    expect(response.status).toBe(200);
+    const { preview } = (await response.json()) as MergePreviewResponse;
+    expect(preview).toMatchObject({
+      sourceBranch: branchName, targetBranch: 'main', headSha: expectedHeadSha, targetSha,
+      canMerge: true, pendingFinalizationStrategy: 'squash', hasMainRepoChanges: true,
+      warnings: [expect.stringContaining('Git merge already completed')],
+    });
+    const wrongStrategy = await send(preview.headSha, 'merge');
+    expect(wrongStrategy.status).toBe(409);
+    expect(await wrongStrategy.text()).toContain('original strategy');
+
+    const retry = await send(preview.headSha, preview.pendingFinalizationStrategy);
+    expect(retry.status).toBe(200);
+    const { result, task: updated } = (await retry.json()) as MergeTaskResponse;
+    expect(result).toMatchObject({ mergedSha, headSha: expectedHeadSha, worktreeCleaned: true });
+    expect(updated).toMatchObject({ status: 'done', mergedSha });
+    expect(updated.worktreePath).toBeUndefined();
+    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(targetSha);
+    expect(store.listTaskEvents(task.id).filter((event) => event.type === 'merged'))
+      .toMatchObject([{ payload: { mergedSha, worktreeCleaned: true } }]);
+    await f.expectAcknowledged([escalation, readiness], [input]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated'))
+      .toMatchObject([{ reason: 'task_merged', task: { id: task.id, status: 'done' } }]);
+  });
+
+  it.each([
+    { via: 'approval', withAdvisor: true, completed: { archived: true } },
+    { via: 'review', withAdvisor: true, completed: { archived: true } },
+    { via: 'review', withAdvisor: false, completed: { archived: true } },
+    { via: 'handoff', withAdvisor: true, completed: { archived: true } },
+    { via: 'handoff', withAdvisor: false, completed: { archived: true } },
+    { via: 'review', withAdvisor: false, completed: { status: 'done' } },
+    { via: 'handoff', withAdvisor: false, completed: { status: 'done' } },
+  ] as const)('retains late $via audit after $completed with Advisor=$withAdvisor', async ({ via, withAdvisor, completed }) => {
+    const f = await fixture('advisor_synthesizes', withAdvisor);
+    const { store } = f.daemon;
+    const task = f.task('review');
+    const escalation = f.alert(task, 'review_escalated');
+    const readiness = f.alert(task, 'merge_ready');
+    const approved = via === 'approval';
+    const path = via === 'handoff' ? API_ROUTES.taskHandoff(f.workspace.id, task.id) : API_ROUTES.taskReview(f.workspace.id, task.id);
+    const payload = via === 'handoff'
+      ? { fromPaneId: f.reviewA.id, toPaneId: f.advisor?.id ?? f.dev.id, kind: 'advisor_escalation', message: 'Late escalation' }
+      : { reviewerPaneId: approved ? f.advisor.id : f.reviewA.id, decision: approved ? 'approved' : 'escalated', summary: 'Late verdict', notifyPaneId: approved ? f.dev.id : undefined };
+    const response = await streamTaskMutation<RecordReviewResponse>(f.daemon, path, 'POST', payload, async () => {
+      expect(await f.patch(task, completed)).toMatchObject(completed);
+      await f.expectAcknowledged([escalation, readiness]);
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.task).toMatchObject(completed);
+    expect(store.getTask(task.id)).toMatchObject(completed);
+    const history = store.listTaskEvents(task.id);
+    if (via !== 'handoff') {
+      expect(response.body.verdict.decision).toBe(approved ? 'approved' : 'escalated');
+      expect(store.getTask(task.id)?.reviewVerdicts).toContainEqual(response.body.verdict);
+      expect(history).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'review_recorded' })]));
+    }
+    if (!approved) expect(history).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'escalated' })]));
+    if (via === 'handoff' || withAdvisor) {
+      expect(response.body.handoff).toMatchObject({ taskId: task.id, kind: approved ? 'review_approved' : 'advisor_escalation' });
+      expect(store.listHandoffs(f.workspace.id, { taskId: task.id })).toContainEqual(response.body.handoff);
+    }
+    await f.expectAcknowledged([escalation, readiness]);
+    expect(store.listAlerts(f.workspace.id, { unacknowledgedOnly: true })).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'alert:created')).toEqual([]);
+  });
+
+  it.each(['review', 'handoff'] as const)('uses the archived task after %s escalation delivery resumes', async (via) => {
+    const f = await fixture();
+    const task = f.task('review');
+    const previous = f.alert(task, 'review_escalated');
+    const { orchestrator, store } = f.daemon;
+    const sendToPane = orchestrator.sendToPane.bind(orchestrator);
+    const sent = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const spy = vi.spyOn(orchestrator, 'sendToPane').mockImplementationOnce(async (...args) => {
+      const handoff = await sendToPane(...args);
+      sent.resolve();
+      await resume.promise;
+      return handoff;
+    });
+    const operation = via === 'review' ? f.review(task, f.reviewA, 'escalated')
+      : f.handoff(task, f.reviewA, f.advisor, 'advisor_escalation');
+    try {
+      await Promise.race([sent.promise, operation.then(() => { throw new Error('Escalation skipped pane delivery'); })]);
+      expect((await f.patch(task, { archived: true })).archived).toBe(true);
+      await f.expectAcknowledged([previous]);
+    } finally {
+      resume.resolve();
+      spy.mockRestore();
+    }
+
+    expect((await operation).archived).toBe(true);
+    expect(store.listHandoffs(f.workspace.id, { taskId: task.id })).toMatchObject([{ kind: 'advisor_escalation' }]);
+    expect(store.listTaskEvents(task.id)).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'escalated' })]));
+    await f.expectAcknowledged([previous]);
+    expect(store.listAlerts(f.workspace.id, { unacknowledgedOnly: true })).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'alert:created')).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated').at(-1))
+      .toMatchObject({ task: { id: task.id, archived: true } });
+  });
+
+  it('does not recreate an escalation when a streamed handoff outlives task deletion', async () => {
+    const f = await fixture();
+    const task = f.task('review');
+    const previous = f.alert(task, 'review_escalated');
+    const payload = { fromPaneId: f.reviewA.id, toPaneId: f.advisor.id, kind: 'advisor_escalation', message: 'Late escalation' };
+    const response = await streamTaskMutation(f.daemon, API_ROUTES.taskHandoff(f.workspace.id, task.id), 'POST', payload, async () => {
+      const deleted = await fetch(`${f.daemon.url}${API_ROUTES.task(f.workspace.id, task.id)}`, { method: 'DELETE' });
+      expect(deleted.status).toBe(200);
+    });
+
+    expect(response.status).toBe(404);
+    expect(f.daemon.store.getTask(task.id)).toBeUndefined();
+    await f.expectAcknowledged([previous]);
+    expect(f.daemon.store.listAlerts(f.workspace.id, { unacknowledgedOnly: true })).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'alert:created')).toEqual([]);
+  });
+
+  it('resolves an escalation when the Advisor advances the task by approval handoff', async () => {
+    const f = await fixture();
+    const task = f.task('review');
+    const escalation = f.alert(task, 'review_escalated');
+    const readiness = f.alert(task, 'merge_ready');
+    expect((await f.handoff(task, f.advisor, f.dev, 'review_approved')).status).toBe('ready');
+    await f.expectAcknowledged([escalation], [readiness]);
+  });
+
+  it.each(['review request', 'approval without consensus', 'changes requested'] as const)(
+    'acknowledges merge readiness when %s moves the task out of ready', async (action) => {
+      const f = await fixture('dual_consensus');
+      const task = f.task('ready');
+      const escalation = f.alert(task, 'review_escalated');
+      const readiness = f.alert(task, 'merge_ready');
+      if (action === 'review request') {
+        expect((await f.handoff(task, f.dev, f.reviewA, 'review_request')).status).toBe('review');
+      } else if (action === 'approval without consensus') {
+        expect((await f.handoff(task, f.reviewA, f.dev, 'review_approved')).status).toBe('review');
+      } else {
+        expect((await f.review(task, f.reviewA, 'changes_requested')).status).toBe('active');
+      }
+      await f.expectAcknowledged([readiness], [escalation]);
+    },
+  );
+
+  it.each([
+    { via: 'review', status: 'ready' },
+    { via: 'handoff', status: 'review' },
+  ] as const)('resolves the escalation when the Advisor requests rework by $via', async ({ via, status }) => {
+    const f = await fixture();
+    const task = f.task(status, { escalatedToAdvisor: true, needsHumanReview: true, retained: 'value' });
+    const alerts = [f.alert(task, 'review_escalated')];
+    if (status === 'ready') alerts.push(f.alert(task, 'merge_ready'));
+    const updated = via === 'review'
+      ? await f.review(task, f.advisor, 'changes_requested')
+      : await f.handoff(task, f.advisor, f.dev, 'review_feedback');
+    expect(updated).toMatchObject({
+      status: 'active', metadata: { escalatedToAdvisor: false, needsHumanReview: false, retained: 'value' },
+    });
+    await f.expectAcknowledged(alerts);
+  });
+
+  it.each(['delete', 'transfer'] as const)('publishes exactly one acknowledgement per source-task alert on %s', async (action) => {
+    const f = await fixture();
+    const task = f.task('review');
+    const { store } = f.daemon;
+    const previouslyRead = store.acknowledgeAlert(f.workspace.id, f.alert(task, 'review_escalated').id)!;
+    const openAlerts = [f.alert(task, 'review_escalated'), f.alert(task, 'merge_ready'), f.alert(task, 'human_input_needed')];
+    const otherTask = f.alert(f.task('active'), 'review_escalated');
+    const paneOnly = store.createAlert({
+      workspaceId: f.workspace.id, paneId: f.dev.id, kind: 'human_input_needed', severity: 'warning', title: 'Pane input', message: '',
+    });
+    const targetClient = await subscribe(f.daemon, f.target.id);
+    const path = action === 'delete'
+      ? API_ROUTES.task(f.workspace.id, task.id)
+      : API_ROUTES.taskTransfer(f.workspace.id, task.id);
+    const send = () => fetch(`${f.daemon.url}${path}`, action === 'delete' ? { method: 'DELETE' } : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetWorkspaceId: f.target.id }),
+    });
+
+    expect((await send()).status).toBe(200);
+    expect(store.getTask(task.id)).toBeUndefined();
+    expect((await send()).status).toBe(404);
+    await f.expectAcknowledged(openAlerts, [previouslyRead, otherTask, paneOnly]);
+    expect(store.listAlerts(f.workspace.id, { unacknowledgedOnly: true }).map(({ id }) => id).sort())
+      .toEqual([otherTask.id, paneOnly.id].sort());
+    expect(store.listAlerts(f.target.id)).toEqual([]);
+    await targetClient.flush();
+    expect(targetClient.updates()).toEqual([]);
+  });
+});

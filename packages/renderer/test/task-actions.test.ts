@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import type { Alert, MergePreview, Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -421,5 +421,158 @@ describe('task transfer', () => {
     expect(apiClient.transferTask).toHaveBeenNthCalledWith(2, advisorTarget.id, nextTask.id, {
       targetWorkspaceId: source.id, dispatchToAdvisor: false,
     });
+  });
+});
+
+describe('board review escalations', () => {
+  function makeEscalation(task: Task): Alert {
+    return {
+      id: `escalation-${task.id}`,
+      workspaceId: task.workspaceId,
+      kind: 'review_escalated',
+      severity: 'warning',
+      title: `Review escalated for ${task.title}`,
+      message: '',
+      taskId: task.id,
+      acknowledged: false,
+      createdAt: timestamp,
+    };
+  }
+
+  const archivedTask = { ...makeTask('archived', source.id, 'active'), archived: true };
+
+  it.each([
+    { state: 'done', task: doneTask, tasks: [doneTask] },
+    { state: 'archived', task: archivedTask, tasks: [archivedTask] },
+    { state: 'missing', task: inboxTask, tasks: [] },
+  ])('hides an escalation for a $state task', async ({ task, tasks }) => {
+    await act(() => useAppStore.setState({ tasks, alerts: [makeEscalation(task)] }));
+    expect(query('board-alerts-banner')).toBeNull();
+  });
+
+  it('hides the previous workspace’s escalation when switching starts', async () => {
+    const alert = makeEscalation(inboxTask);
+    await act(() => useAppStore.setState({ alerts: [alert] }));
+    expect(byId('board-alerts-banner').textContent).toContain(alert.title);
+
+    await act(() => useAppStore.setState({ activeWorkspaceId: advisorTarget.id, loadingSnapshot: true }));
+    expect(query('kanban-board')).not.toBeNull();
+    expect(query('board-alerts-banner')).toBeNull();
+  });
+
+  it('hides escalations when either the alert or task belongs to a different workspace', async () => {
+    const staleTask = makeTask('stale', advisorTarget.id, 'active');
+    await act(() => useAppStore.setState({
+      tasks: [inboxTask, staleTask],
+      alerts: [
+        { ...makeEscalation(inboxTask), workspaceId: advisorTarget.id },
+        { ...makeEscalation(staleTask), workspaceId: source.id },
+      ],
+    }));
+    expect(query('board-alerts-banner')).toBeNull();
+  });
+
+  it('shows active and review escalations in alert order and hides them on WebSocket acknowledgement', async () => {
+    const activeTask = makeTask('active', source.id, 'active');
+    const reviewTask = makeTask('review', source.id, 'review');
+    const tasks = [activeTask, reviewTask];
+    const alerts = [makeEscalation(reviewTask), makeEscalation(activeTask)];
+    const acknowledgedAt = '2026-11-27T00:01:00.000Z';
+    await act(() => useAppStore.setState({ tasks, alerts }));
+
+    for (const alert of alerts) {
+      expect(byId('board-alerts-banner').textContent).toContain(alert.title);
+      await act(() => useAppStore.getState().handleWsEvent({
+        type: 'alert:updated',
+        workspaceId: source.id,
+        alert: { ...alert, acknowledged: true, acknowledgedAt },
+        ts: acknowledgedAt,
+      }));
+    }
+
+    expect(query('board-alerts-banner')).toBeNull();
+    for (const task of tasks) {
+      expect(query(card(task))).not.toBeNull();
+      expect(getTask(source.id, task.id).status).toBe(task.status);
+    }
+  });
+
+  it('keeps the newest 100 alerts when an older task alert is acknowledged', async () => {
+    const reviewTask = makeTask('review', source.id, 'review');
+    const escalation = makeEscalation(reviewTask);
+    const older = {
+      ...makeEscalation(doneTask), kind: 'merge_ready' as const, createdAt: '2026-11-26T00:00:00.000Z',
+    };
+    const acknowledgedAt = '2026-11-28T00:00:00.000Z';
+    const newer = Array.from({ length: 99 }, (_, index) => ({
+      ...older,
+      id: `acknowledged-${index}`,
+      acknowledged: true,
+      acknowledgedAt,
+      createdAt: new Date(Date.parse(timestamp) + (99 - index) * 1000).toISOString(),
+    }));
+    await act(() => useAppStore.setState({ tasks: [reviewTask, doneTask], alerts: [...newer, escalation] }));
+    expect(byId('alerts-count').textContent).toBe('1');
+    expect(byId('board-alerts-banner').textContent).toContain(escalation.title);
+
+    await act(() => useAppStore.getState().handleWsEvent({
+      type: 'alert:updated',
+      workspaceId: source.id,
+      alert: { ...older, acknowledged: true, acknowledgedAt },
+      ts: acknowledgedAt,
+    }));
+
+    expect(useAppStore.getState().alerts).toEqual([...newer, escalation]);
+    expect(byId('alerts-count').textContent).toBe('1');
+    expect(byId('board-alerts-banner').textContent).toContain(escalation.title);
+  });
+});
+
+describe('pending Merge Gate finalization', () => {
+  it.each(['drawer', 'quick merge'] as const)('retries the original squash from %s', async (entry) => {
+    const task: Task = {
+      ...makeTask('pending-merge', source.id, 'ready'), branchName: '24h/squash-task',
+    };
+    const headSha = 'a'.repeat(40);
+    const targetSha = 'b'.repeat(40);
+    const preview: MergePreview = {
+      taskId: task.id, workspaceId: source.id, sourceBranch: task.branchName!, targetBranch: 'main',
+      worktreePath: '/tmp/squash-task', headSha, targetSha, shaMatchesVerification: false,
+      shaMatchesReview: true, verificationOptional: false, canMerge: true,
+      pendingFinalizationStrategy: 'squash', hasWorktreeChanges: false, hasMainRepoChanges: true,
+      aheadCount: 0, behindCount: 0, canFastForward: false, conflictFiles: [],
+      mergeAuthority: 'human', diffStat: '', filesChanged: [], warnings: ['Git merge already completed locally.'],
+    };
+    const mergedTask: Task = { ...task, status: 'done', mergedSha: targetSha };
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+    const mergeTask = vi.spyOn(apiClient, 'mergeTask').mockResolvedValue({ task: mergedTask, result: {
+      ok: true, taskId: task.id, mergedSha: targetSha, headSha, targetBranch: 'main',
+      strategy: 'squash', pushed: false, worktreeCleaned: true, mergedAt: timestamp,
+    } });
+    await act(() => useAppStore.setState({ tasks: [task] }));
+
+    if (entry === 'drawer') {
+      await click(card(task));
+      await click('drawer-tab-changes');
+      await click('refresh-merge-preview');
+      const approve = byId<HTMLButtonElement>('merge-approve-start');
+      expect(approve.disabled).toBe(false);
+      expect(approve.textContent).toContain('Squash Merge Locally');
+      await click('merge-approve-start');
+      await click('confirm-merge-button');
+      expect(byId('merge-gate-merged-banner')).toBeTruthy();
+      expect(getTask(source.id, task.id).status).toBe('done');
+    } else {
+      await click(`task-quick-merge-${task.id}`);
+      const confirm = byId<HTMLButtonElement>(`task-confirm-merge-${task.id}`);
+      expect(confirm.disabled).toBe(false);
+      expect(confirm.textContent).toContain(headSha.slice(0, 7));
+      await click(`task-confirm-merge-${task.id}`);
+      expect(query('task-detail-drawer')).toBeNull();
+    }
+    expect(mergeTask).toHaveBeenCalledExactlyOnceWith(source.id, task.id, expect.objectContaining({
+      expectedHeadSha: headSha, strategy: 'squash', confirmHumanApproval: true,
+    }));
+    expect(useAppStore.getState().pushToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
   });
 });

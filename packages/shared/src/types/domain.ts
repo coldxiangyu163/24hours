@@ -493,6 +493,8 @@ export interface MergePreview {
   verificationOptional: boolean;
   /** True when the daemon merge gate considers this branch eligible to merge right now. */
   canMerge: boolean;
+  /** Original strategy when Git has merged and only task finalization remains. */
+  pendingFinalizationStrategy?: MergeStrategy;
   hasWorktreeChanges: boolean;
   hasMainRepoChanges: boolean;
   aheadCount: number;

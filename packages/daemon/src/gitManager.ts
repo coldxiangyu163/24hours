@@ -46,6 +46,7 @@ import {
 } from './execUtil.js';
 import type { PtyManager } from './ptyManager.js';
 import { inspectRepoWorkspaceConfig, type DaemonStore } from './store.js';
+import { TASK_COMPLETION_ALERT_KINDS } from './taskAlerts.js';
 
 export type GitCommandRunner = (
   cwd: string,
@@ -62,6 +63,16 @@ export interface ConflictCheckResult {
 export interface MergeActorContext {
   actor: 'human' | 'advisor';
   actorPaneId?: string;
+}
+
+interface CompletedGitMerge {
+  repoPath: string;
+  worktreePath: string;
+  sourceBranch: string;
+  taskBranchName: Task['branchName'];
+  taskWorktreePath: Task['worktreePath'];
+  result: MergeResult & { ok: true; mergedSha: string; mergedBy: MergeActorContext['actor'] };
+  cleanupAlert?: Pick<Alert, 'title' | 'message'>;
 }
 
 export interface TaskDiffOptions {
@@ -283,6 +294,7 @@ function assertEmptyGitlinks(worktreePath: string, gitlinkPaths: readonly string
 export interface GitManagerCallbacks {
   onBoardUpdated?: (workspaceId: string, reason: 'task_updated' | 'task_merged', task: Task) => void;
   onAlertCreated?: (workspaceId: string, alert: Alert) => void;
+  onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
   /**
    * Invoked before `git worktree remove` so active PTY sessions inside the worktree can be
    * cleanly stopped/relocated (or cleanup deferred with a warning if busy).
@@ -578,9 +590,22 @@ function validateDiffFilePath(rawFile: string): string {
   return cleaned;
 }
 
+function assertExpectedMergeHead(expectedHeadSha: string, actualHeadSha: string): void {
+  const expected = expectedHeadSha.trim().toLowerCase();
+  const actual = actualHeadSha.toLowerCase();
+  if (expected.length === 40 ? actual === expected : actual.startsWith(expected)) return;
+  throw new DaemonHttpError(
+    409,
+    'SHA_MISMATCH',
+    `HEAD SHA mismatch: expected ${expectedHeadSha}, actual ${actualHeadSha}. Re-inspect merge preview before merging.`,
+    { expectedHeadSha, actualHeadSha },
+  );
+}
+
 export class GitManager {
   private readonly store: DaemonStore;
   private readonly callbacks: GitManagerCallbacks;
+  private readonly pendingMergeFinalizations = new Map<string, CompletedGitMerge>();
   private gitRunner: GitCommandRunner;
 
   constructor(store: DaemonStore, callbacks: GitManagerCallbacks = {}) {
@@ -1792,6 +1817,48 @@ export class GitManager {
   }
 
   async getMergePreview(workspace: WorkspaceConfig, task: Task): Promise<MergePreview> {
+    const pending = this.pendingMergeFinalizations.get(task.id);
+    if (pending) {
+      const { repoPath, worktreePath, sourceBranch, result } = pending;
+      const mainChanges = this.hasWorkingTreeChanges(repoPath);
+      const [verified, hasMainRepoChanges, hasWorktreeChanges] = await Promise.all([
+        this.verifyPendingMergeFinalization(workspace, task, pending),
+        mainChanges,
+        worktreePath === repoPath ? mainChanges : !result.worktreeCleaned && this.hasWorkingTreeChanges(worktreePath),
+      ]);
+      if (!verified || this.pendingMergeFinalizations.get(task.id) !== pending) {
+        throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'The completed merge is no longer available to finalize.');
+      }
+      const { headSha, targetBranch, strategy } = result;
+      const { verifiedSha, reviewedSha } = verified.task;
+      return {
+        taskId: task.id,
+        workspaceId: workspace.id,
+        sourceBranch,
+        targetBranch,
+        worktreePath,
+        headSha,
+        targetSha: verified.targetSha,
+        verifiedSha,
+        reviewedSha,
+        shaMatchesVerification: verifiedSha === headSha,
+        shaMatchesReview: reviewedSha === headSha,
+        verificationOptional: workspace.verifyCommands.length === 0,
+        canMerge: true,
+        pendingFinalizationStrategy: strategy,
+        hasWorktreeChanges,
+        hasMainRepoChanges,
+        aheadCount: 0,
+        behindCount: 0,
+        canFastForward: false,
+        conflictFiles: [],
+        mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
+        diffStat: '',
+        filesChanged: [],
+        warnings: ['Git merge already completed locally. Retry to save the task status and alert acknowledgements.'],
+      };
+    }
+
     const { repoPath, worktreePath, sourceBranch, targetBranch } = await this.resolveMergeBranches(
       workspace,
       task,
@@ -1956,6 +2023,13 @@ export class GitManager {
       }
     }
 
+    const strategy: MergeStrategy = req.strategy ?? 'merge';
+    const pending = this.pendingMergeFinalizations.get(task.id);
+    if (pending) {
+      assertExpectedMergeHead(req.expectedHeadSha, pending.result.headSha);
+      return this.resumeMergeFinalization(workspace, task, pending, strategy);
+    }
+
     const { repoPath, worktreePath, sourceBranch, targetBranch } = await this.resolveMergeBranches(
       workspace,
       task,
@@ -1981,21 +2055,7 @@ export class GitManager {
       }
     }
 
-    const expectedNormalized = req.expectedHeadSha.trim().toLowerCase();
-    const actualNormalized = actualHeadSha.toLowerCase();
-    const shaMatches =
-      expectedNormalized.length === 40
-        ? actualNormalized === expectedNormalized
-        : actualNormalized.startsWith(expectedNormalized);
-
-    if (!shaMatches) {
-      throw new DaemonHttpError(
-        409,
-        'SHA_MISMATCH',
-        `HEAD SHA mismatch: expected ${req.expectedHeadSha}, actual ${actualHeadSha}. Re-inspect merge preview before merging.`,
-        { expectedHeadSha: req.expectedHeadSha, actualHeadSha },
-      );
-    }
+    assertExpectedMergeHead(req.expectedHeadSha, actualHeadSha);
 
     const allowUnverified = req.allowUnverified === true || req.allowUnverifiedSha === true;
     if (
@@ -2040,7 +2100,6 @@ export class GitManager {
       }
     }
 
-    const strategy: MergeStrategy = req.strategy ?? 'merge';
     const commitMessage =
       req.commitMessage?.trim() || `Merge ${sourceBranch}: ${task.title} (${task.id})`;
 
@@ -2092,6 +2151,7 @@ export class GitManager {
 
     const mergedSha = await this.getHeadSha(repoPath, 'HEAD');
     let worktreeCleaned = false;
+    let cleanupAlert: CompletedGitMerge['cleanupAlert'];
 
     if (req.cleanupWorktree && worktreePath !== repoPath) {
       let safeToRemove = true;
@@ -2109,17 +2169,12 @@ export class GitManager {
       }
 
       if (!safeToRemove) {
-        const alert = this.store.createAlert({
-          workspaceId: workspace.id,
-          kind: 'human_input_needed',
-          severity: 'warning',
+        cleanupAlert = {
           title: `Worktree cleanup deferred: ${task.title}`,
           message:
             cleanupWarning ??
             `Worktree "${worktreePath}" is still occupied by an active session and was not removed.`,
-          taskId: task.id,
-        });
-        this.callbacks.onAlertCreated?.(workspace.id, alert);
+        };
       } else {
         const rmRes = await this.git(repoPath, ['worktree', 'remove', worktreePath]);
         if (rmRes.exitCode === 0) {
@@ -2129,53 +2184,17 @@ export class GitManager {
           const deleteFlag = strategy === 'squash' ? '-D' : '-d';
           await this.git(repoPath, ['branch', deleteFlag, sourceBranch]);
         } else {
-          const alert = this.store.createAlert({
-            workspaceId: workspace.id,
-            kind: 'human_input_needed',
-            severity: 'warning',
+          cleanupAlert = {
             title: `Worktree cleanup skipped: ${task.title}`,
             message: `Merged successfully, but failed to remove worktree "${worktreePath}": ${
               rmRes.stderr.trim() || rmRes.stdout.trim() || 'unknown error'
             }`,
-            taskId: task.id,
-          });
-          this.callbacks.onAlertCreated?.(workspace.id, alert);
+          };
         }
       }
     }
 
-    const updatedTask =
-      this.store.updateTask(
-        workspace.id,
-        task.id,
-        {
-          status: 'done',
-          mergedSha,
-          worktreePath: worktreeCleaned ? null : task.worktreePath,
-        },
-        actor,
-      ) ?? task;
-
-    this.store.addTaskEvent({
-      taskId: task.id,
-      workspaceId: workspace.id,
-      type: 'merged',
-      actor,
-      summary: `Merged ${sourceBranch} (${actualHeadSha.slice(0, 8)}) into ${targetBranch} -> ${mergedSha.slice(0, 8)} by ${actor}${actorPaneId ? ` (${actorPaneId})` : ''} (local only, not pushed)`,
-      payload: {
-        sourceBranch,
-        targetBranch,
-        headSha: actualHeadSha,
-        mergedSha,
-        strategy,
-        pushed: false,
-        worktreeCleaned,
-        mergedBy: actor,
-        ...(actorPaneId ? { mergedByPaneId: actorPaneId } : {}),
-      },
-    });
-
-    const result: MergeResult = {
+    const result: CompletedGitMerge['result'] = {
       ok: true,
       taskId: task.id,
       mergedSha,
@@ -2189,8 +2208,112 @@ export class GitManager {
       mergedAt: new Date().toISOString(),
     };
 
-    this.callbacks.onTaskMerged?.(workspace.id, updatedTask);
-    this.callbacks.onBoardUpdated?.(workspace.id, 'task_merged', updatedTask);
-    return { result, task: updatedTask };
+    const completed: CompletedGitMerge = {
+      repoPath, worktreePath, sourceBranch, result, cleanupAlert,
+      taskBranchName: task.branchName, taskWorktreePath: task.worktreePath,
+    };
+    // Git and worktree cleanup may already have succeeded when SQLite needs a retry.
+    this.pendingMergeFinalizations.set(task.id, completed);
+    return this.persistCompletedMerge(workspace.id, completed);
+  }
+
+  private async resumeMergeFinalization(
+    workspace: WorkspaceConfig,
+    task: Task,
+    completed: CompletedGitMerge,
+    strategy: MergeStrategy,
+  ): Promise<{ result: MergeResult; task: Task }> {
+    const { result } = completed;
+    if (strategy !== result.strategy) {
+      throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Retry the completed Git merge with its original strategy.');
+    }
+    const verified = await this.verifyPendingMergeFinalization(workspace, task, completed);
+    if (!verified || this.pendingMergeFinalizations.get(task.id) !== completed) {
+      // Another retry may have committed while the Git checks were in flight.
+      const saved = this.store.getTask(task.id);
+      if (saved?.status === 'done' && saved.mergedSha === result.mergedSha) return { result, task: saved };
+      throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'The completed merge is no longer available to finalize.');
+    }
+    return this.persistCompletedMerge(workspace.id, completed);
+  }
+
+  private async verifyPendingMergeFinalization(
+    workspace: WorkspaceConfig,
+    task: Task,
+    completed: CompletedGitMerge,
+  ): Promise<{ targetSha: string; task: Task } | undefined> {
+    const { repoPath, worktreePath, result, sourceBranch } = completed;
+    if (resolve(workspace.repoPath) !== repoPath) {
+      throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Retry the completed Git merge in its original repository.');
+    }
+    const [targetBranch, target, source] = await Promise.all([
+      this.resolveBaseBranch(workspace),
+      this.git(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${result.targetBranch}`]),
+      this.git(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', sourceBranch]),
+    ]);
+    const targetSha = target.stdout.trim();
+    const sourceMatches = source.exitCode === 0
+      ? source.stdout.trim() === result.headSha
+      : source.exitCode === 1 && result.worktreeCleaned;
+    if (targetBranch !== result.targetBranch || target.exitCode !== 0 || !targetSha || !sourceMatches) {
+      throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Git branches changed before the completed merge could be saved.');
+    }
+    const [ancestor, worktreeHead] = await Promise.all([
+      this.git(repoPath, ['merge-base', '--is-ancestor', result.mergedSha, targetSha]),
+      worktreePath === repoPath || result.worktreeCleaned ? result.headSha : this.getHeadSha(worktreePath),
+    ]);
+    if (ancestor.exitCode !== 0 || worktreeHead !== result.headSha || (result.worktreeCleaned && existsSync(worktreePath))) {
+      throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Git state changed before the completed merge could be saved.');
+    }
+    if (this.pendingMergeFinalizations.get(task.id) !== completed) return undefined;
+    const current = this.store.resolveTask(workspace.id, task.id);
+    if (!current) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+    this.assertPendingMergeCheckout(current, completed);
+    return { targetSha, task: current };
+  }
+
+  private assertPendingMergeCheckout(task: Task, completed: CompletedGitMerge): void {
+    if (task.branchName !== completed.taskBranchName || task.worktreePath !== completed.taskWorktreePath) {
+      throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'The task checkout changed before the completed merge could be saved.');
+    }
+  }
+
+  private persistCompletedMerge(
+    workspaceId: string,
+    completed: CompletedGitMerge,
+  ): { result: MergeResult; task: Task } {
+    const { result, sourceBranch, cleanupAlert } = completed;
+    const { taskId, headSha, mergedSha, targetBranch, strategy, worktreeCleaned, mergedBy, mergedByPaneId } = result;
+    const saved = this.store.updateTaskWith(
+      workspaceId, taskId,
+      { status: 'done', mergedSha, worktreePath: worktreeCleaned ? null : undefined },
+      mergedBy,
+      (previous, task) => {
+        this.assertPendingMergeCheckout(previous, completed);
+        this.store.addTaskEvent({
+          workspaceId,
+          taskId,
+          type: 'merged',
+          actor: mergedBy,
+          summary: `Merged ${sourceBranch} (${headSha.slice(0, 8)}) into ${targetBranch} -> ${mergedSha.slice(0, 8)} by ${mergedBy}${mergedByPaneId ? ` (${mergedByPaneId})` : ''} (local only, not pushed)`,
+          payload: {
+            sourceBranch, targetBranch, headSha, mergedSha, strategy, pushed: result.pushed,
+            worktreeCleaned, mergedBy, ...(mergedByPaneId ? { mergedByPaneId } : {}),
+          },
+        });
+        const acknowledgedAlerts = this.store.acknowledgeAlertsByTask(workspaceId, taskId, TASK_COMPLETION_ALERT_KINDS);
+        const warning = cleanupAlert && this.store.createAlert({
+          workspaceId, taskId, kind: 'human_input_needed', severity: 'warning', ...cleanupAlert,
+        });
+        return { task, acknowledgedAlerts, warning };
+      },
+    );
+    this.pendingMergeFinalizations.delete(taskId);
+    if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+    if (saved.warning) this.callbacks.onAlertCreated?.(workspaceId, saved.warning);
+    for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+    this.callbacks.onTaskMerged?.(workspaceId, saved.task);
+    this.callbacks.onBoardUpdated?.(workspaceId, 'task_merged', saved.task);
+    return { result, task: saved.task };
   }
 }

@@ -1501,7 +1501,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           return {
             alerts: exists
               ? state.alerts.map((a) => (a.id === updatedAlert.id ? updatedAlert : a))
-              : [updatedAlert, ...state.alerts].slice(0, 100),
+              : [...state.alerts, updatedAlert].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 100),
           };
         });
         break;
