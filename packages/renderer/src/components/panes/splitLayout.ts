@@ -1,5 +1,6 @@
 import { MIN_PTY_DIMENSION } from '@24hours/shared';
 import type { PaneLayoutMode } from '../../store/appStore';
+import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 
 export const DEFAULT_PANE_TAB = 'Default' as const;
 export const MIN_SPLIT_RATIO = 0.2;
@@ -129,11 +130,12 @@ export function getMinimumPaneHeight(
   terminalFontSize: number,
   hasStatusDetail: boolean,
 ): number {
+  const rootFontSizePx = (uiFontSize / DEFAULT_UI_FONT_SIZE) * 16;
   const chromeRem = PANE_HEADER_HEIGHT_REM + (hasStatusDetail ? PANE_STATUS_DETAIL_HEIGHT_REM : 0);
   // The 13px terminal measures about 22px per cell. Allow for device-pixel rounding.
   const cellHeight = Math.ceil((terminalFontSize * 22) / 13) + 1;
   // Account for slot padding, card borders and xterm padding. FitAddon floors the host height.
-  return Math.ceil(chromeRem * uiFontSize) + 4 + 2 + 12 + MIN_PTY_DIMENSION * cellHeight + 1;
+  return Math.ceil(chromeRem * rootFontSizePx) + 4 + 2 + 12 + MIN_PTY_DIMENSION * cellHeight + 1;
 }
 
 function clampRowRatio(value: number, metrics?: VerticalSplitMetrics): number {

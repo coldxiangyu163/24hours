@@ -222,6 +222,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         effectiveLayout,
         validMaximizedPaneId ?? '',
         isCompactViewport ? 'm' : 'd',
+        minimumPaneHeight,
         ratios.autopilotCol.toFixed(3),
         ratios.autopilotRightRow.toFixed(3),
         ratios.split2Col.toFixed(3),
@@ -237,6 +238,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       effectiveLayout,
       validMaximizedPaneId,
       isCompactViewport,
+      minimumPaneHeight,
       ratios,
     ],
   );

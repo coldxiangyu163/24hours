@@ -225,11 +225,11 @@ describe('splitLayout geometry & clamping', () => {
   });
 
   it('reserves zoomed pane chrome and two full xterm cells', () => {
-    const minimum = getMinimumPaneHeight(18, 13, false);
-    expect(minimum).toBeGreaterThanOrEqual(34 + 4 + 2 + 12 + 2 * 22);
-    expect(minimum - getMinimumPaneHeight(12, 13, false)).toBe(11);
-    expect(getMinimumPaneHeight(18, 13, true) - minimum).toBe(27);
-    expect(getMinimumPaneHeight(18, 22, false)).toBeGreaterThan(minimum);
+    expect(getMinimumPaneHeight(12, 13, false)).toBe(95);
+    expect(getMinimumPaneHeight(12, 13, true)).toBe(119);
+    expect(getMinimumPaneHeight(18, 13, false)).toBe(110);
+    expect(getMinimumPaneHeight(18, 13, true)).toBe(146);
+    expect(getMinimumPaneHeight(18, 22, false)).toBeGreaterThan(110);
   });
 
   it.each([

@@ -4,13 +4,11 @@ import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
-  DEFAULT_UI_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
-  MAX_UI_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
-  MIN_UI_FONT_SIZE,
   useAppStore,
 } from '../../store/appStore';
+import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { Switch } from '../common/Switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 

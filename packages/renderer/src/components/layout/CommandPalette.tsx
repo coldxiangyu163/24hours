@@ -25,9 +25,10 @@ import {
 } from 'lucide-react';
 import type { PaneRole, PaneStatus } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
-import { DEFAULT_UI_FONT_SIZE, useAppStore } from '../../store/appStore';
+import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { PANE_STATUS_META } from '../../utils/format';
+import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 
 function isImeKey(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;

@@ -45,6 +45,7 @@ import {
   saveWorkspaceTabOrder,
 } from '../components/panes/splitLayout';
 import type { DetectedAdapter } from '../utils/format';
+import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../utils/uiFontSize';
 import { translate } from '../i18n/translate';
 import {
   LOCALE_STORAGE_KEY,
@@ -100,10 +101,6 @@ const STORAGE_KEYS = {
   uiFontSize: '24hours:uiFontSize',
   terminalFontSize: '24hours:terminalFontSize',
 } as const;
-
-export const DEFAULT_UI_FONT_SIZE = 12;
-export const MIN_UI_FONT_SIZE = 11;
-export const MAX_UI_FONT_SIZE = 18;
 
 function clampUiFontSize(size: number): number {
   if (!Number.isFinite(size)) return DEFAULT_UI_FONT_SIZE;
