@@ -57,6 +57,7 @@ import type { NavViewId, NotificationTarget } from '../vite-env';
 
 export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
+export type CompanionDrawerTab = 'changes' | 'files' | 'gate';
 export type SettingsTabId =
   | 'general'
   | 'workspaces'
@@ -100,6 +101,8 @@ const STORAGE_KEYS = {
   railCollapsed: '24hours:railCollapsed',
   uiFontSize: '24hours:uiFontSize',
   terminalFontSize: '24hours:terminalFontSize',
+  changesDrawerOpen: '24hours:changesDrawerOpen',
+  companionDrawerTab: '24hours:companionDrawerTab',
 } as const;
 
 function clampUiFontSize(size: number): number {
@@ -319,6 +322,7 @@ export interface AppState {
   splitComparePaneId: string | null;
   workspaceTabOrder: Record<string, string[]>;
   changesDrawerOpen: boolean;
+  companionDrawerTab: CompanionDrawerTab;
   uiFontSize: number;
   terminalFontSize: number;
   focusedPaneId: string | null;
@@ -371,6 +375,8 @@ export interface AppState {
   reorderWorkspaceTabs: (fromTabId: string, toTabId: string) => void;
   setChangesDrawerOpen: (open: boolean) => void;
   toggleChangesDrawer: () => void;
+  openCompanionDrawer: (tab: CompanionDrawerTab) => void;
+  toggleCompanionDrawer: (tab: CompanionDrawerTab) => void;
   setUiFontSize: (size: number) => void;
   adjustUiFontSize: (delta: number) => void;
   resetUiFontSize: () => void;
@@ -588,6 +594,14 @@ function recordWorkspaceDeletion(workspaceId: string): void {
   workspaceDeletedSeq.set(workspaceId, ++workspaceEventSeq);
   workspaceMutationSeq.delete(workspaceId);
   workspaceConfigCommitStartSeq.delete(workspaceId);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(`${STORAGE_KEYS.changesDrawerOpen}:${workspaceId}`);
+      window.localStorage.removeItem(`${STORAGE_KEYS.companionDrawerTab}:${workspaceId}`);
+    }
+  } catch {
+    // ignore unavailable storage
+  }
 }
 
 function workspaceDeletedAfter(workspaceId: string, seq: number): boolean {
@@ -646,8 +660,12 @@ function setWorkspaceTarget(workspaceId: string | null): void {
   wsClient.subscribeWorkspace(workspaceId);
 }
 
-function savedChangesDrawerOpen(workspaceId: string | null): boolean {
-  return workspaceId !== null && readStorage(`24hours:changesDrawerOpen:${workspaceId}`) === '1';
+function savedCompanionDrawer(workspaceId: string | null): Pick<AppState, 'changesDrawerOpen' | 'companionDrawerTab'> {
+  const tab = workspaceId === null ? null : readStorage(`${STORAGE_KEYS.companionDrawerTab}:${workspaceId}`);
+  return {
+    changesDrawerOpen: workspaceId !== null && readStorage(`${STORAGE_KEYS.changesDrawerOpen}:${workspaceId}`) === '1',
+    companionDrawerTab: tab === 'files' || tab === 'gate' ? tab : 'changes',
+  };
 }
 
 function workspacePaneSelection(state: AppState, workspace: WorkspaceConfig | null, isWorkspaceSwitch: boolean) {
@@ -876,6 +894,7 @@ function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     activeWorkspaceTabId: null,
     splitComparePaneId: null,
     changesDrawerOpen: false,
+    companionDrawerTab: 'changes',
     settingsTab: state.settingsTab === 'squad' || state.settingsTab === 'policy' ? 'general' : state.settingsTab,
   };
 }
@@ -992,7 +1011,7 @@ function applyWorkspaceSnapshot(
     alerts: snap.alerts,
     ...paneSelection,
     selectedTaskId: isWorkspaceSwitch ? null : state.selectedTaskId,
-    changesDrawerOpen: isWorkspaceSwitch ? savedChangesDrawerOpen(workspaceId) : state.changesDrawerOpen,
+    ...(isWorkspaceSwitch ? savedCompanionDrawer(workspaceId) : {}),
     loadingSnapshot: false,
   };
   committedSeqForSelection = reqSeq;
@@ -1014,6 +1033,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   splitComparePaneId: null,
   workspaceTabOrder: {},
   changesDrawerOpen: false,
+  companionDrawerTab: 'changes',
   uiFontSize: initialUiFontSize,
   terminalFontSize: resolveInitialTerminalFontSize(),
   focusedPaneId: null,
@@ -1182,7 +1202,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setChangesDrawerOpen: (open) => {
     const wid = displayedWorkspaceId(get());
     if (wid) {
-      writeStorage(`24hours:changesDrawerOpen:${wid}`, open ? '1' : '0');
+      writeStorage(`${STORAGE_KEYS.changesDrawerOpen}:${wid}`, open ? '1' : '0');
     }
     set({ changesDrawerOpen: open });
   },
@@ -1190,6 +1210,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleChangesDrawer: () => {
     const next = !get().changesDrawerOpen;
     get().setChangesDrawerOpen(next);
+  },
+
+  openCompanionDrawer: (companionDrawerTab) => {
+    const wid = displayedWorkspaceId(get());
+    if (!wid) return;
+    ++navigationSeq;
+    writeStorage(`${STORAGE_KEYS.changesDrawerOpen}:${wid}`, '1');
+    writeStorage(`${STORAGE_KEYS.companionDrawerTab}:${wid}`, companionDrawerTab);
+    set({ activeView: 'panes', changesDrawerOpen: true, companionDrawerTab });
+  },
+
+  toggleCompanionDrawer: (tab) => {
+    const { activeView, changesDrawerOpen, companionDrawerTab, setChangesDrawerOpen, openCompanionDrawer } = get();
+    const isSameEntry = companionDrawerTab === tab || (tab === 'changes' && companionDrawerTab === 'gate');
+    if (activeView === 'panes' && changesDrawerOpen && isSameEntry) {
+      setChangesDrawerOpen(false);
+    } else {
+      openCompanionDrawer(tab);
+    }
   },
 
   setUiFontSize: (size) => {
@@ -1539,7 +1578,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...(displayed ? workspacePaneSelection(state, state.activeWorkspace, false) : clearWorkspaceView(state)),
         activeWorkspaceId: fallbackId,
         loadingSnapshot: Boolean(fallbackId && !displayed),
-        changesDrawerOpen: rolledBack ? savedChangesDrawerOpen(fallbackId) : state.changesDrawerOpen,
+        ...(rolledBack ? savedCompanionDrawer(fallbackId) : {
+          changesDrawerOpen: state.changesDrawerOpen,
+          companionDrawerTab: state.companionDrawerTab,
+        }),
       });
       // A subscriber can start another selection while the failure is being published.
       if (settledSel !== selectionSeq) return;

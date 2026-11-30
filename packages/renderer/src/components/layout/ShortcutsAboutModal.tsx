@@ -51,6 +51,10 @@ export function buildShortcutSections(options: {
           label: translate(locale, 'shortcuts.toggleChangesDrawer'),
           keys: [isMac ? '⇧⌘D' : 'Ctrl+Shift+D'],
         },
+        {
+          label: translate(locale, 'shortcuts.toggleFilesDrawer'),
+          keys: [isMac ? '⇧⌘E' : 'Ctrl+Shift+E'],
+        },
         { label: translate(locale, 'shortcuts.searchScrollback'), keys: [`${mod}F`] },
         {
           label: translate(locale, 'shortcuts.terminalFontSize'),

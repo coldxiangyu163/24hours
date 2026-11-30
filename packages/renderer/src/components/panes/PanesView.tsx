@@ -35,22 +35,21 @@ export interface PanesViewProps {
   isVisible?: boolean;
 }
 
-function useIsCompactViewport(): boolean {
-  const [compact, setCompact] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return false;
-    return window.matchMedia('(max-width: 639px)').matches;
-  });
+function useViewportMatch(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== 'undefined' && (window.matchMedia?.(query).matches ?? false),
+  );
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(max-width: 639px)');
-    const onChange = () => setCompact(mq.matches);
+    const media = window.matchMedia?.(query);
+    if (!media) return;
+    const onChange = () => setMatches(media.matches);
     onChange();
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [query]);
 
-  return compact;
+  return matches;
 }
 
 export function PanesView({ isVisible = true }: PanesViewProps) {
@@ -71,7 +70,8 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const uiFontSize = useAppStore((s) => s.uiFontSize);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
 
-  const isCompactViewport = useIsCompactViewport();
+  const isCompactViewport = useViewportMatch('(max-width: 639px)');
+  const isDrawerOverlay = useViewportMatch('(width < 64rem)');
   const stageViewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageHeight, setStageHeight] = useState(0);
@@ -279,10 +279,10 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
 
   return (
     <div data-testid="panes-view" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Main Row: Live Terminal Panes Stage + Optional Right Changes/Merge Companion Drawer */}
-      <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
+      <div className="relative isolate flex min-h-0 flex-1 flex-row overflow-hidden">
       <div
         ref={stageViewportRef}
+        inert={changesDrawerOpen && isDrawerOverlay}
         className={`flex min-h-0 min-w-0 flex-1 flex-col p-1 ${
           isCompactViewport || !hasStage ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'
         }`}
@@ -435,7 +435,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
           </div>
         )}
       </div>
-      {changesDrawerOpen && <ChangesCompanionDrawer />}
+      {changesDrawerOpen && <ChangesCompanionDrawer key={workspaceId} />}
       </div>
 
       {/* 28px Context Status Bar + Focus-Synced On-Demand Command Dock */}

@@ -640,8 +640,9 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     useAppStore.setState({ focusedPaneId: 'p-rev', changesDrawerOpen: true });
     const changesHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
     expect(changesHtml).toContain('data-testid="changes-companion-drawer"');
-    expect(changesHtml).toContain('工作区变更');
-    expect(changesHtml).toContain('任务门禁');
+    expect(changesHtml).toContain('>变更</span>');
+    expect(changesHtml).toContain('>文件</span>');
+    expect(changesHtml).toContain('>合并门禁</span>');
 
     // Empty panes state in zh-CN
     useAppStore.setState({

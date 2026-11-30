@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   FileDiff,
+  FolderOpen,
   Kanban,
   Layers,
   Menu,
@@ -28,6 +29,10 @@ import {
 
 const MOBILE_ACTION_CLASS = 'max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center';
 const MENU_PANEL_CLASS = 'absolute right-2 top-full z-50 mt-1.5 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-y-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl';
+const COMPANION_TOGGLES = [
+  { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: FileDiff, shortcut: 'D' },
+  { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpen, shortcut: 'E' },
+] as const;
 
 interface TopBarProps {
   onQuickNewTask: () => void;
@@ -167,11 +172,11 @@ export function TopBar({
   const activeWorkspaceTabId = useAppStore((s) => s.activeWorkspaceTabId);
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
   const changesDrawerOpen = useAppStore((s) => s.changesDrawerOpen);
+  const companionDrawerTab = useAppStore((s) => s.companionDrawerTab);
   const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const selectWorkspaceTab = useAppStore((s) => s.selectWorkspaceTab);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
-  const toggleChangesDrawer = useAppStore((s) => s.toggleChangesDrawer);
-  const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
+  const toggleCompanionDrawer = useAppStore((s) => s.toggleCompanionDrawer);
   const reorderWorkspaceTabs = useAppStore((s) => s.reorderWorkspaceTabs);
   const paneAction = useAppStore((s) => s.paneAction);
   const batchUpdatePaneTabs = useAppStore((s) => s.batchUpdatePaneTabs);
@@ -249,6 +254,10 @@ export function TopBar({
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const modKey = isMac ? '⌘K' : 'Ctrl+K';
+  const shiftModKey = isMac ? '⇧⌘' : 'Ctrl+Shift+';
+  const activeDrawerEntry = activeView === 'panes' && changesDrawerOpen
+    ? (companionDrawerTab === 'files' ? 'files' : 'changes')
+    : null;
 
   const canSplitCompare =
     activeView === 'panes' &&
@@ -761,33 +770,26 @@ export function TopBar({
           </div>
         )}
 
-        {/* Right Companion Changes / Diff Drawer Toggle */}
-        {activeWorkspace && (
+        {activeWorkspace && COMPANION_TOGGLES.map(({ tab, label, title, icon: Icon, shortcut }) => (
           <button
+            key={tab}
             type="button"
-            data-testid="topbar-changes-toggle"
-            aria-pressed={activeView === 'panes' && changesDrawerOpen}
-            onClick={() => {
-              if (activeView !== 'panes') {
-                setActiveView('panes');
-                setChangesDrawerOpen(true);
-              } else {
-                toggleChangesDrawer();
-              }
-            }}
-            title={t('topbar.changesTitle', {
-              shortcut: isMac ? '⇧⌘D' : 'Ctrl+Shift+D',
-            })}
+            data-testid={`topbar-${tab}-toggle`}
+            aria-label={t(label)}
+            aria-pressed={activeDrawerEntry === tab}
+            aria-controls={activeDrawerEntry ? 'changes-companion-drawer' : undefined}
+            onClick={() => toggleCompanionDrawer(tab)}
+            title={t(title, { shortcut: `${shiftModKey}${shortcut}` })}
             className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
-              activeView === 'panes' && changesDrawerOpen
+              activeDrawerEntry === tab
                 ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <FileDiff className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden xl:inline">{t('topbar.changes')}</span>
+            <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden xl:inline">{t(label)}</span>
           </button>
-        )}
+        ))}
 
         <button
           type="button"

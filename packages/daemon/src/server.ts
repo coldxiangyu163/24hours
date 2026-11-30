@@ -58,6 +58,7 @@ import { CliScanner } from './scanner.js';
 import { DaemonStore } from './store.js';
 import { updateTaskWithAlerts } from './taskAlerts.js';
 import type { PaneSnapshot } from './terminalMirror.js';
+import { listWorkspaceFiles, readWorkspaceFileContent } from './workspaceFiles.js';
 
 export interface DaemonServerOptions {
   host?: string;
@@ -1055,6 +1056,27 @@ export async function startDaemonServer(
               : undefined,
         });
         sendJson(res, 200, changes, corsHeaders);
+        return;
+      }
+
+      const isFileContent = parts.length === 5 && parts[4] === 'content';
+      if (section === 'files' && method === 'GET' && (parts.length === 4 || isFileContent)) {
+        if (isFileContent) res.setHeader('Cache-Control', 'no-store');
+        const paneId = url.searchParams.get('paneId') ?? undefined;
+        let rootPath = workspace.repoPath;
+        if (paneId !== undefined) {
+          const pane = workspace.panes.find((candidate) => candidate.id === paneId);
+          if (!pane) throw new DaemonHttpError(404, 'PANE_NOT_FOUND', 'Pane not found in this workspace.');
+          const runtime = ptyManager.getPaneState(pane);
+          rootPath = runtime.worktreePath || runtime.cwd || pane.cwd || rootPath;
+        }
+
+        const scope = { workspaceId, paneId, rootPath };
+        const path = url.searchParams.get('path') ?? undefined;
+        const response = isFileContent
+          ? await readWorkspaceFileContent(scope, path, Number(url.searchParams.get('maxBytes')))
+          : await listWorkspaceFiles(scope, path, Number(url.searchParams.get('maxEntries')));
+        sendJson(res, 200, response, corsHeaders);
         return;
       }
 

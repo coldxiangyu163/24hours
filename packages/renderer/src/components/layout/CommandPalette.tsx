@@ -3,6 +3,7 @@ import {
   Columns2,
   FileDiff,
   FolderGit2,
+  FolderOpen,
   Kanban,
   Keyboard,
   Languages,
@@ -237,8 +238,7 @@ export function CommandPalette({
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
-  const toggleChangesDrawer = useAppStore((s) => s.toggleChangesDrawer);
-  const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
+  const toggleCompanionDrawer = useAppStore((s) => s.toggleCompanionDrawer);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
   const toggleMaximizePane = useAppStore((s) => s.toggleMaximizePane);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
@@ -351,14 +351,17 @@ export function CommandPalette({
         keywords: 'diff changes git merge gate companion drawer 变更 差异 伴读 合并',
         shortcut: `${shiftModKey}D`,
         icon: FileDiff,
-        run: () => {
-          if (useAppStore.getState().activeView !== 'panes') {
-            setActiveView('panes');
-            setChangesDrawerOpen(true);
-          } else {
-            toggleChangesDrawer();
-          }
-        },
+        run: () => toggleCompanionDrawer('changes'),
+      });
+      result.push({
+        id: 'layout-toggle-files',
+        category: layoutCategory,
+        title: t('palette.toggleFilesDrawer'),
+        subtitle: t('palette.toggleFilesDrawerSubtitle'),
+        keywords: 'file files explorer folder tree browse preview 文件 浏览 目录 预览 文件树 文件管理器',
+        shortcut: `${shiftModKey}E`,
+        icon: FolderOpen,
+        run: () => toggleCompanionDrawer('files'),
       });
       result.push({
         id: 'layout-toggle-zoom',
@@ -622,8 +625,7 @@ export function CommandPalette({
     toggleTheme,
     setThemePreset,
     toggleRailCollapsed,
-    toggleChangesDrawer,
-    setChangesDrawerOpen,
+    toggleCompanionDrawer,
     setSplitComparePaneId,
     toggleMaximizePane,
     adjustTerminalFontSize,
