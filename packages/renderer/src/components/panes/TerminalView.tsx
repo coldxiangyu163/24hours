@@ -5,7 +5,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { isValidPtySize, wsClient, type PtySize } from '../../api/ws';
+import { MAX_PTY_COLS, MAX_PTY_ROWS, MIN_PTY_DIMENSION } from '@24hours/shared';
+import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
@@ -58,7 +59,6 @@ export function TerminalView({
   const webglAddonRef = useRef<WebglAddon | null>(null);
   const webglUnsupportedRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const searchFocusFrameRef = useRef<number | null>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<PtySize | null>(null);
@@ -109,15 +109,19 @@ export function TerminalView({
   });
   const [scrolledUp, setScrolledUp] = useState(false);
 
-  const openSearch = useCallback(() => {
-    setSearchOpen(true);
-    if (searchFocusFrameRef.current !== null) window.cancelAnimationFrame(searchFocusFrameRef.current);
-    searchFocusFrameRef.current = window.requestAnimationFrame(() => {
-      searchFocusFrameRef.current = null;
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
-    });
+  const focusSearchInput = useCallback(() => {
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
   }, []);
+
+  const openSearch = useCallback(() => {
+    if (searchInputRef.current) focusSearchInput();
+    else setSearchOpen(true);
+  }, [focusSearchInput]);
+
+  useLayoutEffect(() => {
+    if (searchOpen) focusSearchInput();
+  }, [searchOpen, focusSearchInput]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
@@ -227,13 +231,17 @@ export function TerminalView({
         }
         const size = fitAddon.proposeDimensions();
         if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)) return;
+        // FitAddon can propose one visible row, below the PTY protocol minimum.
+        if (size.rows < MIN_PTY_DIMENSION) return;
+        size.cols = Math.min(MAX_PTY_COLS, Math.max(MIN_PTY_DIMENSION, size.cols));
+        size.rows = Math.min(MAX_PTY_ROWS, size.rows);
         if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
         if (refreshMetrics) {
           refreshMetrics = false;
           term.refresh(0, term.rows - 1);
         }
         syncScrollState();
-        if (isValidPtySize(size.cols, size.rows)) return size;
+        return size;
       } catch {
         // ignore layout race
       }
@@ -505,10 +513,6 @@ export function TerminalView({
     return () => {
       cancelled = true;
       stopStreaming();
-      if (searchFocusFrameRef.current !== null) {
-        window.cancelAnimationFrame(searchFocusFrameRef.current);
-        searchFocusFrameRef.current = null;
-      }
       fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
@@ -663,11 +667,12 @@ export function TerminalView({
       : '0/0';
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[var(--bg-terminal)]">
+    <div className="@container/terminal relative h-full w-full overflow-hidden bg-[var(--bg-terminal)]">
       <div
         ref={containerRef}
         data-testid={`terminal-pane-${paneId}`}
         onMouseDown={onFocus}
+        style={{ fontSize: terminalFontSize }}
         className="h-full w-full overflow-hidden bg-[var(--bg-terminal)]"
       />
 
@@ -676,99 +681,104 @@ export function TerminalView({
         <div
           data-testid="terminal-search-bar"
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs"
+          className="absolute top-2 right-2 z-20 flex max-h-[calc(100%-1rem)] w-max max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs @max-[9rem]/terminal:inset-x-0.5 @max-[9rem]/terminal:w-auto @max-[9rem]/terminal:max-w-none @max-[9rem]/terminal:px-0.5"
         >
-          <input
-            ref={searchInputRef}
-            type="text"
-            data-testid="terminal-search-input"
-            value={searchQuery}
-            onChange={(e) => {
-              const next = e.target.value;
-              setSearchQuery(next);
-              runSearch('next', next, caseSensitive, true);
-            }}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
-                e.preventDefault();
-                searchInputRef.current?.select();
-                return;
-              }
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                closeSearch();
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                runSearch(e.shiftKey ? 'prev' : 'next');
-              }
-            }}
-            placeholder={t('panes.terminal.searchPlaceholder')}
-            aria-label={t('panes.terminal.searchPlaceholder')}
-            className="w-36 min-w-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-44"
-          />
+          <div className="flex min-w-[min(5rem,100%)] flex-1 basis-28 items-center sm:basis-36 @max-[9rem]/terminal:basis-full">
+            <input
+              ref={searchInputRef}
+              type="text"
+              data-testid="terminal-search-input"
+              value={searchQuery}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                runSearch('next', next, caseSensitive, true);
+              }}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+                  e.preventDefault();
+                  searchInputRef.current?.select();
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeSearch();
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  runSearch(e.shiftKey ? 'prev' : 'next');
+                }
+              }}
+              placeholder={t('panes.terminal.searchPlaceholder')}
+              aria-label={t('panes.terminal.searchPlaceholder')}
+              className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none @max-[9rem]/terminal:px-1"
+            />
+          </div>
 
-          {matchLabel && (
-            <span
-              data-testid="terminal-search-count"
-              title={t('panes.terminal.matchCountTitle', { label: matchLabel })}
-              className="font-mono-code tabular-nums shrink-0 px-1 text-[10px] text-[var(--text-muted)]"
+          <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-0.5">
+            {matchLabel && (
+              <span
+                data-testid="terminal-search-count"
+                title={t('panes.terminal.matchCountTitle', { label: matchLabel })}
+                className="font-mono-code tabular-nums max-w-full shrink-0 truncate px-1 text-[0.625rem] text-[var(--text-muted)] @max-[9rem]/terminal:px-0.5"
+              >
+                {matchLabel}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="terminal-search-case"
+              aria-pressed={caseSensitive}
+              onClick={() => {
+                const nextCase = !caseSensitive;
+                setCaseSensitive(nextCase);
+                if (searchQuery) {
+                  // The addon caches decorated matches by query text.
+                  searchAddonRef.current?.clearDecorations();
+                  runSearch('next', searchQuery, nextCase, false);
+                }
+              }}
+              className={`font-mono-code shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-semibold transition ${
+                caseSensitive
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-[var(--accent-border)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+              title={t('panes.terminal.caseSensitiveTitle')}
             >
-              {matchLabel}
-            </span>
-          )}
+              Aa
+            </button>
 
-          <button
-            type="button"
-            data-testid="terminal-search-case"
-            aria-pressed={caseSensitive}
-            onClick={() => {
-              const nextCase = !caseSensitive;
-              setCaseSensitive(nextCase);
-              if (searchQuery) {
-                runSearch('next', searchQuery, nextCase, false);
-              }
-            }}
-            className={`font-mono-code rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-              caseSensitive
-                ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-[var(--accent-border)]'
-                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-            }`}
-            title={t('panes.terminal.caseSensitiveTitle')}
-          >
-            Aa
-          </button>
+            <button
+              type="button"
+              data-testid="terminal-search-prev"
+              disabled={!searchQuery}
+              onClick={() => runSearch('prev')}
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              title={t('panes.terminal.prevMatchTitle')}
+            >
+              <ChevronUp className="size-3.5 shrink-0" />
+            </button>
 
-          <button
-            type="button"
-            data-testid="terminal-search-prev"
-            disabled={!searchQuery}
-            onClick={() => runSearch('prev')}
-            className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            title={t('panes.terminal.prevMatchTitle')}
-          >
-            <ChevronUp className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              data-testid="terminal-search-next"
+              disabled={!searchQuery}
+              onClick={() => runSearch('next')}
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              title={t('panes.terminal.nextMatchTitle')}
+            >
+              <ChevronDown className="size-3.5 shrink-0" />
+            </button>
 
-          <button
-            type="button"
-            data-testid="terminal-search-next"
-            disabled={!searchQuery}
-            onClick={() => runSearch('next')}
-            className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            title={t('panes.terminal.nextMatchTitle')}
-          >
-            <ChevronDown className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            data-testid="terminal-search-close"
-            onClick={closeSearch}
-            className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            title={t('panes.terminal.closeSearchTitle')}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              data-testid="terminal-search-close"
+              onClick={closeSearch}
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              title={t('panes.terminal.closeSearchTitle')}
+            >
+              <X className="size-3.5 shrink-0" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -783,7 +793,7 @@ export function TerminalView({
             setScrolledUp(false);
             termRef.current?.focus();
           }}
-          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
+          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
           title={t('panes.terminal.jumpBottomTitle')}
         >
           <ArrowDown className="h-3 w-3 text-[var(--accent-fg)]" />

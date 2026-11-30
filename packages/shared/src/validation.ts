@@ -5,8 +5,11 @@ import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   HANDOFF_KINDS,
   KANBAN_COLUMNS,
+  MAX_PTY_COLS,
+  MAX_PTY_ROWS,
   MERGE_AUTHORITIES,
   MERGE_STRATEGIES,
+  MIN_PTY_DIMENSION,
   PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
@@ -952,6 +955,11 @@ export function validateUpdatePatrolRequest(
 
 // --- WebSocket Runtime Guards ---
 
+export function isValidPtySize(cols: unknown, rows: unknown): boolean {
+  return isPositiveInt(cols) && cols >= MIN_PTY_DIMENSION && cols <= MAX_PTY_COLS &&
+    isPositiveInt(rows) && rows >= MIN_PTY_DIMENSION && rows <= MAX_PTY_ROWS;
+}
+
 export function isWsClientMessage(value: unknown): value is WsClientMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
   if (!(WS_CLIENT_MESSAGE_TYPES as readonly string[]).includes(value.type)) return false;
@@ -960,7 +968,7 @@ export function isWsClientMessage(value: unknown): value is WsClientMessage {
     case 'pty:input':
       return isNonEmptyString(value.paneId) && typeof value.data === 'string';
     case 'pty:resize':
-      return isNonEmptyString(value.paneId) && isPositiveInt(value.cols) && isPositiveInt(value.rows);
+      return isNonEmptyString(value.paneId) && isValidPtySize(value.cols, value.rows);
     case 'pty:subscribe':
     case 'pty:unsubscribe':
       return isNonEmptyString(value.paneId);

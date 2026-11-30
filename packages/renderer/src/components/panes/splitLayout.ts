@@ -1,4 +1,6 @@
+import { MIN_PTY_DIMENSION } from '@24hours/shared';
 import type { PaneLayoutMode } from '../../store/appStore';
+import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 
 export const DEFAULT_PANE_TAB = 'Default' as const;
 export const MIN_SPLIT_RATIO = 0.2;
@@ -6,6 +8,8 @@ export const MAX_SPLIT_RATIO = 0.8;
 export const MIN_TRIPLE_COL_GAP = 0.2;
 export const SPLIT_RATIOS_STORAGE_KEY = '24hours:splitRatios';
 export const WORKSPACE_TAB_ORDER_STORAGE_KEY = '24hours:workspaceTabOrder';
+export const PANE_HEADER_HEIGHT_REM = 1.875;
+export const PANE_STATUS_DETAIL_HEIGHT_REM = 1.5;
 
 export type SplitDividerId =
   | 'autopilot-col'
@@ -66,11 +70,17 @@ export interface SplitDividerSpec {
   ratio: number;
 }
 
+export interface VerticalSplitMetrics {
+  stageHeight: number;
+  minimumPaneHeight: number;
+}
+
 export interface ComputePaneLayoutParams {
   paneIds: readonly string[];
   layout: PaneLayoutMode;
   ratios: LayoutSplitRatios;
   maximizedPaneId?: string | null;
+  verticalMetrics?: VerticalSplitMetrics;
 }
 
 export interface ComputedPaneLayout {
@@ -113,6 +123,31 @@ export function clampRatio(
   const lo = Math.min(min, max);
   const hi = Math.max(min, max);
   return Math.min(hi, Math.max(lo, value));
+}
+
+export function getMinimumPaneHeight(
+  uiFontSize: number,
+  terminalFontSize: number,
+  hasStatusDetail: boolean,
+): number {
+  const rootFontSizePx = (uiFontSize / DEFAULT_UI_FONT_SIZE) * 16;
+  const chromeRem = PANE_HEADER_HEIGHT_REM + (hasStatusDetail ? PANE_STATUS_DETAIL_HEIGHT_REM : 0);
+  // The 13px terminal measures about 22px per cell. Allow for device-pixel rounding.
+  const cellHeight = Math.ceil((terminalFontSize * 22) / 13) + 1;
+  // Account for slot padding, card borders and xterm padding. FitAddon floors the host height.
+  return Math.ceil(chromeRem * rootFontSizePx) + 4 + 2 + 12 + MIN_PTY_DIMENSION * cellHeight + 1;
+}
+
+function clampRowRatio(value: number, metrics?: VerticalSplitMetrics): number {
+  if (!metrics) return clampRatio(value);
+  const { stageHeight, minimumPaneHeight } = metrics;
+  // The stage can scroll when both rows require more height than the viewport has.
+  const rowFraction = minimumPaneHeight / Math.max(stageHeight, 2 * minimumPaneHeight);
+  return clampRatio(
+    value,
+    Math.max(MIN_SPLIT_RATIO, rowFraction),
+    Math.min(MAX_SPLIT_RATIO, 1 - rowFraction),
+  );
 }
 
 function sanitizeTripleCols(raw: unknown): [number, number] {
@@ -164,6 +199,7 @@ export function updateDividerRatio(
   ratios: LayoutSplitRatios,
   dividerId: SplitDividerId,
   nextFraction: number,
+  verticalMetrics?: VerticalSplitMetrics,
 ): LayoutSplitRatios {
   const safe = sanitizeSplitRatios(ratios);
 
@@ -171,7 +207,7 @@ export function updateDividerRatio(
     case 'autopilot-col':
       return { ...safe, autopilotCol: clampRatio(nextFraction) };
     case 'autopilot-right-row':
-      return { ...safe, autopilotRightRow: clampRatio(nextFraction) };
+      return { ...safe, autopilotRightRow: clampRowRatio(nextFraction, verticalMetrics) };
     case 'split2-col':
       return { ...safe, split2Col: clampRatio(nextFraction) };
     case 'split3-col-1': {
@@ -195,7 +231,7 @@ export function updateDividerRatio(
     case 'grid-col':
       return { ...safe, gridCol: clampRatio(nextFraction) };
     case 'grid-row':
-      return { ...safe, gridRow: clampRatio(nextFraction) };
+      return { ...safe, gridRow: clampRowRatio(nextFraction, verticalMetrics) };
   }
 }
 
@@ -601,7 +637,7 @@ function computeThreeColLayout(
 }
 
 export function computePaneLayout(params: ComputePaneLayoutParams): ComputedPaneLayout {
-  const { paneIds, layout, maximizedPaneId } = params;
+  const { paneIds, layout, maximizedPaneId, verticalMetrics } = params;
   const ratios = sanitizeSplitRatios(params.ratios);
 
   if (maximizedPaneId && paneIds.includes(maximizedPaneId)) {
@@ -650,13 +686,14 @@ export function computePaneLayout(params: ComputePaneLayoutParams): ComputedPane
     }
 
     if (count === 3) {
-      const rightRowPct = pct(ratios.autopilotRightRow);
+      const rightRow = clampRowRatio(ratios.autopilotRightRow, verticalMetrics);
+      const rightRowPct = pct(rightRow);
       rects[paneIds[1]] = { left: colPct, top: 0, width: rightPct, height: rightRowPct };
       rects[paneIds[2]] = {
         left: colPct,
         top: rightRowPct,
         width: rightPct,
-        height: pct(1 - ratios.autopilotRightRow),
+        height: pct(1 - rightRow),
       };
       dividers.push({
         id: 'autopilot-right-row',
@@ -664,7 +701,7 @@ export function computePaneLayout(params: ComputePaneLayoutParams): ComputedPane
         left: colPct,
         top: rightRowPct,
         width: rightPct,
-        ratio: ratios.autopilotRightRow,
+        ratio: rightRow,
       });
       return { rects, dividers };
     }
@@ -681,22 +718,30 @@ export function computePaneLayout(params: ComputePaneLayoutParams): ComputedPane
     return { rects, dividers };
   }
 
+  const gridRow = clampRowRatio(ratios.gridRow, verticalMetrics);
+
   if (layout === 'split2') {
-    return computeTwoColLayout(paneIds, ratios.split2Col, ratios.gridRow, 'split2-col');
+    return computeTwoColLayout(paneIds, ratios.split2Col, gridRow, 'split2-col');
   }
 
   if (layout === 'split3') {
     if (count === 2) {
-      return computeTwoColLayout(paneIds, ratios.split2Col, ratios.gridRow, 'split2-col');
+      return computeTwoColLayout(paneIds, ratios.split2Col, gridRow, 'split2-col');
     }
-    return computeThreeColLayout(paneIds, ratios.split3Cols, ratios.gridRow);
+    return computeThreeColLayout(paneIds, ratios.split3Cols, gridRow);
   }
 
   // `grid` layout
   if (count <= 4) {
-    return computeTwoColLayout(paneIds, ratios.gridCol, ratios.gridRow, 'grid-col');
+    return computeTwoColLayout(paneIds, ratios.gridCol, gridRow, 'grid-col');
   }
-  return computeThreeColLayout(paneIds, ratios.split3Cols, ratios.gridRow);
+  return computeThreeColLayout(paneIds, ratios.split3Cols, gridRow);
+}
+
+export function getMinimumStageHeight(layout: ComputedPaneLayout, minimumPaneHeight: number): number {
+  const rowStarts = new Set<number>();
+  for (const rect of Object.values(layout.rects)) rowStarts.add(rect.top);
+  return rowStarts.size * minimumPaneHeight;
 }
 
 function readAllStoredSplitRatios(): Record<string, Partial<LayoutSplitRatios>> {

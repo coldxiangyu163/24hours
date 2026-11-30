@@ -98,13 +98,13 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
         <span className="min-w-0">
           <span
             className={`block truncate font-medium leading-tight ${
-              compact ? 'max-w-[140px] text-[11px]' : 'max-w-[170px] text-[11.5px]'
+              compact ? 'max-w-[140px] text-[0.6875rem]' : 'max-w-[170px] text-[0.71875rem]'
             } ${missing ? 'line-through opacity-75' : ''}`}
           >
             {attachment.name}
           </span>
           {!compact && (
-            <span className="font-mono-code block truncate text-[10px] text-[var(--text-muted)]">
+            <span className="font-mono-code block truncate text-[0.625rem] text-[var(--text-muted)]">
               {missing
                 ? t('board.attachments.missingShort')
                 : [
@@ -251,7 +251,7 @@ export function NativeAttachmentStrip({
           onClick={() => void handlePick()}
           title={t('board.attachments.addTooltip')}
           className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-[var(--border-default)] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
-            compact ? 'h-8 px-2 text-[11px]' : 'h-8 px-2.5 text-xs'
+            compact ? 'h-8 px-2 text-[0.6875rem]' : 'h-8 px-2.5 text-xs'
           }`}
         >
           <Paperclip className="h-3.5 w-3.5 shrink-0" />

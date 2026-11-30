@@ -374,7 +374,7 @@ export function PatrolsView({
       data-testid="patrols-view"
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
     >
-      <div className="w-full min-w-0 space-y-5">
+      <div className="@container w-full min-w-0 space-y-5">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -417,14 +417,14 @@ export function PatrolsView({
         {/* Compact 4-Stat 0-Token ROI Strip */}
         <div
           data-testid="patrol-roi-strip"
-          className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--border-subtle)] md:grid-cols-4"
+          className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--border-subtle)] md:@[32rem]:grid-cols-4"
         >
           {/* 1. 0-Token Quiet Rate */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div className="text-[0.65625rem] font-medium text-[var(--text-muted)]">
               {t('patrols.stats.quietRate')}
             </div>
-            <div className="mt-1 flex items-baseline gap-2">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <span
                 className={`tabular-nums text-base font-semibold tracking-[-0.02em] ${
                   roiStats.quietRatePct !== null
@@ -434,7 +434,7 @@ export function PatrolsView({
               >
                 {roiStats.quietRatePct !== null ? formatPercent(roiStats.quietRatePct) : '—'}
               </span>
-              <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+              <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                 {t('patrols.stats.ticksQuiet', {
                   quiet: roiStats.quietRuns,
                   total: roiStats.totalRuns,
@@ -445,10 +445,10 @@ export function PatrolsView({
 
           {/* 2. Agent Wakes */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div className="text-[0.65625rem] font-medium text-[var(--text-muted)]">
               {t('patrols.stats.agentWakes')}
             </div>
-            <div className="mt-1 flex items-baseline gap-1.5">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
               <span
                 className={`tabular-nums text-base font-semibold tracking-[-0.02em] ${
                   roiStats.triggeredRuns > 0
@@ -459,7 +459,7 @@ export function PatrolsView({
                 {roiStats.triggeredRuns}
               </span>
               <span
-                className={`text-[11px] ${
+                className={`text-[0.6875rem] ${
                   roiStats.triggeredRuns > 0
                     ? 'font-medium text-amber-700/90 dark:text-amber-400/90'
                     : 'text-[var(--text-muted)]'
@@ -472,14 +472,14 @@ export function PatrolsView({
 
           {/* 3. Active Patrols */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div className="text-[0.65625rem] font-medium text-[var(--text-muted)]">
               {t('patrols.stats.activePatrols')}
             </div>
-            <div className="mt-1 flex items-baseline gap-1.5">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
               <span className="tabular-nums text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                 {roiStats.enabledPatrols} / {roiStats.totalPatrols}
               </span>
-              <span className="text-[11px] text-[var(--text-muted)]">
+              <span className="text-[0.6875rem] text-[var(--text-muted)]">
                 {t('patrols.stats.enabled')}
               </span>
             </div>
@@ -487,10 +487,10 @@ export function PatrolsView({
 
           {/* 4. Health / Errors */}
           <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div className="text-[0.65625rem] font-medium text-[var(--text-muted)]">
               {t('patrols.stats.health')}
             </div>
-            <div className="mt-1 flex items-baseline gap-2">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               {roiStats.failingPatrols > 0 ? (
                 <>
                   <span className="inline-flex items-center gap-1.5 text-base font-semibold tracking-[-0.02em] text-rose-600 dark:text-rose-400">
@@ -500,7 +500,7 @@ export function PatrolsView({
                     </span>
                   </span>
                   {roiStats.errorRuns > 0 && (
-                    <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                    <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                       {t(
                         roiStats.errorRuns === 1
                           ? 'patrols.stats.errorTickSingle'
@@ -526,7 +526,7 @@ export function PatrolsView({
         {/* Configured Patrols */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <h3 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t('patrols.configured.heading')}{' '}
               <span className="tabular-nums font-medium">({patrols.length})</span>
             </h3>
@@ -557,8 +557,8 @@ export function PatrolsView({
                 patrols.length <= 1
                   ? 'grid-cols-1'
                   : patrols.length === 2
-                    ? 'grid-cols-1 md:grid-cols-2'
-                    : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+                    ? 'grid-cols-1 md:@[25rem]:grid-cols-2'
+                    : 'grid-cols-1 md:@[25rem]:grid-cols-2 xl:@[42rem]:grid-cols-3'
               }`}
             >
               {patrols.map((patrol) => {
@@ -588,14 +588,14 @@ export function PatrolsView({
                   >
                     {/* Header: Name + muted human-readable kind + Switch */}
                     <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-baseline gap-2">
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                         <h3
                           title={patrol.name}
-                          className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]"
+                          className="truncate text-[0.8125rem] font-semibold tracking-[-0.01em] text-[var(--text-primary)]"
                         >
                           {patrol.name}
                         </h3>
-                        <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                        <span className="shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
                           {kindLabel}
                         </span>
                       </div>
@@ -624,7 +624,7 @@ export function PatrolsView({
                       <div className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1">
                         <code
                           title={targetProbeText}
-                          className="font-mono-code min-w-0 flex-1 truncate text-[11px] text-[var(--text-secondary)]"
+                          className="font-mono-code min-w-0 flex-1 truncate text-[0.6875rem] text-[var(--text-secondary)]"
                         >
                           {targetProbeText}
                         </code>
@@ -634,14 +634,14 @@ export function PatrolsView({
                           aria-label={t('patrols.card.copyProbeAria', { name: patrol.name })}
                           variant="ghost"
                           size="xs"
-                          className="h-5 px-1.5 text-[10px] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 data-[copied=true]:opacity-100"
+                          className="h-5 px-1.5 text-[0.625rem] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 data-[copied=true]:opacity-100"
                         />
                       </div>
                     )}
 
                     {/* Single compact meta + action footer (no inner divider) */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[0.6875rem]">
                         <span
                           className={`tabular-nums ${
                             patrol.enabled
@@ -708,13 +708,13 @@ export function PatrolsView({
                           <span>{outcomeDisplay.label}</span>
                         </span>
                         {patrol.lastRunAt && (
-                          <span className="tabular-nums text-[10.5px] text-[var(--text-faint)]">
+                          <span className="tabular-nums text-[0.65625rem] text-[var(--text-faint)]">
                             {formatRelativeTime(patrol.lastRunAt, locale)}
                           </span>
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
                         <button
                           type="button"
                           onClick={() => {
@@ -723,7 +723,7 @@ export function PatrolsView({
                           }}
                           aria-label={t('patrols.card.editAria', { name: patrol.name })}
                           title={t('patrols.card.editTitle')}
-                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -733,7 +733,7 @@ export function PatrolsView({
                           onClick={() => setPendingDeletePatrol(patrol)}
                           aria-label={t('patrols.card.deleteAria', { name: patrol.name })}
                           title={t('patrols.card.deleteTitle')}
-                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -742,7 +742,7 @@ export function PatrolsView({
                           data-testid={`patrol-run-${patrol.id}`}
                           disabled={isRunning}
                           onClick={() => void handleRunNow(patrol.id)}
-                          className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 ${
+                          className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 ${
                             patrol.enabled ? '' : 'opacity-60'
                           }`}
                         >
@@ -767,7 +767,7 @@ export function PatrolsView({
         {/* Scannable Run History Ledger */}
         <section className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <h3 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t('patrols.runs.heading')}{' '}
               <span className="tabular-nums font-medium">
                 (
@@ -783,7 +783,7 @@ export function PatrolsView({
               <div
                 role="group"
                 aria-label={t('patrols.runs.filterByOutcomeAria')}
-                className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+                className="inline-flex max-w-full flex-wrap items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
               >
                 {OUTCOME_FILTERS.map((filter) => {
                   const active = outcomeFilter === filter.id;
@@ -794,7 +794,7 @@ export function PatrolsView({
                       data-testid={`patrol-runs-filter-${filter.id}`}
                       aria-pressed={active}
                       onClick={() => setOutcomeFilter(filter.id)}
-                      className={`cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                      className={`cursor-pointer rounded px-2 py-0.5 text-[0.6875rem] font-medium transition ${
                         active
                           ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
                           : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -811,7 +811,7 @@ export function PatrolsView({
                 data-testid="patrol-runs-patrol-filter"
                 value={effectivePatrolFilter}
                 onChange={(e) => setPatrolFilter(e.target.value)}
-                className="h-7 max-w-[190px] cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+                className="h-7 min-w-0 max-w-[min(100%,11.875rem)] cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
               >
                 <option value="all">{t('patrols.runs.allPatrols')}</option>
                 {patrolFilterOptions.map((option) => (
@@ -840,7 +840,7 @@ export function PatrolsView({
                     setOutcomeFilter('all');
                     setPatrolFilter('all');
                   }}
-                  className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                  className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                 >
                   {t('patrols.runs.resetFilters')}
                 </button>
@@ -848,7 +848,7 @@ export function PatrolsView({
             ) : (
               <div className="relative overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 text-[11px] text-[var(--text-muted)]">
+                  <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 text-[0.6875rem] text-[var(--text-muted)]">
                     <tr>
                       <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colTime')}</th>
                       <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colPatrol')}</th>
@@ -880,7 +880,7 @@ export function PatrolsView({
                           onClick={() => setSelectedRun(run)}
                           className="group cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/50"
                         >
-                          <td className="tabular-nums whitespace-nowrap px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
+                          <td className="tabular-nums whitespace-nowrap px-3.5 py-2 text-[0.6875rem] text-[var(--text-muted)]">
                             {formatRelativeTime(run.finishedAt || run.startedAt, locale)}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2 font-medium text-[var(--text-primary)]">
@@ -890,7 +890,7 @@ export function PatrolsView({
                             {/* Single unified pill — merges exit N directly into outcome pill */}
                             <span
                               title={run.error ?? fullOutcomeMeta.label}
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${pill.pillClass}`}
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[0.65625rem] font-medium ${pill.pillClass}`}
                             >
                               <span
                                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${pill.dotClass}`}
@@ -912,7 +912,7 @@ export function PatrolsView({
                               )}
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-3.5 py-2 text-[11px]">
+                          <td className="whitespace-nowrap px-3.5 py-2 text-[0.6875rem]">
                             {run.outputHash ? (
                               <div
                                 className="inline-flex items-center gap-1.5"
@@ -928,7 +928,7 @@ export function PatrolsView({
                                 {isDedupMatch && (
                                   <span
                                     data-testid={`patrol-run-dedup-${run.id}`}
-                                    className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-px text-[10px] font-medium text-emerald-700 dark:text-emerald-400"
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-px text-[0.625rem] font-medium text-emerald-700 dark:text-emerald-400"
                                   >
                                     <span
                                       className="h-1 w-1 rounded-full bg-emerald-500"
@@ -942,10 +942,10 @@ export function PatrolsView({
                               <span className="font-mono-code text-[var(--text-faint)]">—</span>
                             )}
                           </td>
-                          <td className="font-mono-code tabular-nums whitespace-nowrap px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
+                          <td className="font-mono-code tabular-nums whitespace-nowrap px-3.5 py-2 text-[0.6875rem] text-[var(--text-muted)]">
                             {formatDurationMs(run.durationMs)}
                           </td>
-                          <td className="max-w-md px-3.5 py-2 text-[11px] text-[var(--text-secondary)]">
+                          <td className="max-w-md px-3.5 py-2 text-[0.6875rem] text-[var(--text-secondary)]">
                             {hasOutput ? (
                               <div className="space-y-0.5">
                                 {run.error && (
@@ -1037,16 +1037,16 @@ export function PatrolsView({
                 if (e.target === e.currentTarget) setSelectedRun(null);
               }}
             >
-              <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
+              <div className="flex max-h-[min(85dvh,calc(100dvh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
                 {/* Modal Header */}
-                <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+                <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="truncate text-sm font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                         {patrolName}
                       </h3>
                       <span
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${pill.pillClass}`}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[0.65625rem] font-medium ${pill.pillClass}`}
                       >
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${pill.dotClass}`}
@@ -1060,7 +1060,7 @@ export function PatrolsView({
                         )}
                       </span>
                     </div>
-                    <div className="tabular-nums mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    <div className="tabular-nums mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                       {t('patrols.inspector.finishedAt', {
                         time: formatRelativeTime(
                           selectedRun.finishedAt || selectedRun.startedAt,
@@ -1074,16 +1074,16 @@ export function PatrolsView({
                     data-testid="patrol-output-close"
                     onClick={() => setSelectedRun(null)}
                     aria-label={t('patrols.inspector.closeAria')}
-                    className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                    className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
                 {/* Modal Body (no redundant bottom footer bar) */}
-                <div className="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
+                <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-5 text-xs">
                   {/* Single compact mono meta strip */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[0.6875rem]">
                     <div className="font-mono-code tabular-nums flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--text-secondary)]">
                       <span
                         className={
@@ -1117,7 +1117,7 @@ export function PatrolsView({
                       </span>
                       {isDedupMatch && (
                         <span
-                          className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-px font-sans text-[10px] font-medium text-emerald-700 dark:text-emerald-400"
+                          className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-px font-sans text-[0.625rem] font-medium text-emerald-700 dark:text-emerald-400"
                           title={t('patrols.inspector.dedupMatchTooltip')}
                         >
                           <span
@@ -1144,7 +1144,7 @@ export function PatrolsView({
                   {/* Unified Terminal-Styled Frame combining Error header + stderr/stdout */}
                   <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-terminal)]">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2">
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                      <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                         {selectedRun.error ? (
                           <span
                             className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500"
@@ -1160,7 +1160,7 @@ export function PatrolsView({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <CopyButton
                           text={combinedCopyText}
                           data-testid="patrol-output-copy"
@@ -1179,7 +1179,7 @@ export function PatrolsView({
                             data-testid="patrol-output-rerun"
                             disabled={isRerunning}
                             onClick={() => void handleRunNow(selectedRun.patrolId, true)}
-                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             <RotateCw
                               className={`h-3 w-3 ${isRerunning ? 'animate-spin' : ''}`}
@@ -1197,10 +1197,10 @@ export function PatrolsView({
                     <div className="max-h-[55vh] overflow-auto">
                       {selectedRun.error && (
                         <div className="border-b border-rose-500/20 bg-rose-500/8 px-3.5 py-2.5">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                          <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">
                             {t('patrols.inspector.errorLabel')}
                           </div>
-                          <pre className="font-mono-code mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-rose-700 dark:text-rose-300">
+                          <pre className="font-mono-code mt-1 whitespace-pre-wrap break-words text-[0.6875rem] leading-relaxed text-rose-700 dark:text-rose-300">
                             {selectedRun.error}
                           </pre>
                         </div>
@@ -1208,7 +1208,7 @@ export function PatrolsView({
 
                       <pre
                         data-testid="patrol-output-content"
-                        className={`font-mono-code whitespace-pre-wrap break-words px-3.5 py-3 text-[11px] leading-relaxed ${
+                        className={`font-mono-code whitespace-pre-wrap break-words px-3.5 py-3 text-[0.6875rem] leading-relaxed ${
                           selectedRun.outputSnippet
                             ? 'text-[var(--text-primary)]'
                             : 'text-[var(--text-muted)]'

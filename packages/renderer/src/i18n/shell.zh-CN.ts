@@ -151,6 +151,9 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.fontIncrease': '放大终端字号',
   'palette.fontDecrease': '缩小终端字号',
   'palette.fontReset': '重置终端字号（13px）',
+  'palette.uiFontIncrease': '放大界面字号',
+  'palette.uiFontDecrease': '缩小界面字号',
+  'palette.uiFontReset': '重置界面字号（{size}px）',
   'palette.crossWorkspaceAgent': '{workspace} · {role} · {status}',
 
   // Shortcuts & About modal
@@ -197,7 +200,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.defaultBranch': '默认分支',
   'newWorkspace.autoDetected': '已自动检测',
   'newWorkspace.repoPath': 'Git 仓库路径',
-  'newWorkspace.repoPathPlaceholder': '/path/to/your/git/repo',
+  'newWorkspace.repoPathPlaceholder': '/path/to/repo',
   'newWorkspace.inspectTitle': '校验 Git 仓库并自动检测默认分支',
   'newWorkspace.inspect': '检测',
   'newWorkspace.browse': '浏览',
@@ -237,7 +240,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.adapterNotFound': '未安装',
   'newWorkspace.cliRuntimeSrOnly': '{name} 的 CLI 运行时',
   'newWorkspace.modelOverrideSrOnly': '{name} 的模型覆盖',
-  'newWorkspace.modelPlaceholder': '模型（可选）',
+  'newWorkspace.modelPlaceholder': '模型',
   'newWorkspace.interactiveShell': '交互式 Shell',
   'newWorkspace.worktreeIsolation': 'Worktree 隔离',
   'newWorkspace.launchPanesImmediately': '立即启动终端',

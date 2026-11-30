@@ -99,7 +99,7 @@ export function MorningBriefingBar() {
       <div
         data-testid="morning-briefing"
         data-collapsed="true"
-        className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3 text-[11px] text-[var(--text-muted)]"
+        className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3 text-[0.6875rem] text-[var(--text-muted)]"
       >
         <div className="flex min-w-0 items-center gap-2 truncate">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
@@ -115,7 +115,7 @@ export function MorningBriefingBar() {
           onClick={toggleCollapsed}
           title={t('briefing.expandTitle')}
           aria-label={t('briefing.expandAria')}
-          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
           <span>{t('briefing.show')}</span>
           <ChevronDown className="h-3 w-3" />
@@ -139,7 +139,7 @@ export function MorningBriefingBar() {
           data-testid="briefing-ready-chip"
           onClick={() => openBoardTask(stats.readyTasks[0].id)}
           title={t('briefing.inspectReadyTitle', { title: stats.readyTasks[0].title })}
-          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+          className="inline-flex shrink-0 items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
           <span className="tabular-nums">
@@ -166,7 +166,7 @@ export function MorningBriefingBar() {
             name: firstAttentionPane.name,
             status: firstAttentionStatus,
           })}
-          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+          className="inline-flex shrink-0 items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
           <span className="tabular-nums">
@@ -188,7 +188,7 @@ export function MorningBriefingBar() {
           data-testid="briefing-escalated-chip"
           onClick={() => openBoardTask(stats.escalatedTasks[0].id)}
           title={t('briefing.inspectEscalatedTitle', { title: stats.escalatedTasks[0].title })}
-          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+          className="inline-flex shrink-0 items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
           <span className="tabular-nums">
@@ -224,7 +224,7 @@ export function MorningBriefingBar() {
           data-testid="briefing-patrol-chip"
           onClick={() => setActiveView('patrols')}
           title={patrolTooltip}
-          className="font-mono-code tabular-nums hidden text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)] sm:inline"
+          className="font-mono-code tabular-nums hidden text-[0.65625rem] text-[var(--text-muted)] transition hover:text-[var(--text-primary)] sm:inline"
         >
           {patrolReadout}
         </button>

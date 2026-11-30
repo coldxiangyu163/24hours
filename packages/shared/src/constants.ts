@@ -30,6 +30,9 @@ export const DEFAULT_STALL_TIMEOUT_MS = 600_000 as const;
 /** Default PTY dimensions and ring-buffer capacity. */
 export const DEFAULT_PTY_COLS = 120 as const;
 export const DEFAULT_PTY_ROWS = 36 as const;
+export const MIN_PTY_DIMENSION = 2;
+export const MAX_PTY_COLS = 500;
+export const MAX_PTY_ROWS = 200;
 export const DEFAULT_SCROLLBACK_LINES = 5_000 as const;
 
 /** Default patrol dedup suppression window in seconds (10 minutes). */

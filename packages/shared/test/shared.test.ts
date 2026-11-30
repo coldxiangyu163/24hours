@@ -189,12 +189,12 @@ describe('@24hours/shared contracts', () => {
 
   it('validates WebSocket client & server protocol messages', () => {
     expect(isWsClientMessage({ type: 'pty:input', paneId: 'p1', data: 'ls\r' })).toBe(true);
-    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 36 })).toBe(
-      true,
-    );
-    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 0, rows: 36 })).toBe(
-      false,
-    );
+    for (const [cols, rows] of [[2, 2], [8, 21], [120, 36], [500, 200]]) {
+      expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols, rows })).toBe(true);
+    }
+    for (const [cols, rows] of [[1, 21], [10, 1], [501, 42], [120, 201], [106.5, 42]]) {
+      expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols, rows })).toBe(false);
+    }
     expect(
       isWsServerEvent({
         type: 'pty:data',

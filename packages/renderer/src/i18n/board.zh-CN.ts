@@ -93,7 +93,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
 
   // NewTaskModal
   'board.newTaskModal.closeAria': '关闭新建任务弹窗',
-  'board.newTaskModal.titlePlaceholder': '任务标题（留空将自动取正文首行）',
+  'board.newTaskModal.titleHint': '留空时使用正文首行作为标题。',
   'board.newTaskModal.titleAria': '任务标题',
   'board.newTaskModal.descPlaceholder': '填写任务说明、复现步骤或验收标准…',
   'board.newTaskModal.descAria': '任务描述',

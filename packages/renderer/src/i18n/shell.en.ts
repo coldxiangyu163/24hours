@@ -149,6 +149,9 @@ export const SHELL_EN = {
   'palette.fontIncrease': 'Increase Terminal Font Size',
   'palette.fontDecrease': 'Decrease Terminal Font Size',
   'palette.fontReset': 'Reset Terminal Font Size (13px)',
+  'palette.uiFontIncrease': 'Increase Interface Font Size',
+  'palette.uiFontDecrease': 'Decrease Interface Font Size',
+  'palette.uiFontReset': 'Reset Interface Font Size ({size}px)',
   'palette.crossWorkspaceAgent': '{workspace} · {role} · {status}',
 
   // Shortcuts & About modal
@@ -199,7 +202,7 @@ export const SHELL_EN = {
   'newWorkspace.defaultBranch': 'Default Branch',
   'newWorkspace.autoDetected': 'auto-detected',
   'newWorkspace.repoPath': 'Git Repository Path',
-  'newWorkspace.repoPathPlaceholder': '/path/to/your/git/repo',
+  'newWorkspace.repoPathPlaceholder': '/path/to/repo',
   'newWorkspace.inspectTitle': 'Validate Git repository and detect default branch',
   'newWorkspace.inspect': 'Inspect',
   'newWorkspace.browse': 'Browse',
@@ -242,7 +245,7 @@ export const SHELL_EN = {
   'newWorkspace.adapterNotFound': 'not found',
   'newWorkspace.cliRuntimeSrOnly': '{name} CLI runtime',
   'newWorkspace.modelOverrideSrOnly': '{name} model override',
-  'newWorkspace.modelPlaceholder': 'Model (optional)',
+  'newWorkspace.modelPlaceholder': 'Model',
   'newWorkspace.interactiveShell': 'Interactive Shell',
   'newWorkspace.worktreeIsolation': 'Worktree Isolation',
   'newWorkspace.launchPanesImmediately': 'Launch Panes Immediately',

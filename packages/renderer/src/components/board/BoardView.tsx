@@ -528,7 +528,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     <div
       data-testid="board-view"
       inert={Boolean(visibleTaskActionDialog)}
-      className="flex min-h-0 flex-1 flex-col bg-[var(--bg-app)]"
+      className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg-app)]"
     >
       <div
         onDragOver={(e) => {
@@ -544,7 +544,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         onDrop={(e) => {
           void handleQuickDrop(e);
         }}
-        className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--border-subtle)] px-3 py-2 transition-colors sm:px-4 ${
+        className={`relative flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--border-subtle)] px-3 py-2 transition-colors sm:px-4 ${
           quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
         }`}
       >
@@ -568,7 +568,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 void handleQuickPaste(e);
               }}
               onKeyDown={handleQuickInputKeyDown}
-              placeholder={
+              placeholder={t('board.newTask')}
+              title={
                 intakePane
                   ? t('board.quickCreate.placeholder', { shortcut: modKey, name: intakePane.name })
                   : t('board.quickCreate.submitTitle')
@@ -601,7 +602,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 disabled={quickCreateDisabled}
                 title={t('board.quickCreate.submitTitle')}
                 onClick={() => void handleQuickCreate(false)}
-                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50"
+                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50"
               >
                 <span>{t('board.quickCreate.add')}</span>
               </button>
@@ -615,7 +616,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     name: intakePane.name,
                   })}
                   onClick={() => void handleQuickCreate(true)}
-                  className="inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md bg-[var(--accent-fg)] px-2.5 text-[11px] font-medium text-[var(--bg-surface)] shadow-2xs transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50 dark:bg-[var(--accent)]"
+                  className="inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md bg-[var(--accent-fg)] px-2.5 text-[0.6875rem] font-medium text-[var(--bg-surface)] shadow-2xs transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50 dark:bg-[var(--accent)]"
                 >
                   <Send className="h-2.5 w-2.5 shrink-0" />
                   <span className="truncate">
@@ -627,7 +628,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           )}
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
           {roleQuickPanes.length > 0 && (
             <div className="hidden items-center gap-1 border-r border-[var(--border-subtle)] pr-2 xl:flex">
               {roleQuickPanes.map((pane) => {
@@ -645,7 +646,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                       name: pane.name,
                       status: statusLabel,
                     })}
-                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-transparent px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-transparent px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
                   >
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
                     <span className="max-w-[72px] truncate">{pane.name}</span>
@@ -656,7 +657,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           )}
 
           {/* Compact Filter & Search Popover */}
-          <div ref={filterPopoverRef} className="relative">
+          <div ref={filterPopoverRef} className="@[22rem]:relative">
             <button
               type="button"
               data-testid="board-filter-trigger"
@@ -672,7 +673,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 });
               }}
               title={t('board.toolbar.filterTitle')}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition ${
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[0.71875rem] font-medium transition ${
                 hasActiveFilter || filterOpen
                   ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
@@ -685,7 +686,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               ) : (
                 <kbd
                   aria-hidden="true"
-                  className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[9.5px] leading-tight text-[var(--text-muted)] sm:inline"
+                  className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[0.59375rem] leading-tight text-[var(--text-muted)] sm:inline"
                 >
                   /
                 </kbd>
@@ -697,7 +698,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 data-testid="board-filter-popover"
                 role="dialog"
                 aria-label={t('board.toolbar.filter')}
-                className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl"
+                className="absolute inset-x-3 top-full z-30 mt-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:right-0 @[22rem]:left-auto @[22rem]:w-72"
               >
                 <div className="relative flex items-center">
                   <Search
@@ -739,13 +740,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 </div>
 
                 <div className="mt-2.5">
-                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
                     {t('board.field.priority')}
                   </div>
                   <div
                     role="group"
                     aria-label={t('board.filter.priorityAria')}
-                    className="grid grid-cols-5 gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
+                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
                   >
                     {PRIORITY_FILTER_OPTIONS.map((opt) => {
                       const active = priorityFilter === opt.id;
@@ -756,7 +757,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                           data-testid={`board-priority-${opt.id}`}
                           aria-pressed={active}
                           onClick={() => setPriorityFilter(opt.id)}
-                          className={`inline-flex h-6 items-center justify-center gap-1 rounded-[4px] px-1 text-[11px] font-medium transition ${
+                          className={`inline-flex min-h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] px-1 text-[0.6875rem] font-medium transition ${
                             active
                               ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -765,7 +766,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                           {opt.dotClass && (
                             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
                           )}
-                          <span className="truncate">{t(opt.labelKey)}</span>
+                          <span>{t(opt.labelKey)}</span>
                         </button>
                       );
                     })}
@@ -779,7 +780,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                       setSearch('');
                       setPriorityFilter('all');
                     }}
-                    className="mt-2 w-full rounded-md py-1 text-center text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="mt-2 w-full rounded-md py-1 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     {t('board.toolbar.clearFilters')}
                   </button>
@@ -796,7 +797,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               setActiveView('settings');
             }}
             title={t('board.toolbar.squadTitle')}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-transparent px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-transparent px-2 text-[0.71875rem] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
             <Users className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">{t('board.toolbar.squad')}</span>
@@ -822,13 +823,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         )}
       </div>
 
-      {/* Slim Single-Line Rose Escalation Strip (Task Escalations Only) */}
+      {/* Task escalation strip */}
       {unackedEscalations.length > 0 && (
         <div
           data-testid="board-alerts-banner"
-          className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-rose-500/20 bg-rose-500/[0.06] px-3 text-xs sm:px-4"
+          className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-rose-500/20 bg-rose-500/[0.06] px-3 py-1 text-xs sm:px-4"
         >
-          <div className="flex min-w-0 items-center gap-2 text-rose-700 dark:text-rose-300">
+          <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 text-rose-700 dark:text-rose-300">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
             <span className="tabular-nums shrink-0 font-medium">
               {t('board.alerts.escalatedCount', { count: unackedEscalations.length })}
@@ -851,7 +852,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   setScrollToMergeGate(false);
                   setSelectedTaskId(unackedEscalations[0].taskId!);
                 }}
-                className="rounded px-2 py-0.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-500/[0.12] dark:text-rose-300"
+                className="rounded px-2 py-0.5 text-[0.6875rem] font-medium text-rose-700 transition hover:bg-rose-500/[0.12] dark:text-rose-300"
               >
                 {t('board.alerts.inspect')}
               </button>
@@ -859,7 +860,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             <button
               type="button"
               onClick={() => void ackAlert(unackedEscalations[0].id)}
-              className="inline-flex items-center gap-1 rounded border border-rose-500/25 px-2 py-0.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-500/[0.10] dark:text-rose-300"
+              className="inline-flex items-center gap-1 rounded border border-rose-500/25 px-2 py-0.5 text-[0.6875rem] font-medium text-rose-700 transition hover:bg-rose-500/[0.10] dark:text-rose-300"
             >
               <Check className="h-3 w-3" />
               <span>{t('board.alerts.ack')}</span>
@@ -868,10 +869,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         </div>
       )}
 
-      {/* 4-Column Zero-Horizontal-Scroll Main Kanban Board */}
+      {/* Kanban columns */}
       <div
         data-testid="kanban-board"
-        className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-3 sm:p-4 md:grid-cols-2 lg:grid-cols-4 lg:overflow-hidden"
+        className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-3 sm:p-4 md:@[26rem]:grid-cols-2 lg:@[46rem]:grid-cols-4 lg:@[46rem]:overflow-hidden"
       >
         {ACTIVE_COLUMNS.map((col) => {
           const colTitle = getTaskStatusLabel(col.id, locale);
@@ -907,7 +908,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 }
               }}
               onDrop={(e) => handleDropOnColumn(e, col.id)}
-              className={`flex min-h-[220px] min-w-0 flex-col overflow-hidden rounded-lg transition-colors lg:min-h-0 ${
+              className={`flex min-h-[13.75rem] min-w-0 flex-col overflow-hidden rounded-lg transition-colors lg:@[46rem]:min-h-0 ${
                 isDropTarget
                   ? 'bg-emerald-500/[0.06] ring-1 ring-inset ring-emerald-500/45'
                   : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/55 dark:border-transparent'
@@ -920,10 +921,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
-                  <h3 className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                  <h3 className="truncate text-[0.78125rem] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                     {colTitle}
                   </h3>
-                  <span className="font-mono-code tabular-nums text-[11px] font-medium text-[var(--text-muted)]">
+                  <span className="font-mono-code tabular-nums text-[0.6875rem] font-medium text-[var(--text-muted)]">
                     {colTasks.length}
                   </span>
                 </div>
@@ -939,7 +940,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 )}
 
                 {primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
-                  <div className="flex min-h-[88px] items-center justify-center rounded-md px-3 text-center text-[11px] text-[var(--text-faint)]">
+                  <div className="flex min-h-[5.5rem] items-center justify-center rounded-md px-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
                     {isDropTarget
                       ? t('board.col.dropToMove', { title: colTitle })
                       : t('board.col.empty')}
@@ -982,11 +983,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         data-testid="inbox-patrol-section"
                         className="mt-2 overflow-hidden rounded-lg border border-amber-500/20 bg-amber-500/[0.04]"
                       >
-                        <div className="flex items-center justify-between gap-1.5 px-2 py-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5">
                           <button
                             type="button"
                             onClick={() => setPatrolExpanded((v) => !v)}
-                            className="flex min-w-0 items-center gap-1.5 text-left text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+                            className="flex min-w-0 items-center gap-1.5 text-left text-[0.6875rem] font-semibold text-amber-700 dark:text-amber-300"
                           >
                             <Radar className="h-3 w-3 shrink-0" />
                             <span className="truncate">{t('board.patrol.sectionTitle')}</span>
@@ -1006,7 +1007,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                             disabled={ackingPatrols}
                             title={t('board.patrol.ackAllTitle')}
                             onClick={() => void handleAckPatrolTasks(patrolInboxTasks)}
-                            className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 transition hover:bg-amber-500/[0.14] disabled:opacity-50 dark:text-amber-300"
+                            className="shrink-0 rounded px-1.5 py-0.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/[0.14] disabled:opacity-50 dark:text-amber-300"
                           >
                             {t('board.patrol.ackAll')}
                           </button>
@@ -1029,23 +1030,23 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                   className="w-full text-left"
                                 >
                                   <div className="flex items-start justify-between gap-2">
-                                    <span className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[12px] font-medium leading-snug text-[var(--text-primary)]">
+                                    <span className="line-clamp-2 break-words [overflow-wrap:anywhere] text-xs font-medium leading-snug text-[var(--text-primary)]">
                                       {pt.title}
                                     </span>
-                                    <span className="tabular-nums shrink-0 text-[10px] text-[var(--text-faint)]">
+                                    <span className="tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
                                       {formatRelativeTime(pt.updatedAt, locale)}
                                     </span>
                                   </div>
                                 </button>
-                                <div className="mt-1.5 flex items-center justify-end gap-1">
+                                <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
                                   <button
                                     type="button"
                                     disabled={!intakePane}
                                     onClick={() => handleQuickDispatch(pt)}
-                                    className="inline-flex h-5 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                    className="inline-flex min-h-5 max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                                   >
-                                    <Send className="h-2.5 w-2.5 text-emerald-500" />
-                                    <span>
+                                    <Send className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
+                                    <span className="[overflow-wrap:anywhere]">
                                       {intakePane
                                         ? t('board.card.dispatchTo', { name: intakePane.name })
                                         : t('board.card.dispatch')}
@@ -1054,7 +1055,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                   <button
                                     type="button"
                                     onClick={() => void handleAckPatrolTasks([pt])}
-                                    className="inline-flex h-5 items-center rounded px-1.5 text-[10px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    className="inline-flex h-5 items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                   >
                                     {t('board.patrol.ackOne')}
                                   </button>
@@ -1106,12 +1107,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="h-2 w-2 shrink-0 rounded-full bg-sky-500" />
-                      <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      <span className="truncate text-[0.71875rem] font-medium text-[var(--text-secondary)]">
                         {isDoneDropTarget
                           ? t('board.doneSection.dropHint')
                           : t('board.doneSection.title')}
                       </span>
-                      <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+                      <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                         {allDoneAndArchivedTasks.length}
                       </span>
                     </div>
@@ -1135,7 +1136,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                               data-testid={`done-source-${opt.id}`}
                               aria-pressed={active}
                               onClick={() => setDoneSourceFilter(opt.id)}
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                              className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium transition ${
                                 active
                                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)]'
                                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -1149,7 +1150,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
                       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-2">
                         {visibleDoneAndArchivedTasks.length === 0 ? (
-                          <div className="py-3 text-center text-[11px] text-[var(--text-faint)]">
+                          <div className="py-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
                             {t('board.doneSection.empty')}
                           </div>
                         ) : (

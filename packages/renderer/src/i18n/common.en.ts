@@ -76,7 +76,7 @@ export const COMMON_EN = {
   'modelPicker.clearFor': 'Clear model for {name}',
   'modelPicker.refreshFor': 'Refresh models for {name}',
   'modelPicker.custom': 'Use custom model ID',
-  'modelPicker.shell': 'Shell does not use a model',
+  'modelPicker.shell': 'No model for Shell',
   'modelPicker.loading': 'Loading models…',
   'modelPicker.cli': 'Models from the local CLI',
   'modelPicker.fallback': 'Built-in model list',

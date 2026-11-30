@@ -297,13 +297,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         onDrop={(e) => {
           void handleModalDrop(e);
         }}
-        className={`flex max-h-[min(86vh,calc(100vh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
+        className={`@container flex max-h-[min(86dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
           dragOver
             ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/30'
             : 'border-[var(--border-default)]'
         }`}
       >
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-2.5">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-2.5 @[24rem]:px-5">
           <div className="flex min-w-0 items-center gap-2 text-sm text-[var(--text-muted)]">
             {workspaces.length >= 2 || !selectedWorkspace ? (
               <select
@@ -358,7 +358,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             void handlePaste(e);
           }}
         >
-          <div inert={submitting} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
+          <div inert={submitting} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 @[24rem]:px-5">
             <div className="border-b border-[var(--border-subtle)] pb-3">
               <label htmlFor="new-task-title" className="text-xs font-medium text-[var(--text-secondary)]">
                 {t('board.newTaskModal.titleAria')}
@@ -370,14 +370,17 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 data-testid="task-title-input"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder={t('board.newTaskModal.titlePlaceholder')}
                 aria-invalid={missingContent || undefined}
-                aria-describedby={missingContent ? 'new-task-title-error' : undefined}
-                className="mt-1 block w-full rounded bg-transparent px-1.5 py-1 text-base font-semibold text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+                aria-describedby={missingContent ? 'new-task-title-error' : 'new-task-title-hint'}
+                className="mt-1 block w-full rounded bg-transparent px-1.5 py-1 text-base font-semibold text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
               />
-              {missingContent && (
+              {missingContent ? (
                 <p id="new-task-title-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
                   {t('board.newTaskModal.emptyContent')}
+                </p>
+              ) : (
+                <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
+                  {t('board.newTaskModal.titleHint')}
                 </p>
               )}
             </div>
@@ -393,7 +396,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={t('board.newTaskModal.descPlaceholder')}
-                className="mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+                className="mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
               />
             </div>
 
@@ -452,7 +455,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 />
               </div>
 
-              <div className="relative flex min-w-[148px] flex-1 items-center">
+              <div className="relative flex min-w-0 flex-[1_1_9.25rem] items-center">
                 <GitBranch
                   aria-hidden="true"
                   className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-faint)]"
@@ -478,7 +481,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                     const { label } = routes[target];
                     if (!label) return null;
                     return (
-                      <label key={target} title={label} className="inline-flex max-w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-[var(--border-default)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] has-checked:border-[var(--accent-border)] has-checked:bg-[var(--accent-soft)] has-checked:text-[var(--accent-fg)] has-focus-visible:outline-2 has-focus-visible:outline-[var(--accent-fg)]">
+                      <label key={target} title={label} className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-md border border-[var(--border-default)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] has-checked:border-[var(--accent-border)] has-checked:bg-[var(--accent-soft)] has-checked:text-[var(--accent-fg)] has-focus-visible:outline-2 has-focus-visible:outline-[var(--accent-fg)]">
                         <input
                           type="radio"
                           name="new-task-route"
@@ -489,12 +492,12 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                           onChange={() => setDispatchTarget(target)}
                           className="size-3.5 shrink-0 cursor-pointer accent-[var(--accent-fg)]"
                         />
-                        <span className="truncate">{label}</span>
+                        <span className="[overflow-wrap:anywhere]">{label}</span>
                       </label>
                     );
                   })}
                 </div>
-                <p id="new-task-route-hint" className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">{routeHint}</p>
+                <p id="new-task-route-hint" className="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{routeHint}</p>
               </fieldset>
             )}
           </div>
@@ -504,17 +507,17 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               {t('board.newTaskModal.createFailed')}
             </p>
           )}
-          <footer className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-5 py-3">
+          <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-4 py-3 @[24rem]:px-5">
             <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)]">
-              <kbd className="font-mono-code rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[10px]">Esc</kbd>
-              <span className="hidden sm:inline">{t('board.newTaskModal.closeHint')}</span>
+              <kbd className="font-mono-code rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[0.625rem]">Esc</kbd>
+              <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
             </span>
-            <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
+            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
-                className="h-9 cursor-pointer whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                className="min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 {t('common.cancel')}
               </button>
@@ -522,13 +525,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 type="submit"
                 data-testid="create-task-submit"
                 disabled={submitting || !selectedWorkspace}
-                className="inline-flex h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md bg-[var(--accent-fg)] px-3.5 text-xs font-semibold text-[var(--bg-surface)] transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-wait disabled:opacity-60 dark:bg-[var(--accent)]"
+                className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md bg-[var(--accent-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--bg-surface)] transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-wait disabled:opacity-60 dark:bg-[var(--accent)]"
               >
                 <span>
                   {submitting ? t('board.newTaskModal.creating') : t('board.newTaskModal.create')}
                 </span>
                 {!submitting && (
-                  <kbd aria-hidden="true" className="font-mono-code rounded bg-[var(--bg-surface)]/15 px-1 py-0.5 text-[10px] font-normal leading-none">
+                  <kbd aria-hidden="true" className="font-mono-code hidden rounded bg-[var(--bg-surface)]/15 px-1 py-0.5 text-[0.625rem] font-normal leading-none @[21rem]:inline">
                     {submitShortcut}
                   </kbd>
                 )}

@@ -18,6 +18,7 @@ import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
+import { PANE_HEADER_HEIGHT_REM, PANE_STATUS_DETAIL_HEIGHT_REM } from './splitLayout';
 import { TerminalView } from './TerminalView';
 
 function computeShieldUntilMs(
@@ -81,7 +82,7 @@ function DraftShieldBadge({
   return (
     <span
       data-testid={`pane-shield-${paneId}`}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-700 dark:text-amber-300"
       title={t('panes.card.draftShieldTitle')}
       aria-label={t('panes.card.draftShieldAria', { seconds: remainingSec })}
     >
@@ -97,6 +98,15 @@ function getPathBasename(rawPath?: string | null): string {
   if (!cleaned) return rawPath;
   const segments = cleaned.split(/[\\/]/);
   return segments[segments.length - 1] || cleaned;
+}
+
+const PANE_ACTION_CLASS = 'shrink-0 rounded p-0.5 text-[var(--text-muted)] transition @[9rem]:p-1';
+
+export function hasPaneStatusDetail(runtime?: PaneRuntimeState): boolean {
+  return (
+    (runtime?.status === 'waiting_input' || runtime?.status === 'blocked') &&
+    Boolean(runtime.statusDetail?.trim())
+  );
 }
 
 export interface PaneCardProps {
@@ -155,8 +165,7 @@ export function PaneCard({
   const statusDetail = runtime?.statusDetail?.trim() || '';
 
   // Exception-only sub-strip: surface inline ONLY for waiting_input or blocked
-  const showStatusDetailStrip =
-    Boolean(statusDetail) && (status === 'waiting_input' || status === 'blocked');
+  const showStatusDetailStrip = hasPaneStatusDetail(runtime);
 
   const headerTooltip = runtime
     ? statusDetail
@@ -179,8 +188,8 @@ export function PaneCard({
         : '';
 
   const secondaryActionsVisibility = isFocused
-    ? 'mr-0.5 max-w-[140px] opacity-75 group-hover:opacity-100'
-    : 'max-w-0 opacity-0 overflow-hidden group-hover:mr-0.5 group-hover:max-w-[140px] group-hover:opacity-100 group-focus-within:mr-0.5 group-focus-within:max-w-[140px] group-focus-within:opacity-100';
+    ? 'opacity-75 group-hover:opacity-100'
+    : 'max-w-0 opacity-0 group-hover:max-w-[11rem] group-hover:opacity-100 group-focus-within:max-w-[11rem] group-focus-within:opacity-100';
 
   return (
     <section
@@ -194,28 +203,30 @@ export function PaneCard({
           : 'border border-[var(--border-default)]'
       }`}
     >
-      {/* Slim 30px Pane Header */}
+      {/* Pane header */}
       <div
         title={headerTooltip}
-        className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5"
+        className="flex shrink-0 items-center border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-0.5 @[9rem]:gap-x-2 @[9rem]:px-2.5 @[9rem]:py-0.5"
+        style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+        <div className="flex min-w-[min(4.5rem,42%)] flex-1 items-center gap-1 overflow-hidden @[9rem]:gap-1.5">
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`}
             aria-hidden="true"
           />
 
           <span
+            data-testid={`pane-name-${config.id}`}
             title={t('panes.card.nameWithRoleTitle', { name: config.name, role: roleLabel })}
-            className="shrink-0 max-w-[140px] truncate text-xs font-medium text-[var(--text-primary)]"
+            className="min-w-0 max-w-35 truncate text-xs font-medium text-[var(--text-primary)]"
           >
             {config.name}
           </span>
 
           <span
             title={config.model ? `${config.adapterId}/${config.model}` : config.adapterId}
-            className="font-mono-code hidden @[380px]:inline min-w-0 truncate text-[11px] text-[var(--text-muted)]"
+            className="font-mono-code hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[23.75rem]:inline"
           >
             {config.adapterId}
             {config.model ? `/${config.model}` : ''}
@@ -241,7 +252,7 @@ export function PaneCard({
                   ? t('panes.card.worktreeTitle', { path: effectiveDir })
                   : t('panes.card.directoryTitle', { path: effectiveDir })
               }
-              className="font-mono-code hidden @[500px]:inline-flex min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-[11px] text-[var(--text-muted)]"
+              className="font-mono-code hidden min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-[0.6875rem] text-[var(--text-muted)] @[31.25rem]:inline-flex"
             >
               {isWorktree ? (
                 <GitBranch className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" />
@@ -253,119 +264,122 @@ export function PaneCard({
           )}
         </div>
 
-        {/* Right: Active task chip + Shield/Stalled + Plain semantic status + Quiet actions */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          {activeTaskId && (
-            <button
-              type="button"
-              data-testid={`pane-active-task-${config.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setSelectedTaskId(activeTaskId);
-                setActiveView('board');
-              }}
-              title={
-                activeTask
-                  ? t('panes.card.activeTaskTitle', {
-                      task: `${activeTask.seq !== undefined ? `#${activeTask.seq} ` : ''}${activeTask.title}`,
-                    })
-                  : t('panes.card.activeTaskFallbackTitle', { id: activeTaskId })
-              }
-              className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              {activeTaskChipLabel}
-            </button>
-          )}
+        <div
+          data-testid={`pane-actions-scroll-${config.id}`}
+          className="min-w-0 max-w-[min(58%,max(3rem,45%))] overflow-x-auto [direction:rtl] @[16rem]:max-w-[calc(100%_-_5.5rem)]"
+        >
+          {/* Start at Search and pane view controls when the action row can scroll. */}
+          <div className="flex w-max items-center [direction:ltr] @[9rem]:gap-x-0.5">
+            <div className="flex shrink-0 items-center gap-x-1.5">
+              <div className="flex shrink-0 items-center gap-x-1.5">
+                {activeTaskId && (
+                  <button
+                    type="button"
+                    data-testid={`pane-active-task-${config.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedTaskId(activeTaskId);
+                      setActiveView('board');
+                    }}
+                    title={
+                      activeTask
+                        ? t('panes.card.activeTaskTitle', {
+                            task: `${activeTask.seq !== undefined ? `#${activeTask.seq} ` : ''}${activeTask.title}`,
+                          })
+                        : t('panes.card.activeTaskFallbackTitle', { id: activeTaskId })
+                    }
+                    className="font-mono-code tabular-nums inline-flex shrink-0 items-center whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {activeTaskChipLabel}
+                  </button>
+                )}
 
-          {/* Self-contained leaf Draft Shield countdown (zero parent 1Hz re-renders) */}
-          <DraftShieldBadge
-            paneId={config.id}
-            draftProtectedUntil={runtime?.draftProtectedUntil}
-            lastHumanInputAt={runtime?.lastHumanInputAt}
-            draftWaitMs={draftWaitMs}
-          />
+                <DraftShieldBadge
+                  paneId={config.id}
+                  draftProtectedUntil={runtime?.draftProtectedUntil}
+                  lastHumanInputAt={runtime?.lastHumanInputAt}
+                  draftWaitMs={draftWaitMs}
+                />
 
-          {/* Stall badge (exception only) */}
-          {runtime?.stalled && (
-            <span
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300"
-              title={t('panes.card.stalledTitle')}
-            >
-              <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-              <span>{t('panes.card.stalled')}</span>
-            </span>
-          )}
+                {runtime?.stalled && (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-rose-600 dark:text-rose-300"
+                    title={t('panes.card.stalledTitle')}
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                    <span>{t('panes.card.stalled')}</span>
+                  </span>
+                )}
 
-          {/* Plain semantic status text (no bordered pill) */}
-          <span
-            className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${statusMeta.textClass}`}
-            title={headerTooltip}
-          >
-            {statusLabel}
-          </span>
+                <span
+                  className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${statusMeta.textClass}`}
+                  title={headerTooltip}
+                >
+                  {statusLabel}
+                </span>
+              </div>
 
-          {/* Quiet monochrome action icons */}
-          <div className="flex items-center pl-0.5">
-            <div
-              className={`flex items-center gap-0.5 transition-[max-width,opacity] duration-150 ${secondaryActionsVisibility}`}
-            >
-              {!isRunning ? (
+              <div
+                className={`flex shrink-0 items-center overflow-hidden transition-[max-width,opacity] duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 ${secondaryActionsVisibility}`}
+              >
+                {!isRunning ? (
+                  <button
+                    type="button"
+                    data-testid={`pane-start-${config.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void paneAction(config.id, 'start');
+                    }}
+                    className={`${PANE_ACTION_CLASS} hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)]`}
+                    title={t('panes.card.startTitle')}
+                  >
+                    <Play className="h-3 w-3" />
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`pane-interrupt-${config.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void paneAction(config.id, 'interrupt');
+                      }}
+                      className={`${PANE_ACTION_CLASS} hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400`}
+                      title={t('panes.card.interruptTitle')}
+                    >
+                      <Zap className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`pane-stop-${config.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void paneAction(config.id, 'stop');
+                      }}
+                      className={`${PANE_ACTION_CLASS} hover:bg-rose-500/15 hover:text-rose-500`}
+                      title={t('panes.card.stopTitle')}
+                    >
+                      <Square className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
-                  data-testid={`pane-start-${config.id}`}
+                  data-testid={`pane-restart-${config.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void paneAction(config.id, 'start');
+                    void paneAction(config.id, 'restart');
                   }}
-                  className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)]"
-                  title={t('panes.card.startTitle')}
+                  className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
+                  title={t('panes.card.restartTitle')}
                 >
-                  <Play className="h-3 w-3" />
+                  <RotateCw className="h-3 w-3" />
                 </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    data-testid={`pane-interrupt-${config.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void paneAction(config.id, 'interrupt');
-                    }}
-                    className="rounded p-1 text-[var(--text-muted)] transition hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400"
-                    title={t('panes.card.interruptTitle')}
-                  >
-                    <Zap className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`pane-stop-${config.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void paneAction(config.id, 'stop');
-                    }}
-                    className="rounded p-1 text-[var(--text-muted)] transition hover:bg-rose-500/15 hover:text-rose-500"
-                    title={t('panes.card.stopTitle')}
-                  >
-                    <Square className="h-3 w-3" />
-                  </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                data-testid={`pane-restart-${config.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void paneAction(config.id, 'restart');
-                }}
-                className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                title={t('panes.card.restartTitle')}
-              >
-                <RotateCw className="h-3 w-3" />
-              </button>
+              </div>
             </div>
 
-            <div className="flex items-center gap-0.5">
+            <div className="flex shrink-0 items-center @[9rem]:gap-0.5">
               <button
                 type="button"
                 data-testid={`pane-search-${config.id}`}
@@ -374,7 +388,7 @@ export function PaneCard({
                   onFocus();
                   setSearchRequestSeq((n) => n + 1);
                 }}
-                className="rounded p-1 text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                className={`${PANE_ACTION_CLASS} opacity-55 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100`}
                 title={t('panes.card.searchTitle')}
               >
                 <Search className="h-3 w-3" />
@@ -388,7 +402,7 @@ export function PaneCard({
                     e.stopPropagation();
                     onCloseCompare();
                   }}
-                  className="rounded p-1 text-[var(--text-muted)] opacity-70 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                  className={`${PANE_ACTION_CLASS} opacity-70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100`}
                   title={t('topbar.compareExitTitle')}
                 >
                   <X className="h-3 w-3" />
@@ -402,7 +416,7 @@ export function PaneCard({
                       e.stopPropagation();
                       toggleMaximizePane(config.id);
                     }}
-                    className="rounded p-1 text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                    className={`${PANE_ACTION_CLASS} opacity-55 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100`}
                     title={
                       isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')
                     }
@@ -420,12 +434,13 @@ export function PaneCard({
         </div>
       </div>
 
-      {/* Exception-Only 24px (h-6) statusDetail sub-strip for waiting_input or blocked */}
+      {/* Exception-only status detail for waiting or blocked panes */}
       {showStatusDetailStrip && (
         <div
           data-testid={`pane-status-detail-${config.id}`}
           title={statusDetail}
-          className={`flex h-6 shrink-0 items-center gap-1.5 border-b border-b-[var(--border-subtle)] border-l-2 px-2.5 text-[11px] ${
+          style={{ height: `${PANE_STATUS_DETAIL_HEIGHT_REM}rem` }}
+          className={`flex shrink-0 items-center gap-1.5 border-b border-b-[var(--border-subtle)] border-l-2 px-2.5 text-[0.6875rem] ${
             status === 'blocked'
               ? 'border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
               : 'border-l-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
@@ -464,7 +479,7 @@ export function PaneCard({
             <button
               type="button"
               onClick={() => void paneAction(config.id, 'start')}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:brightness-110"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110"
             >
               <Play className="h-2.5 w-2.5" />
               <span>{t('panes.card.start')}</span>

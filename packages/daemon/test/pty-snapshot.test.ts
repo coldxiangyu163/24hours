@@ -429,6 +429,13 @@ describe('stable pane dimensions', () => {
     vi.advanceTimersByTime(1);
     expect(store.getPaneDimensions(pane.id)).toEqual({ cols: 106, rows: 42 });
 
+    manager.resize(pane.id, 118, 38);
+    vi.advanceTimersByTime(700);
+    manager.resize(pane.id, 8, 3);
+    expect(manager.getPaneState(pane)).toMatchObject({ cols: 8, rows: 3 });
+    vi.advanceTimersByTime(1_000);
+    expect(store.getPaneDimensions(pane.id)).toEqual({ cols: 106, rows: 42 });
+
     manager.resize(pane.id, 501, 42);
     manager.resize(pane.id, 106, 3);
     manager.resize(pane.id, 106.5, 42);

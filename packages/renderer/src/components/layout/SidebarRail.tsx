@@ -315,13 +315,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           mobileOpen
             ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
             : 'hidden'
-        } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] transition-[width] duration-150 md:static md:z-auto md:flex md:shadow-none ${
-          railCollapsed ? 'md:w-12' : 'md:w-[224px]'
-        }`}
+        } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] md:static md:z-auto md:flex md:w-[var(--rail-width)] md:shadow-none`}
       >
-        {/* Brand header (h-10 = 40px aligned flush with TopBar) */}
         <div
-          className={`flex h-10 shrink-0 items-center border-b border-[var(--border-subtle)] ${
+          className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
             effectiveCollapsed ? 'justify-center px-1' : 'justify-between px-2.5'
           }`}
         >
@@ -336,7 +333,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           >
             <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
             {!effectiveCollapsed && (
-              <span className="truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+              <span className="truncate text-[0.8125rem] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                 {APP_NAME}
               </span>
             )}
@@ -363,7 +360,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               data-testid="mobile-nav-close"
               onClick={closeDrawer}
               aria-label={t('shell.closeNavMenu')}
-              className="sidebar-drawer-close flex size-10 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
+              className="sidebar-drawer-close flex size-[44px] shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
             >
               <X className="h-4 w-4" />
             </button>
@@ -379,7 +376,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         >
           {!effectiveCollapsed && (
             <div className="mb-1 flex shrink-0 items-center justify-between px-1.5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">
+              <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">
                 {t('shell.workspaces')}
               </span>
               <div className="flex items-center gap-0.5">
@@ -500,7 +497,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
                       <span className="flex min-w-0 items-center gap-1.5">
                         <span
-                          className={`relative flex size-5 shrink-0 items-center justify-center rounded-[5px] border text-[10.5px] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
+                          className={`relative flex size-5 shrink-0 items-center justify-center rounded-[5px] border text-[0.65625rem] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
                             isSelected && effectiveCollapsed
                               ? 'ring-1 ring-[var(--accent-fg)] ring-offset-1 ring-offset-[var(--bg-rail)]'
                               : ''
@@ -518,9 +515,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
                         {!effectiveCollapsed && (
                           <>
-                            <span className="truncate text-[12px] font-medium leading-tight">{ws.name}</span>
+                            <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
                             {ws.worktreeEnabled && (
-                              <span className="font-mono-code shrink-0 text-[9.5px] text-[var(--text-muted)]">
+                              <span className="font-mono-code shrink-0 text-[0.59375rem] text-[var(--text-muted)]">
                                 {t('shell.worktreeShort')}
                               </span>
                             )}
@@ -532,14 +529,14 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                         <span className="flex shrink-0 items-center gap-1.5">
                           {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
                           {agents.length > 0 && (
-                            <span title={runningLabel} className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
+                            <span title={runningLabel} className="font-mono-code tabular-nums text-[0.625rem] text-[var(--text-muted)]">
                               {runningPanes}/{agents.length}
                             </span>
                           )}
                           {readyCount > 0 && (
                             <span
                               title={readyLabel}
-                              className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[10px] font-semibold leading-none text-[var(--text-primary)]"
+                              className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-[var(--text-primary)]"
                             >
                               {readyCount}
                             </span>
@@ -595,7 +592,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           >
                             <span className="flex min-w-0 items-center gap-2">
                               <span aria-hidden="true" className={`size-[7px] shrink-0 rounded-full ${statusMeta.dotClass}`} />
-                              <span className={`truncate text-[12px] leading-tight ${
+                              <span className={`truncate text-xs leading-tight ${
                                 agent.status === 'exited'
                                   ? 'text-[var(--text-muted)]'
                                   : 'font-medium text-[var(--text-primary)]'
@@ -603,13 +600,13 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                                 {agent.name}
                               </span>
                             </span>
-                            <span className={`font-mono-code tabular-nums shrink-0 text-[10px] ${statusClass}`}>
+                            <span className={`font-mono-code tabular-nums shrink-0 text-[0.625rem] ${statusClass}`}>
                               {duration ?? statusLabel}
                             </span>
                           </button>
                         );
                       }) : (
-                        <p className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
+                        <p className="px-2 py-1.5 text-[0.6875rem] text-[var(--text-muted)]">
                           {t('shell.noLiveAgents')}
                         </p>
                       ))}
@@ -705,7 +702,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             {!effectiveCollapsed && enabledPatrolCount > 0 && (
               <span
                 title={t('shell.activePatrolsCount', { count: enabledPatrolCount })}
-                className="font-mono-code tabular-nums inline-flex min-w-[16px] shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] px-1 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums inline-flex min-w-[16px] shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] px-1 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]"
               >
                 {enabledPatrolCount}
               </span>
@@ -716,6 +713,8 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           <button
             type="button"
             data-testid="alerts-button"
+            aria-haspopup="dialog"
+            aria-expanded={alertsPopoverOpen}
             onClick={() => {
               setAlertsPopoverOpen(!alertsPopoverOpen);
               closeDrawer();
@@ -745,14 +744,14 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               (effectiveCollapsed ? (
                 <span
                   data-testid="alerts-count"
-                  className="tabular-nums absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-zinc-950"
+                  className="tabular-nums absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[0.5625rem] font-bold leading-none text-zinc-950"
                 >
                   {unackedAlertCount}
                 </span>
               ) : (
                 <span
                   data-testid="alerts-count"
-                  className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-zinc-950"
+                  className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.625rem] font-bold leading-none text-zinc-950"
                 >
                   {unackedAlertCount}
                 </span>
@@ -790,10 +789,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                 }`}
               />
-              {!effectiveCollapsed && <span className="truncate">{t('nav.settings')}</span>}
+              {!effectiveCollapsed && <span className="text-left leading-tight wrap-anywhere">{t('nav.settings')}</span>}
             </div>
             {!effectiveCollapsed && (
-              <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-faint)]">
+              <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
                 {modKey},
               </span>
             )}
@@ -845,7 +844,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   setActiveView('settings');
                   closeDrawer();
                 }}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-[11px] transition hover:bg-[var(--bg-elevated)]"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-[0.6875rem] transition hover:bg-[var(--bg-elevated)]"
                 title={t('shell.daemonTooltip', {
                   url: daemonUrl,
                   httpStatus: isOnline ? t('shell.online') : t('shell.offline'),

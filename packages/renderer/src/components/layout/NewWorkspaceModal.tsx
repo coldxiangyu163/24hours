@@ -338,7 +338,7 @@ export function WorkspaceCreatorForm({
   };
 
   return (
-    <form onSubmit={handleSubmit} className={compact ? 'space-y-3.5' : 'space-y-4'}>
+    <form onSubmit={handleSubmit} className={`@container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
       {error && (
         <div
           data-testid="workspace-form-error"
@@ -349,8 +349,8 @@ export function WorkspaceCreatorForm({
       )}
 
       {/* Workspace Name + Branch */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="sm:col-span-2">
+      <div className="grid grid-cols-1 items-end gap-3 @[27rem]:grid-cols-3">
+        <div className="@[27rem]:col-span-2">
           <label
             htmlFor={`${formId}-name`}
             className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
@@ -365,19 +365,19 @@ export function WorkspaceCreatorForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={t('newWorkspace.workspaceNamePlaceholder')}
-            className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
+            className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
         <div>
           <label
             htmlFor={`${formId}-branch`}
-            className="mb-1 flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]"
+            className="mb-1 flex flex-wrap items-center justify-between gap-x-1.5 text-xs font-medium text-[var(--text-secondary)]"
           >
             <span>{t('newWorkspace.defaultBranch')}</span>
             {currentInspection?.valid &&
               currentInspection.defaultBranch &&
               !branchManuallyEdited && (
-                <span className="text-[10px] font-normal text-[var(--accent-fg)]">
+                <span className="text-[0.625rem] font-normal text-[var(--accent-fg)]">
                   {t('newWorkspace.autoDetected')}
                 </span>
               )}
@@ -394,7 +394,7 @@ export function WorkspaceCreatorForm({
               setDefaultBranch(e.target.value);
             }}
             placeholder="main"
-            className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[0.8125rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
       </div>
@@ -407,7 +407,7 @@ export function WorkspaceCreatorForm({
         >
           {t('newWorkspace.repoPath')}
         </label>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             id={`${formId}-repo-path`}
             name="repoPath"
@@ -421,7 +421,7 @@ export function WorkspaceCreatorForm({
               }
             }}
             placeholder={t('newWorkspace.repoPathPlaceholder')}
-            className={`font-mono-code flex-1 rounded-md border bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none ${
+            className={`font-mono-code min-w-0 flex-[1_1_14rem] rounded-md border bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none ${
               repoInvalidMessage
                 ? 'border-rose-500/70 focus:border-rose-500'
                 : currentInspection?.valid
@@ -434,7 +434,7 @@ export function WorkspaceCreatorForm({
             data-testid="workspace-inspect-repo-button"
             disabled={!trimmedRepoPath || inspecting}
             onClick={() => void runInspectRepo(repoPath)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
             title={t('newWorkspace.inspectTitle')}
           >
             {inspecting ? (
@@ -449,7 +449,7 @@ export function WorkspaceCreatorForm({
               type="button"
               data-testid="workspace-browse-button"
               onClick={handleBrowse}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
               <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span>{t('newWorkspace.browse')}</span>
@@ -461,7 +461,7 @@ export function WorkspaceCreatorForm({
         {repoInvalidMessage && (
           <div
             data-testid="repo-validation-error"
-            className="flex items-start gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-300"
+            className="flex items-start gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[0.6875rem] text-rose-600 dark:text-rose-300"
           >
             <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{repoInvalidMessage}</span>
@@ -471,7 +471,7 @@ export function WorkspaceCreatorForm({
         {currentInspection?.valid && (
           <div
             data-testid="repo-validation-ok"
-            className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--accent-fg)]"
+            className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-[var(--accent-fg)]"
           >
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             <span>
@@ -495,11 +495,11 @@ export function WorkspaceCreatorForm({
               <div className="space-y-0.5">
                 <div className="font-semibold">
                   {t('newWorkspace.repoConfigHeaderPrefix')}
-                  <code className="font-mono-code text-[11px]">
+                  <code className="font-mono-code text-[0.6875rem]">
                     {currentInspection?.repoConfigSummary?.sourcePath || '.24hours/workspace.json'}
                   </code>
                 </div>
-                <p className="text-[11px] text-[var(--text-secondary)]">
+                <p className="text-[0.6875rem] text-[var(--text-secondary)]">
                   {pausedRepoFields.length > 0
                     ? t('newWorkspace.repoConfigContains', {
                         fields: pausedRepoFields.join(', '),
@@ -511,7 +511,7 @@ export function WorkspaceCreatorForm({
             </div>
             <label
               htmlFor={`${formId}-trust-repo-config`}
-              className="flex cursor-pointer items-start gap-2 pl-6 text-[11px] font-medium"
+              className="flex cursor-pointer items-start gap-2 pl-6 text-[0.6875rem] font-medium"
             >
               <input
                 id={`${formId}-trust-repo-config`}
@@ -533,7 +533,7 @@ export function WorkspaceCreatorForm({
               </span>
             </label>
             {hasCustomRepoPanes && trustRepoConfig && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 pl-6 text-[11px] text-[var(--text-secondary)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 pl-6 text-[0.6875rem] text-[var(--text-secondary)]">
                 <span>
                   {useTrustedRepoPanes
                     ? t('newWorkspace.usingRepoPanesNote')
@@ -544,7 +544,7 @@ export function WorkspaceCreatorForm({
                     type="button"
                     data-testid="use-repo-panes-button"
                     onClick={() => setPanesManuallyEdited(false)}
-                    className="shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     {t('newWorkspace.useRepoPanes')}
                   </button>
@@ -560,7 +560,7 @@ export function WorkspaceCreatorForm({
         <div className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">
           {t('newWorkspace.squadTemplate')}
         </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
           {availableTemplates.map((tmpl) => {
             const selected = tmpl === selectedTemplate;
             const copyKeys = TEMPLATE_COPY_KEYS[tmpl.id];
@@ -591,12 +591,12 @@ export function WorkspaceCreatorForm({
                     : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/50 hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]/60'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 text-xs font-semibold text-[var(--text-primary)]">
                     {tmplName}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
+                    <span className="font-mono-code tabular-nums text-[0.625rem] text-[var(--text-muted)]">
                       {t('shell.paneCountShort', { count: tmpl.panes.length })}
                     </span>
                     {selected && (
@@ -604,13 +604,11 @@ export function WorkspaceCreatorForm({
                     )}
                   </div>
                 </div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <span className="min-w-0 truncate" title={tmplDesc}>
-                    {tmplDesc}
-                  </span>
+                <div className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
+                  {tmplDesc}
                   {tmpl.defaultReviewMode && tmpl.defaultReviewMode !== 'single' && reviewModeLabel && (
-                    <span className="shrink-0 text-[10px] text-[var(--text-faint)]">
-                      · {reviewModeLabel}
+                    <span className="text-[0.625rem] text-[var(--text-faint)]">
+                      {' · '}{reviewModeLabel}
                     </span>
                   )}
                 </div>
@@ -622,11 +620,11 @@ export function WorkspaceCreatorForm({
 
       {/* Per-role CLI Adapter mapping (unboxed section separated by hairline) */}
       <div className="border-t border-[var(--border-subtle)] pt-4">
-        <div className="mb-2 flex items-center justify-between">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <div className="text-xs font-medium text-[var(--text-secondary)]">
             {t('newWorkspace.roleCliMapping')}
           </div>
-          <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+          <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
             {t('newWorkspace.detectedLocally', {
               count: adapters.filter((a) => a.detected).length,
             })}
@@ -643,25 +641,25 @@ export function WorkspaceCreatorForm({
             return (
               <div
                 key={`${pane.role}-${pane.name}-${idx}`}
-                className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12"
+                className="grid grid-cols-1 items-center gap-2 @[22rem]:grid-cols-2 @[33rem]:grid-cols-12"
               >
-                <div className="flex min-w-0 items-center gap-1.5 sm:col-span-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 @[22rem]:col-span-2 @[33rem]:col-span-3">
                   <span
-                    className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${roleMeta.badgeClass}`}
+                    className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[0.625rem] font-medium uppercase ${roleMeta.badgeClass}`}
                   >
                     {roleMeta.shortLabel}
                   </span>
-                  <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                  <span className="min-w-0 text-xs font-medium text-[var(--text-primary)]">
                     {pane.name}
                   </span>
                   {pane.tab && (
-                    <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[9px] font-medium text-[var(--text-muted)]">
+                    <span className="max-w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.5625rem] font-medium text-[var(--text-muted)]">
                       {pane.tab}
                     </span>
                   )}
                 </div>
 
-                <div className="sm:col-span-5">
+                <div className="min-w-0 @[33rem]:col-span-5">
                   <label htmlFor={adapterFieldId} className="sr-only">
                     {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
                   </label>
@@ -697,7 +695,7 @@ export function WorkspaceCreatorForm({
                   </select>
                 </div>
 
-                <div className="sm:col-span-4">
+                <div className="min-w-0 @[33rem]:col-span-4">
                   <label htmlFor={modelFieldId} className="sr-only">
                     {modelLabel}
                   </label>
@@ -722,7 +720,7 @@ export function WorkspaceCreatorForm({
       </div>
 
       {/* Guardrails row (unboxed section separated by hairline, monochrome icons) */}
-      <div className="grid grid-cols-1 items-center gap-3 border-t border-[var(--border-subtle)] pt-4 sm:grid-cols-3">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] items-center gap-3 border-t border-[var(--border-subtle)] pt-4">
         <label
           htmlFor={`${formId}-worktree-enabled`}
           className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
@@ -734,10 +732,10 @@ export function WorkspaceCreatorForm({
             data-testid="workspace-worktree-toggle"
             checked={worktreeEnabled}
             onChange={(e) => setWorktreeEnabled(e.target.checked)}
-            className="h-3.5 w-3.5 rounded accent-emerald-600"
+            className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-600"
           />
           <span className="flex items-center gap-1.5">
-            <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <span>{t('newWorkspace.worktreeIsolation')}</span>
           </span>
         </label>
@@ -752,10 +750,10 @@ export function WorkspaceCreatorForm({
             type="checkbox"
             checked={autoStartPanes}
             onChange={(e) => setAutoStartPanes(e.target.checked)}
-            className="h-3.5 w-3.5 rounded accent-emerald-600"
+            className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-600"
           />
           <span className="flex items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <span>{t('newWorkspace.launchPanesImmediately')}</span>
           </span>
         </label>
@@ -773,13 +771,13 @@ export function WorkspaceCreatorForm({
             data-testid="workspace-max-rounds-input"
             value={maxReviewRounds}
             onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
-            className="font-mono-code tabular-nums w-14 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-center text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            className="font-mono-code tabular-nums w-14 shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-center text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
       </div>
 
       {/* Submit */}
-      <div className="flex items-center justify-end gap-2 pt-1">
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         {onCancel && (
           <button
             type="button"
@@ -795,7 +793,7 @@ export function WorkspaceCreatorForm({
           disabled={submitting}
           className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-50"
         >
-          <Rocket className="h-3.5 w-3.5" />
+          <Rocket className="h-3.5 w-3.5 shrink-0" />
           <span>
             {autoStartPanes
               ? submitting
@@ -841,8 +839,8 @@ export function NewWorkspaceModal() {
         if (e.target === e.currentTarget) setOpen(false);
       }}
     >
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+      <div className="flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div>
             <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               {t('newWorkspace.modalTitle')}
@@ -855,13 +853,13 @@ export function NewWorkspaceModal() {
             type="button"
             onClick={() => setOpen(false)}
             aria-label={t('newWorkspace.closeModal')}
-            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="p-5">
+        <div className="min-h-0 overflow-y-auto overscroll-contain p-5">
           <WorkspaceCreatorForm
             onSuccess={() => setOpen(false)}
             onCancel={() => setOpen(false)}

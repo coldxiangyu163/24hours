@@ -234,7 +234,7 @@ export function GuardrailsSection() {
   };
 
   return (
-    <section id="settings-guardrails" data-testid="guardrails-section" className="space-y-6">
+    <section id="settings-guardrails" data-testid="guardrails-section" className="@container space-y-6">
       <div>
         <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.policy')}
@@ -250,7 +250,7 @@ export function GuardrailsSection() {
           </h4>
           <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             {/* Row 1: Workspace Name + Default Target Branch */}
-            <div className="grid grid-cols-1 gap-4 px-4 py-3.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 px-4 py-3.5 @[25rem]:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   {t('settings.policy.workspaceName')}
@@ -283,7 +283,7 @@ export function GuardrailsSection() {
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   {t('settings.policy.worktreeIsolation')}
                 </div>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                   {t('settings.policy.worktreeIsolationHint')}
                 </p>
               </div>
@@ -300,7 +300,7 @@ export function GuardrailsSection() {
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   {t('settings.policy.autoStartPanes')}
                 </div>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                   {t('settings.policy.autoStartPanesHint')}
                 </p>
               </div>
@@ -321,7 +321,7 @@ export function GuardrailsSection() {
           <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             {/* Row 1: Merge Authority */}
             <div className="space-y-3 px-4 py-3.5">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 @[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between">
                 <div className="min-w-0">
                   <label
                     htmlFor="guardrails-merge-authority-select"
@@ -329,7 +329,7 @@ export function GuardrailsSection() {
                   >
                     {t('settings.policy.mergeAuthority')}
                   </label>
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.policy.mergeAuthorityHint')}
                   </p>
                 </div>
@@ -339,7 +339,7 @@ export function GuardrailsSection() {
                   data-testid="guardrails-merge-authority"
                   value={mergeAuthority}
                   onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
-                  className={`${INPUT_CLASS} shrink-0 sm:w-72`}
+                  className={`${INPUT_CLASS} shrink-0 @[34rem]:w-72`}
                 >
                   <option value="human">{t('settings.policy.mergeAuthority.human')}</option>
                   <option value="advisor">{t('settings.policy.mergeAuthority.advisor')}</option>
@@ -348,7 +348,7 @@ export function GuardrailsSection() {
               </div>
 
               {mergeAuthority !== 'human' && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[0.6875rem] leading-relaxed text-amber-800 dark:text-amber-200">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                   <span>{mergeAuthorityDescMap[mergeAuthority]}</span>
                 </div>
@@ -357,19 +357,19 @@ export function GuardrailsSection() {
 
             {/* Row 2: Verify Commands */}
             <div id="settings-verify" className="space-y-3 px-4 py-3.5">
-              <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
-                <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-[1_1_13rem]">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium text-[var(--text-primary)]">
                       {t('settings.policy.verifyCommands')}
                     </span>
                     {verifyCommands.length > 0 && (
-                      <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                      <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
                         {verifyCommands.length}
                       </span>
                     )}
                   </div>
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.policy.verifyCommandsHint')}
                   </p>
                 </div>
@@ -385,10 +385,10 @@ export function GuardrailsSection() {
                 </button>
               </div>
 
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
+              <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
                 {verifyCommands.length > 0 ? (
                   <>
-                    <div className="hidden bg-[var(--bg-elevated)]/60 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_72px_32px] sm:gap-2.5">
+                    <div className="hidden bg-[var(--bg-elevated)]/60 px-3 py-1.5 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] @[30rem]:grid @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5">
                       <span className="border-x border-transparent px-2">
                         {t('settings.policy.verifyStepName')}
                       </span>
@@ -402,7 +402,7 @@ export function GuardrailsSection() {
                     {verifyCommands.map((cmd, idx) => (
                       <div
                         key={cmd.id}
-                        className="grid grid-cols-1 items-center gap-2 px-3 py-2 sm:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_72px_32px] sm:gap-2.5"
+                        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5"
                       >
                         <input
                           type="text"
@@ -410,7 +410,7 @@ export function GuardrailsSection() {
                           onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
                           placeholder={t('settings.policy.verifyStepPlaceholder')}
                           aria-label={t('settings.policy.verifyStepName')}
-                          className="w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none"
+                          className="col-span-2 w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none @[30rem]:col-span-1"
                         />
                         <input
                           type="text"
@@ -418,10 +418,10 @@ export function GuardrailsSection() {
                           onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
                           placeholder={t('settings.policy.verifyCommandPlaceholder')}
                           aria-label={t('settings.policy.verifyShellCommand')}
-                          className="font-mono-code w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none"
+                          className="font-mono-code col-span-2 w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none @[30rem]:col-span-1"
                         />
-                        <div className="flex items-center justify-between sm:justify-center">
-                          <span className="text-[11px] text-[var(--text-muted)] sm:hidden">
+                        <div className="flex items-center gap-2 @[30rem]:justify-center">
+                          <span className="text-[0.6875rem] text-[var(--text-muted)] @[30rem]:hidden">
                             {t('settings.policy.verifyOptional')}
                           </span>
                           <Switch
@@ -466,7 +466,7 @@ export function GuardrailsSection() {
             data-testid="guardrails-advanced-toggle"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 sm:flex-nowrap"
+            className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50"
           >
             <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
               <ChevronRight
@@ -481,7 +481,7 @@ export function GuardrailsSection() {
             {!advancedOpen && (
               <span
                 data-testid="guardrails-advanced-summary"
-                className="font-mono-code tabular-nums max-w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums max-w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] [overflow-wrap:anywhere] text-[var(--text-muted)]"
               >
                 {advancedSummary}
               </span>
@@ -492,12 +492,12 @@ export function GuardrailsSection() {
             <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
               {/* Worktree Base Directory (when worktreeEnabled) */}
               {worktreeEnabled && (
-                <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-col gap-3 px-4 py-3.5 @[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between">
                   <div className="min-w-0">
                     <label className="block text-xs font-medium text-[var(--text-primary)]">
                       {t('settings.policy.worktreeBaseDir')}
                     </label>
-                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                       {t('settings.policy.worktreeBaseDirHint')}
                     </p>
                   </div>
@@ -506,13 +506,13 @@ export function GuardrailsSection() {
                     value={worktreeBaseDir}
                     onChange={(e) => setWorktreeBaseDir(e.target.value)}
                     placeholder=".24hours/worktrees"
-                    className={`font-mono-code ${INPUT_CLASS} shrink-0 sm:w-80`}
+                    className={`font-mono-code ${INPUT_CLASS} shrink-0 @[34rem]:w-80`}
                   />
                 </div>
               )}
 
               {/* Review Mode */}
-              <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 px-4 py-3.5 @[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between">
                 <div className="min-w-0">
                   <label
                     htmlFor="guardrails-review-mode-select"
@@ -520,7 +520,7 @@ export function GuardrailsSection() {
                   >
                     {t('settings.policy.reviewMode')}
                   </label>
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                     {reviewModeDescMap[reviewMode]}
                   </p>
                 </div>
@@ -530,7 +530,7 @@ export function GuardrailsSection() {
                   data-testid="guardrails-review-mode"
                   value={reviewMode}
                   onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
-                  className={`${INPUT_CLASS} shrink-0 sm:w-80`}
+                  className={`${INPUT_CLASS} shrink-0 @[34rem]:w-80`}
                 >
                   <option value="single">{t('settings.policy.reviewMode.single')}</option>
                   <option value="dual_consensus">
@@ -543,7 +543,7 @@ export function GuardrailsSection() {
               </div>
 
               {/* 3-Column Numeric Safeguards */}
-              <div className="grid grid-cols-1 gap-4 px-4 py-3.5 sm:grid-cols-3">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-4 px-4 py-3.5">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('settings.policy.maxReviewRounds')}
@@ -558,11 +558,11 @@ export function GuardrailsSection() {
                       onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
                       className={`font-mono-code tabular-nums pr-14 ${INPUT_CLASS}`}
                     />
-                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
                       {t('settings.policy.maxReviewRoundsUnit')}
                     </span>
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.policy.maxReviewRoundsHint')}
                   </p>
                 </div>
@@ -581,11 +581,11 @@ export function GuardrailsSection() {
                       onChange={(e) => setDraftWaitSeconds(Number(e.target.value))}
                       className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS}`}
                     />
-                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
                       {t('settings.policy.draftShieldUnit')}
                     </span>
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.policy.draftShieldHint')}
                   </p>
                 </div>
@@ -608,11 +608,11 @@ export function GuardrailsSection() {
                       }}
                       className={`font-mono-code tabular-nums pr-12 ${INPUT_CLASS}`}
                     />
-                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-faint)]">
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
                       {t('settings.policy.stallWatchdogUnit')}
                     </span>
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                     {stallTimeoutMinutes <= 0
                       ? t('settings.policy.stallWatchdogDisabled')
                       : t('settings.policy.stallWatchdogHint')}
@@ -634,7 +634,7 @@ export function GuardrailsSection() {
               <span>{t('settings.policy.unsavedChanges')}</span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={saving}
@@ -659,12 +659,12 @@ export function GuardrailsSection() {
       </form>
 
       {/* Quiet, compact Danger Zone card */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/20 bg-[var(--bg-surface)] px-4 py-3.5 sm:flex-nowrap">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/20 bg-[var(--bg-surface)] px-4 py-3.5">
+        <div className="min-w-0 flex-[1_1_13rem]">
           <div className="text-xs font-semibold text-[var(--text-primary)]">
             {t('settings.policy.dangerZone')}
           </div>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+          <p className="mt-0.5 text-[0.6875rem] [overflow-wrap:anywhere] text-[var(--text-muted)]">
             {t('settings.policy.dangerZoneHint', { name: activeWorkspace.name })}
           </p>
         </div>

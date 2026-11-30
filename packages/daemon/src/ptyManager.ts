@@ -30,6 +30,7 @@ import {
   getDraftShieldRemainingMs,
   isDraftShieldActive,
   isPaneStatus,
+  isValidPtySize,
   resolvePlatformShell,
   stripAnsi,
   type HandoffDeliveryStatus,
@@ -2418,10 +2419,8 @@ export class PtyManager {
     session.lastResizeAtMs = 0;
 
     const launchSeq = ++this.paneStartSeq;
-    // A visible renderer can supply the grid before a stopped pane is started.
-    const size = session.pendingSize ?? session.savedSize;
-    const cols = size?.cols ?? DEFAULT_PTY_COLS;
-    const rows = size?.rows ?? DEFAULT_PTY_ROWS;
+    // Runtime dimensions preserve the last accepted grid, including narrow resizes.
+    const { cols, rows } = session.state;
     const mirror = new TerminalMirror(session.paneId, cols, rows, session.seq);
     let proc: NodePty.IPty;
     try {
@@ -2446,8 +2445,6 @@ export class PtyManager {
       status: 'idle',
       statusSource: 'manual',
       pid: proc.pid,
-      cols,
-      rows,
       cwd,
       worktreePath: session.worktreePath ?? null,
       sessionId: pane.sessionId,
@@ -2882,7 +2879,7 @@ export class PtyManager {
   }
 
   resize(paneId: string, cols: number, rows: number): void {
-    if (this.stopped || !Number.isFinite(cols) || !Number.isFinite(rows)) return;
+    if (this.stopped || !isValidPtySize(cols, rows)) return;
     let session = this.sessions.get(paneId);
     if (!session) {
       // The first resize can arrive before the pane has been started or subscribed.
@@ -2891,23 +2888,20 @@ export class PtyManager {
       session = this.getOrCreateSession(pane);
     }
     if (session.removing) return;
-    const safeCols = Math.max(10, Math.min(500, Math.floor(cols)));
-    const safeRows = Math.max(4, Math.min(200, Math.floor(rows)));
-    const dimensionsChanged =
-      session.state.cols !== safeCols || session.state.rows !== safeRows;
+    const dimensionsChanged = session.state.cols !== cols || session.state.rows !== rows;
     if (dimensionsChanged) {
       try {
-        session.ptyProcess?.resize(safeCols, safeRows);
+        session.ptyProcess?.resize(cols, rows);
       } catch {
         return;
       }
-      session.state.cols = safeCols;
-      session.state.rows = safeRows;
+      session.state.cols = cols;
+      session.state.rows = rows;
       session.lastResizeAtMs = Date.now();
 
-      session.mirror?.resize(safeCols, safeRows);
+      session.mirror?.resize(cols, rows);
     }
-    if (cols === safeCols && rows === safeRows) this.schedulePaneSizeSave(session, cols, rows);
+    this.schedulePaneSizeSave(session, cols, rows);
   }
 
   private schedulePaneSizeSave(session: PaneSession, cols: number, rows: number): void {
@@ -2915,6 +2909,8 @@ export class PtyManager {
     if (session.sizeSaveTimer) clearTimeout(session.sizeSaveTimer);
     session.sizeSaveTimer = undefined;
     session.pendingSize = undefined;
+    // A narrow live grid cancels an unsettled save. Only regular grids are persisted.
+    if (cols < 10 || rows < 4) return;
     if (session.savedSize?.cols === cols && session.savedSize.rows === rows) return;
 
     session.pendingSize = { cols, rows };

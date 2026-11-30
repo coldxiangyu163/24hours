@@ -139,7 +139,7 @@ const SIZE_CLASSES: Record<
   }
 > = {
   xs: {
-    button: 'h-6 gap-1 px-2 text-[11px]',
+    button: 'h-6 gap-1 px-2 text-[0.6875rem]',
     iconOnlyButton: 'h-6 w-6 justify-center p-0',
     icon: 'h-3 w-3 shrink-0',
   },

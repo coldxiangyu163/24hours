@@ -135,14 +135,14 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const renderBadge = (id: SettingsTabId) => {
     if (id === 'workspaces') {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
           {workspaces.length}
         </span>
       );
     }
     if (id === 'adapters') {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-muted)]">
           {detectedCount}/{adapters.length}
         </span>
       );
@@ -169,14 +169,14 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
     }
     if (id === 'squad') {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
           {paneCount}
         </span>
       );
     }
     if (id === 'policy' && verifyCount > 0) {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
           {verifyCount}
         </span>
       );
@@ -225,10 +225,10 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   return (
     <div
       data-testid="settings-view"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row"
+      className="@container grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
     >
-      {/* Mobile / Narrow (< lg): Sticky horizontal tab pills at top */}
-      <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:hidden">
+      {/* Horizontal tab pills when the settings canvas is narrow */}
+      <div className="col-span-2 min-w-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:@[46rem]:hidden">
         <div className="flex items-center gap-1.5 overflow-x-auto">
           {allNavItems.map((item) => {
             const Icon = item.icon;
@@ -255,10 +255,10 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         </div>
       </div>
 
-      {/* Desktop (lg+): Flush-left Secondary Rail docked against main sidebar */}
+      {/* Secondary rail when there is room for the content beside it */}
       <aside
         aria-label={t('settings.navAriaLabel')}
-        className="hidden w-56 shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-3 py-6 sm:py-7 lg:block"
+        className="col-start-1 row-span-full hidden w-56 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-3 py-6 sm:py-7 lg:@[46rem]:block"
       >
         <div className="mb-4 px-2.5">
           <h2 className="text-sm font-semibold leading-6 tracking-[-0.015em] text-[var(--text-primary)]">
@@ -269,7 +269,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         <nav className="space-y-5">
           {/* Group 1: App */}
           <div className="space-y-0.5">
-            <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+            <div className="px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
               {t('settings.group.app')}
             </div>
             {appNavItems.map(renderRailButton)}
@@ -279,7 +279,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
           {activeWorkspace && workspaceNavItems.length > 0 && (
             <div className="space-y-0.5">
               <div
-                className="truncate px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]"
+                className="truncate px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]"
                 title={activeWorkspace.name}
               >
                 {activeWorkspace.name}
@@ -291,7 +291,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
       </aside>
 
       {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all tabs */}
-      <div ref={contentScrollRef} className="min-w-0 flex-1 overflow-y-auto">
+      <div ref={contentScrollRef} className="col-start-2 row-start-2 min-w-0 overflow-y-auto lg:@[46rem]:row-span-full">
         <div className="w-full px-6 py-6 sm:px-8 sm:py-7">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}

@@ -303,7 +303,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(daemonHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
     expect(daemonHtml).not.toContain('mx-auto');
     expect(daemonHtml).toContain('data-testid="daemon-connection-section"');
-    expect(daemonHtml).toContain('sm:min-w-[96px]');
+    expect(daemonHtml).toContain('data-testid="daemon-url-input"');
+    expect(daemonHtml).toContain('data-testid="daemon-connect-button"');
     expect(daemonHtml).not.toContain('data-testid="general-section"');
     expect(daemonHtml).not.toContain('data-testid="open-shortcuts-button"');
     expect(daemonHtml).not.toContain('data-testid="tray-close-toggle"');
@@ -442,7 +443,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(zhHtml).toContain('危险操作');
   });
 
-  it('localizes AdaptersSection and SquadSection cleanly in zh-CN while keeping capability pills single-row on desktop', () => {
+  it('localizes adapter detection and squad management actions in zh-CN', () => {
     useAppStore.setState({ locale: 'zh-CN' });
 
     const adaptersHtml = renderToStaticMarkup(createElement(AdaptersSection));
@@ -451,7 +452,6 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(adaptersHtml).toContain('已检测 1/2');
     expect(adaptersHtml).toContain('重新扫描');
     expect(adaptersHtml).toContain('未找到');
-    expect(adaptersHtml).toContain('md:flex-nowrap');
 
     const squadHtml = renderToStaticMarkup(createElement(SquadSection));
     expect(squadHtml).toContain('data-testid="squad-section"');
@@ -459,8 +459,6 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(squadHtml).toContain('2 个窗格');
     expect(squadHtml).toContain('添加窗格');
     expect(squadHtml).toContain('窗格与角色');
-    expect(squadHtml).toContain('md:opacity-50');
-    expect(squadHtml).not.toContain('md:opacity-0');
   });
 
   it('shortens home-directory binary paths with ~/ while keeping full absolute path in tooltip', () => {
@@ -511,7 +509,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enConnected).toContain('Runtime Diagnostics');
   });
 
-  it('uses full-width workbench container and 1/2/3-column responsive patrol grids in PatrolsView', () => {
+  it('renders every configured patrol in the workbench', () => {
     const basePatrol = {
       id: 'patrol-1',
       workspaceId: 'ws-demo',
@@ -529,10 +527,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
 
     useAppStore.setState({ locale: 'zh-CN', patrols: [basePatrol], patrolRuns: [] });
     const singleHtml = renderToStaticMarkup(createElement(PatrolsView));
-    expect(singleHtml).toContain('class="w-full min-w-0 space-y-5"');
-    expect(singleHtml).not.toContain('max-w-6xl');
-    expect(singleHtml).toContain('data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1"');
-    expect(singleHtml).not.toContain('md:grid-cols-2');
+    expect(singleHtml).toContain('data-testid="patrol-item-patrol-1"');
+    expect(singleHtml).toContain('Git Dirty Check');
 
     useAppStore.setState({
       locale: 'zh-CN',
@@ -540,10 +536,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       patrolRuns: [],
     });
     const twoHtml = renderToStaticMarkup(createElement(PatrolsView));
-    expect(twoHtml).toContain(
-      'data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1 md:grid-cols-2"',
-    );
-    expect(twoHtml).not.toContain('xl:grid-cols-3');
+    expect(twoHtml).toContain('Git Dirty Check');
+    expect(twoHtml).toContain('Health Probe');
 
     useAppStore.setState({
       locale: 'zh-CN',
@@ -555,9 +549,9 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       patrolRuns: [],
     });
     const threeHtml = renderToStaticMarkup(createElement(PatrolsView));
-    expect(threeHtml).toContain(
-      'data-testid="patrols-grid" class="grid gap-2.5 grid-cols-1 md:grid-cols-2 xl:grid-cols-3"',
-    );
+    expect(threeHtml).toContain('Git Dirty Check');
+    expect(threeHtml).toContain('Health Probe');
+    expect(threeHtml).toContain('Nightly Lint');
   });
 
   it('renders WorkspacesSection in zh-CN & en with live summaries, ~/ paths, search filtering, and CommandPalette entry', () => {

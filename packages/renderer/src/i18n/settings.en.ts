@@ -18,7 +18,7 @@ export const SETTINGS_EN = {
   'settings.workspaces.subtitle':
     'Switch, rename, inspect live agent activity, or remove configured Git workspaces.',
   'settings.workspaces.newButton': 'New Workspace',
-  'settings.workspaces.searchPlaceholder': 'Filter by name, repo path, or branch…',
+  'settings.workspaces.searchPlaceholder': 'Filter workspaces…',
   'settings.workspaces.clearSearch': 'Clear filter',
   'settings.workspaces.filteredCount': '{shown} of {total} shown',
   'settings.workspaces.colWorkspacePath': 'Workspace & Path',
@@ -63,7 +63,7 @@ export const SETTINGS_EN = {
 
   // General section
   'settings.general.subtitle':
-    'Display language, theme appearance, terminal font size, and desktop behavior.',
+    'Display language, theme appearance, interface and terminal font sizes, and desktop behavior.',
   'settings.general.appearanceLanguage': 'Appearance & Language',
   'settings.general.language': 'Language',
   'settings.general.languageHint':
@@ -81,6 +81,11 @@ export const SETTINGS_EN = {
   'theme.preset.dark': 'Carbon Dark',
   'theme.preset.light': 'Paper Light',
   'theme.preset.everforest-light': 'Everforest Light',
+  'settings.general.uiFontSize': 'Interface Font Size',
+  'settings.general.uiFontSizeHint': 'Adjust the size of app text (11–18px).',
+  'settings.general.decreaseUiFontSize': 'Decrease interface font size',
+  'settings.general.increaseUiFontSize': 'Increase interface font size',
+  'settings.general.resetUiFontSize': 'Reset interface font size',
   'settings.general.terminalFontSize': 'Terminal Font Size',
   'settings.general.terminalFontSizeHint':
     'Adjust font size across all live agent PTY panes (10–22px).',
@@ -277,7 +282,7 @@ export const SETTINGS_EN = {
   'settings.squad.adapterDefault': 'Adapter default',
   'settings.squad.fieldPermissionScope': 'Permission Scope',
   'settings.squad.fieldTabGroup': 'Tab Group',
-  'settings.squad.fieldTabPlaceholder': 'Default (leave blank to clear)',
+  'settings.squad.fieldTabPlaceholder': 'Default tab',
   'settings.squad.autoRestart': 'Auto-restart',
   'settings.squad.autoRestartHint': 'Respawn PTY after unexpected exit',
   'settings.squad.persistent': 'Persistent session',

@@ -87,10 +87,10 @@ export function QuickHandoffBar() {
       {timelineExpanded && (
         <div
           data-testid="handoff-timeline"
-          className="absolute right-3 bottom-full z-50 mb-2 flex max-h-72 w-[540px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
+          className="absolute right-3 bottom-full z-50 mb-2 flex max-h-72 w-[33.75rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 px-3 py-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+            <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--text-primary)]">
               <Activity className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span>{t('panes.handoff.activityTitle')}</span>
               <span className="font-mono-code tabular-nums text-[var(--text-muted)]">
@@ -121,7 +121,7 @@ export function QuickHandoffBar() {
                 return (
                   <div
                     key={h.id}
-                    className="flex items-start justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-[11px]"
+                    className="flex items-start justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-[0.6875rem]"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -132,34 +132,34 @@ export function QuickHandoffBar() {
                         <span className="font-medium text-[var(--text-primary)]">
                           {targetName}
                         </span>
-                        <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                        <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
                           {getHandoffKindLabel(h.kind, locale)}
                         </span>
                         {h.round !== undefined && h.maxRounds !== undefined && (
-                          <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-600 dark:text-amber-300">
+                          <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] text-amber-600 dark:text-amber-300">
                             R{h.round}/{h.maxRounds}
                           </span>
                         )}
                         {h.escalatedToAdvisor && (
-                          <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
+                          <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-rose-600 dark:text-rose-300">
                             <AlertTriangle className="h-2.5 w-2.5" />
                             {t('panes.handoff.escalated')}
                           </span>
                         )}
                         <span
-                          className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${deliveryMeta.className}`}
+                          className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[0.625rem] ${deliveryMeta.className}`}
                         >
                           {getHandoffDeliveryLabel(h.deliveryStatus, locale)}
                         </span>
                       </div>
                       <p className="truncate text-[var(--text-secondary)]">{h.message}</p>
                       {(h.deliveryError || h.error) && (
-                        <p className="truncate text-[10px] text-rose-500">
+                        <p className="truncate text-[0.625rem] text-rose-500">
                           {h.deliveryError || h.error}
                         </p>
                       )}
                     </div>
-                    <span className="tabular-nums shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+                    <span className="tabular-nums shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-muted)]">
                       {formatRelativeTime(h.createdAt, locale)}
                     </span>
                   </div>
@@ -170,13 +170,12 @@ export function QuickHandoffBar() {
         </div>
       )}
 
-      {/* Slim 28px Context Status Bar */}
       <div
         data-testid="panes-status-bar"
-        className="flex h-7 items-center justify-between gap-2 px-2.5 text-[11px] text-[var(--text-muted)]"
+        className="flex min-h-7 items-center justify-between gap-2 px-2.5 text-[0.6875rem] text-[var(--text-muted)]"
       >
         {/* Left: Branch + Worktree + Live Running Ratio */}
-        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
           <span
             className="inline-flex min-w-0 items-center gap-1"
             title={
@@ -186,11 +185,11 @@ export function QuickHandoffBar() {
             }
           >
             <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
-            <span className="font-mono-code max-w-[120px] truncate text-[var(--text-secondary)]">
+            <span className="font-mono-code max-w-[7.5rem] truncate text-[var(--text-secondary)]">
               {activeWorkspace.defaultBranch}
             </span>
             {activeWorkspace.worktreeEnabled && (
-              <span className="hidden text-[10.5px] text-[var(--text-muted)] sm:inline">
+              <span className="hidden text-[0.65625rem] text-[var(--text-muted)] sm:inline">
                 · {t('topbar.worktreeTag')}
               </span>
             )}
@@ -198,7 +197,7 @@ export function QuickHandoffBar() {
 
           <span aria-hidden="true" className="hidden h-3 w-px bg-[var(--border-subtle)] sm:inline" />
 
-          <span className="font-mono-code tabular-nums hidden shrink-0 text-[10.5px] text-[var(--text-muted)] sm:inline">
+          <span className="font-mono-code tabular-nums hidden shrink-0 text-[0.65625rem] text-[var(--text-muted)] sm:inline">
             {t('settings.workspaces.runningRatio', {
               running: runningCount,
               total: panes.length,
@@ -214,7 +213,7 @@ export function QuickHandoffBar() {
                 setSelectedTaskId(readyTasks[0]!.id);
                 setActiveView('board');
               }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
             >
               <CheckCircle2 className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
@@ -228,7 +227,7 @@ export function QuickHandoffBar() {
               type="button"
               data-testid="status-blocked-panes"
               onClick={() => jumpToPane(blockedPanes[0]!.paneId)}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
@@ -242,7 +241,7 @@ export function QuickHandoffBar() {
               type="button"
               data-testid="status-waiting-panes"
               onClick={() => jumpToPane(waitingPanes[0]!.paneId)}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
             >
               <Clock className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
@@ -259,7 +258,7 @@ export function QuickHandoffBar() {
                 setSelectedTaskId(escalatedTasks[0]!.id);
                 setActiveView('board');
               }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
@@ -275,7 +274,7 @@ export function QuickHandoffBar() {
           aria-expanded={timelineExpanded}
           onClick={() => setTimelineExpanded((expanded) => !expanded)}
           title={t('panes.handoff.activityToggleTitle')}
-          className={`inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.6875rem] font-medium transition-colors ${
             timelineExpanded
               ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -283,7 +282,7 @@ export function QuickHandoffBar() {
         >
           <Activity className="h-3 w-3 text-[var(--text-muted)]" />
           <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
-          <span className="font-mono-code tabular-nums text-[10.5px] text-[var(--text-muted)]">
+          <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
             ({handoffs.length})
           </span>
         </button>

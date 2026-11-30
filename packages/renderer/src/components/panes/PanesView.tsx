@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,13 +11,15 @@ import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
-import { PaneCard } from './PaneCard';
+import { hasPaneStatusDetail, PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
 import {
   buildWorkspaceTabs,
   cloneDefaultSplitRatios,
   computePaneLayout,
   computeVisibleTabPaneIds,
+  getMinimumPaneHeight,
+  getMinimumStageHeight,
   loadWorkspaceSplitRatios,
   loadWorkspaceTabOrder,
   resetDividerRatio,
@@ -65,9 +68,13 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
+  const uiFontSize = useAppStore((s) => s.uiFontSize);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
 
   const isCompactViewport = useIsCompactViewport();
+  const stageViewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const [stageHeight, setStageHeight] = useState(0);
 
   const workspaceId = activeWorkspace?.id ?? '';
   const [ratios, setRatios] = useState<LayoutSplitRatios>(() =>
@@ -84,55 +91,25 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     setRatios(workspaceId ? loadWorkspaceSplitRatios(workspaceId) : cloneDefaultSplitRatios());
   }, [workspaceId]);
 
-  // Global window pointer listeners during active split drag so fast drags never drop
-  useEffect(() => {
-    if (!draggingDivider) return;
-
-    const prevCursor = document.body.style.cursor;
-    document.body.style.cursor =
-      draggingDivider.orientation === 'vertical' ? 'col-resize' : 'row-resize';
-
-    const onPointerMove = (event: PointerEvent) => {
-      const stage = stageRef.current;
-      if (!stage) return;
-      const bounds = stage.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return;
-
-      const rawFraction =
-        draggingDivider.orientation === 'vertical'
-          ? (event.clientX - bounds.left) / bounds.width
-          : (event.clientY - bounds.top) / bounds.height;
-
-      setRatios((prev) => {
-        const next = updateDividerRatio(prev, draggingDivider.id, rawFraction);
-        ratiosRef.current = next;
-        return next;
-      });
-    };
-
-    const onPointerEnd = () => {
-      setDraggingDivider(null);
-      if (workspaceId) {
-        saveWorkspaceSplitRatios(workspaceId, ratiosRef.current);
-      }
-    };
-
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerEnd);
-    window.addEventListener('pointercancel', onPointerEnd);
-
-    return () => {
-      document.body.style.cursor = prevCursor;
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerEnd);
-      window.removeEventListener('pointercancel', onPointerEnd);
-    };
-  }, [draggingDivider, workspaceId]);
-
   const orderedConfigs = useMemo(() => {
     if (!activeWorkspace) return [];
     return activeWorkspace.panes.slice().sort((a, b) => a.order - b.order);
   }, [activeWorkspace]);
+  const hasStage = orderedConfigs.length > 0;
+
+  useLayoutEffect(() => {
+    const viewport = stageViewportRef.current;
+    if (!hasStage || !viewport) return;
+
+    const { paddingTop, paddingBottom } = window.getComputedStyle(viewport);
+    const padding = (parseFloat(paddingTop) || 0) + (parseFloat(paddingBottom) || 0);
+    setStageHeight(Math.max(0, viewport.getBoundingClientRect().height - padding));
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setStageHeight(entry.contentRect.height));
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [hasStage]);
 
   const allPaneIds = useMemo(() => orderedConfigs.map((c) => c.id), [orderedConfigs]);
 
@@ -172,6 +149,10 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     [visiblePaneIds.length, paneLayout],
   );
 
+  const runtimeMap = useMemo(() => new Map(panes.map((p) => [p.paneId, p])), [panes]);
+  const hasStatusDetail = visiblePaneIds.some((paneId) => hasPaneStatusDetail(runtimeMap.get(paneId)));
+  const minimumPaneHeight = getMinimumPaneHeight(uiFontSize, terminalFontSize, hasStatusDetail);
+
   const computedLayout = useMemo(
     () =>
       computePaneLayout({
@@ -179,9 +160,58 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         layout: effectiveLayout,
         ratios,
         maximizedPaneId: validMaximizedPaneId,
+        verticalMetrics: { stageHeight, minimumPaneHeight },
       }),
-    [visiblePaneIds, effectiveLayout, ratios, validMaximizedPaneId],
+    [visiblePaneIds, effectiveLayout, ratios, validMaximizedPaneId, stageHeight, minimumPaneHeight],
   );
+  const minimumStageHeight = getMinimumStageHeight(computedLayout, minimumPaneHeight);
+
+  // Global window pointer listeners during active split drag so fast drags never drop.
+  useEffect(() => {
+    if (!draggingDivider) return;
+
+    const isRowDivider = draggingDivider.orientation === 'horizontal';
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = isRowDivider ? 'row-resize' : 'col-resize';
+
+    const onPointerMove = (event: PointerEvent) => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const bounds = stage.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) return;
+
+      const rawFraction = isRowDivider
+        ? (event.clientY - bounds.top) / bounds.height
+        : (event.clientX - bounds.left) / bounds.width;
+      const verticalMetrics = isRowDivider
+        ? { stageHeight: bounds.height, minimumPaneHeight }
+        : undefined;
+
+      setRatios((prev) => {
+        const next = updateDividerRatio(prev, draggingDivider.id, rawFraction, verticalMetrics);
+        ratiosRef.current = next;
+        return next;
+      });
+    };
+
+    const onPointerEnd = () => {
+      setDraggingDivider(null);
+      if (workspaceId) {
+        saveWorkspaceSplitRatios(workspaceId, ratiosRef.current);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+    };
+  }, [draggingDivider, minimumPaneHeight, workspaceId]);
 
   const layoutSignature = useMemo(
     () =>
@@ -192,6 +222,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         effectiveLayout,
         validMaximizedPaneId ?? '',
         isCompactViewport ? 'm' : 'd',
+        minimumPaneHeight,
         ratios.autopilotCol.toFixed(3),
         ratios.autopilotRightRow.toFixed(3),
         ratios.split2Col.toFixed(3),
@@ -207,6 +238,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       effectiveLayout,
       validMaximizedPaneId,
       isCompactViewport,
+      minimumPaneHeight,
       ratios,
     ],
   );
@@ -214,7 +246,6 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   if (!activeWorkspace) return null;
 
   const draftWaitMs = activeWorkspace.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
-  const runtimeMap = new Map(panes.map((p) => [p.paneId, p]));
   const visiblePaneCount = Object.keys(computedLayout.rects).length;
   const isMultiPaneVisible = visiblePaneCount > 1;
   const tabHasMultiplePanes =
@@ -250,8 +281,13 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     <div data-testid="panes-view" className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Main Row: Live Terminal Panes Stage + Optional Right Changes/Merge Companion Drawer */}
       <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-1">
-        {orderedConfigs.length === 0 ? (
+      <div
+        ref={stageViewportRef}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col p-1 ${
+          isCompactViewport || !hasStage ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'
+        }`}
+      >
+        {!hasStage ? (
           <div className="m-1 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center">
             <p className="text-sm font-medium text-[var(--text-primary)]">
               {t('panes.empty.title')}
@@ -280,6 +316,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                 ? 'flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overflow-x-hidden'
                 : 'relative min-h-0 flex-1 overflow-hidden'
             } ${draggingDividerId ? 'select-none' : ''}`}
+            style={isCompactViewport ? undefined : { minHeight: minimumStageHeight }}
           >
             {/* Flat list: EVERY workspace pane stays mounted at the exact same parent & depth */}
             {orderedConfigs.map((cfg) => {
@@ -311,7 +348,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                       ? undefined
                       : isCompactViewport
                         ? isSingleOrMax
-                          ? undefined
+                          ? { minHeight: minimumPaneHeight }
                           : { height: '320px', minHeight: '280px' }
                         : {
                             left: `${rect.left}%`,

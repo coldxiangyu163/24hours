@@ -338,7 +338,7 @@ export function ModelCombobox({
                 <div className="min-w-0 [overflow-wrap:anywhere]">
                   <div className="font-medium">{option.label}</div>
                   {(option.id !== option.label || option.provider) && (
-                    <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                    <div className="mt-0.5 text-[0.6875rem] leading-snug text-[var(--text-muted)]">
                       {option.id !== option.label && <span className="font-mono-code">{option.id}</span>}
                       {option.provider && <span>{option.id !== option.label && ' · '}{option.provider}</span>}
                     </div>

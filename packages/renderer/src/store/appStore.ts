@@ -45,6 +45,7 @@ import {
   saveWorkspaceTabOrder,
 } from '../components/panes/splitLayout';
 import type { DetectedAdapter } from '../utils/format';
+import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../utils/uiFontSize';
 import { translate } from '../i18n/translate';
 import {
   LOCALE_STORAGE_KEY,
@@ -97,8 +98,14 @@ const STORAGE_KEYS = {
   activeWorkspaceId: '24hours:activeWorkspaceId',
   paneLayout: '24hours:paneLayout',
   railCollapsed: '24hours:railCollapsed',
+  uiFontSize: '24hours:uiFontSize',
   terminalFontSize: '24hours:terminalFontSize',
 } as const;
+
+function clampUiFontSize(size: number): number {
+  if (!Number.isFinite(size)) return DEFAULT_UI_FONT_SIZE;
+  return Math.max(MIN_UI_FONT_SIZE, Math.min(MAX_UI_FONT_SIZE, Math.round(size)));
+}
 
 export const DEFAULT_TERMINAL_FONT_SIZE = 13;
 export const MIN_TERMINAL_FONT_SIZE = 10;
@@ -252,6 +259,21 @@ function resolveAlternateTheme(appearance: ThemeMode): ThemePresetId {
   return appearance === 'dark' ? 'light' : 'dark';
 }
 
+function resolveInitialUiFontSize(): number {
+  const saved = readStorage(STORAGE_KEYS.uiFontSize)?.trim();
+  // Keep the pre-paint preference in index.html in sync with this parser.
+  return saved && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(saved)
+    ? clampUiFontSize(Number(saved))
+    : DEFAULT_UI_FONT_SIZE;
+}
+
+function applyUiFontSizeToDocument(size: number): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.dataset.uiFontSize = String(size);
+  root.style.setProperty('--ui-font-scale', String(size / DEFAULT_UI_FONT_SIZE));
+}
+
 function resolveInitialTerminalFontSize(): number {
   const saved = readStorage(STORAGE_KEYS.terminalFontSize);
   if (!saved) return DEFAULT_TERMINAL_FONT_SIZE;
@@ -297,6 +319,7 @@ export interface AppState {
   splitComparePaneId: string | null;
   workspaceTabOrder: Record<string, string[]>;
   changesDrawerOpen: boolean;
+  uiFontSize: number;
   terminalFontSize: number;
   focusedPaneId: string | null;
   maximizedPaneId: string | null;
@@ -348,6 +371,9 @@ export interface AppState {
   reorderWorkspaceTabs: (fromTabId: string, toTabId: string) => void;
   setChangesDrawerOpen: (open: boolean) => void;
   toggleChangesDrawer: () => void;
+  setUiFontSize: (size: number) => void;
+  adjustUiFontSize: (delta: number) => void;
+  resetUiFontSize: () => void;
   setTerminalFontSize: (size: number) => void;
   adjustTerminalFontSize: (delta: number) => void;
   resetTerminalFontSize: () => void;
@@ -416,9 +442,11 @@ const initialThemePreset = resolveInitialThemePreset();
 const initialTheme = applyThemeToDocument(initialThemePreset);
 let alternateThemePreset = resolveAlternateTheme(initialTheme);
 const initialLocale = resolveInitialLocale();
+const initialUiFontSize = resolveInitialUiFontSize();
 
 apiClient.setConfig(initialDaemonUrl, initialAuthToken);
 applyLocaleToDocument(initialLocale);
+applyUiFontSizeToDocument(initialUiFontSize);
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof ApiClientError) return err.message;
@@ -986,6 +1014,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   splitComparePaneId: null,
   workspaceTabOrder: {},
   changesDrawerOpen: false,
+  uiFontSize: initialUiFontSize,
   terminalFontSize: resolveInitialTerminalFontSize(),
   focusedPaneId: null,
   maximizedPaneId: null,
@@ -1161,6 +1190,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleChangesDrawer: () => {
     const next = !get().changesDrawerOpen;
     get().setChangesDrawerOpen(next);
+  },
+
+  setUiFontSize: (size) => {
+    const clamped = clampUiFontSize(size);
+    writeStorage(STORAGE_KEYS.uiFontSize, String(clamped));
+    applyUiFontSizeToDocument(clamped);
+    set({ uiFontSize: clamped });
+  },
+
+  adjustUiFontSize: (delta) => {
+    get().setUiFontSize(get().uiFontSize + delta);
+  },
+
+  resetUiFontSize: () => {
+    get().setUiFontSize(DEFAULT_UI_FONT_SIZE);
   },
 
   setTerminalFontSize: (size) => {

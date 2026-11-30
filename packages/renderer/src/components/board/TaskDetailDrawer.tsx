@@ -700,13 +700,13 @@ export function TaskDetailDrawer({
       }}
     >
       <aside
-        className={`flex h-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
-          isWide ? 'w-[920px] max-w-[94vw]' : 'w-[680px] max-w-[92vw]'
+        className={`@container flex h-full min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
+          isWide ? 'w-full sm:w-[920px] sm:max-w-[94vw]' : 'w-full sm:w-[680px] sm:max-w-[92vw]'
         }`}
       >
-        {/* Clean Sticky Header (h-12) */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
-          <div className="flex min-w-0 items-center gap-2">
+        {/* Sticky header */}
+        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 @[24rem]:px-5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {typeof task.seq === 'number' && (
               <span
                 data-testid="drawer-task-seq"
@@ -754,7 +754,7 @@ export function TaskDetailDrawer({
             {/* Review Round / Escalation Indicator */}
             <span
               data-testid="drawer-review-rounds"
-              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${
                 escalated
                   ? 'bg-rose-500/[0.10] text-rose-600 dark:text-rose-400'
                   : task.reviewRound > 0
@@ -781,7 +781,7 @@ export function TaskDetailDrawer({
             />
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
             {headerTargetPane && (
               <button
@@ -792,10 +792,10 @@ export function TaskDetailDrawer({
                   jumpToPane(headerTargetPane.id);
                 }}
                 title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                <span className="max-w-[96px] truncate">
+                <span className="max-w-24 truncate">
                   {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
                 </span>
                 <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
@@ -809,7 +809,7 @@ export function TaskDetailDrawer({
               onClick={() => setWideOverride(!isWide)}
               title={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
               aria-label={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="hidden h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:inline-flex"
             >
               {isWide ? (
                 <Minimize2 className="h-3.5 w-3.5" />
@@ -845,7 +845,7 @@ export function TaskDetailDrawer({
         <nav
           role="tablist"
           aria-label={t('board.drawer.tabsAria')}
-          className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5"
+          className="flex min-h-9 shrink-0 flex-wrap items-stretch gap-x-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 @[24rem]:px-5"
         >
           <button
             type="button"
@@ -853,7 +853,7 @@ export function TaskDetailDrawer({
             aria-selected={activeTab === 'overview'}
             data-testid="drawer-tab-overview"
             onClick={() => setActiveTab('overview')}
-            className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+            className={`relative inline-flex min-h-9 items-center gap-1.5 px-2 text-xs font-medium transition @[24rem]:px-2.5 ${
               activeTab === 'overview'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -871,7 +871,7 @@ export function TaskDetailDrawer({
             aria-selected={activeTab === 'changes'}
             data-testid="drawer-tab-changes"
             onClick={() => setActiveTab('changes')}
-            className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+            className={`relative inline-flex min-h-9 items-center gap-1.5 px-2 text-xs font-medium transition @[24rem]:px-2.5 ${
               activeTab === 'changes'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -879,7 +879,7 @@ export function TaskDetailDrawer({
           >
             <span>{t('board.drawer.tab.changes')}</span>
             {mergeSummary && mergeSummary.filesCount > 0 && (
-              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
                 {mergeSummary.filesCount}
               </span>
             )}
@@ -902,14 +902,14 @@ export function TaskDetailDrawer({
             aria-selected={activeTab === 'activity'}
             data-testid="drawer-tab-activity"
             onClick={() => setActiveTab('activity')}
-            className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+            className={`relative inline-flex min-h-9 items-center gap-1.5 px-2 text-xs font-medium transition @[24rem]:px-2.5 ${
               activeTab === 'activity'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
             }`}
           >
             <span>{t('board.drawer.tab.activity')}</span>
-            <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+            <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
               {timeline.length}
             </span>
             {activeTab === 'activity' && (
@@ -920,7 +920,7 @@ export function TaskDetailDrawer({
 
         {/* Tab 1: Overview */}
         {activeTab === 'overview' && (
-          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 [overflow-wrap:anywhere] @[24rem]:px-6">
             {/* Inline-Editable Borderless Hero Title + Description */}
             <div
               className="space-y-2"
@@ -933,19 +933,18 @@ export function TaskDetailDrawer({
                 });
               }}
             >
-              <input
-                type="text"
+              <textarea
+                rows={1}
                 data-testid="drawer-title-input"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, ' '))}
                 onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && isDirty) {
-                    e.preventDefault();
-                    void handleSave();
-                  }
+                  if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  if ((e.metaKey || e.ctrlKey) && isDirty) void handleSave();
                 }}
                 aria-label={t('board.newTaskModal.titleAria')}
-                className="-mx-1.5 w-[calc(100%+12px)] rounded-md bg-transparent px-1.5 py-1 text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
+                className="-mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content resize-none overflow-y-auto rounded-md bg-transparent px-1.5 py-1 text-[1.0625rem] font-semibold leading-snug wrap-anywhere tracking-[-0.015em] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
               />
               <textarea
                 rows={3}
@@ -960,7 +959,7 @@ export function TaskDetailDrawer({
                 }}
                 placeholder={t('board.drawer.descPlaceholder')}
                 aria-label={t('board.newTaskModal.descAria')}
-                className="-mx-1.5 w-[calc(100%+12px)] resize-y rounded-md bg-transparent px-1.5 py-1 text-[13px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
+                className="-mx-1.5 w-[calc(100%+0.75rem)] resize-y rounded-md bg-transparent px-1.5 py-1 text-[0.8125rem] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]/40"
               />
 
               {isDirty && (
@@ -995,10 +994,10 @@ export function TaskDetailDrawer({
               data-testid="task-conclusion-card"
               className={`rounded-r-md border-l-2 px-3.5 py-2.5 transition-colors ${conclusionBarClass}`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
                   htmlFor="task-conclusion-field"
-                  className="text-[11px] font-medium text-[var(--text-muted)]"
+                  className="text-[0.6875rem] font-medium text-[var(--text-muted)]"
                 >
                   {t('board.drawer.conclusion')}
                 </label>
@@ -1011,7 +1010,7 @@ export function TaskDetailDrawer({
                         disabled={savingConclusion}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => void handleSaveConclusion(null)}
-                        className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
+                        className="rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
                       >
                         {t('board.drawer.clear')}
                       </button>
@@ -1022,7 +1021,7 @@ export function TaskDetailDrawer({
                       disabled={savingConclusion || !conclusionDirty}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => void handleSaveConclusion()}
-                      className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-45"
+                      className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:opacity-45"
                     >
                       <Save className="h-2.5 w-2.5" />
                       <span>
@@ -1032,10 +1031,10 @@ export function TaskDetailDrawer({
                   </div>
                 )}
               </div>
-              <div className="mt-1 grid">
+              <div className="mt-1 grid grid-cols-[minmax(0,1fr)]">
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none invisible col-start-1 row-start-1 min-h-[26px] whitespace-pre-wrap break-words py-0.5 text-[13px] font-medium leading-relaxed"
+                  className="pointer-events-none invisible col-start-1 row-start-1 min-h-[1.625rem] whitespace-pre-wrap break-words py-0.5 text-[0.8125rem] font-medium leading-relaxed"
                 >
                   {(conclusionInput || t('board.drawer.conclusionPlaceholder')) + '\u200b'}
                 </div>
@@ -1060,7 +1059,7 @@ export function TaskDetailDrawer({
                     }
                   }}
                   placeholder={t('board.drawer.conclusionPlaceholder')}
-                  className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words bg-transparent py-0.5 text-[13px] font-medium leading-relaxed text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus:outline-none"
+                  className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words bg-transparent py-0.5 text-[0.8125rem] font-medium leading-relaxed text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus:outline-none"
                 />
               </div>
             </section>
@@ -1070,11 +1069,11 @@ export function TaskDetailDrawer({
               data-testid="drawer-attachments-section"
               className="space-y-2"
             >
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-muted)]">
                 <Paperclip className="h-3 w-3 shrink-0" />
                 <span>{t('board.attachments.title')}</span>
                 {(task.attachments?.length ?? 0) > 0 && (
-                  <span className="font-mono-code tabular-nums text-[10.5px]">
+                  <span className="font-mono-code tabular-nums text-[0.65625rem]">
                     ({task.attachments!.length})
                   </span>
                 )}
@@ -1091,13 +1090,13 @@ export function TaskDetailDrawer({
             </section>
 
             {/* Compact 2-Column Hairline Property Grid */}
-            <dl className="grid grid-cols-[116px_1fr] items-center gap-x-4 gap-y-2.5 border-y border-[var(--border-subtle)] py-3.5 text-xs">
+            <dl className="grid grid-cols-[min(7.25rem,30%)_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 border-y border-[var(--border-subtle)] py-3.5 text-xs @[24rem]:gap-x-4">
               <dt className="text-[var(--text-muted)]">{t('board.field.status')}</dt>
-              <dd className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
-                <span className={`h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`} />
+              <dd className="flex min-w-0 flex-wrap items-center gap-2 font-medium text-[var(--text-primary)]">
+                <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT_CLASS[status]}`} />
                 <span>{getTaskStatusLabel(status, locale)}</span>
                 {task.mergedSha && (
-                  <code className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--text-muted)]">
+                  <code className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-normal text-[var(--text-muted)]">
                     {t('board.drawer.mergedSha', { sha: shortSha(task.mergedSha) })}
                   </code>
                 )}
@@ -1116,13 +1115,13 @@ export function TaskDetailDrawer({
                       onClose();
                     }}
                     title={t('board.drawer.jumpToPaneTitle', { name: assignedPane.name })}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 -ml-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"
+                    className="-ml-1.5 inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md px-1.5 py-0.5 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"
                   >
                     <span>{assignedPane.name}</span>
-                    <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                    <span className="text-[0.6875rem] font-normal text-[var(--text-muted)]">
                       ({getRoleLabel(assignedPane.role, locale)})
                     </span>
-                    <ArrowUpRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                   </button>
                 ) : (
                   <span className="text-[var(--text-faint)]">{t('board.drawer.unassigned')}</span>
@@ -1136,7 +1135,7 @@ export function TaskDetailDrawer({
                     <div className="flex min-w-0 items-center gap-1.5">
                       <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
                       <code
-                        className="font-mono-code truncate text-[12px] text-[var(--text-primary)]"
+                        className="font-mono-code truncate text-xs text-[var(--text-primary)]"
                         title={task.branchName}
                       >
                         {task.branchName}
@@ -1161,7 +1160,7 @@ export function TaskDetailDrawer({
                     <div className="flex min-w-0 items-center gap-1.5">
                       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
                       <code
-                        className="font-mono-code truncate text-[12px] text-[var(--text-secondary)]"
+                        className="font-mono-code truncate text-xs text-[var(--text-secondary)]"
                         title={task.worktreePath}
                       >
                         {task.worktreePath}
@@ -1181,12 +1180,12 @@ export function TaskDetailDrawer({
               <dt className="self-start pt-1 text-[var(--text-muted)]">
                 {t('board.field.labels')}
               </dt>
-              <dd className="flex flex-wrap items-center gap-1.5">
+              <dd className="flex min-w-0 flex-wrap items-center gap-1.5">
                 {task.labels.map((label) => (
                   <span
                     key={label}
                     data-testid={`drawer-label-chip-${label}`}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)]"
                   >
                     <span>#{label}</span>
                     <button
@@ -1194,13 +1193,13 @@ export function TaskDetailDrawer({
                       data-testid={`remove-label-${label}`}
                       onClick={() => void handleRemoveLabel(label)}
                       aria-label={t('board.drawer.removeLabelAria', { label })}
-                      className="rounded p-0.5 text-[var(--text-faint)] transition hover:text-rose-500"
+                      className="shrink-0 rounded p-0.5 text-[var(--text-faint)] transition hover:text-rose-500"
                     >
                       <X className="h-2.5 w-2.5" />
                     </button>
                   </span>
                 ))}
-                <div className="inline-flex items-center gap-1">
+                <div className="inline-flex max-w-full items-center gap-1">
                   <input
                     type="text"
                     data-testid="drawer-label-input"
@@ -1213,14 +1212,14 @@ export function TaskDetailDrawer({
                       }
                     }}
                     placeholder={t('board.drawer.addLabelPlaceholder')}
-                    className="h-6 w-24 rounded-md border border-[var(--border-subtle)] bg-transparent px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
+                    className="h-6 w-28 min-w-0 rounded-md border border-[var(--border-subtle)] bg-transparent px-2 text-[0.6875rem] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
                   />
                   <button
                     type="button"
                     data-testid="drawer-label-add"
                     disabled={!newLabelInput.trim()}
                     onClick={() => void handleAddLabel()}
-                    className="inline-flex h-6 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Plus className="h-3 w-3" />
                     <span>{t('board.drawer.addLabel')}</span>
@@ -1377,7 +1376,7 @@ export function TaskDetailDrawer({
                   data-testid="record-review-form"
                   className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
                 >
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
                     <select
                       value={reviewerPaneId}
                       onChange={(e) => setReviewerPaneId(e.target.value)}
@@ -1417,7 +1416,7 @@ export function TaskDetailDrawer({
                   {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
                     <p
                       data-testid="review-routing-hint"
-                      className={`text-[11px] leading-snug ${
+                      className={`text-[0.6875rem] leading-snug ${
                         reviewRouting.willHitReviewCap
                           ? 'text-rose-600 dark:text-rose-400'
                           : 'text-[var(--text-muted)]'
@@ -1426,14 +1425,14 @@ export function TaskDetailDrawer({
                       {reviewRouting.hintText}
                     </p>
                   )}
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
                       data-testid="pull-review-from-pane"
                       disabled={!reviewerPaneId || pullingFromPane}
                       onClick={() => void handlePullReviewFromPane()}
                       title={t('board.drawer.verdict.pullTitle')}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <Terminal className="h-3 w-3 text-[var(--text-muted)]" />
                       <span>
@@ -1442,7 +1441,7 @@ export function TaskDetailDrawer({
                           : t('board.drawer.verdict.pullFromPane')}
                       </span>
                     </button>
-                    <div className="flex items-center gap-2">
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => setReviewFormOpen(false)}
@@ -1472,10 +1471,10 @@ export function TaskDetailDrawer({
                 className="space-y-2 border-t border-[var(--border-subtle)] pt-4"
               >
                 <div className="flex items-center justify-between">
-                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <h4 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     {t('board.drawer.verdictsTitle')}
                   </h4>
-                  <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+                  <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                     {task.reviewVerdicts.length}
                   </span>
                 </div>
@@ -1498,24 +1497,24 @@ export function TaskDetailDrawer({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+                              <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                                 R{verdict.round}
                               </span>
                               <span className="font-medium text-[var(--text-primary)]">
                                 {reviewerPane ? reviewerPane.name : verdict.reviewerPaneId}
                               </span>
                               <span
-                                className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${decisionTone}`}
+                                className={`rounded px-1.5 py-0.5 text-[0.65625rem] font-medium ${decisionTone}`}
                               >
                                 {getVerdictDecisionLabel(verdict.decision, t)}
                               </span>
                               {verdict.headSha && (
-                                <code className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                                <code className="font-mono-code text-[0.65625rem] text-[var(--text-muted)]">
                                   @{shortSha(verdict.headSha)}
                                 </code>
                               )}
                             </div>
-                            <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                            <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                               {formatRelativeTime(verdict.createdAt, locale)}
                             </span>
                           </div>
@@ -1546,11 +1545,11 @@ export function TaskDetailDrawer({
                         ? t('board.drawer.verify.passed')
                         : t('board.drawer.verify.failed')}
                     </span>
-                    <code className="font-mono-code text-[11px] font-normal text-[var(--text-muted)]">
+                    <code className="font-mono-code text-[0.6875rem] font-normal text-[var(--text-muted)]">
                       @{shortSha(task.lastVerifyResult.headSha)}
                     </code>
                   </div>
-                  <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                  <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                     {formatRelativeTime(task.lastVerifyResult.finishedAt, locale)}
                   </span>
                 </div>
@@ -1601,13 +1600,13 @@ export function TaskDetailDrawer({
                                 {step.name}
                               </span>
                             </span>
-                            <span className="font-mono-code tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]">
+                            <span className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
                               {formatDurationMs(step.durationMs)}
                             </span>
                           </button>
 
                           {hasOutput && isOpen && (
-                            <pre className="font-mono-code mt-1.5 max-h-48 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                            <pre className="font-mono-code mt-1.5 max-h-48 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
                               {step.outputTail}
                             </pre>
                           )}
@@ -1640,7 +1639,7 @@ export function TaskDetailDrawer({
 
         {/* Tab 3: Activity — Vertical Timeline Rail */}
         {activeTab === 'activity' && (
-          <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 [overflow-wrap:anywhere] @[24rem]:px-6">
             {timeline.length === 0 ? (
               <div className="py-12 text-center text-xs text-[var(--text-muted)]">
                 {t('board.drawer.activityEmpty')}
@@ -1662,12 +1661,12 @@ export function TaskDetailDrawer({
                     <li key={item.id} className="relative">
                       <span
                         aria-hidden="true"
-                        className={`absolute -left-[24.5px] top-1.5 h-2 w-2 rounded-full ring-4 ring-[var(--bg-surface)] ${nodeClass}`}
+                        className={`absolute -left-[calc(1.5rem+0.5px)] top-1.5 h-2 w-2 rounded-full ring-4 ring-[var(--bg-surface)] ${nodeClass}`}
                       />
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                            className={`rounded px-1.5 py-0.5 text-[0.65625rem] font-medium ${
                               item.escalated
                                 ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
                                 : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
@@ -1675,12 +1674,12 @@ export function TaskDetailDrawer({
                           >
                             {item.badge}
                           </span>
-                          <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                          <span className="font-mono-code text-[0.6875rem] text-[var(--text-muted)]">
                             {item.actor}
                           </span>
                           {item.deliveryStatus && (
                             <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
+                              className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
                             >
                               {getHandoffDeliveryLabel(item.deliveryStatus, locale)}
                             </span>
@@ -1690,12 +1689,12 @@ export function TaskDetailDrawer({
                           {stageDelta && (
                             <span
                               data-testid={`timeline-delta-${item.id}`}
-                              className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                              className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]"
                             >
                               {stageDelta}
                             </span>
                           )}
-                          <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                          <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                             {formatRelativeTime(item.createdAt, locale)}
                           </span>
                         </div>
@@ -1707,7 +1706,7 @@ export function TaskDetailDrawer({
                         </p>
                       )}
                       {item.deliveryError && (
-                        <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                        <p className="mt-1 text-[0.6875rem] text-rose-600 dark:text-rose-400">
                           {item.deliveryError}
                         </p>
                       )}

@@ -104,11 +104,11 @@ export function SidebarThemeMenu({ collapsed = false }: { collapsed?: boolean })
           role="menu"
           aria-label={t('settings.general.theme')}
           onKeyDown={handleMenuKey}
-          className="fixed bottom-14 left-2 z-[var(--z-overlay)] max-h-[calc(100dvh-4rem)] w-52 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl md:bottom-2 md:left-[calc(var(--rail-width,224px)+0.5rem)] md:max-h-[calc(100dvh-1rem)]"
+          className="absolute bottom-14 left-2 z-[var(--z-overlay)] max-h-[calc(100dvh-4rem)] w-52 max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl md:fixed md:bottom-2 md:left-[calc(var(--rail-width)+0.75rem)] md:max-h-[calc(100dvh-1rem)] md:max-w-none"
         >
           {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
             <div key={appearance} role="group" aria-label={t(labelKey)} className="last:mt-1 last:border-t last:border-[var(--border-subtle)]">
-              <div aria-hidden="true" className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">{t(labelKey)}</div>
+              <div aria-hidden="true" className="px-2 pt-1.5 pb-1 text-[0.6875rem] font-medium text-[var(--text-muted)]">{t(labelKey)}</div>
               {presets.map((preset) => {
                 const active = themePreset === preset.id;
                 return (
@@ -128,7 +128,7 @@ export function SidebarThemeMenu({ collapsed = false }: { collapsed?: boolean })
                     }`}
                   >
                     <ThemePreview preset={preset} compact />
-                    <span className="min-w-0 flex-1">{t(`theme.preset.${preset.id}`)}</span>
+                    <span className="min-w-0 flex-1 wrap-anywhere">{t(`theme.preset.${preset.id}`)}</span>
                     {active && <Check className="size-3.5 shrink-0" strokeWidth={2.5} aria-hidden="true" />}
                   </button>
                 );

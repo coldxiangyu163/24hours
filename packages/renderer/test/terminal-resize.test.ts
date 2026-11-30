@@ -147,6 +147,17 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHi
   };
 }
 
+it('focuses the search input on mount and on a repeated header request', () => {
+  const view = mountTerminal({ isFocused: true });
+  view.render({ searchRequestSeq: 1 });
+  const input = document.querySelector<HTMLInputElement>('[data-testid="terminal-search-input"]')!;
+  expect(document.activeElement).toBe(input);
+
+  input.blur();
+  view.render({ searchRequestSeq: 2 });
+  expect(document.activeElement).toBe(input);
+});
+
 it('waits for a stable grid before resizing or subscribing through a transient first layout', () => {
   const view = mountTerminal();
   view.setGrid(43, 30);
@@ -168,6 +179,28 @@ it('waits for a stable grid before resizing or subscribing through a transient f
   expect(view.sendResize).toHaveBeenCalledExactlyOnceWith(paneId, 106, 30);
   expect(view.subscribe).toHaveBeenCalledExactlyOnceWith(paneId, expect.any(Function));
   expect(view.sendResize.mock.invocationCallOrder[0]).toBeLessThan(view.subscribe.mock.invocationCallOrder[0]!);
+});
+
+it('uses the same bounded grid for xterm and the PTY resize request', () => {
+  const view = mountTerminal();
+  view.setGrid(640, 260);
+  view.settle();
+  expect(view.terminal).toMatchObject({ cols: 500, rows: 200 });
+  expect(view.sendResize).toHaveBeenCalledExactlyOnceWith(paneId, 500, 200);
+
+  view.setGrid(2, 1);
+  view.render({ layoutKey: 'narrow split' });
+  view.frame();
+  view.frame();
+  expect(view.terminal).toMatchObject({ cols: 500, rows: 200 });
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  view.setGrid(2, 2);
+  view.render({ layoutKey: 'two visible rows' });
+  view.frame();
+  view.frame();
+  expect(view.terminal).toMatchObject({ cols: 2, rows: 2 });
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 2, 2);
 });
 
 it('uses the latest measurable grid at the first-fit deadline even when the grid keeps changing', () => {
