@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -50,33 +50,50 @@ export function TerminalView({
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const webglAddonRef = useRef<WebglAddon | null>(null);
   const webglUnsupportedRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const scheduleFitRef = useRef<(() => void) | null>(null);
+  const searchFocusFrameRef = useRef<number | null>(null);
+  const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
+  const resetFitRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
+  const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
+  const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
+  const paneRunning = paneStatus !== null && paneStatus !== 'exited';
+  const previousPaneRef = useRef<{ pid: number | null; running: boolean } | null>(null);
 
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
-  effectivelyVisibleRef.current = effectivelyVisible;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Update at commit and on the visibility event itself, before a socket can replay a hidden pane's size.
     if (typeof document === 'undefined') return;
     const onVisibilityChange = () => {
-      setIsDocumentVisible(!document.hidden);
+      const documentVisible = readDocumentVisible();
+      const visible = isPaneVisible && documentVisible;
+      if (effectivelyVisibleRef.current !== visible) {
+        effectivelyVisibleRef.current = visible;
+        if (visible) {
+          scheduleFitRef.current?.(true);
+        } else {
+          wsClient.clearDesiredResize(paneId);
+          resetFitRef.current?.();
+        }
+      }
+      setIsDocumentVisible(documentVisible);
     };
+    onVisibilityChange();
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [isPaneVisible, paneId]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -89,7 +106,9 @@ export function TerminalView({
 
   const openSearch = useCallback(() => {
     setSearchOpen(true);
-    window.requestAnimationFrame(() => {
+    if (searchFocusFrameRef.current !== null) window.cancelAnimationFrame(searchFocusFrameRef.current);
+    searchFocusFrameRef.current = window.requestAnimationFrame(() => {
+      searchFocusFrameRef.current = null;
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     });
@@ -176,7 +195,6 @@ export function TerminalView({
     term.open(container);
 
     termRef.current = term;
-    fitRef.current = fitAddon;
     searchAddonRef.current = searchAddon;
 
     const syncScrollState = () => {
@@ -189,19 +207,33 @@ export function TerminalView({
       }
     };
 
+    let cancelled = false;
+    let refreshMetrics = false;
+    let resizePending = false;
     const doFit = () => {
-      if (!container.offsetWidth || !container.offsetHeight) return;
+      if (cancelled || !effectivelyVisibleRef.current || !container.offsetWidth || !container.offsetHeight) return;
       try {
+        if (refreshMetrics) {
+          // FitAddon reads xterm's cached cell dimensions. Clearing the atlas alone leaves them stale.
+          const core = (term as Terminal & { _core?: { _charSizeService?: { measure(): void } } })._core;
+          core?._charSizeService?.measure();
+          term.clearTextureAtlas?.();
+        }
         fitAddon.fit();
         const cols = term.cols;
         const rows = term.rows;
         if (
           cols > 1 &&
           rows > 1 &&
-          (cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows)
+          (resizePending || cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows)
         ) {
-          lastSizeRef.current = { cols, rows };
-          wsClient.sendResize(paneId, cols, rows);
+          // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
+          resizePending = !wsClient.sendResize(paneId, cols, rows);
+          if (!resizePending) lastSizeRef.current = { cols, rows };
+        }
+        if (refreshMetrics) {
+          refreshMetrics = false;
+          term.refresh(0, Math.max(0, rows - 1));
         }
         syncScrollState();
       } catch {
@@ -210,15 +242,58 @@ export function TerminalView({
     };
 
     let pendingRaf: number | null = null;
-    const scheduleFit = () => {
+    let resizeTimer: number | null = null;
+    let waitForLayout = false;
+    const fitFrame = () => {
+      pendingRaf = null;
+      if (waitForLayout) {
+        waitForLayout = false;
+        pendingRaf = window.requestAnimationFrame(fitFrame);
+        return;
+      }
+      doFit();
+    };
+    const scheduleFit = (settleLayout = false) => {
+      if (cancelled || !effectivelyVisibleRef.current) return;
+      waitForLayout ||= settleLayout;
+      pendingRaf ??= window.requestAnimationFrame(fitFrame);
+    };
+    const resetFit = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
-      pendingRaf = window.requestAnimationFrame(() => {
-        pendingRaf = null;
-        doFit();
-      });
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      pendingRaf = null;
+      resizeTimer = null;
+      waitForLayout = false;
+      resizePending = false;
+      lastSizeRef.current = { cols: 0, rows: 0 };
     };
     scheduleFitRef.current = scheduleFit;
+    resetFitRef.current = resetFit;
     scheduleFit();
+
+    const fitWithFreshMetrics = () => {
+      if (cancelled) return;
+      refreshMetrics = true;
+      scheduleFit();
+    };
+    const fonts = document.fonts;
+    void fonts?.ready.then(fitWithFreshMetrics);
+    fonts?.addEventListener?.('loadingdone', fitWithFreshMetrics);
+
+    let dprQuery: MediaQueryList | undefined;
+    const bindDpr = () => {
+      dprQuery?.removeEventListener?.('change', onDprChange);
+      dprQuery = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
+      dprQuery?.addEventListener?.('change', onDprChange);
+    };
+    const onDprChange = () => {
+      if (cancelled) return;
+      bindDpr();
+      fitWithFreshMetrics();
+    };
+    bindDpr();
+    const onWindowResize = () => scheduleFit();
+    window.addEventListener?.('resize', onWindowResize);
 
     // Cross-platform terminal keyboard shortcuts
     const isMac = isMacPlatform();
@@ -328,12 +403,12 @@ export function TerminalView({
       syncScrollState();
     });
 
-    let resizeTimer: number | null = null;
     const observer = new ResizeObserver(() => {
+      if (cancelled || !effectivelyVisibleRef.current) return;
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         resizeTimer = null;
-        doFit();
+        scheduleFit();
       }, 45);
     });
     observer.observe(container);
@@ -349,14 +424,28 @@ export function TerminalView({
       }
       if (chunk.length > 0) {
         hasOutput = true;
-        term.write(chunk, syncScrollState);
+        term.write(chunk, () => {
+          if (cancelled) return;
+          syncScrollState();
+          if (isReplay) scheduleFit();
+        });
+      } else if (isReplay) {
+        scheduleFit();
       }
     });
 
     return () => {
-      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
-      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      cancelled = true;
+      resetFit();
+      if (searchFocusFrameRef.current !== null) {
+        window.cancelAnimationFrame(searchFocusFrameRef.current);
+        searchFocusFrameRef.current = null;
+      }
+      fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
+      dprQuery?.removeEventListener?.('change', onDprChange);
+      window.removeEventListener?.('resize', onWindowResize);
       scheduleFitRef.current = null;
+      resetFitRef.current = null;
       observer.disconnect();
       searchResultsDisposable.dispose();
       scrollDisposable.dispose();
@@ -377,9 +466,7 @@ export function TerminalView({
       webglAddonRef.current = null;
       term.dispose();
       termRef.current = null;
-      fitRef.current = null;
       searchAddonRef.current = null;
-      lastSizeRef.current = { cols: 0, rows: 0 };
     };
   }, [paneId, openSearch]);
 
@@ -426,17 +513,18 @@ export function TerminalView({
       try {
         const addon = new WebglAddon();
         addon.onContextLoss(() => {
-          if (webglAddonRef.current === addon) {
-            webglAddonRef.current = null;
-          }
+          if (webglAddonRef.current !== addon) return;
+          webglAddonRef.current = null;
           try {
             addon.dispose();
           } catch {
             // ignore
           }
+          scheduleFitRef.current?.();
         });
         term.loadAddon(addon);
         webglAddonRef.current = addon;
+        scheduleFitRef.current?.();
       } catch {
         // Silent DOM/Canvas fallback (critical for headless Chromium or GPU-less environments)
         webglUnsupportedRef.current = true;
@@ -478,11 +566,20 @@ export function TerminalView({
     }
   }, [terminalFontSize]);
 
-  // Auto-fit cleanly whenever pane becomes visible or split layout/ratios change
+  // Let visibility changes and split layouts reach the DOM before measuring.
   useEffect(() => {
-    if (!isPaneVisible) return;
-    scheduleFitRef.current?.();
-  }, [isPaneVisible, layoutKey]);
+    if (effectivelyVisible) scheduleFitRef.current?.(true);
+  }, [effectivelyVisible, layoutKey]);
+
+  useEffect(() => {
+    const previous = previousPaneRef.current;
+    previousPaneRef.current = { pid: panePid, running: paneRunning };
+    if (!previous) return;
+    if ((panePid !== null && panePid !== previous.pid) || (paneRunning && !previous.running)) {
+      lastSizeRef.current = { cols: 0, rows: 0 };
+      scheduleFitRef.current?.();
+    }
+  }, [panePid, paneRunning]);
 
   // Focus terminal when focused externally (e.g. clicking top status pill)
   useEffect(() => {

@@ -110,6 +110,7 @@ export class DaemonWsClient {
 
   private subscribedWorkspaceId: string | null = null;
   private ptyListeners = new Map<string, Set<PtyDataListener>>();
+  private desiredSizeByPane = new Map<string, { cols: number; rows: number }>();
   private paneCache = new Map<string, BoundedChunkBuffer>();
   private lastSeqByPane = new Map<string, number>();
   private ptyStreamingPaused = false;
@@ -153,11 +154,7 @@ export class DaemonWsClient {
     }
 
     for (const paneId of this.ptyListeners.keys()) {
-      this.paneCache.delete(paneId);
-      this.lastSeqByPane.delete(paneId);
-      if (this.ws?.readyState === WebSocket.OPEN) {
-        this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
-      }
+      this.subscribePty(paneId);
     }
   }
 
@@ -202,6 +199,9 @@ export class DaemonWsClient {
     this.closeSocketOnly();
     this.paneCache.clear();
     this.lastSeqByPane.clear();
+    for (const paneId of this.desiredSizeByPane.keys()) {
+      if (!this.ptyListeners.has(paneId)) this.desiredSizeByPane.delete(paneId);
+    }
     this.setStatus('disconnected');
   }
 
@@ -221,14 +221,8 @@ export class DaemonWsClient {
     }
     set.add(listener);
 
-    // If we already have cached output from earlier in this session and socket is open,
-    // reset cache on fresh server replay when we send includeBuffer: true so there is no duplication.
     if (isFirst) {
-      this.paneCache.delete(paneId);
-      this.lastSeqByPane.delete(paneId);
-      if (!this.ptyStreamingPaused && this.ws?.readyState === WebSocket.OPEN) {
-        this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
-      }
+      this.subscribePty(paneId);
     } else if (!this.ptyStreamingPaused) {
       const existing = this.paneCache.get(paneId)?.toString();
       if (existing) {
@@ -242,6 +236,7 @@ export class DaemonWsClient {
       current.delete(listener);
       if (current.size === 0) {
         this.ptyListeners.delete(paneId);
+        this.clearDesiredResize(paneId);
         this.paneCache.delete(paneId);
         this.lastSeqByPane.delete(paneId);
         if (!this.ptyStreamingPaused && this.ws?.readyState === WebSocket.OPEN) {
@@ -256,19 +251,35 @@ export class DaemonWsClient {
     this.lastSeqByPane.delete(paneId);
   }
 
+  clearDesiredResize(paneId: string): void {
+    this.desiredSizeByPane.delete(paneId);
+  }
+
   sendInput(paneId: string, data: string, fromHuman = true): void {
     this.send({ type: 'pty:input', paneId, data, fromHuman });
   }
 
-  sendResize(paneId: string, cols: number, rows: number): void {
-    if (cols < 2 || rows < 2) return;
-    this.send({ type: 'pty:resize', paneId, cols, rows });
+  sendResize(paneId: string, cols: number, rows: number): boolean {
+    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 2) return false;
+    this.desiredSizeByPane.set(paneId, { cols, rows });
+    return !this.ptyStreamingPaused && this.send({ type: 'pty:resize', paneId, cols, rows });
   }
 
-  private send(msg: WsClientMessage): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
+  private subscribePty(paneId: string): void {
+    // A fresh server replay replaces the local output cache.
+    this.clearPaneCache(paneId);
+    if (this.ptyStreamingPaused || !this.send({ type: 'pty:subscribe', paneId, includeBuffer: true })) return;
+
+    const size = this.desiredSizeByPane.get(paneId);
+    if (size) {
+      this.send({ type: 'pty:resize', paneId, ...size });
     }
+  }
+
+  private send(msg: WsClientMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(msg));
+    return true;
   }
 
   private setStatus(status: WsConnectionStatus): void {
@@ -331,9 +342,7 @@ export class DaemonWsClient {
       // Re-subscribe all active terminals unless PTY streaming is paused while hidden
       if (!this.ptyStreamingPaused) {
         for (const paneId of this.ptyListeners.keys()) {
-          this.paneCache.delete(paneId);
-          this.lastSeqByPane.delete(paneId);
-          this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+          this.subscribePty(paneId);
         }
       }
 

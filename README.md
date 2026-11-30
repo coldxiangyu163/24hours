@@ -14,6 +14,8 @@ The sidebar lists agents under their workspaces and remembers each workspace’s
 
 The terminal status bar shows the workspace branch, running pane count, and items that need attention. Open **Activity** to read recent handoffs.
 
+Split terminals fit their available space as the window, layout, or font metrics change. Visible terminals synchronize their current grid after reconnecting or restarting. Hidden terminals keep their output subscription while streaming is active and synchronize size when shown again.
+
 Use **+ Task** in the top bar to open the new task dialog and choose a target workspace. To correct a task’s destination later, open the card or task details menu and select **Transfer to another workspace**. The task and its attachments move to the destination inbox. Worktree changes, nonempty submodule directories, unmerged commits, terminal occupancy, and in-flight task operations can block a transfer. Cleanup preserves checkouts and Git metadata still referenced by task or handoff attachments. Deleting or transferring a task retires its number in the source workspace.
 
 ## Appearance
