@@ -353,9 +353,17 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     item.id === selectedTaskId && item.workspaceId === quickWorkspaceId,
   );
 
-  // Strictly task escalations only — never surface patrol failures or pane alerts on the board
-  const unackedEscalations = alerts.filter(
-    (a) => !a.acknowledged && a.kind === 'review_escalated' && Boolean(a.taskId),
+  const unackedEscalations = alerts.filter((alert) =>
+    !alert.acknowledged &&
+    alert.kind === 'review_escalated' &&
+    Boolean(alert.taskId) &&
+    alert.workspaceId === quickWorkspaceId &&
+    tasks.some((task) =>
+      task.id === alert.taskId &&
+      task.workspaceId === quickWorkspaceId &&
+      task.status !== 'done' &&
+      !task.archived,
+    ),
   );
 
   const handleQuickCreate = async (dispatchImmediately: boolean) => {

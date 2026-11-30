@@ -403,11 +403,11 @@ export class DaemonStore {
     return this.database.db;
   }
 
-  private runInTransaction<T>(fn: () => T): T {
+  private runInTransaction<T>(fn: () => T, shouldCommit?: (result: T) => boolean): T {
     this.db.exec('BEGIN');
     try {
       const result = fn();
-      this.db.exec('COMMIT');
+      this.db.exec(shouldCommit?.(result) === false ? 'ROLLBACK' : 'COMMIT');
       return result;
     } catch (err) {
       try {
@@ -1391,7 +1391,11 @@ export class DaemonStore {
     sourceWorkspace: WorkspaceConfig,
     checkedSource: Task,
     targetWorkspaceId: string,
-  ): { source: Task; task: Task } | 'source_missing' | 'source_changed' | 'target_missing' {
+  ):
+    | { source: Task; task: Task; acknowledgedAlerts: Alert[] }
+    | 'source_missing'
+    | 'source_changed'
+    | 'target_missing' {
     return this.runInTransaction(() => {
       // The async Git and PTY checks apply only to this exact row and checkout association.
       const source = this.getTask(checkedSource.id);
@@ -1435,10 +1439,11 @@ export class DaemonStore {
           sourceTaskSeq: source.seq,
         },
       });
+      const acknowledgedAlerts = this.acknowledgeAlertsByTask(source.workspaceId, source.id);
       if (!this.deleteTaskById(source.workspaceId, source.id)) {
         throw new Error(`Could not delete source task ${source.id} during transfer.`);
       }
-      return { source, task };
+      return { source, task, acknowledgedAlerts };
     });
   }
 
@@ -1578,8 +1583,24 @@ export class DaemonStore {
   }
 
   deleteTask(workspaceId: string, taskRef: string): boolean {
-    const existing = this.resolveTask(workspaceId, taskRef);
-    return existing ? this.deleteTaskById(workspaceId, existing.id) : false;
+    return this.deleteTaskWithAlerts(workspaceId, taskRef).deleted;
+  }
+
+  deleteTaskWithAlerts(
+    workspaceId: string,
+    taskRef: string,
+  ): { deleted: boolean; acknowledgedAlerts: Alert[] } {
+    return this.runInTransaction(
+      () => {
+        const task = this.resolveTask(workspaceId, taskRef);
+        if (!task) return { deleted: false, acknowledgedAlerts: [] };
+
+        const acknowledgedAlerts = this.acknowledgeAlertsByTask(workspaceId, task.id);
+        const deleted = this.deleteTaskById(workspaceId, task.id);
+        return { deleted, acknowledgedAlerts: deleted ? acknowledgedAlerts : [] };
+      },
+      ({ deleted }) => deleted,
+    );
   }
 
   private deleteTaskById(workspaceId: string, taskId: string): boolean {
@@ -2061,5 +2082,24 @@ export class DaemonStore {
       )
       .run(now, workspaceId, alertId);
     return this.getAlert(alertId)!;
+  }
+
+  acknowledgeAlertsByTask(
+    workspaceId: string,
+    taskId: string,
+    kinds?: readonly AlertKind[],
+  ): Alert[] {
+    if (kinds?.length === 0) return [];
+
+    const kindFilter = kinds ? ` AND kind IN (${kinds.map(() => '?').join(', ')})` : '';
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
+         WHERE workspace_id = ? AND task_id = ? AND acknowledged = 0${kindFilter}
+         RETURNING *`,
+      )
+      .all(now, workspaceId, taskId, ...(kinds ?? [])) as Row[];
+    return rows.map((row) => this.mapAlert(row));
   }
 }

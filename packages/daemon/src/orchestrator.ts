@@ -25,7 +25,8 @@ import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import type { GitManager } from './gitManager.js';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 import type { PtyManager } from './ptyManager.js';
-import type { DaemonStore } from './store.js';
+import type { DaemonStore, InternalTaskUpdatePatch } from './store.js';
+import { acknowledgeTaskTransitionAlerts } from './taskAlerts.js';
 
 export interface OrchestratorCallbacks {
   onBoardUpdated?: (
@@ -35,6 +36,7 @@ export interface OrchestratorCallbacks {
   ) => void;
   onHandoffCreated?: (workspaceId: string, handoff: HandoffEvent) => void;
   onAlertCreated?: (workspaceId: string, alert: Alert) => void;
+  onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
 }
 
 interface ReviewHead {
@@ -293,6 +295,18 @@ export class Orchestrator {
     return task;
   }
 
+  private updateTaskAndAlerts(
+    task: Task,
+    patch: InternalTaskUpdatePatch,
+    actor: string,
+    clearEscalation = false,
+  ): Task {
+    const updated = this.store.updateTask(task.workspaceId, task.id, patch, actor);
+    if (!updated) return task;
+    acknowledgeTaskTransitionAlerts(this.store, task, updated, this.callbacks.onAlertUpdated, clearEscalation);
+    return updated;
+  }
+
   private async withTaskOperation<T>(taskId: string, run: () => Promise<T>): Promise<T> {
     if (this.transferringTasks.has(taskId)) {
       throw taskTransferConflict('in_use', 'This task is currently being transferred.');
@@ -318,16 +332,20 @@ export class Orchestrator {
     }
   }
 
-  private publishTaskDeletion(task: Task, reason: string): void {
+  private publishTaskDeletion(task: Task, reason: string, acknowledgedAlerts: readonly Alert[]): void {
     this.ptyManager.clearActiveTaskForTaskId(task.workspaceId, task.id);
     this.ptyManager.cancelDeliveriesForTask(task.workspaceId, task.id, reason);
+    for (const alert of acknowledgedAlerts) {
+      this.callbacks.onAlertUpdated?.(task.workspaceId, alert);
+    }
     this.callbacks.onBoardUpdated?.(task.workspaceId, 'task_deleted', task);
   }
 
   deleteTask(task: Task): boolean {
     this.assertTaskIdle(task.id);
-    if (!this.store.deleteTask(task.workspaceId, task.id)) return false;
-    this.publishTaskDeletion(task, 'The task was deleted.');
+    const { deleted, acknowledgedAlerts } = this.store.deleteTaskWithAlerts(task.workspaceId, task.id);
+    if (!deleted) return false;
+    this.publishTaskDeletion(task, 'The task was deleted.', acknowledgedAlerts);
     return true;
   }
 
@@ -406,7 +424,7 @@ export class Orchestrator {
     }
     const status = approved ? 'ready' : 'review';
     if (task.status === status && !approvalBinding) return task;
-    return this.store.updateTask(workspace.id, taskId, { status, ...approvalBinding }, fromPane?.name ?? 'daemon') ?? task;
+    return this.updateTaskAndAlerts(task, { status, ...approvalBinding }, fromPane?.name ?? 'daemon');
   }
 
   async transferTask(
@@ -495,7 +513,7 @@ export class Orchestrator {
       );
     }
 
-    this.publishTaskDeletion(moved.source, 'The task was transferred to another workspace.');
+    this.publishTaskDeletion(moved.source, 'The task was transferred to another workspace.', moved.acknowledgedAlerts);
     this.callbacks.onBoardUpdated?.(targetWorkspaceId, 'task_created', moved.task);
     const result: TransferTaskResponse = { task: moved.task, deletedSourceTaskId: taskId };
 
@@ -607,12 +625,12 @@ export class Orchestrator {
     ) {
       if (await this.gitManager.isGitRepo(workspace.repoPath)) {
         try {
-          const ensured = await this.gitManager.ensureTaskWorktree(workspace, task);
-          task = ensured.task;
+          await this.gitManager.ensureTaskWorktree(workspace, task);
         } catch {
           // non-fatal: proceed with handoff even if worktree creation couldn't run
         }
       }
+      task = this.requireTask(workspaceId, task.id);
     }
 
     const advisorPane: PaneConfig | undefined = escalated
@@ -625,21 +643,15 @@ export class Orchestrator {
 
     // Handle escalation when NO Advisor pane exists: NEVER bounce/self-loop to reviewerPane!
     if (escalated && !advisorPane) {
-      task =
-        this.store.updateTask(
-          workspaceId,
-          task.id,
-          {
-            status: 'review',
-            reviewRound: completedRounds,
-            metadata: {
-              ...(task.metadata ?? {}),
-              escalatedToAdvisor: true,
-              needsHumanReview: true,
-            },
-          },
-          fromPane?.name ?? 'daemon',
-        ) ?? task;
+      task = this.updateTaskAndAlerts(task, {
+        status: 'review',
+        reviewRound: completedRounds,
+        metadata: {
+          ...task.metadata,
+          escalatedToAdvisor: true,
+          needsHumanReview: true,
+        },
+      }, fromPane?.name ?? 'daemon');
 
       const noAdvisorError =
         'No Advisor pane is configured in this workspace; human review is required.';
@@ -740,12 +752,17 @@ export class Orchestrator {
         assignedPaneId = effectiveTarget.id;
       }
 
-      task = this.store.updateTask(workspaceId, task.id, {
+      const clearEscalation = !escalated && advisorRework;
+      task = this.updateTaskAndAlerts(task, {
         status: nextStatus,
         assignedPaneId,
         reviewRound: completedRounds,
-        ...(escalated ? { metadata: { ...task.metadata, escalatedToAdvisor: true } } : {}),
-      }, fromPane?.name ?? 'daemon') ?? task;
+        ...(escalated
+          ? { metadata: { ...task.metadata, escalatedToAdvisor: true } }
+          : clearEscalation
+            ? { metadata: { ...task.metadata, escalatedToAdvisor: false, needsHumanReview: false } }
+            : {}),
+      }, fromPane?.name ?? 'daemon', clearEscalation);
     }
 
     const handoff = await this.sendToPane(
@@ -1150,41 +1167,40 @@ export class Orchestrator {
       }
     }
 
-    const shouldClearStaleEscalation =
-      !escalated &&
-      (advisorRework || (req.decision === 'approved' && consensusReached)) &&
-      Boolean(task.metadata?.escalatedToAdvisor || task.metadata?.needsHumanReview);
+    const shouldClearStaleEscalation = !escalated && (advisorRework || (
+      appliesApproval && consensusReached &&
+      Boolean(task.metadata?.escalatedToAdvisor || task.metadata?.needsHumanReview)
+    ));
 
-    task =
-      this.store.updateTask(
-        workspaceId,
-        task.id,
-        {
-          status: nextStatus,
-          reviewRound: nextRound,
-          reviewedSha: nextReviewedSha,
-          lastReviewVerdict: isApproval && !appliesApproval ? task.lastReviewVerdict : verdict,
-          reviewVerdicts: updatedVerdicts,
-          ...(escalated
+    task = this.updateTaskAndAlerts(
+      task,
+      {
+        status: nextStatus,
+        reviewRound: nextRound,
+        reviewedSha: nextReviewedSha,
+        lastReviewVerdict: isApproval && !appliesApproval ? task.lastReviewVerdict : verdict,
+        reviewVerdicts: updatedVerdicts,
+        ...(escalated
+          ? {
+              metadata: {
+                ...task.metadata,
+                escalatedToAdvisor: true,
+                ...(advisorPane ? {} : { needsHumanReview: true }),
+              },
+            }
+          : shouldClearStaleEscalation
             ? {
                 metadata: {
-                  ...(task.metadata ?? {}),
-                  escalatedToAdvisor: true,
-                  ...(advisorPane ? {} : { needsHumanReview: true }),
+                  ...task.metadata,
+                  escalatedToAdvisor: false,
+                  needsHumanReview: false,
                 },
               }
-            : shouldClearStaleEscalation
-              ? {
-                  metadata: {
-                    ...(task.metadata ?? {}),
-                    escalatedToAdvisor: false,
-                    needsHumanReview: false,
-                  },
-                }
-              : {}),
-        },
-        reviewerPane.name,
-      ) ?? task;
+            : {}),
+      },
+      reviewerPane.name,
+      shouldClearStaleEscalation,
+    );
 
     this.store.addTaskEvent({
       taskId: task.id,

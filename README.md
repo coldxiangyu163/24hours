@@ -89,6 +89,8 @@ In a multi-review workspace, the Advisor decides when a task is ready in `adviso
 
 A late approval report preserves a valid Advisor decision for the current round and task HEAD. An approval for an older commit on a bound task, or for a completed task, is kept in the review history and preserves the task’s status and last effective verdict. Approval notices for completed tasks preserve the recipient's active task and working directory.
 
+Entering Ready or receiving rework from the Advisor clears prior review escalation alerts. Leaving Ready clears merge readiness alerts. Completing or archiving a task clears both. Deleting or transferring a task acknowledges all its alerts in the source workspace. Worktree cleanup warnings remain actionable after a merge.
+
 On startup, each pane delivers messages queued while it was stopped in their original order, ahead of later submissions. Automated sends wait for the preceding paste's Enter before writing the next payload. Stopping the pane cancels messages waiting behind that submission.
 
 ## Remote Access & Cross-Device Usage

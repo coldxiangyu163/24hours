@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import type { Alert, Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -421,5 +421,79 @@ describe('task transfer', () => {
     expect(apiClient.transferTask).toHaveBeenNthCalledWith(2, advisorTarget.id, nextTask.id, {
       targetWorkspaceId: source.id, dispatchToAdvisor: false,
     });
+  });
+});
+
+describe('board review escalations', () => {
+  function makeEscalation(task: Task): Alert {
+    return {
+      id: `escalation-${task.id}`,
+      workspaceId: task.workspaceId,
+      kind: 'review_escalated',
+      severity: 'warning',
+      title: `Review escalated for ${task.title}`,
+      message: '',
+      taskId: task.id,
+      acknowledged: false,
+      createdAt: timestamp,
+    };
+  }
+
+  const archivedTask = { ...makeTask('archived', source.id, 'active'), archived: true };
+
+  it.each([
+    { state: 'done', task: doneTask, tasks: [doneTask] },
+    { state: 'archived', task: archivedTask, tasks: [archivedTask] },
+    { state: 'missing', task: inboxTask, tasks: [] },
+  ])('hides an escalation for a $state task', async ({ task, tasks }) => {
+    await act(() => useAppStore.setState({ tasks, alerts: [makeEscalation(task)] }));
+    expect(query('board-alerts-banner')).toBeNull();
+  });
+
+  it('hides the previous workspace’s escalation when switching starts', async () => {
+    const alert = makeEscalation(inboxTask);
+    await act(() => useAppStore.setState({ alerts: [alert] }));
+    expect(byId('board-alerts-banner').textContent).toContain(alert.title);
+
+    await act(() => useAppStore.setState({ activeWorkspaceId: advisorTarget.id, loadingSnapshot: true }));
+    expect(query('kanban-board')).not.toBeNull();
+    expect(query('board-alerts-banner')).toBeNull();
+  });
+
+  it('hides escalations when either the alert or task belongs to a different workspace', async () => {
+    const staleTask = makeTask('stale', advisorTarget.id, 'active');
+    await act(() => useAppStore.setState({
+      tasks: [inboxTask, staleTask],
+      alerts: [
+        { ...makeEscalation(inboxTask), workspaceId: advisorTarget.id },
+        { ...makeEscalation(staleTask), workspaceId: source.id },
+      ],
+    }));
+    expect(query('board-alerts-banner')).toBeNull();
+  });
+
+  it('shows active and review escalations in alert order and hides them on WebSocket acknowledgement', async () => {
+    const activeTask = makeTask('active', source.id, 'active');
+    const reviewTask = makeTask('review', source.id, 'review');
+    const tasks = [activeTask, reviewTask];
+    const alerts = [makeEscalation(reviewTask), makeEscalation(activeTask)];
+    const acknowledgedAt = '2026-11-27T00:01:00.000Z';
+    await act(() => useAppStore.setState({ tasks, alerts }));
+
+    for (const alert of alerts) {
+      expect(byId('board-alerts-banner').textContent).toContain(alert.title);
+      await act(() => useAppStore.getState().handleWsEvent({
+        type: 'alert:updated',
+        workspaceId: source.id,
+        alert: { ...alert, acknowledged: true, acknowledgedAt },
+        ts: acknowledgedAt,
+      }));
+    }
+
+    expect(query('board-alerts-banner')).toBeNull();
+    for (const task of tasks) {
+      expect(query(card(task))).not.toBeNull();
+      expect(getTask(source.id, task.id).status).toBe(task.status);
+    }
   });
 });

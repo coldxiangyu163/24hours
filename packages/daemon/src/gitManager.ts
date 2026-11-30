@@ -46,6 +46,7 @@ import {
 } from './execUtil.js';
 import type { PtyManager } from './ptyManager.js';
 import { inspectRepoWorkspaceConfig, type DaemonStore } from './store.js';
+import { TASK_COMPLETION_ALERT_KINDS } from './taskAlerts.js';
 
 export type GitCommandRunner = (
   cwd: string,
@@ -283,6 +284,7 @@ function assertEmptyGitlinks(worktreePath: string, gitlinkPaths: readonly string
 export interface GitManagerCallbacks {
   onBoardUpdated?: (workspaceId: string, reason: 'task_updated' | 'task_merged', task: Task) => void;
   onAlertCreated?: (workspaceId: string, alert: Alert) => void;
+  onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
   /**
    * Invoked before `git worktree remove` so active PTY sessions inside the worktree can be
    * cleanly stopped/relocated (or cleanup deferred with a warning if busy).
@@ -2144,17 +2146,16 @@ export class GitManager {
       }
     }
 
-    const updatedTask =
-      this.store.updateTask(
-        workspace.id,
-        task.id,
-        {
-          status: 'done',
-          mergedSha,
-          worktreePath: worktreeCleaned ? null : task.worktreePath,
-        },
-        actor,
-      ) ?? task;
+    const savedTask = this.store.updateTask(
+      workspace.id,
+      task.id,
+      {
+        status: 'done',
+        mergedSha,
+        worktreePath: worktreeCleaned ? null : task.worktreePath,
+      },
+      actor,
+    );
 
     this.store.addTaskEvent({
       taskId: task.id,
@@ -2189,6 +2190,18 @@ export class GitManager {
       mergedAt: new Date().toISOString(),
     };
 
+    if (savedTask) {
+      const acknowledgedAlerts = this.store.acknowledgeAlertsByTask(
+        workspace.id,
+        task.id,
+        TASK_COMPLETION_ALERT_KINDS,
+      );
+      for (const alert of acknowledgedAlerts) {
+        this.callbacks.onAlertUpdated?.(workspace.id, alert);
+      }
+    }
+
+    const updatedTask = savedTask ?? task;
     this.callbacks.onTaskMerged?.(workspace.id, updatedTask);
     this.callbacks.onBoardUpdated?.(workspace.id, 'task_merged', updatedTask);
     return { result, task: updatedTask };

@@ -562,6 +562,39 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     git(wtPath, ['commit', '-m', 'Add safe.txt']);
     const headSha = git(wtPath, ['rev-parse', 'HEAD']);
 
+    const alertFields = {
+      workspaceId: ws.id,
+      taskId: task.id,
+      severity: 'warning' as const,
+      title: 'Pre-merge alert',
+      message: 'Alert raised before merge',
+    };
+    const escalated = daemon.store.createAlert({ ...alertFields, kind: 'review_escalated' });
+    const mergeReady = daemon.store.createAlert({ ...alertFields, kind: 'merge_ready' });
+    const humanInput = daemon.store.createAlert({ ...alertFields, kind: 'human_input_needed' });
+    const otherTask = daemon.store.createTask(ws.id, { title: 'Unrelated task' })!;
+    const otherMergeReady = daemon.store.createAlert({
+      ...alertFields,
+      taskId: otherTask.id,
+      kind: 'merge_ready',
+    });
+    const olderEscalation = daemon.store.createAlert({ ...alertFields, kind: 'review_escalated' });
+    const alreadyAcknowledged = daemon.store.acknowledgeAlert(ws.id, olderEscalation.id)!;
+
+    const { ws: socket, events } = await connectWs(
+      daemon.url.replace(/^http/, 'ws') + API_ROUTES.WS,
+    );
+    const waitForPong = async (ts: number) => {
+      socket.send(JSON.stringify({ type: 'ping', ts }));
+      const pongReceived = await waitFor(
+        () => events.some((event) => event.type === 'pong' && event.ts === ts),
+        (seen) => seen,
+      );
+      expect(pongReceived).toBe(true);
+    };
+    socket.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+    await waitForPong(1);
+
     // 1. Pane is `working` -> merge with cleanupWorktree MUST defer cleanup & leave PTY running untouched!
     daemon.ptyManager.reportStatus(ws.id, devPane.id, 'working', 'hook');
     const mergeRes = await fetch(`${daemon.url}${API_ROUTES.taskMerge(ws.id, task.id)}`, {
@@ -576,8 +609,18 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     });
     expect(mergeRes.status).toBe(200);
     const merged = (await mergeRes.json()) as MergeTaskResponse;
+    await waitForPong(2);
+    socket.close();
+
     expect(merged.result.ok).toBe(true);
     expect(merged.result.worktreeCleaned).toBe(false);
+    expect(merged.task.status).toBe('done');
+    expect(daemon.store.getTask(task.id)).toMatchObject({
+      status: 'done',
+      mergedSha: merged.result.mergedSha,
+    });
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(merged.result.mergedSha);
+    expect(readFileSync(join(repoDir, 'safe.txt'), 'utf8')).toBe('protected content\n');
     expect(existsSync(wtPath)).toBe(true);
 
     const stateWhileWorking = daemon.ptyManager.getPaneState(devPane);
@@ -589,7 +632,26 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
       .listAlerts(ws.id)
       .filter((a) => a.title.includes('Worktree cleanup deferred'));
     expect(deferredAlerts).toHaveLength(1);
+    expect(deferredAlerts[0]).toMatchObject({
+      acknowledged: false,
+      kind: 'human_input_needed',
+      taskId: task.id,
+    });
     expect(deferredAlerts[0].message).toContain('status=working');
+
+    const alertUpdates = events.filter((event) => event.type === 'alert:updated');
+    expect(alertUpdates.map(({ alert }) => alert.id).sort()).toEqual(
+      [escalated.id, mergeReady.id].sort(),
+    );
+    for (const { workspaceId, alert } of alertUpdates) {
+      expect(workspaceId).toBe(ws.id);
+      expect(alert.acknowledged).toBe(true);
+      expect(alert.acknowledgedAt).toBeTruthy();
+      expect(daemon.store.getAlert(alert.id)).toMatchObject(alert);
+    }
+    expect(daemon.store.getAlert(humanInput.id)).toEqual(humanInput);
+    expect(daemon.store.getAlert(otherMergeReady.id)).toEqual(otherMergeReady);
+    expect(daemon.store.getAlert(alreadyAcknowledged.id)).toEqual(alreadyAcknowledged);
 
     // 2. Pane is `waiting_input` -> releaseWorktreeSessions MUST defer & leave PTY untouched!
     daemon.ptyManager.reportStatus(ws.id, devPane.id, 'waiting_input', 'hook');
