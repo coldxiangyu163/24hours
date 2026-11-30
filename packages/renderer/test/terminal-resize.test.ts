@@ -147,6 +147,17 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHi
   };
 }
 
+it('focuses the search input on mount and on a repeated header request', () => {
+  const view = mountTerminal({ isFocused: true });
+  view.render({ searchRequestSeq: 1 });
+  const input = document.querySelector<HTMLInputElement>('[data-testid="terminal-search-input"]')!;
+  expect(document.activeElement).toBe(input);
+
+  input.blur();
+  view.render({ searchRequestSeq: 2 });
+  expect(document.activeElement).toBe(input);
+});
+
 it('waits for a stable grid before resizing or subscribing through a transient first layout', () => {
   const view = mountTerminal();
   view.setGrid(43, 30);
@@ -179,6 +190,13 @@ it('uses the same bounded grid for xterm and the PTY resize request', () => {
 
   view.setGrid(2, 1);
   view.render({ layoutKey: 'narrow split' });
+  view.frame();
+  view.frame();
+  expect(view.terminal).toMatchObject({ cols: 500, rows: 200 });
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  view.setGrid(2, 2);
+  view.render({ layoutKey: 'two visible rows' });
   view.frame();
   view.frame();
   expect(view.terminal).toMatchObject({ cols: 2, rows: 2 });

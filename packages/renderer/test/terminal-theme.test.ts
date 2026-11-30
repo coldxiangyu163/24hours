@@ -118,6 +118,11 @@ it('recolors one mounted terminal and its live search while preserving the hit, 
       expect(useAppStore.getState().focusedPaneId).toBe(paneId);
     }
 
+    await act(() => click('terminal-search-case'));
+    expect(count()).toMatch(/^[1-4]\/4$/);
+    await act(() => click('terminal-search-case'));
+    expect(count()).toMatch(/^[1-3]\/3$/);
+
     await act(() => click('terminal-search-close'));
     const previousSearches = findNext.mock.calls.length;
     await act(() => useAppStore.getState().setThemePreset('catppuccin-mocha'));

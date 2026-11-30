@@ -23,7 +23,7 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function setupPane(announceBoot = true, outputMode: 'lines' | 'exact' = 'lines') {
+async function setupPane(announceBoot = true, outputMode: 'lines' | 'exact' | 'boot-grid' = 'lines') {
   const root = mkdtempSync(join(tmpdir(), '24h-pty-snapshot-'));
   tempDirs.push(root);
   const daemon = await startDaemonServer({
@@ -65,7 +65,16 @@ async function setupPane(announceBoot = true, outputMode: 'lines' | 'exact' = 'l
   } else {
     script.push('process.stdin.on("data", (text) => process.stdout.write(text + "\\n"));');
   }
-  if (announceBoot) {
+  if (announceBoot && outputMode === 'boot-grid') {
+    script.push(String.raw`
+      const { execFileSync } = require('node:child_process');
+      const size = execFileSync('stty', ['size'], { stdio: ['inherit', 'pipe', 'inherit'] }).toString().trim();
+      const cols = Number(size.split(/\s+/)[1]);
+      const text = 'ABCDEFGHIJ';
+      const column = 1 + Math.max(0, text.length - cols);
+      process.stdout.write(size + '\x1b[3J\x1b[2J\x1b[H' + text + '\x1b[2;' + column + 'HROW2\x1b[0m');
+    `);
+  } else if (announceBoot) {
     const ready = outputMode === 'exact' ? exactFixtureReady : 'READY\n';
     script.push(`process.stdout.write(${JSON.stringify(ready)});`);
   }
@@ -343,6 +352,62 @@ describe('PTY snapshot subscriptions', () => {
     await subscribeSnapshot(reference, restored);
     expect(viewport(restored).rows.slice(0, 2)).toEqual(['ABCDEFGH', 'IJROW2']);
   });
+
+  it.skipIf(process.platform === 'win32').each(['restart', 'stop and start', 'first start'] as const)(
+    'draws the first frame at the last subscribed narrow grid on %s',
+    async (action) => {
+      const { daemon, workspaceId, paneId } = await setupPane(true, 'boot-grid');
+      const size = { cols: 8, rows: action === 'first start' ? 21 : 23 };
+      const saved = action === 'first start' ? undefined : { cols: 46, rows: 25 };
+      if (saved) daemon.store.setPaneDimensions(paneId, saved.cols, saved.rows);
+      const observer = await connectWs(daemon);
+      observer.send({ type: 'pty:subscribe', paneId, includeBuffer: false });
+      await observer.flush();
+
+      const startPane = () => daemon.ptyManager.startPane(workspaceId, paneId);
+      const stopPane = () => daemon.ptyManager.stopPane(workspaceId, paneId);
+      const live = createTerminal(saved ?? size);
+      const readFirstFrame = async (start: number) => {
+        const events = await vi.waitFor(() => {
+          const events = dataEvents(observer.events).slice(start);
+          const output = events.map(({ data }) => data).join('');
+          expect(output).toMatch(/ROW2\x1b\[0m$/);
+          const stty = output.slice(0, output.indexOf('\x1b')).split(/\s+/).map(Number);
+          expect(stty).toEqual([live.rows, live.cols]);
+          return events;
+        }, { interval: 5 });
+        await writeData(live, events);
+      };
+
+      if (saved) {
+        expect(startPane()).toMatchObject(saved);
+        await readFirstFrame(0);
+        live.resize(size.cols, size.rows);
+      }
+      observer.send({ type: 'pty:resize', paneId, ...size });
+      await observer.flush();
+      if (action === 'stop and start') expect(stopPane().status).toBe('exited');
+      const start = dataEvents(observer.events).length;
+      expect(action === 'restart' ? daemon.ptyManager.restartPane(workspaceId, paneId) : startPane())
+        .toMatchObject(size);
+      await readFirstFrame(start);
+      expect(viewport(live).rows.slice(0, 2)).toEqual(['ABCDEFGH', 'IJROW2']);
+
+      const reader = await connectWs(daemon);
+      reader.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+      const snapshot = await vi.waitFor(() => {
+        const events = dataEvents(reader.events);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ seq: 0, ...size });
+        return events;
+      }, { interval: 5 });
+      const restored = createTerminal(size);
+      await writeData(restored, snapshot);
+      expect(viewport(restored)).toEqual(viewport(live));
+      stopPane();
+      expect(daemon.store.getPaneDimensions(paneId)).toEqual(saved);
+    },
+  );
 
   it('drops pending data and late snapshots on replacement and unsubscribe', async () => {
     const { daemon, paneId, observer, emit } = await setupRunningPane();

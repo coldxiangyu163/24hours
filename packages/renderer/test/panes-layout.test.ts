@@ -12,6 +12,8 @@ import {
   computePaneLayout,
   computeVisibleTabPaneIds,
   findWorkspaceTabForPane,
+  getMinimumPaneHeight,
+  getMinimumStageHeight,
   groupPanesByTab,
   loadWorkspaceSplitRatios,
   loadWorkspaceTabOrder,
@@ -220,6 +222,66 @@ describe('splitLayout geometry & clamping', () => {
     const squeezed2 = updateDividerRatio(base, 'split3-col-2', 0.1);
     expect(squeezed2.split3Cols[1]).toBeCloseTo(base.split3Cols[0] + 0.2, 6);
     expect(updateDividerRatio(base, 'split3-col-2', 0.95).split3Cols[1]).toBe(0.8);
+  });
+
+  it('reserves zoomed pane chrome and two full xterm cells', () => {
+    const minimum = getMinimumPaneHeight(18, 13, false);
+    expect(minimum).toBeGreaterThanOrEqual(34 + 4 + 2 + 12 + 2 * 22);
+    expect(minimum - getMinimumPaneHeight(12, 13, false)).toBe(11);
+    expect(getMinimumPaneHeight(18, 13, true) - minimum).toBe(27);
+    expect(getMinimumPaneHeight(18, 22, false)).toBeGreaterThan(minimum);
+  });
+
+  it.each([
+    { layout: 'autopilot', dividerId: 'autopilot-right-row', top: 'b', bottom: 'c' },
+    { layout: 'grid', dividerId: 'grid-row', top: 'a', bottom: 'c' },
+  ] as const)('applies the same $layout row limits on render and drag', ({ layout, dividerId, top, bottom }) => {
+    const minimumPaneHeight = getMinimumPaneHeight(18, 13, true);
+    const stageHeight = 440;
+    const verticalMetrics = { stageHeight, minimumPaneHeight };
+    const params = { paneIds: ['a', 'b', 'c'], layout, verticalMetrics };
+    const ratios = cloneDefaultSplitRatios();
+
+    for (const edge of [0, 1]) {
+      const previous = updateDividerRatio(ratios, dividerId, edge);
+      const rendered = computePaneLayout({ ...params, ratios: previous });
+      const dragged = updateDividerRatio(ratios, dividerId, edge, verticalMetrics);
+      expect(computePaneLayout({ ...params, ratios: dragged })).toEqual(rendered);
+
+      const clampedPane = rendered.rects[edge === 0 ? top : bottom];
+      expect(clampedPane.height * stageHeight / 100).toBeCloseTo(minimumPaneHeight, 2);
+      expect(rendered.rects[top].height).toBe(rendered.rects[bottom].top);
+      expect(rendered.rects[top].height + rendered.rects[bottom].height).toBeCloseTo(100);
+    }
+  });
+
+  it('keeps a saved 22% split whenever there is room and clamps it when pane chrome grows', () => {
+    const ratios = { ...cloneDefaultSplitRatios(), autopilotRightRow: 0.22 };
+    const params = { paneIds: ['dev', 'review', 'advisor'], layout: 'autopilot', ratios } as const;
+    const atHeight = (stageHeight: number, hasStatusDetail: boolean) => computePaneLayout({
+      ...params,
+      verticalMetrics: { stageHeight, minimumPaneHeight: getMinimumPaneHeight(18, 13, hasStatusDetail) },
+    });
+
+    expect(atHeight(525, false).rects.review.height).toBe(22);
+    expect(atHeight(525, true).rects.review.height).toBeGreaterThan(22);
+    expect(atHeight(700, true).rects.review.height).toBe(22);
+    expect(ratios.autopilotRightRow).toBe(0.22);
+  });
+
+  it('grows the stage to fit all rows when the viewport is too short', () => {
+    const minimumPaneHeight = getMinimumPaneHeight(18, 22, true);
+    const verticalMetrics = { stageHeight: 100, minimumPaneHeight };
+    const ratios = { ...cloneDefaultSplitRatios(), gridRow: 0.8 };
+    const grid = computePaneLayout({ paneIds: ['a', 'b', 'c'], layout: 'grid', ratios, verticalMetrics });
+    expect(getMinimumStageHeight(grid, minimumPaneHeight)).toBe(2 * minimumPaneHeight);
+    expect(grid.rects.a.height).toBe(50);
+    expect(grid.rects.c).toMatchObject({ top: 50, height: 50 });
+
+    const largerGrid = computePaneLayout({
+      paneIds: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], layout: 'grid', ratios, verticalMetrics,
+    });
+    expect(getMinimumStageHeight(largerGrid, minimumPaneHeight)).toBe(3 * minimumPaneHeight);
   });
 
   it('resets individual dividers back to defaults without clobbering other dividers', () => {

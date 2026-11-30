@@ -2419,10 +2419,8 @@ export class PtyManager {
     session.lastResizeAtMs = 0;
 
     const launchSeq = ++this.paneStartSeq;
-    // A visible renderer can supply the grid before a stopped pane is started.
-    const size = session.pendingSize ?? session.savedSize;
-    const cols = size?.cols ?? DEFAULT_PTY_COLS;
-    const rows = size?.rows ?? DEFAULT_PTY_ROWS;
+    // Runtime dimensions preserve the last accepted grid, including narrow resizes.
+    const { cols, rows } = session.state;
     const mirror = new TerminalMirror(session.paneId, cols, rows, session.seq);
     let proc: NodePty.IPty;
     try {
@@ -2447,8 +2445,6 @@ export class PtyManager {
       status: 'idle',
       statusSource: 'manual',
       pid: proc.pid,
-      cols,
-      rows,
       cwd,
       worktreePath: session.worktreePath ?? null,
       sessionId: pane.sessionId,
@@ -2913,7 +2909,7 @@ export class PtyManager {
     if (session.sizeSaveTimer) clearTimeout(session.sizeSaveTimer);
     session.sizeSaveTimer = undefined;
     session.pendingSize = undefined;
-    // A narrow live grid cancels an unsettled save. Only regular grids are restored on launch.
+    // A narrow live grid cancels an unsettled save. Only regular grids are persisted.
     if (cols < 10 || rows < 4) return;
     if (session.savedSize?.cols === cols && session.savedSize.rows === rows) return;
 

@@ -59,7 +59,6 @@ export function TerminalView({
   const webglAddonRef = useRef<WebglAddon | null>(null);
   const webglUnsupportedRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const searchFocusFrameRef = useRef<number | null>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<PtySize | null>(null);
@@ -110,15 +109,19 @@ export function TerminalView({
   });
   const [scrolledUp, setScrolledUp] = useState(false);
 
-  const openSearch = useCallback(() => {
-    setSearchOpen(true);
-    if (searchFocusFrameRef.current !== null) window.cancelAnimationFrame(searchFocusFrameRef.current);
-    searchFocusFrameRef.current = window.requestAnimationFrame(() => {
-      searchFocusFrameRef.current = null;
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
-    });
+  const focusSearchInput = useCallback(() => {
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
   }, []);
+
+  const openSearch = useCallback(() => {
+    if (searchInputRef.current) focusSearchInput();
+    else setSearchOpen(true);
+  }, [focusSearchInput]);
+
+  useLayoutEffect(() => {
+    if (searchOpen) focusSearchInput();
+  }, [searchOpen, focusSearchInput]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
@@ -228,8 +231,10 @@ export function TerminalView({
         }
         const size = fitAddon.proposeDimensions();
         if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)) return;
+        // FitAddon can propose one visible row, below the PTY protocol minimum.
+        if (size.rows < MIN_PTY_DIMENSION) return;
         size.cols = Math.min(MAX_PTY_COLS, Math.max(MIN_PTY_DIMENSION, size.cols));
-        size.rows = Math.min(MAX_PTY_ROWS, Math.max(MIN_PTY_DIMENSION, size.rows));
+        size.rows = Math.min(MAX_PTY_ROWS, size.rows);
         if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
         if (refreshMetrics) {
           refreshMetrics = false;
@@ -508,10 +513,6 @@ export function TerminalView({
     return () => {
       cancelled = true;
       stopStreaming();
-      if (searchFocusFrameRef.current !== null) {
-        window.cancelAnimationFrame(searchFocusFrameRef.current);
-        searchFocusFrameRef.current = null;
-      }
       fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
@@ -666,7 +667,7 @@ export function TerminalView({
       : '0/0';
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[var(--bg-terminal)]">
+    <div className="@container/terminal relative h-full w-full overflow-hidden bg-[var(--bg-terminal)]">
       <div
         ref={containerRef}
         data-testid={`terminal-pane-${paneId}`}
@@ -680,9 +681,9 @@ export function TerminalView({
         <div
           data-testid="terminal-search-bar"
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-2 right-2 z-20 flex w-max max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs"
+          className="absolute top-2 right-2 z-20 flex max-h-[calc(100%-1rem)] w-max max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs @max-[9rem]/terminal:inset-x-0.5 @max-[9rem]/terminal:w-auto @max-[9rem]/terminal:max-w-none @max-[9rem]/terminal:px-0.5"
         >
-          <div className="flex min-w-[min(5rem,100%)] flex-1 basis-28 items-center gap-1 sm:basis-36">
+          <div className="flex min-w-[min(5rem,100%)] flex-1 basis-28 items-center sm:basis-36 @max-[9rem]/terminal:basis-full">
             <input
               ref={searchInputRef}
               type="text"
@@ -709,20 +710,20 @@ export function TerminalView({
               }}
               placeholder={t('panes.terminal.searchPlaceholder')}
               aria-label={t('panes.terminal.searchPlaceholder')}
-              className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none @max-[9rem]/terminal:px-1"
             />
+          </div>
+
+          <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-0.5">
             {matchLabel && (
               <span
                 data-testid="terminal-search-count"
                 title={t('panes.terminal.matchCountTitle', { label: matchLabel })}
-                className="font-mono-code tabular-nums max-w-[40%] shrink-0 truncate px-1 text-[0.625rem] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums max-w-full shrink-0 truncate px-1 text-[0.625rem] text-[var(--text-muted)] @max-[9rem]/terminal:px-0.5"
               >
                 {matchLabel}
               </span>
             )}
-          </div>
-
-          <div className="ml-auto flex max-w-full shrink-0 items-center gap-0.5">
             <button
               type="button"
               data-testid="terminal-search-case"
@@ -731,6 +732,8 @@ export function TerminalView({
                 const nextCase = !caseSensitive;
                 setCaseSensitive(nextCase);
                 if (searchQuery) {
+                  // The addon caches decorated matches by query text.
+                  searchAddonRef.current?.clearDecorations();
                   runSearch('next', searchQuery, nextCase, false);
                 }
               }}
@@ -749,10 +752,10 @@ export function TerminalView({
               data-testid="terminal-search-prev"
               disabled={!searchQuery}
               onClick={() => runSearch('prev')}
-              className="min-w-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
               title={t('panes.terminal.prevMatchTitle')}
             >
-              <ChevronUp className="size-3.5 max-w-full" />
+              <ChevronUp className="size-3.5 shrink-0" />
             </button>
 
             <button
@@ -760,20 +763,20 @@ export function TerminalView({
               data-testid="terminal-search-next"
               disabled={!searchQuery}
               onClick={() => runSearch('next')}
-              className="min-w-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
               title={t('panes.terminal.nextMatchTitle')}
             >
-              <ChevronDown className="size-3.5 max-w-full" />
+              <ChevronDown className="size-3.5 shrink-0" />
             </button>
 
             <button
               type="button"
               data-testid="terminal-search-close"
               onClick={closeSearch}
-              className="min-w-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               title={t('panes.terminal.closeSearchTitle')}
             >
-              <X className="size-3.5 max-w-full" />
+              <X className="size-3.5 shrink-0" />
             </button>
           </div>
         </div>
