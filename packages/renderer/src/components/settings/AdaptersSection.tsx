@@ -27,58 +27,55 @@ function AdapterRow({ adapter }: AdapterRowProps) {
     <div
       data-testid={`adapter-card-${adapter.id}`}
       data-detected={adapter.detected ? 'true' : 'false'}
-      className={`grid grid-cols-1 gap-2 px-4 py-2.5 transition hover:bg-[var(--bg-elevated)]/40 md:grid-cols-[minmax(0,1.45fr)_76px_minmax(0,1fr)_228px] md:items-center md:gap-3 ${
+      className={`grid grid-cols-1 gap-2 px-4 py-2.5 transition hover:bg-[var(--bg-elevated)]/40 @[43rem]:grid-cols-[minmax(0,1.45fr)_4.75rem_minmax(0,1fr)_14.25rem] @[43rem]:items-center @[43rem]:gap-3 ${
         adapter.detected ? '' : 'opacity-65'
       }`}
     >
-      {/* Col 1: Status dot + CLI Name + 1-line description */}
-      <div className="flex min-w-0 items-start gap-2.5 md:items-center">
+      {/* Col 1: Status dot, CLI name, and description */}
+      <div className="flex min-w-0 items-start gap-2.5 @[43rem]:items-center">
         <span
           aria-hidden="true"
-          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full md:mt-0 ${
+          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full @[43rem]:mt-0 ${
             adapter.detected ? 'bg-emerald-500' : 'bg-zinc-500/40'
           }`}
         />
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-1.5">
+          <div className="flex flex-wrap items-baseline gap-x-1.5">
             <span
-              className={`truncate text-xs font-medium ${
+              className={`text-xs font-medium wrap-anywhere ${
                 adapter.detected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
               }`}
             >
               {adapter.name}
             </span>
-            <span className="font-mono-code shrink-0 text-[10px] text-[var(--text-faint)]">
+            <span className="font-mono-code shrink-0 text-[0.625rem] text-[var(--text-faint)]">
               {adapter.command}
             </span>
           </div>
-          <p
-            className="truncate text-[11px] text-[var(--text-muted)]"
-            title={adapter.description}
-          >
+          <p className="text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
             {adapter.description}
           </p>
         </div>
       </div>
 
       {/* Col 2: Normalized compact mono version */}
-      <div className="min-w-0 pl-4 md:pl-0">
+      <div className="min-w-0 pl-4 @[43rem]:pl-0">
         {adapter.detected ? (
           <span
             title={adapter.version ?? t('settings.adapters.detected')}
-            className="font-mono-code tabular-nums block truncate text-[11px] text-[var(--text-secondary)]"
+            className="font-mono-code tabular-nums block truncate text-[0.6875rem] text-[var(--text-secondary)]"
           >
             {compactVersion ?? t('settings.adapters.detected')}
           </span>
         ) : (
-          <span className="text-[11px] text-[var(--text-faint)]">
+          <span className="text-[0.6875rem] text-[var(--text-faint)]">
             {t('settings.adapters.notFound')}
           </span>
         )}
       </div>
 
       {/* Col 3: Binary path with inline click-to-copy */}
-      <div className="min-w-0 pl-4 md:pl-0">
+      <div className="min-w-0 pl-4 @[43rem]:pl-0">
         {adapter.binaryPath ? (
           <button
             type="button"
@@ -90,11 +87,11 @@ function AdapterRow({ adapter }: AdapterRowProps) {
             }
             className="group/path inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
           >
-            <span className="font-mono-code truncate text-[11px] text-[var(--text-muted)] transition group-hover/path:text-[var(--text-primary)]">
+            <span className="font-mono-code truncate text-[0.6875rem] text-[var(--text-muted)] transition group-hover/path:text-[var(--text-primary)]">
               {displayPath}
             </span>
             {copied ? (
-              <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-[0.625rem] font-medium text-emerald-600 dark:text-emerald-400">
                 <Check className="h-3 w-3" aria-hidden="true" />
                 <span>{t('settings.adapters.copied')}</span>
               </span>
@@ -106,23 +103,23 @@ function AdapterRow({ adapter }: AdapterRowProps) {
             )}
           </button>
         ) : (
-          <span className="font-mono-code text-[11px] text-[var(--text-faint)]">—</span>
+          <span className="font-mono-code text-[0.6875rem] text-[var(--text-faint)]">—</span>
         )}
       </div>
 
-      {/* Col 4: Calm monochrome hairline capability pills (single row on md+) */}
-      <div className="flex flex-wrap items-center gap-1 pl-4 md:flex-nowrap md:justify-end md:pl-0">
+      {/* Col 4: Capability pills */}
+      <div className="flex flex-wrap items-center gap-1 pl-4 @[43rem]:justify-end @[43rem]:pl-0">
         {badges.length > 0 ? (
           badges.map((badge) => (
             <span
               key={badge.id}
-              className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]"
+              className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]"
             >
               {badge.label}
             </span>
           ))
         ) : (
-          <span className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+          <span className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
             pty
           </span>
         )}
@@ -153,13 +150,13 @@ export function AdaptersSection() {
 
   return (
     <section id="settings-adapters" data-testid="adapters-section" className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-[1_1_12rem]">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
               {t('settings.tab.adapters')}
             </h3>
-            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.adapters.detectedCount', {
                 detected: detectedCount,
                 total: adapters.length,
@@ -187,9 +184,9 @@ export function AdaptersSection() {
         </button>
       </div>
 
-      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] md:grid md:grid-cols-[minmax(0,1.45fr)_76px_minmax(0,1fr)_228px] md:gap-3">
-          <span className="md:pl-[18px]">{t('settings.adapters.colRuntime')}</span>
+      <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] @[43rem]:grid @[43rem]:grid-cols-[minmax(0,1.45fr)_4.75rem_minmax(0,1fr)_14.25rem] @[43rem]:gap-3">
+          <span className="pl-[1.125rem]">{t('settings.adapters.colRuntime')}</span>
           <span>{t('settings.adapters.colVersion')}</span>
           <span>{t('settings.adapters.colBinaryPath')}</span>
           <span className="text-right">{t('settings.adapters.colCapabilities')}</span>

@@ -232,7 +232,7 @@ function InlineFileDiff({
       {isTruncated && (
         <div
           data-testid="diff-truncated-banner"
-          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200"
+          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-5 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-200"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
           <span>
@@ -263,7 +263,7 @@ function InlineFileDiff({
 
       {diffFile && !diffFile.isBinary && diffFile.hunks.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="font-mono-code w-full border-collapse text-[12px] leading-[20px]">
+          <table className="font-mono-code w-full border-collapse text-xs leading-[1.25rem]">
             <tbody>
               {diffFile.hunks.map((hunk, hunkIdx) => (
                 <DiffHunkRows
@@ -295,7 +295,7 @@ function DiffHunkRows({
       <tr className="bg-[var(--bg-elevated)] text-[var(--text-muted)]">
         <td
           colSpan={4}
-          className="select-none border-y border-[var(--border-subtle)] px-4 py-1 text-[11px] font-medium"
+          className="select-none border-y border-[var(--border-subtle)] px-4 py-1 text-[0.6875rem] font-medium"
         >
           {hunkHeader}
         </td>
@@ -311,12 +311,12 @@ function DiffHunkRows({
         return (
           <tr key={lineIdx}>
             <td
-              className={`tabular-nums w-11 min-w-[44px] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[11px] ${gutterClass}`}
+              className={`tabular-nums w-11 min-w-[44px] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] ${gutterClass}`}
             >
               {oldNum ?? ''}
             </td>
             <td
-              className={`tabular-nums w-11 min-w-[44px] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[11px] ${gutterClass}`}
+              className={`tabular-nums w-11 min-w-[44px] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] ${gutterClass}`}
             >
               {newNum ?? ''}
             </td>
@@ -326,7 +326,7 @@ function DiffHunkRows({
               {prefix}
             </td>
             <td
-              className={`pl-2 pr-4 align-top text-[12px] leading-[20px] ${
+              className={`pl-2 pr-4 align-top text-xs leading-[1.25rem] ${
                 wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
               } ${codeClass}`}
             >
@@ -669,7 +669,7 @@ export function MergeGateCard({
                   </code>
                 </div>
 
-                <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+                <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                   +{preview.aheadCount} / -{preview.behindCount}
                 </span>
 
@@ -677,7 +677,7 @@ export function MergeGateCard({
                   type="button"
                   onClick={() => void copySha(preview.headSha)}
                   title={t('board.merge.copyHeadShaTitle', { sha: preview.headSha })}
-                  className={`font-mono-code inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[11px] font-medium transition ${
+                  className={`font-mono-code inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[0.6875rem] font-medium transition ${
                     copiedSha
                       ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-emerald-700 dark:text-emerald-300'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-default)]'
@@ -687,7 +687,7 @@ export function MergeGateCard({
                     {shortSha(preview.headSha)}
                   </span>
                   {copiedSha ? (
-                    <span className="inline-flex items-center gap-0.5 text-[10.5px] font-sans font-medium text-emerald-600 dark:text-emerald-400">
+                    <span className="inline-flex items-center gap-0.5 text-[0.65625rem] font-sans font-medium text-emerald-600 dark:text-emerald-400">
                       <Check className="h-3 w-3" />
                       <span>{t('copyBtn.copied')}</span>
                     </span>
@@ -718,14 +718,14 @@ export function MergeGateCard({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)]">
               <Lock className="h-2.5 w-2.5" />
               <span>{t('board.merge.localOnly')}</span>
             </span>
             <span
               data-testid="merge-authority-badge"
-              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${authorityMeta.className}`}
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.65625rem] font-medium ${authorityMeta.className}`}
               title={t('board.merge.authorityTitle', { authority: authorityLabel })}
             >
               {effectiveMergeAuthority === 'advisor' && <Sparkles className="h-2.5 w-2.5" />}
@@ -736,7 +736,7 @@ export function MergeGateCard({
 
         {/* Row 2: Compact Check Pills (when preview is loaded) */}
         {shouldLoadPreview && preview && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
             {preview.verificationOptional ? (
               <span
                 data-testid="merge-verify-optional-badge"
@@ -821,7 +821,7 @@ export function MergeGateCard({
               <div className="font-medium text-[var(--text-primary)]">
                 {t('board.merge.inbox.title')}
               </div>
-              <p className="text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+              <p className="text-[0.71875rem] leading-relaxed text-[var(--text-muted)]">
                 {t('board.merge.inbox.desc')}
               </p>
             </div>
@@ -850,7 +850,7 @@ export function MergeGateCard({
         )}
 
         {shouldLoadPreview && previewError && (
-          <div className="mx-5 my-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-4 py-3 text-xs text-[var(--text-secondary)]">
+          <div className="mx-5 my-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-4 py-3 text-xs [overflow-wrap:anywhere] text-[var(--text-secondary)]">
             {previewError}
           </div>
         )}
@@ -869,11 +869,11 @@ export function MergeGateCard({
                     className="flex items-start gap-2 rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-xs text-rose-700 dark:text-rose-200"
                   >
                     <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
-                    <div className="space-y-0.5">
+                    <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
                       <div className="font-semibold">
                         {t('board.merge.indeterminate.title')}
                       </div>
-                      <p className="text-[11.5px] leading-relaxed">
+                      <p className="text-[0.71875rem] leading-relaxed">
                         {preview.conflictCheckError || t('board.merge.indeterminate.fallback')}
                       </p>
                     </div>
@@ -881,7 +881,7 @@ export function MergeGateCard({
                 )}
 
                 {(preview.warnings.length > 0 || preview.conflictFiles.length > 0) && (
-                  <div className="space-y-1 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2 text-[11.5px] text-amber-800 dark:text-amber-300">
+                  <div className="space-y-1 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2 text-[0.71875rem] [overflow-wrap:anywhere] text-amber-800 dark:text-amber-300">
                     {preview.warnings.map((w, i) => (
                       <div key={i} className="flex items-start gap-1.5">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
@@ -901,7 +901,7 @@ export function MergeGateCard({
                 {!task.mergedSha && advisorOnlyAuthority && (
                   <div
                     data-testid="merge-advisor-authority-notice"
-                    className="flex items-start gap-2 rounded-md border border-cyan-500/25 bg-cyan-500/[0.08] px-3 py-2 text-[11.5px] text-cyan-800 dark:text-cyan-200"
+                    className="flex items-start gap-2 rounded-md border border-cyan-500/25 bg-cyan-500/[0.08] px-3 py-2 text-[0.71875rem] text-cyan-800 dark:text-cyan-200"
                   >
                     <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-500" />
                     <div>
@@ -928,11 +928,11 @@ export function MergeGateCard({
               <div>
                 {/* Changed Files Toolbar (replaces raw ASCII diffStat <pre>) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2">
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-semibold text-[var(--text-primary)]">
                       {t('board.merge.files.title')}
                     </span>
-                    <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
                       {preview.filesChanged.length === 1
                         ? t('board.merge.files.countOne', { count: preview.filesChanged.length })
                         : t('board.merge.files.countMany', { count: preview.filesChanged.length })}
@@ -940,7 +940,7 @@ export function MergeGateCard({
                     <span aria-hidden="true" className="text-[var(--text-faint)]">
                       ·
                     </span>
-                    <span className="font-mono-code tabular-nums text-[11px] font-medium">
+                    <span className="font-mono-code tabular-nums text-[0.6875rem] font-medium">
                       <span className="text-emerald-600 dark:text-emerald-400">
                         +{totalInsertions}
                       </span>{' '}
@@ -948,7 +948,7 @@ export function MergeGateCard({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       aria-pressed={wrapLines}
@@ -958,7 +958,7 @@ export function MergeGateCard({
                           ? t('board.merge.files.disableWrapTitle')
                           : t('board.merge.files.enableWrapTitle')
                       }
-                      className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] font-medium transition ${
+                      className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[0.6875rem] font-medium transition ${
                         wrapLines
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
@@ -972,7 +972,7 @@ export function MergeGateCard({
                       type="button"
                       data-testid="diff-toggle-all"
                       onClick={handleToggleAllFiles}
-                      className="h-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                      className="h-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                     >
                       {allFilesExpanded
                         ? t('board.merge.files.collapseAll')
@@ -1013,7 +1013,7 @@ export function MergeGateCard({
                           data-testid={`diff-file-toggle-${index}`}
                           aria-expanded={isExpanded}
                           onClick={() => handleToggleFileDiff(f.path)}
-                          className="sticky top-0 z-10 flex w-full items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-5 py-2 text-left text-[12px] backdrop-blur-xs transition hover:bg-[var(--bg-hover)]"
+                          className="sticky top-0 z-10 flex w-full items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-5 py-2 text-left text-xs backdrop-blur-xs transition hover:bg-[var(--bg-hover)]"
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             {isExpanded ? (
@@ -1023,12 +1023,12 @@ export function MergeGateCard({
                             )}
                             <span
                               title={chip.title}
-                              className={`font-mono-code inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded px-1 text-[10px] font-semibold leading-none ${chip.className}`}
+                              className={`font-mono-code inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-1 text-[0.625rem] font-semibold leading-none ${chip.className}`}
                             >
                               {chip.code}
                             </span>
                             <span
-                              className="font-mono-code truncate text-[12px] font-medium text-[var(--text-primary)]"
+                              className="font-mono-code truncate text-xs font-medium text-[var(--text-primary)]"
                               title={f.path}
                             >
                               {f.path}
@@ -1036,11 +1036,11 @@ export function MergeGateCard({
                           </span>
 
                           {isBinary ? (
-                            <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                            <span className="shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
                               {t('board.merge.files.binary')}
                             </span>
                           ) : (
-                            <span className="font-mono-code tabular-nums shrink-0 text-[11px] font-medium">
+                            <span className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] font-medium">
                               <span className="text-emerald-600 dark:text-emerald-400">
                                 +{f.insertions}
                               </span>{' '}
@@ -1078,9 +1078,9 @@ export function MergeGateCard({
           {/* Collapsible Merge Options Disclosure */}
           {optionsOpen && !confirmOpen && (
             <div className="mb-3 space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-medium text-[var(--text-muted)]">
+                  <label className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
                     {t('board.merge.options.strategy')}
                   </label>
                   <select
@@ -1095,7 +1095,7 @@ export function MergeGateCard({
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-medium text-[var(--text-muted)]">
+                  <label className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
                     {t('board.merge.options.commitMessage')}
                   </label>
                   <input
@@ -1145,7 +1145,7 @@ export function MergeGateCard({
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <span>{t('board.merge.options.button')}</span>
-                  <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+                  <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
                     {STRATEGY_LABELS[strategy]}
                   </span>
                 </button>
@@ -1182,9 +1182,9 @@ export function MergeGateCard({
                   setOptionsOpen(false);
                   setConfirmOpen(true);
                 }}
-                className="inline-flex h-8 items-center gap-2 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex min-h-8 max-w-full items-center gap-2 rounded-md bg-[var(--accent)] px-3.5 py-1 text-left text-xs font-semibold text-white shadow-xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                <GitMerge className="h-3.5 w-3.5" />
+                <GitMerge className="h-3.5 w-3.5 shrink-0" />
                 <span>
                   {advisorOnlyAuthority
                     ? t('board.merge.delegatedToAdvisor')
@@ -1193,7 +1193,7 @@ export function MergeGateCard({
                       : t('board.merge.approveAndMerge')}
                 </span>
                 {!advisorOnlyAuthority && (
-                  <code className="font-mono-code tabular-nums rounded bg-white/15 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
+                  <code className="font-mono-code tabular-nums rounded bg-white/15 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white">
                     {shortSha(preview.headSha)}
                   </code>
                 )}
@@ -1204,7 +1204,7 @@ export function MergeGateCard({
               data-testid="merge-confirm-box"
               className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/35 bg-emerald-500/[0.08] px-3.5 py-2.5 text-xs"
             >
-              <div className="min-w-0 leading-relaxed text-[var(--text-primary)]">
+              <div className="min-w-0 leading-relaxed [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 <span className="font-semibold">{t('board.merge.confirm.mergePrefix')}</span>
                 <code className="font-mono-code font-semibold">{preview.sourceBranch}</code>
                 <span className="mx-1 text-[var(--text-muted)]">&rarr;</span>
@@ -1215,12 +1215,12 @@ export function MergeGateCard({
                 <code className="font-mono-code tabular-nums rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300">
                   {shortSha(preview.headSha)}
                 </code>
-                <span className="ml-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                <span className="ml-1.5 text-[0.71875rem] text-[var(--text-secondary)]">
                   {t('board.merge.confirm.localNoPush')}
                 </span>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={merging}

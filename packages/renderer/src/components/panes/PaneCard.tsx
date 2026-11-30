@@ -81,7 +81,7 @@ function DraftShieldBadge({
   return (
     <span
       data-testid={`pane-shield-${paneId}`}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-700 dark:text-amber-300"
       title={t('panes.card.draftShieldTitle')}
       aria-label={t('panes.card.draftShieldAria', { seconds: remainingSec })}
     >
@@ -194,13 +194,13 @@ export function PaneCard({
           : 'border border-[var(--border-default)]'
       }`}
     >
-      {/* Slim 30px Pane Header */}
+      {/* Pane header */}
       <div
         title={headerTooltip}
-        className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5"
+        className="flex min-h-[1.875rem] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5"
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+        <div className="flex min-w-0 flex-[1_1_6rem] items-center gap-1.5 overflow-hidden">
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`}
             aria-hidden="true"
@@ -208,14 +208,14 @@ export function PaneCard({
 
           <span
             title={t('panes.card.nameWithRoleTitle', { name: config.name, role: roleLabel })}
-            className="shrink-0 max-w-[140px] truncate text-xs font-medium text-[var(--text-primary)]"
+            className="min-w-0 max-w-35 truncate text-xs font-medium text-[var(--text-primary)]"
           >
             {config.name}
           </span>
 
           <span
             title={config.model ? `${config.adapterId}/${config.model}` : config.adapterId}
-            className="font-mono-code hidden @[380px]:inline min-w-0 truncate text-[11px] text-[var(--text-muted)]"
+            className="font-mono-code hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[23.75rem]:inline"
           >
             {config.adapterId}
             {config.model ? `/${config.model}` : ''}
@@ -241,7 +241,7 @@ export function PaneCard({
                   ? t('panes.card.worktreeTitle', { path: effectiveDir })
                   : t('panes.card.directoryTitle', { path: effectiveDir })
               }
-              className="font-mono-code hidden @[500px]:inline-flex min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-[11px] text-[var(--text-muted)]"
+              className="font-mono-code hidden min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-[0.6875rem] text-[var(--text-muted)] @[31.25rem]:inline-flex"
             >
               {isWorktree ? (
                 <GitBranch className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" />
@@ -254,7 +254,7 @@ export function PaneCard({
         </div>
 
         {/* Right: Active task chip + Shield/Stalled + Plain semantic status + Quiet actions */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5">
           {activeTaskId && (
             <button
               type="button"
@@ -271,7 +271,7 @@ export function PaneCard({
                     })
                   : t('panes.card.activeTaskFallbackTitle', { id: activeTaskId })
               }
-              className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               {activeTaskChipLabel}
             </button>
@@ -288,7 +288,7 @@ export function PaneCard({
           {/* Stall badge (exception only) */}
           {runtime?.stalled && (
             <span
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-rose-600 dark:text-rose-300"
               title={t('panes.card.stalledTitle')}
             >
               <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
@@ -298,14 +298,14 @@ export function PaneCard({
 
           {/* Plain semantic status text (no bordered pill) */}
           <span
-            className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${statusMeta.textClass}`}
+            className={`max-w-full shrink-0 wrap-anywhere text-right text-[0.6875rem] font-medium ${statusMeta.textClass}`}
             title={headerTooltip}
           >
             {statusLabel}
           </span>
 
           {/* Quiet monochrome action icons */}
-          <div className="flex items-center pl-0.5">
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-y-0.5 pl-0.5">
             <div
               className={`flex items-center gap-0.5 transition-[max-width,opacity] duration-150 ${secondaryActionsVisibility}`}
             >
@@ -425,7 +425,7 @@ export function PaneCard({
         <div
           data-testid={`pane-status-detail-${config.id}`}
           title={statusDetail}
-          className={`flex h-6 shrink-0 items-center gap-1.5 border-b border-b-[var(--border-subtle)] border-l-2 px-2.5 text-[11px] ${
+          className={`flex h-6 shrink-0 items-center gap-1.5 border-b border-b-[var(--border-subtle)] border-l-2 px-2.5 text-[0.6875rem] ${
             status === 'blocked'
               ? 'border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
               : 'border-l-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
@@ -464,7 +464,7 @@ export function PaneCard({
             <button
               type="button"
               onClick={() => void paneAction(config.id, 'start')}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:brightness-110"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110"
             >
               <Play className="h-2.5 w-2.5" />
               <span>{t('panes.card.start')}</span>

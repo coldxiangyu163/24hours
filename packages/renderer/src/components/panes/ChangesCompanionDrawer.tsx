@@ -169,11 +169,10 @@ export function ChangesCompanionDrawer() {
       aria-label={t('panes.changes.ariaLabel')}
       className="flex h-full w-[380px] max-w-[46vw] shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] xl:w-[420px]"
     >
-      {/* Compact 36px Drawer Header */}
-      <header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/65 px-2.5">
+      <header className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/65 px-2.5 py-1">
         <div
           role="tablist"
-          className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+          className="inline-flex min-w-0 flex-wrap items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
         >
           <button
             type="button"
@@ -181,7 +180,7 @@ export function ChangesCompanionDrawer() {
             data-testid="changes-tab-working-tree"
             aria-selected={activeTab === 'changes'}
             onClick={() => setActiveTab('changes')}
-            className={`inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2 text-[11px] font-medium transition ${
+            className={`inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[0.6875rem] font-medium transition ${
               activeTab === 'changes'
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -190,7 +189,7 @@ export function ChangesCompanionDrawer() {
             <FileDiff className="h-3 w-3 shrink-0" />
             <span>{t('panes.changes.tabWorkingTree')}</span>
             {changes && changes.files.length > 0 && (
-              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[10px] text-[var(--text-secondary)]">
+              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] text-[var(--text-secondary)]">
                 {changes.files.length}
               </span>
             )}
@@ -202,7 +201,7 @@ export function ChangesCompanionDrawer() {
             data-testid="changes-tab-task-gate"
             aria-selected={activeTab === 'gate'}
             onClick={() => setActiveTab('gate')}
-            className={`inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2 text-[11px] font-medium transition ${
+            className={`inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[0.6875rem] font-medium transition ${
               activeTab === 'gate'
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -245,26 +244,26 @@ export function ChangesCompanionDrawer() {
       {activeTab === 'changes' ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {/* Context strip: branch + SHA + focused pane scope + totals */}
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1.5 text-[11px]">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1.5 text-[0.6875rem]">
             <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
               <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
               <span className="font-mono-code truncate font-medium text-[var(--text-primary)]">
                 {changes?.branch ?? activeWorkspace.defaultBranch}
               </span>
               {changes?.headSha && (
-                <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-faint)]">
+                <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
                   {shortSha(changes.headSha)}
                 </span>
               )}
               {focusedConfig && (
-                <span className="truncate text-[10px] text-[var(--text-muted)]">
+                <span className="truncate text-[0.625rem] text-[var(--text-muted)]">
                   · {focusedConfig.name}
                 </span>
               )}
             </div>
 
             {changes && !changes.clean && (
-              <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[10.5px]">
+              <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem]">
                 <span className="text-emerald-600 dark:text-emerald-400">
                   +{changes.totalAdditions}
                 </span>
@@ -296,7 +295,7 @@ export function ChangesCompanionDrawer() {
                 <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
                   {t('panes.changes.cleanTitle')}
                 </p>
-                <p className="mt-1 max-w-[260px] text-[11px] leading-relaxed text-[var(--text-muted)]">
+                <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
                   {t('panes.changes.cleanDesc', {
                     branch: changes?.branch ?? activeWorkspace.defaultBranch,
                   })}
@@ -305,7 +304,7 @@ export function ChangesCompanionDrawer() {
             ) : (
               <div className="space-y-1.5">
                 {changes.truncated && (
-                  <div className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  <div className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
                     {t('panes.changes.truncatedNotice')}
                   </div>
                 )}
@@ -334,13 +333,13 @@ export function ChangesCompanionDrawer() {
                             <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                           )}
                           <span
-                            className={`font-mono-code inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-semibold ${badge.className}`}
+                            className={`font-mono-code inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[0.625rem] font-semibold ${badge.className}`}
                           >
                             {badge.code}
                           </span>
                           <span
                             title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                            className="font-mono-code truncate text-[11px] text-[var(--text-primary)]"
+                            className="font-mono-code truncate text-[0.6875rem] text-[var(--text-primary)]"
                           >
                             {file.path}
                           </span>
@@ -348,12 +347,12 @@ export function ChangesCompanionDrawer() {
 
                         <div className="flex shrink-0 items-center gap-1.5">
                           {file.staged && (
-                            <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
+                            <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.59375rem] font-medium text-[var(--text-muted)]">
                               {t('panes.changes.stagedTag')}
                             </span>
                           )}
                           {(file.additions > 0 || file.deletions > 0) && (
-                            <span className="font-mono-code tabular-nums text-[10px]">
+                            <span className="font-mono-code tabular-nums text-[0.625rem]">
                               {file.additions > 0 && (
                                 <span className="text-emerald-600 dark:text-emerald-400">
                                   +{file.additions}
@@ -372,23 +371,23 @@ export function ChangesCompanionDrawer() {
                       {isOpen && (
                         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                           {isLoadingThis ? (
-                            <div className="flex items-center gap-1.5 px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                            <div className="flex items-center gap-1.5 px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
                               <Loader2 className="h-3 w-3 animate-spin" />
                               <span>{t('common.loading')}</span>
                             </div>
                           ) : file.isBinary ? (
-                            <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                            <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
                               {t('panes.changes.binaryFile')}
                             </div>
                           ) : !file.hunks || file.hunks.length === 0 ? (
-                            <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                            <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
                               {t('panes.changes.noHunks')}
                             </div>
                           ) : (
-                            <div className="max-h-72 overflow-auto font-mono-code text-[11px] leading-[1.45]">
+                            <div className="max-h-72 overflow-auto font-mono-code text-[0.6875rem] leading-[1.45]">
                               {file.hunks.map((hunk, hIdx) => (
                                 <div key={`${file.path}-h-${hIdx}`}>
-                                  <div className="bg-[var(--bg-elevated)]/70 px-2.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                  <div className="bg-[var(--bg-elevated)]/70 px-2.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
                                     {hunk.header}
                                   </div>
                                   {hunk.lines.map((line, lIdx) => {
@@ -409,7 +408,7 @@ export function ChangesCompanionDrawer() {
                                         key={`${file.path}-${hIdx}-${lIdx}`}
                                         className={`flex whitespace-pre px-2 ${rowClass}`}
                                       >
-                                        <span className="tabular-nums mr-2 inline-block w-7 shrink-0 select-none text-right text-[10px] opacity-45">
+                                        <span className="tabular-nums mr-2 inline-block w-7 shrink-0 select-none text-right text-[0.625rem] opacity-45">
                                           {line.newLineNumber ?? line.oldLineNumber ?? ''}
                                         </span>
                                         <span className="mr-1 select-none opacity-65">
@@ -440,7 +439,7 @@ export function ChangesCompanionDrawer() {
               <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1.5">
                 <label
                   htmlFor="companion-gate-task-select"
-                  className="shrink-0 text-[10.5px] font-medium text-[var(--text-muted)]"
+                  className="shrink-0 text-[0.65625rem] font-medium text-[var(--text-muted)]"
                 >
                   {t('panes.changes.selectTaskLabel')}
                 </label>
@@ -449,7 +448,7 @@ export function ChangesCompanionDrawer() {
                   data-testid="companion-gate-task-select"
                   value={selectedTask.id}
                   onChange={(e) => setSelectedTaskId(e.target.value)}
-                  className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 >
                   {openTasks.map((item) => (
                     <option key={item.id} value={item.id}>
@@ -473,13 +472,13 @@ export function ChangesCompanionDrawer() {
               <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
                 {t('panes.changes.noTasksTitle')}
               </p>
-              <p className="mt-1 max-w-[260px] text-[11px] leading-relaxed text-[var(--text-muted)]">
+              <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
                 {t('panes.changes.noTasksDesc')}
               </p>
               <button
                 type="button"
                 onClick={() => setActiveView('board')}
-                className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
               >
                 {t('panes.changes.openBoard')}
               </button>

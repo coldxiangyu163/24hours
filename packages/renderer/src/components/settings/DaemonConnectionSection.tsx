@@ -90,10 +90,10 @@ export function DaemonConnectionSection() {
     <section
       id="settings-daemon"
       data-testid="daemon-connection-section"
-      className="space-y-6"
+      className="@container space-y-6"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-[1_1_12rem]">
           <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
             {t('settings.tab.daemon')}
           </h3>
@@ -139,11 +139,11 @@ export function DaemonConnectionSection() {
         <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="px-4 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">
+            <div className="min-w-0 flex-[1_1_13rem]">
+              <div className="text-[0.6875rem] font-medium text-[var(--text-muted)]">
                 {t('settings.daemon.apiEndpoint')}
               </div>
-              <code className="font-mono-code mt-0.5 block truncate text-xs text-[var(--text-primary)]">
+              <code className="font-mono-code mt-0.5 block text-xs [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 {apiEndpointUrl}
               </code>
             </div>
@@ -193,11 +193,11 @@ export function DaemonConnectionSection() {
 
             {loopbackHelpOpen && (
               <div className="mt-2.5 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
-                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                <p className="text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
                   {t('settings.daemon.loopbackDesc', { url: daemonUrl })}
                 </p>
                 <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-                  <code className="font-mono-code min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11px] text-[var(--text-primary)]">
+                  <code className="font-mono-code min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[0.6875rem] text-[var(--text-primary)]">
                     {LAN_DAEMON_COMMAND}
                   </code>
                   <CopyButton
@@ -222,7 +222,7 @@ export function DaemonConnectionSection() {
         </h4>
         <form
           onSubmit={handleConnect}
-          className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto]"
+          className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 @[31rem]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto]"
         >
           <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
@@ -256,7 +256,7 @@ export function DaemonConnectionSection() {
               type="submit"
               data-testid="daemon-connect-button"
               disabled={switching}
-              className="h-[30px] w-full cursor-pointer whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-4 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:min-w-[96px]"
+              className="h-[1.875rem] w-full cursor-pointer whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-4 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 @[31rem]:w-auto @[31rem]:min-w-[6rem]"
             >
               {switching ? t('settings.daemon.connecting') : t('settings.daemon.connect')}
             </button>
@@ -270,40 +270,40 @@ export function DaemonConnectionSection() {
           <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
             {t('settings.daemon.diagnosticsCardTitle')}
           </h4>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 text-xs sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 text-xs @[31rem]:grid-cols-4">
             <div className="min-w-0">
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.daemon.diagPlatform')}
               </div>
-              <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
+              <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 {health.platform} · {health.nodeVersion}
               </div>
             </div>
 
             <div className="min-w-0">
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.daemon.diagStoragePty')}
               </div>
-              <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
+              <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 {health.sqliteDriver} · PTY{' '}
                 {health.ptyReady ? t('settings.daemon.ptyReady') : t('settings.daemon.ptyOff')}
               </div>
             </div>
 
             <div className="min-w-0">
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.daemon.diagPidUptime')}
               </div>
-              <div className="font-mono-code tabular-nums mt-0.5 truncate font-medium text-[var(--text-primary)]">
+              <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 #{health.pid} · {formatUptime(health.uptimeSeconds)}
               </div>
             </div>
 
             <div className="min-w-0">
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.daemon.diagClient')}
               </div>
-              <div className="font-mono-code mt-0.5 truncate font-medium text-[var(--text-primary)]">
+              <div className="font-mono-code mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 {t('settings.daemon.clientElectron')}
               </div>
             </div>

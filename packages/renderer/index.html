@@ -12,6 +12,19 @@
           if (saved) document.documentElement.dataset.theme = saved;
         } catch (e) {}
       })();
+      (function () {
+        var size = 12;
+        try {
+          var saved = (localStorage.getItem('24hours:uiFontSize') || '').trim();
+          if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(saved)) {
+            var value = Number(saved);
+            if (Number.isFinite(value)) size = Math.max(11, Math.min(18, Math.round(value)));
+          }
+        } catch (e) {}
+        var root = document.documentElement;
+        root.dataset.uiFontSize = String(size);
+        root.style.setProperty('--ui-font-scale', String(size / 12));
+      })();
     </script>
   </head>
   <body class="antialiased">

@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import type { PaneRole, PaneStatus } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import { DEFAULT_UI_FONT_SIZE, useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { PANE_STATUS_META } from '../../utils/format';
 
@@ -242,6 +242,8 @@ export function CommandPalette({
   const toggleMaximizePane = useAppStore((s) => s.toggleMaximizePane);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
   const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
+  const adjustUiFontSize = useAppStore((s) => s.adjustUiFontSize);
+  const resetUiFontSize = useAppStore((s) => s.resetUiFontSize);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
   const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
 
@@ -426,6 +428,30 @@ export function CommandPalette({
         icon: Type,
         run: () => resetTerminalFontSize(),
       },
+      {
+        id: 'layout-ui-font-increase',
+        category: layoutCategory,
+        title: t('palette.uiFontIncrease'),
+        keywords: 'increase interface font size larger app text zoom ui 放大界面字号 增大 字体',
+        icon: Type,
+        run: () => adjustUiFontSize(1),
+      },
+      {
+        id: 'layout-ui-font-decrease',
+        category: layoutCategory,
+        title: t('palette.uiFontDecrease'),
+        keywords: 'decrease interface font size smaller app text zoom ui 缩小界面字号 减小 字体',
+        icon: Type,
+        run: () => adjustUiFontSize(-1),
+      },
+      {
+        id: 'layout-ui-font-reset',
+        category: layoutCategory,
+        title: t('palette.uiFontReset', { size: DEFAULT_UI_FONT_SIZE }),
+        keywords: 'reset interface font size default app text ui 重置界面字号 恢复 默认 字体',
+        icon: Type,
+        run: () => resetUiFontSize(),
+      },
     );
 
     // Jump to Pane & Pane Controls
@@ -601,6 +627,8 @@ export function CommandPalette({
     toggleMaximizePane,
     adjustTerminalFontSize,
     resetTerminalFontSize,
+    adjustUiFontSize,
+    resetUiFontSize,
     setNewWorkspaceModalOpen,
     setShortcutsModalOpen,
     onNewTask,
@@ -679,7 +707,7 @@ export function CommandPalette({
     >
       <div className="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Search Input */}
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
           <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
           <input
             ref={inputRef}
@@ -705,7 +733,7 @@ export function CommandPalette({
               }
             }}
             placeholder={t('palette.placeholder')}
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           {query && (
             <button
@@ -717,13 +745,12 @@ export function CommandPalette({
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-muted)] sm:inline-block">
+          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] sm:inline-block">
             Esc
           </kbd>
         </div>
 
-        {/* High-density single-line results (~14 rows above the fold) */}
-        <div ref={listRef} className="flex-1 overflow-y-auto p-1.5">
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
               {t('palette.noMatches', { query })}
@@ -739,7 +766,7 @@ export function CommandPalette({
                 <div key={item.id}>
                   {showCategory && (
                     <div
-                      className={`px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
+                      className={`px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
                         idx === 0 ? 'pt-1' : 'pt-2.5'
                       }`}
                     >
@@ -752,7 +779,7 @@ export function CommandPalette({
                     data-testid={`command-item-${item.id}`}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`relative flex h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 text-left transition ${
+                    className={`relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
                       isSelected
                         ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70'
@@ -775,17 +802,19 @@ export function CommandPalette({
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.statusDotClass}`}
                         />
                       )}
-                      <span className="shrink-0 text-[12.5px] font-medium text-[var(--text-primary)]">
-                        {renderHighlightedTitle(item.title, query)}
-                      </span>
-                      {item.subtitle && (
-                        <span className="ml-2 min-w-0 truncate text-[11px] text-[var(--text-faint)]">
-                          {item.subtitle}
+                      <div className="flex min-w-0 items-baseline overflow-hidden">
+                        <span className="max-w-full shrink-0 text-[0.78125rem] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                          {renderHighlightedTitle(item.title, query)}
                         </span>
-                      )}
+                        {item.subtitle && (
+                          <span className="ml-2 min-w-0 truncate text-[0.6875rem] text-[var(--text-faint)]">
+                            {item.subtitle}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     {item.shortcut && (
-                      <kbd className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-muted)]">
+                      <kbd className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)]">
                         {item.shortcut}
                       </kbd>
                     )}
@@ -796,26 +825,25 @@ export function CommandPalette({
           )}
         </div>
 
-        {/* Footer hints with 10px <kbd> keycaps + tabular-nums command count */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-[10px] text-[var(--text-muted)]">
-          <div className="flex items-center gap-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-[0.625rem] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
                 ↑
               </kbd>
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
                 ↓
               </kbd>
               <span>{t('palette.footerNavigate')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
                 ↵
               </kbd>
               <span>{t('palette.footerSelect')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
                 Esc
               </kbd>
               <span>{t('common.close')}</span>

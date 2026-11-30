@@ -14,13 +14,13 @@ export function OnboardingEmptyState() {
           {/* Compact Hero */}
           <div className="flex flex-col items-center text-center">
             <img src="./favicon.svg" alt="" className="h-8 w-8 rounded-lg" />
-            <h2 className="mt-2.5 text-[20px] font-semibold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+            <h2 className="mt-2.5 text-[1.25rem] font-semibold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
               {t('onboarding.title')}
             </h2>
-            <p className="mt-1 max-w-lg text-[13px] leading-relaxed text-[var(--text-secondary)]">
+            <p className="mt-1 max-w-lg text-[0.8125rem] leading-relaxed text-[var(--text-secondary)]">
               {t('onboarding.subtitle')}
             </p>
-            <p className="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
+            <p className="mt-1.5 text-[0.71875rem] text-[var(--text-muted)]">
               {t('onboarding.highlights')}
             </p>
           </div>

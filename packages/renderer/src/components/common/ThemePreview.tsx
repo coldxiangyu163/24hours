@@ -51,7 +51,7 @@ export function ThemePreview({ preset, compact = false }: ThemePreviewProps) {
           <span className="h-0.5 w-4 bg-[var(--accent-fg)]" />
         </span>
         <span className="m-1 flex flex-1 flex-col justify-center gap-1 rounded-xs bg-[var(--bg-terminal)] px-1.5">
-          <span className="font-mono-code flex items-center gap-1 text-[10px] leading-none" style={{ color: xtermTheme.foreground }}>
+          <span className="font-mono-code flex items-center gap-1 text-[0.625rem] leading-none" style={{ color: xtermTheme.foreground }}>
             <span style={{ color: xtermTheme.green }}>$</span>
             24h
             <span className="h-2 w-1" style={{ backgroundColor: xtermTheme.cursor }} />

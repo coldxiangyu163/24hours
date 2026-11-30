@@ -4,6 +4,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  --ui-font-scale: 1;
   --z-sticky: 20;
   --z-nav: 30;
   --z-drawer-bottom: 40;
@@ -153,6 +154,10 @@
 ::selection {
   background-color: var(--accent-border);
   color: var(--text-primary);
+}
+
+html {
+  font-size: calc(16px * var(--ui-font-scale, 1));
 }
 
 html,

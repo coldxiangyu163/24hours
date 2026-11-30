@@ -268,11 +268,11 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
+      <div className="@container flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <Radar className="h-4 w-4 text-[var(--accent-fg)]" />
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <Radar className="h-4 w-4 shrink-0 text-[var(--accent-fg)]" />
             <h3
               id="patrol-modal-title"
               className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
@@ -285,21 +285,21 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
             disabled={submitting}
             onClick={onClose}
             aria-label={t('patrols.modal.closeAria')}
-            className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:opacity-50"
+            className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} noValidate className="space-y-4 p-5">
+        <form onSubmit={handleSubmit} noValidate className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
           {/* 2x2 Selectable Starter Preset Mini-Cards */}
           {!editingPatrol && (
             <div>
-              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <div className="mb-2 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-muted)]">
                 <Sparkles className="h-3 w-3 text-[var(--accent-fg)]" />
                 <span>{t('patrols.modal.starterPresets')}</span>
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2">
                 {STARTER_PRESETS.map((preset) => {
                   const Icon = preset.icon;
                   const isSelected = selectedPresetId === preset.id;
@@ -326,11 +326,11 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                         <Icon className="h-3.5 w-3.5" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                        <div className="text-xs font-medium wrap-anywhere text-[var(--text-primary)]">
                           {t(preset.labelKey)}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                          <span className="truncate">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[0.65625rem] text-[var(--text-muted)]">
+                          <span className="wrap-anywhere">
                             {getPatrolKindLabel(preset.kind, locale)}
                           </span>
                           <span aria-hidden="true" className="text-[var(--text-faint)]">
@@ -351,7 +351,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
           )}
 
           {/* Name & Kind */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
             <div>
               <label
                 htmlFor="patrol-name-input"
@@ -425,14 +425,14 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 placeholder="http://127.0.0.1:3000/health"
                 className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
               />
-              <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+              <p className="text-[0.6875rem] leading-snug text-[var(--text-muted)]">
                 {t('patrols.modal.urlHint')}
               </p>
             </div>
           ) : kind === 'git_status' ? (
             <div
               data-testid="patrol-git-status-note"
-              className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]"
+              className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2.5 text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]"
             >
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
               <span>
@@ -489,7 +489,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                       data-testid={`patrol-cadence-${preset.label}`}
                       aria-pressed={active}
                       onClick={() => setIntervalSeconds(preset.seconds)}
-                      className={`font-mono-code tabular-nums cursor-pointer rounded-md border px-2 py-0.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
+                      className={`font-mono-code tabular-nums cursor-pointer rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
                         active
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
@@ -502,16 +502,16 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
               <div>
-                <div className="mb-1 flex items-baseline justify-between gap-1">
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-1">
                   <label
                     htmlFor="patrol-interval-input"
                     className="text-xs font-medium text-[var(--text-secondary)]"
                   >
                     {t('patrols.modal.intervalLabel')}
                   </label>
-                  <span className="font-mono-code tabular-nums text-[10.5px] text-[var(--text-muted)]">
+                  <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
                     {intervalDisplay}
                   </span>
                 </div>
@@ -527,14 +527,14 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               </div>
 
               <div>
-                <div className="mb-1 flex items-baseline justify-between gap-1">
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-1">
                   <label
                     htmlFor="patrol-dedup-input"
                     className="text-xs font-medium text-[var(--text-secondary)]"
                   >
                     {t('patrols.modal.dedupLabel')}
                   </label>
-                  <span className="font-mono-code tabular-nums text-[10.5px] text-[var(--text-muted)]">
+                  <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
                     {dedupDisplay}
                   </span>
                 </div>
@@ -582,7 +582,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   {t('patrols.modal.enabledLabel')}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-[0.6875rem] text-[var(--text-muted)]">
                   {t('patrols.modal.enabledDesc')}
                 </div>
               </label>
@@ -603,7 +603,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   {t('patrols.modal.wakeLabel')}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-[0.6875rem] text-[var(--text-muted)]">
                   {t('patrols.modal.wakeDesc')}
                 </div>
               </label>
@@ -624,7 +624,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   {t('patrols.modal.createTaskLabel')}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-[0.6875rem] text-[var(--text-muted)]">
                   {t('patrols.modal.createTaskDesc')}
                 </div>
               </label>
@@ -667,7 +667,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
           )}
 
           {/* Footer Actions */}
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
             <button
               type="button"
               disabled={submitting}

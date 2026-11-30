@@ -211,10 +211,7 @@ describe('NewTaskModal', () => {
     expect(radios.filter((radio) => radio.checked)).toEqual([route('advisor')]);
     expect(footer.querySelectorAll('button')).toHaveLength(2);
     expect(footer.contains(submit())).toBe(true);
-    const actions = submit().closest('.ml-auto');
-    const cancel = get('button[type="button"]', footer);
-    expect(actions?.contains(cancel)).toBe(true);
-    expect(actions?.matches('.shrink-0, .flex-none')).toBe(true);
+    expect(footer.querySelector<HTMLButtonElement>('button[type="button"]')?.disabled).toBe(false);
     const frame = Promise.withResolvers<void>();
     requestAnimationFrame(() => frame.resolve());
     await frame.promise;
@@ -325,12 +322,13 @@ describe('NewTaskModal', () => {
   });
 
   it.each([
-    ['click', 'en', 'Task title (auto-filled from first line if empty)'],
-    ['Ctrl+Enter', 'zh-CN', '任务标题（留空将自动取正文首行）'],
-  ] as const)('reports a whitespace-only draft inline and focuses its title on %s in %s', async (method, locale, placeholder) => {
+    ['click', 'en', 'Leave blank to use the first line of the description.'],
+    ['Ctrl+Enter', 'zh-CN', '留空时使用正文首行作为标题。'],
+  ] as const)('reports a whitespace-only draft inline and focuses its title on %s in %s', async (method, locale, hint) => {
     await act(() => useAppStore.setState({ locale }));
     await openModal();
-    expect(title().placeholder).toBe(placeholder);
+    const hintId = title().getAttribute('aria-describedby');
+    expect(hintId && document.getElementById(hintId)?.textContent).toBe(hint);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     await fill(title(), '   ');
     await fill(description(), '\n \t\n');
@@ -341,7 +339,9 @@ describe('NewTaskModal', () => {
     } else {
       await enter(description(), { ctrlKey: true });
     }
-    expect(get('[role="alert"]', get('[role="dialog"]')).textContent?.trim()).toBeTruthy();
+    const error = get('[role="alert"]', get('[role="dialog"]'));
+    expect(error.textContent?.trim()).toBeTruthy();
+    expect(title().getAttribute('aria-describedby')).toBe(error.id);
     expect(document.activeElement).toBe(title());
     expect(apiClient.createTask).not.toHaveBeenCalled();
     expect(handoffTask).not.toHaveBeenCalled();

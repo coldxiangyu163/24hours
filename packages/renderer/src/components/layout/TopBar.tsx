@@ -111,7 +111,7 @@ function DraftShieldTimer({ draftShieldUntil }: DraftShieldTimerProps) {
 
   return (
     <span
-      className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+      className="inline-flex items-center gap-0.5 text-[0.625rem] font-medium text-amber-600 dark:text-amber-400"
       title={t('topbar.draftShieldTitle', { seconds: remainingSec })}
       aria-label={t('topbar.draftShieldAria')}
     >
@@ -317,23 +317,24 @@ export function TopBar({
   return (
     <header
       data-testid="top-bar"
-      className="relative z-30 flex h-10 w-full max-w-full shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 sm:px-2.5"
+      className="@container relative z-30 flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0"
     >
       {/* Left: Mobile drawer trigger + Workspace breadcrumb (only when rail is collapsed or mobile) */}
-      <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+      <div className="flex min-w-[44px] flex-1 items-center gap-1.5 md:min-w-0 md:flex-initial">
         <button
           type="button"
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
           aria-label={t('topbar.openNavMenu')}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:hidden"
+          className="inline-flex size-[44px] shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:hidden"
         >
           <Menu className="h-3.5 w-3.5" />
         </button>
 
         {activeWorkspace ? (
           <h1
-            className={`max-w-[116px] truncate pl-1 text-[13px] font-medium text-[var(--text-primary)] sm:max-w-[160px] ${
+            title={activeWorkspace.name}
+            className={`max-w-[116px] truncate pl-1 text-[0.8125rem] font-medium text-[var(--text-primary)] sm:max-w-[160px] ${
               railCollapsed ? '' : 'md:hidden'
             }`}
           >
@@ -348,12 +349,12 @@ export function TopBar({
 
       {/* Center / Main: Unified Role-Native Canvas Tab Strip (Terminal Tabs + Board Tab + Squad Menu) */}
       {activeWorkspace && (
-        <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div className="order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem]">
           <div
             data-testid="top-pane-pills"
             role="tablist"
             aria-label={t('panes.tabs.ariaLabel')}
-            className="flex min-w-0 items-center gap-1 overflow-x-auto py-1"
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 md:flex-initial"
           >
             {workspaceTabs.map((tab) => {
               const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
@@ -455,7 +456,7 @@ export function TopBar({
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
                   <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
                   {tab.paneIds.length > 1 && (
-                    <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[10px] leading-4 text-[var(--text-muted)]">
+                    <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] leading-4 text-[var(--text-muted)]">
                       {tab.paneIds.length}
                     </span>
                   )}
@@ -496,7 +497,7 @@ export function TopBar({
               <span>{t('nav.board')}</span>
               {openTaskCount > 0 && (
                 <span
-                  className={`font-mono-code tabular-nums rounded px-1 text-[10px] leading-4 ${
+                  className={`font-mono-code tabular-nums rounded px-1 text-[0.625rem] leading-4 ${
                     readyTaskCount > 0
                       ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
@@ -515,7 +516,7 @@ export function TopBar({
           </div>
 
           {/* Compact '+' Squad & Tab Organization Menu */}
-          <div ref={squadMenuRef} className="relative shrink-0">
+          <div ref={squadMenuRef} className="shrink-0 md:@[32rem]:relative">
             <button
               type="button"
               data-testid="topbar-squad-menu-trigger"
@@ -537,7 +538,7 @@ export function TopBar({
             {squadMenuOpen && (
               <div
                 data-testid="topbar-squad-menu"
-                className="absolute left-0 top-full z-50 mt-1.5 w-56 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
+                className="absolute right-2 top-full z-50 mt-1.5 w-56 max-w-[calc(100vw-1rem)] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl md:@[32rem]:left-0 md:@[32rem]:right-auto"
               >
                 <button
                   type="button"
@@ -608,7 +609,7 @@ export function TopBar({
       )}
 
       {/* Right Utility Cluster: Split Compare (on panes) + Command Palette + Quick New Task */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-1.5">
         {loadingSnapshot && (
           <RefreshCw
             className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]"
@@ -618,7 +619,7 @@ export function TopBar({
 
         {/* On-Demand 50/50 Side-by-Side Split Compare Picker */}
         {canSplitCompare && (
-          <div ref={compareMenuRef} className="relative">
+          <div ref={compareMenuRef} className="md:@[32rem]:relative">
             {activeComparePane ? (
               <div className="inline-flex h-7 items-center overflow-hidden rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs font-medium text-[var(--accent-fg)]">
                 <button
@@ -632,7 +633,7 @@ export function TopBar({
                   className="inline-flex h-full cursor-pointer items-center gap-1 px-2 transition-colors hover:brightness-95"
                 >
                   <Columns2 className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden max-w-20 truncate sm:inline">
+                  <span className="hidden max-w-20 truncate sm:@[26rem]:inline">
                     {activeComparePane.name}
                   </span>
                 </button>
@@ -664,16 +665,16 @@ export function TopBar({
                 }`}
               >
                 <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                <span className="hidden lg:inline">{t('topbar.compare')}</span>
+                <span className="hidden lg:@[32rem]:inline">{t('topbar.compare')}</span>
               </button>
             )}
 
             {compareMenuOpen && (
               <div
                 data-testid="topbar-split-compare-menu"
-                className="absolute right-0 top-full z-50 mt-1.5 w-52 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
+                className="absolute right-2 top-full z-50 mt-1.5 w-52 max-w-[calc(100vw-1rem)] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl md:@[32rem]:right-0"
               >
-                <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                <div className="px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)]">
                   {t('topbar.compareMenuHeading')}
                 </div>
                 {compareCandidates.map((candidate) => {
@@ -700,7 +701,7 @@ export function TopBar({
                         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
                         <span className="truncate">{candidate.name}</span>
                       </span>
-                      <span className="font-mono-code shrink-0 text-[10px] text-[var(--text-muted)]">
+                      <span className="font-mono-code shrink-0 text-[0.625rem] text-[var(--text-muted)]">
                         {candidate.adapterId}
                       </span>
                     </button>
@@ -761,11 +762,11 @@ export function TopBar({
           onClick={onOpenCommandPalette}
           title={t('topbar.commandPaletteTitle', { shortcut: modKey })}
           aria-label={t('topbar.openCommandPalette')}
-          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-md:min-h-[44px] max-md:min-w-[44px]"
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-          <span className="hidden lg:inline">{t('topbar.commands')}</span>
-          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-muted)] md:inline-block">
+          <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
+          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] md:@[26rem]:inline-block">
             {modKey}
           </kbd>
         </button>
@@ -779,7 +780,7 @@ export function TopBar({
             className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] sm:px-2.5"
           >
             <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span className="hidden sm:inline">{t('topbar.task')}</span>
+            <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
           </button>
         ) : (
           workspaces.length > 0 && (
@@ -789,7 +790,7 @@ export function TopBar({
               className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
             >
               <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span className="hidden sm:inline">{t('topbar.newWorkspace')}</span>
+              <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>
             </button>
           )
         )}

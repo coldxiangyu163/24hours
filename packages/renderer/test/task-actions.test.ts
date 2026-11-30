@@ -171,11 +171,11 @@ describe('task actions', () => {
 
   it('blocks command and task creation while keeping an unsaved drawer title', async () => {
     await click(card(inboxTask));
-    const title = byId<HTMLInputElement>('drawer-title-input');
+    const title = byId<HTMLTextAreaElement>('drawer-title-input');
     const draft = 'Keep this draft title';
     await act(() => {
       title.focus();
-      Reflect.set(HTMLInputElement.prototype, 'value', draft, title);
+      Reflect.set(HTMLTextAreaElement.prototype, 'value', draft, title);
       title.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(query('drawer-save-button')).not.toBeNull();
@@ -187,7 +187,7 @@ describe('task actions', () => {
     expect(query('command-palette')).toBeNull();
     await click('topbar-new-task');
     expect(query('new-task-modal')).toBeNull();
-    expect(byId<HTMLInputElement>('drawer-title-input').value).toBe(draft);
+    expect(title.value).toBe(draft);
     expect(query('drawer-save-button')).not.toBeNull();
     expect(apiClient.updateTask).not.toHaveBeenCalled();
   });

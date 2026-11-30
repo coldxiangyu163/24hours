@@ -158,11 +158,11 @@ export function ShortcutsAboutModal({
                 <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                   {APP_NAME}
                 </h2>
-                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-[var(--text-secondary)]">
+                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-secondary)]">
                   v{versionLabel}
                 </span>
               </div>
-              <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+              <p className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
                 {runtimeVersions
                   ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
                   : t('shortcuts.electronDesktop')}
@@ -175,33 +175,33 @@ export function ShortcutsAboutModal({
             data-testid="shortcuts-about-close"
             onClick={close}
             aria-label={t('shortcuts.closeAria')}
-            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+            className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Grouped Shortcut Reference */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
           {sections.map((section) => (
             <section key={section.id} className="space-y-1.5">
-              <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              <h3 className="text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 {section.title}
               </h3>
               <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35">
                 {section.rows.map((row) => (
                   <div
                     key={row.label}
-                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs"
                   >
-                    <span className="min-w-0 text-[var(--text-secondary)]">{row.label}</span>
-                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                    <span className="min-w-0 wrap-anywhere text-[var(--text-secondary)]">{row.label}</span>
+                    <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
                       {row.keys.map((combo, idx) => (
                         <span key={combo} className="inline-flex items-center gap-1">
                           {idx > 0 && (
-                            <span className="text-[10px] text-[var(--text-faint)]">/</span>
+                            <span className="text-[0.625rem] text-[var(--text-faint)]">/</span>
                           )}
-                          <kbd className="font-mono-code rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-[var(--text-primary)]">
+                          <kbd className="font-mono-code rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-primary)]">
                             {combo}
                           </kbd>
                         </span>
@@ -215,12 +215,12 @@ export function ShortcutsAboutModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[11px] text-[var(--text-muted)]">
-          <span className="min-w-0 truncate">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
+          <span className="min-w-0 wrap-anywhere">
             {t('shortcuts.footerElectron')}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1">
-            <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-secondary)]">
+            <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
               Esc
             </kbd>
             <span>{t('common.close')}</span>

@@ -59,14 +59,14 @@ export function InsecureNetworkBanner() {
         <div className="min-w-0 flex-1 space-y-1">
           <div className="font-semibold text-[var(--text-primary)]">
             {t('banners.insecureTitlePrefix')}
-            <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px]">
+            <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.6875rem]">
               {host}
             </code>
             {t('banners.insecureTitleMiddle')}
-            <code className="font-mono-code text-[11px]">TWENTYFOUR_AUTH_TOKEN</code>
+            <code className="font-mono-code text-[0.6875rem]">TWENTYFOUR_AUTH_TOKEN</code>
             {t('banners.insecureTitleSuffix')}
           </div>
-          <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+          <p className="text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
             {t('banners.insecureBodyPrefix')}
             <code className="font-mono-code">TWENTYFOUR_AUTH_TOKEN</code>
             {t('banners.insecureBodyMiddle')}
@@ -74,7 +74,7 @@ export function InsecureNetworkBanner() {
             {t('banners.insecureBodySuffix')}
           </p>
           {warnings.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[var(--text-secondary)]">
+            <ul className="list-disc space-y-0.5 pl-4 text-[0.6875rem] text-[var(--text-secondary)]">
               {warnings.map((warning, idx) => (
                 <li key={idx}>{warning}</li>
               ))}
@@ -120,11 +120,11 @@ export function UntrustedRepoConfigBanner() {
           <div className="min-w-0 space-y-0.5">
             <div className="font-semibold text-[var(--text-primary)]">
               {t('banners.untrustedTitlePrefix')}
-              <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px]">
+              <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.6875rem]">
                 {summary.sourcePath || '.24hours/workspace.json'}
               </code>
             </div>
-            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <p className="text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
               {pausedFields.length > 0 ? (
                 <>
                   {t('banners.untrustedPausedPrefix')}

@@ -91,7 +91,7 @@ export const BOARD_EN = {
 
   // NewTaskModal
   'board.newTaskModal.closeAria': 'Close new task modal',
-  'board.newTaskModal.titlePlaceholder': 'Task title (auto-filled from first line if empty)',
+  'board.newTaskModal.titleHint': 'Leave blank to use the first line of the description.',
   'board.newTaskModal.titleAria': 'Task title',
   'board.newTaskModal.descPlaceholder':
     'Add description, reproduction notes, or acceptance criteria...',

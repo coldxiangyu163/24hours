@@ -64,11 +64,11 @@ function WorkspacePathCopyButton({ repoPath }: WorkspacePathCopyButtonProps) {
       }
       className="group/path inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
     >
-      <span className="font-mono-code truncate text-[11px] text-[var(--text-muted)] transition group-hover/path:text-[var(--text-primary)]">
+      <span className="font-mono-code truncate text-[0.6875rem] text-[var(--text-muted)] transition group-hover/path:text-[var(--text-primary)]">
         {compactPath}
       </span>
       {copied ? (
-        <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+        <span className="inline-flex shrink-0 items-center gap-0.5 text-[0.625rem] font-medium text-emerald-600 dark:text-emerald-400">
           <Check className="h-3 w-3" aria-hidden="true" />
           <span>{t('settings.workspaces.copied')}</span>
         </span>
@@ -212,15 +212,15 @@ export function WorkspacesSection() {
     : '';
 
   return (
-    <section id="settings-workspaces" data-testid="workspaces-section" className="space-y-5">
+    <section id="settings-workspaces" data-testid="workspaces-section" className="@container space-y-5">
       {/* Header Row */}
-      <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-[1_1_12rem]">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
               {t('settings.tab.workspaces')}
             </h3>
-            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {workspaces.length}
             </span>
           </div>
@@ -243,7 +243,7 @@ export function WorkspacesSection() {
       {/* Search / Filter Bar */}
       {workspaces.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="relative w-full sm:w-80">
+          <div className="relative w-full @[26rem]:w-80">
             <Search
               aria-hidden="true"
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-faint)]"
@@ -270,7 +270,7 @@ export function WorkspacesSection() {
           </div>
 
           {query.trim().length > 0 && (
-            <span className="font-mono-code tabular-nums text-[11px] text-[var(--text-muted)]">
+            <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
               {t('settings.workspaces.filteredCount', {
                 shown: filtered.length,
                 total: workspaces.length,
@@ -309,7 +309,7 @@ export function WorkspacesSection() {
           data-testid="workspaces-no-matches"
           className="flex flex-col items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-10 text-center"
         >
-          <p className="text-xs text-[var(--text-secondary)]">
+          <p className="max-w-full text-xs [overflow-wrap:anywhere] text-[var(--text-secondary)]">
             {t('settings.workspaces.noMatchesTitle', { query: query.trim() })}
           </p>
           <button
@@ -322,8 +322,8 @@ export function WorkspacesSection() {
         </div>
       ) : (
         <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          {/* Desktop Table Header — fixed 220px actions column prevents cross-row drift */}
-          <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] md:grid md:grid-cols-[minmax(0,2.5fr)_minmax(180px,1.2fr)_minmax(180px,1.25fr)_220px] md:gap-3">
+          {/* Table header for the column layout */}
+          <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] @[50rem]:grid @[50rem]:grid-cols-[minmax(0,2.5fr)_minmax(11.25rem,1.2fr)_minmax(11.25rem,1.25fr)_13.75rem] @[50rem]:gap-3">
             <span>{t('settings.workspaces.colWorkspacePath')}</span>
             <span>{t('settings.workspaces.colBranchPolicy')}</span>
             <span>{t('settings.workspaces.colSquadActivity')}</span>
@@ -362,7 +362,7 @@ export function WorkspacesSection() {
                 key={ws.id}
                 data-testid={`workspace-row-${ws.id}`}
                 data-active={isActive ? 'true' : 'false'}
-                className={`grid grid-cols-1 gap-2.5 px-4 py-3 transition md:grid-cols-[minmax(0,2.5fr)_minmax(180px,1.2fr)_minmax(180px,1.25fr)_220px] md:items-center md:gap-3 ${
+                className={`grid grid-cols-1 gap-2.5 px-4 py-3 transition @[50rem]:grid-cols-[minmax(0,2.5fr)_minmax(11.25rem,1.2fr)_minmax(11.25rem,1.25fr)_13.75rem] @[50rem]:items-center @[50rem]:gap-3 ${
                   isActive
                     ? 'bg-[var(--accent-soft)]/35 hover:bg-[var(--accent-soft)]/50'
                     : 'hover:bg-[var(--bg-elevated)]/40'
@@ -422,7 +422,7 @@ export function WorkspacesSection() {
                       {isActive && (
                         <span
                           data-testid={`workspace-active-badge-${ws.id}`}
-                          className="shrink-0 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--accent-fg)]"
+                          className="shrink-0 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--accent-fg)]"
                         >
                           {t('settings.workspaces.activeBadge')}
                         </span>
@@ -437,7 +437,7 @@ export function WorkspacesSection() {
 
                 {/* Col 2: Branch & Policy */}
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono-code text-[11px] text-[var(--text-secondary)]">
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono-code text-[0.6875rem] text-[var(--text-secondary)]">
                     <GitBranch
                       className="h-3 w-3 shrink-0 text-[var(--text-faint)]"
                       aria-hidden="true"
@@ -445,18 +445,18 @@ export function WorkspacesSection() {
                     <span className="truncate">{ws.defaultBranch}</span>
                   </span>
                   {ws.worktreeEnabled && (
-                    <span className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                    <span className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
                       {t('settings.workspaces.worktreePill')}
                     </span>
                   )}
-                  <span className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                  <span className="whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
                     {mergeLabel}
                   </span>
                 </div>
 
                 {/* Col 3: Squad & Live Activity */}
                 <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-[11px]">
+                  <div className="flex items-center gap-1.5 text-[0.6875rem]">
                     <span
                       aria-hidden="true"
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -486,20 +486,20 @@ export function WorkspacesSection() {
                     </span>
                   </div>
                   {activityExtras.length > 0 && (
-                    <div className="tabular-nums truncate pl-3 text-[11px] text-[var(--text-muted)]">
+                    <div className="tabular-nums truncate pl-3 text-[0.6875rem] text-[var(--text-muted)]">
                       {activityExtras.join(' · ')}
                     </div>
                   )}
                 </div>
 
                 {/* Col 4: Crisp Always-Visible Actions */}
-                <div className="flex items-center justify-end gap-1">
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
                   {isActive ? (
                     <button
                       type="button"
                       data-testid={`workspace-open-${ws.id}`}
                       onClick={() => void openWorkspace(ws.id, 'panes')}
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-xs font-medium text-[var(--accent-fg)] transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 dark:hover:brightness-110"
+                      className="inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--accent-fg)] transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 dark:hover:brightness-110"
                     >
                       <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
                       <span>{t('settings.workspaces.openPanes')}</span>
@@ -510,7 +510,7 @@ export function WorkspacesSection() {
                       data-testid={`workspace-switch-${ws.id}`}
                       disabled={isBusy}
                       onClick={() => void openWorkspace(ws.id, 'panes')}
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <span>{t('settings.workspaces.switch')}</span>
                       <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />

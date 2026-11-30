@@ -1,20 +1,107 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Keyboard, Minus, Moon, Plus, Sun } from 'lucide-react';
 import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_UI_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
+  MAX_UI_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
+  MIN_UI_FONT_SIZE,
   useAppStore,
 } from '../../store/appStore';
 import { Switch } from '../common/Switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 
+interface FontSizeSettingProps {
+  label: string;
+  hint: string;
+  value: number;
+  min: number;
+  max: number;
+  defaultSize: number;
+  testId: string;
+  decreaseLabel: string;
+  increaseLabel: string;
+  resetLabel?: string;
+  adjust: (delta: number) => void;
+  reset: () => void;
+}
+
+const fontSizeButtonClass =
+  'inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40';
+
+function FontSizeSetting({
+  label, hint, value, min, max, defaultSize, testId, decreaseLabel, increaseLabel, resetLabel, adjust, reset,
+}: FontSizeSettingProps) {
+  const { t } = useI18n();
+  const decreaseRef = useRef<HTMLButtonElement>(null);
+  const increaseRef = useRef<HTMLButtonElement>(null);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5">
+      <div className="min-w-0 flex-1 basis-48">
+        <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
+        <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">{hint}</p>
+      </div>
+      <div className="flex max-w-full flex-wrap items-center gap-2" role="group" aria-label={label}>
+        {value !== defaultSize && (
+          <button
+            type="button"
+            data-testid={`${testId}-reset`}
+            onClick={() => {
+              (value === min ? increaseRef : decreaseRef).current?.focus();
+              reset();
+            }}
+            aria-label={resetLabel}
+            className="cursor-pointer rounded-md px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          >
+            {t('settings.general.resetFontSize')}
+          </button>
+        )}
+        <div className="inline-flex items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]">
+          <button
+            type="button"
+            data-testid={`${testId}-decrease`}
+            ref={decreaseRef}
+            disabled={value <= min}
+            onClick={() => adjust(-1)}
+            aria-label={decreaseLabel}
+            className={fontSizeButtonClass}
+          >
+            <Minus className="size-3.5" aria-hidden="true" />
+          </button>
+          <output
+            data-testid={`${testId}-value`}
+            aria-label={label}
+            className="font-mono-code tabular-nums flex h-7 min-w-[3.25rem] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
+          >
+            {value}px
+          </output>
+          <button
+            type="button"
+            data-testid={`${testId}-increase`}
+            ref={increaseRef}
+            disabled={value >= max}
+            onClick={() => adjust(1)}
+            aria-label={increaseLabel}
+            className={fontSizeButtonClass}
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function GeneralSection() {
   const { locale, setLocale, t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
+  const uiFontSize = useAppStore((s) => s.uiFontSize);
+  const adjustUiFontSize = useAppStore((s) => s.adjustUiFontSize);
+  const resetUiFontSize = useAppStore((s) => s.resetUiFontSize);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
   const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
@@ -147,7 +234,7 @@ export function GeneralSection() {
               <div className="text-xs font-medium text-[var(--text-primary)]">
                 {t('settings.general.language')}
               </div>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.general.languageHint')}
               </p>
             </div>
@@ -178,13 +265,13 @@ export function GeneralSection() {
             <div className="text-xs font-medium text-[var(--text-primary)]">
               {t('settings.general.theme')}
             </div>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+            <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
               {t('settings.general.themeHint')}
             </p>
             <div role="group" aria-label={t('settings.general.theme')} className="mt-3 grid gap-4 @2xl:grid-cols-4">
               {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
                 <fieldset key={appearance} className={appearance === 'dark' ? 'min-w-0 @2xl:col-span-3' : 'min-w-0'}>
-                  <legend className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                  <legend className="mb-1.5 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                     {appearance === 'dark' ? <Moon className="size-3" aria-hidden="true" /> : <Sun className="size-3" aria-hidden="true" />}
                     {t(labelKey)}
                   </legend>
@@ -218,59 +305,34 @@ export function GeneralSection() {
             </div>
           </div>
 
-          {/* Terminal Font Size */}
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.general.terminalFontSize')}
-              </div>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                {t('settings.general.terminalFontSizeHint')}
-              </p>
-            </div>
+          <FontSizeSetting
+            label={t('settings.general.uiFontSize')}
+            hint={t('settings.general.uiFontSizeHint')}
+            value={uiFontSize}
+            min={MIN_UI_FONT_SIZE}
+            max={MAX_UI_FONT_SIZE}
+            defaultSize={DEFAULT_UI_FONT_SIZE}
+            testId="ui-font-size"
+            decreaseLabel={t('settings.general.decreaseUiFontSize')}
+            increaseLabel={t('settings.general.increaseUiFontSize')}
+            resetLabel={t('settings.general.resetUiFontSize')}
+            adjust={adjustUiFontSize}
+            reset={resetUiFontSize}
+          />
 
-            <div className="flex shrink-0 items-center gap-2">
-              {terminalFontSize !== DEFAULT_TERMINAL_FONT_SIZE && (
-                <button
-                  type="button"
-                  data-testid="font-size-reset"
-                  onClick={() => resetTerminalFontSize()}
-                  className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-                >
-                  {t('settings.general.resetFontSize')}
-                </button>
-              )}
-
-              <div className="inline-flex items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]">
-                <button
-                  type="button"
-                  data-testid="font-size-decrease"
-                  disabled={terminalFontSize <= MIN_TERMINAL_FONT_SIZE}
-                  onClick={() => adjustTerminalFontSize(-1)}
-                  aria-label={t('settings.general.decreaseFontSize')}
-                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <span
-                  data-testid="font-size-value"
-                  className="font-mono-code tabular-nums flex h-7 min-w-[48px] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
-                >
-                  {terminalFontSize}px
-                </span>
-                <button
-                  type="button"
-                  data-testid="font-size-increase"
-                  disabled={terminalFontSize >= MAX_TERMINAL_FONT_SIZE}
-                  onClick={() => adjustTerminalFontSize(1)}
-                  aria-label={t('settings.general.increaseFontSize')}
-                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </div>
+          <FontSizeSetting
+            label={t('settings.general.terminalFontSize')}
+            hint={t('settings.general.terminalFontSizeHint')}
+            value={terminalFontSize}
+            min={MIN_TERMINAL_FONT_SIZE}
+            max={MAX_TERMINAL_FONT_SIZE}
+            defaultSize={DEFAULT_TERMINAL_FONT_SIZE}
+            testId="font-size"
+            decreaseLabel={t('settings.general.decreaseFontSize')}
+            increaseLabel={t('settings.general.increaseFontSize')}
+            adjust={adjustTerminalFontSize}
+            reset={resetTerminalFontSize}
+          />
         </div>
       </div>
 
@@ -290,7 +352,7 @@ export function GeneralSection() {
                   >
                     {t('settings.general.minimizeToTray')}
                   </label>
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.general.minimizeToTrayHint')}
                   </p>
                 </div>
@@ -319,7 +381,7 @@ export function GeneralSection() {
                   >
                     {t('settings.general.suspendInTray')}
                   </label>
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.general.suspendInTrayHint')}
                   </p>
                 </div>
@@ -342,11 +404,11 @@ export function GeneralSection() {
                 <span className="text-xs font-medium text-[var(--text-primary)]">
                   {t('settings.general.shortcutsAndVersion')}
                 </span>
-                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
                   {t('settings.general.version', { version: APP_VERSION })}
                 </span>
               </div>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.general.shortcutsHint')}
               </p>
             </div>

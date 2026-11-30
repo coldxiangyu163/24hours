@@ -8,10 +8,9 @@ export function ToastContainer() {
 
   if (toasts.length === 0) return null;
 
-  // Position top-right below 44px TopBar (top-13 = 52px) so toasts never cover QuickHandoffBar.
-  // When the right-side TaskDetailDrawer (max-w-xl = 36rem) is open, shift left out of its path.
+  // Keep the toast fully on-screen when the scaled drawer consumes most of the viewport.
   const positionClass = selectedTaskId
-    ? 'top-13 left-4 lg:left-auto lg:right-[37rem]'
+    ? 'top-13 left-4 lg:left-auto lg:right-[min(37rem,calc(100vw-21rem))]'
     : 'top-13 right-4';
 
   return (
@@ -44,10 +43,10 @@ export function ToastContainer() {
             className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-xl"
           >
             <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <div className="text-xs font-medium text-[var(--text-primary)]">{toast.title}</div>
               {toast.description && (
-                <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-[var(--text-secondary)]">
                   {toast.description}
                 </div>
               )}
@@ -56,7 +55,7 @@ export function ToastContainer() {
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label="Dismiss notification"
-              className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>

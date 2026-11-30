@@ -145,7 +145,7 @@ function PriorityIndicator({
     return (
       <span
         title={priorityTitle}
-        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-rose-500/[0.09] px-1 py-0.5 text-[10px] font-semibold leading-none text-rose-600 dark:text-rose-400"
+        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-rose-500/[0.09] px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-rose-600 dark:text-rose-400"
       >
         <AlertCircle className="h-2.5 w-2.5 shrink-0" />
         <span>{priorityLabel}</span>
@@ -157,7 +157,7 @@ function PriorityIndicator({
     return (
       <span
         title={priorityTitle}
-        className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium leading-none text-amber-600 dark:text-amber-400"
+        className="inline-flex shrink-0 items-center gap-1 text-[0.65625rem] font-medium leading-none text-amber-600 dark:text-amber-400"
       >
         <span className="h-2.5 w-[2.5px] rounded-full bg-amber-500" aria-hidden="true" />
         <span>{priorityLabel}</span>
@@ -285,12 +285,12 @@ export function TaskCard({
           isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''
         }`}
       >
-        <div className="flex flex-nowrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {typeof task.seq === 'number' && (
               <span
                 data-testid={`task-seq-${task.id}`}
-                className="font-mono-code tabular-nums shrink-0 text-[10.5px] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums shrink-0 text-[0.65625rem] text-[var(--text-muted)]"
               >
                 #{task.seq}
               </span>
@@ -298,7 +298,7 @@ export function TaskCard({
             {task.mergedSha && (
               <span
                 title={t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })}
-                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]"
               >
                 <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-500/80" />
                 <span>{shortSha(task.mergedSha)}</span>
@@ -317,15 +317,15 @@ export function TaskCard({
               />
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <span className="tabular-nums whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <span className="tabular-nums whitespace-nowrap text-[0.625rem] text-[var(--text-muted)]">
               {formatRelativeTime(task.updatedAt, locale)}
             </span>
             {actionsMenu}
           </div>
         </div>
 
-        <h4 className="text-[12px] font-medium leading-[1.35] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+        <h4 className="text-xs font-medium leading-[1.35] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
           <button type="button" className="line-clamp-2 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]">
             {task.title}
           </button>
@@ -427,12 +427,12 @@ export function TaskCard({
       } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''}`}
     >
       {/* Row 1: Header */}
-      <div className="flex flex-nowrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {typeof task.seq === 'number' && (
             <span
               data-testid={`task-seq-${task.id}`}
-              className="font-mono-code tabular-nums shrink-0 text-[11px] font-medium text-[var(--text-muted)]"
+              className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] font-medium text-[var(--text-muted)]"
             >
               #{task.seq}
             </span>
@@ -440,8 +440,8 @@ export function TaskCard({
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="tabular-nums whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <span className="tabular-nums whitespace-nowrap text-[0.65625rem] text-[var(--text-muted)]">
             {formatRelativeTime(task.updatedAt, locale)}
           </span>
           {actionsMenu}
@@ -449,7 +449,7 @@ export function TaskCard({
       </div>
 
       {/* Row 2: Title (Hero element) */}
-      <h4 className="text-[13px] font-medium leading-[1.35] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
+      <h4 className="text-[0.8125rem] font-medium leading-[1.35] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
         <button type="button" className="block w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]">
           {task.title}
         </button>
@@ -459,13 +459,13 @@ export function TaskCard({
       {trimmedConclusion ? (
         <p
           data-testid="task-card-conclusion"
-          className={`line-clamp-2 break-words [overflow-wrap:anywhere] border-l-2 pl-2 text-[11.5px] leading-[1.4] ${conclusionAccentClass}`}
+          className={`line-clamp-2 break-words [overflow-wrap:anywhere] border-l-2 pl-2 text-[0.71875rem] leading-[1.4] ${conclusionAccentClass}`}
         >
           {trimmedConclusion}
         </p>
       ) : (
         trimmedDescription && (
-          <p className="line-clamp-1 break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] text-[var(--text-muted)]">
+          <p className="line-clamp-1 break-words [overflow-wrap:anywhere] text-[0.71875rem] leading-[1.4] text-[var(--text-muted)]">
             {trimmedDescription}
           </p>
         )
@@ -475,7 +475,7 @@ export function TaskCard({
       {showMetaRow && (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden pt-0.5">
           {escalated ? (
-            <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
+            <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 dark:text-rose-400">
               <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
               <span>
                 {t('board.card.escalatedRound', {
@@ -488,13 +488,13 @@ export function TaskCard({
             <span
               data-testid="task-card-verdicts"
               title={verdictSummary.tooltip}
-              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium ${verdictSummary.toneClass}`}
+              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[0.65625rem] font-medium ${verdictSummary.toneClass}`}
             >
               {verdictSummary.label}
             </span>
           ) : (
             showReviewRoundFallback && (
-              <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-amber-500/[0.09] px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+              <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded bg-amber-500/[0.09] px-1.5 py-0.5 text-[0.65625rem] font-medium text-amber-700 dark:text-amber-300">
                 R{task.reviewRound}/{task.maxReviewRounds}
               </span>
             )
@@ -527,7 +527,7 @@ export function TaskCard({
                 count: attachmentCount,
                 names: (task.attachments ?? []).map((a) => a.name).join(', '),
               })}
-              className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
+              className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]"
             >
               <Paperclip className="h-2.5 w-2.5 shrink-0" />
               <span>{attachmentCount}</span>
@@ -535,7 +535,7 @@ export function TaskCard({
           )}
 
           {visibleLabels.map((label) => (
-            <span key={label} className="truncate text-[10.5px] text-[var(--text-muted)]">
+            <span key={label} className="truncate text-[0.65625rem] text-[var(--text-muted)]">
               #{label}
             </span>
           ))}
@@ -544,8 +544,8 @@ export function TaskCard({
 
       {/* Row 5: Persistent Non-Overlapping Action Footer (Primary CTA + Terminal Jump) */}
       {showActionFooter && (
-        <div className="mt-0.5 flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/75 pt-1.5">
-          <div className="flex min-w-0 items-center gap-1">
+        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/75 pt-1.5">
+          <div className="flex min-w-0 max-w-full items-center gap-1">
             {showQuickDispatch && (
               <button
                 type="button"
@@ -560,10 +560,10 @@ export function TaskCard({
                   e.stopPropagation();
                   onQuickDispatch?.(task);
                 }}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Send className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
-                <span className="truncate">
+                <span className="[overflow-wrap:anywhere]">
                   {dispatchTargetName
                     ? t('board.card.dispatchTo', { name: dispatchTargetName })
                     : t('board.card.dispatch')}
@@ -583,16 +583,16 @@ export function TaskCard({
                   e.stopPropagation();
                   onQuickReview?.(task);
                 }}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <ArrowRight className="h-2.5 w-2.5 shrink-0 text-amber-500" />
-                <span className="truncate">{t('board.card.sendToReview')}</span>
+                <span>{t('board.card.sendToReview')}</span>
               </button>
             )}
 
             {showQuickMerge &&
               (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging' ? (
-                <div className="flex items-center gap-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
                   <button
                     type="button"
                     data-testid={`task-confirm-merge-${task.id}`}
@@ -601,14 +601,14 @@ export function TaskCard({
                       e.stopPropagation();
                       void handleConfirmInlineMerge(mergePhase.preview);
                     }}
-                    className="inline-flex h-6 items-center gap-1 rounded-md bg-[var(--accent)] px-2 text-[11px] font-medium text-white shadow-2xs transition hover:brightness-110 disabled:opacity-60"
+                    className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-white shadow-2xs transition hover:brightness-110 disabled:opacity-60"
                   >
                     {mergePhase.kind === 'merging' ? (
                       <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
                     ) : (
                       <Check className="h-2.5 w-2.5 shrink-0" />
                     )}
-                    <span className="font-mono-code tabular-nums">
+                    <span className="font-mono-code tabular-nums [overflow-wrap:anywhere]">
                       {mergePhase.kind === 'merging'
                         ? t('board.card.mergeMerging')
                         : t('board.card.mergeConfirm', {
@@ -626,7 +626,7 @@ export function TaskCard({
                       e.stopPropagation();
                       setMergePhase({ kind: 'idle' });
                     }}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -641,14 +641,14 @@ export function TaskCard({
                     e.stopPropagation();
                     void handleStartInlineMerge();
                   }}
-                  className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[11px] font-medium text-[var(--accent-fg)] transition hover:brightness-95 dark:hover:brightness-110 disabled:opacity-60"
+                  className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95 dark:hover:brightness-110 disabled:opacity-60"
                 >
                   {mergePhase.kind === 'checking' ? (
                     <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
                   ) : (
                     <GitMerge className="h-2.5 w-2.5 shrink-0" />
                   )}
-                  <span className="truncate">
+                  <span className="[overflow-wrap:anywhere]">
                     {mergePhase.kind === 'checking'
                       ? t('board.card.mergeChecking')
                       : t('board.card.mergeMain', { branch: defaultBranch })}
@@ -666,7 +666,7 @@ export function TaskCard({
                 e.stopPropagation();
                 onJumpToPane(targetPane.id);
               }}
-              className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-[10.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="ml-auto inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <span>{targetRoleShort}</span>
               <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" />

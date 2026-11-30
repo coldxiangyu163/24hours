@@ -668,6 +668,7 @@ export function TerminalView({
         ref={containerRef}
         data-testid={`terminal-pane-${paneId}`}
         onMouseDown={onFocus}
+        style={{ fontSize: terminalFontSize }}
         className="h-full w-full overflow-hidden bg-[var(--bg-terminal)]"
       />
 
@@ -711,7 +712,7 @@ export function TerminalView({
             <span
               data-testid="terminal-search-count"
               title={t('panes.terminal.matchCountTitle', { label: matchLabel })}
-              className="font-mono-code tabular-nums shrink-0 px-1 text-[10px] text-[var(--text-muted)]"
+              className="font-mono-code tabular-nums shrink-0 px-1 text-[0.625rem] text-[var(--text-muted)]"
             >
               {matchLabel}
             </span>
@@ -728,7 +729,7 @@ export function TerminalView({
                 runSearch('next', searchQuery, nextCase, false);
               }
             }}
-            className={`font-mono-code rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+            className={`font-mono-code rounded px-1.5 py-0.5 text-[0.625rem] font-semibold transition ${
               caseSensitive
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-[var(--accent-border)]'
                 : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -783,7 +784,7 @@ export function TerminalView({
             setScrolledUp(false);
             termRef.current?.focus();
           }}
-          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
+          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
           title={t('panes.terminal.jumpBottomTitle')}
         >
           <ArrowDown className="h-3 w-3 text-[var(--accent-fg)]" />

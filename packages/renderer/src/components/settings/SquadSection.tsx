@@ -138,7 +138,7 @@ function PaneInlineEditor({
       className="space-y-4 border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)]/45 px-4 py-4"
     >
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-xs font-semibold text-[var(--text-primary)]">
+        <h4 className="text-xs font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]">
           {mode === 'new'
             ? t('settings.squad.editorNewTitle')
             : t('settings.squad.editorEditTitle', {
@@ -149,7 +149,7 @@ function PaneInlineEditor({
           type="button"
           onClick={onCancel}
           aria-label={t('settings.squad.closePaneEditor')}
-          className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -158,7 +158,7 @@ function PaneInlineEditor({
       {formError && (
         <div
           data-testid="pane-form-error"
-          className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
+          className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs [overflow-wrap:anywhere] text-rose-600 dark:text-rose-300"
         >
           {formError}
         </div>
@@ -166,9 +166,9 @@ function PaneInlineEditor({
 
       {/* Basics */}
       <div className="space-y-3">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldName')}
             </label>
             <input
@@ -183,7 +183,7 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldRole')}
             </label>
             <select
@@ -212,7 +212,7 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldAdapter')}
             </label>
             <select
@@ -233,11 +233,11 @@ function PaneInlineEditor({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
           <div>
             <label
               htmlFor={modelFieldId}
-              className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+              className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]"
             >
               {modelLabel}
             </label>
@@ -255,7 +255,7 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldPermissionScope')}
             </label>
             <select
@@ -274,7 +274,7 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldTabGroup')}
             </label>
             <input
@@ -290,13 +290,13 @@ function PaneInlineEditor({
         </div>
 
         {/* Unified Switch toggles */}
-        <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 pt-1 @[26rem]:grid-cols-2">
           <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-[var(--text-primary)]">
                 {t('settings.squad.autoRestart')}
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.squad.autoRestartHint')}
               </div>
             </div>
@@ -313,7 +313,7 @@ function PaneInlineEditor({
               <div className="text-xs font-medium text-[var(--text-primary)]">
                 {t('settings.squad.persistent')}
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.squad.persistentHint')}
               </div>
             </div>
@@ -334,7 +334,7 @@ function PaneInlineEditor({
           data-testid="pane-form-advanced-toggle"
           aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen(!advancedOpen)}
-          className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          className="inline-flex cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-1 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >
           <ChevronRight
             className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-150 ${
@@ -342,11 +342,11 @@ function PaneInlineEditor({
             }`}
           />
           <span>{t('settings.squad.advanced')}</span>
-          <span className="text-[11px] font-normal text-[var(--text-muted)]">
+          <span className="text-[0.6875rem] font-normal text-[var(--text-muted)]">
             {t('settings.squad.advancedHint')}
           </span>
           {advancedConfiguredCount > 0 && (
-            <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+            <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
               {t('settings.squad.advancedSetCount', { count: advancedConfiguredCount })}
             </span>
           )}
@@ -354,9 +354,9 @@ function PaneInlineEditor({
 
         {advancedOpen && (
           <div className="mt-3 space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                   {t('settings.squad.fieldCommand')}
                 </label>
                 <input
@@ -369,7 +369,7 @@ function PaneInlineEditor({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                   {t('settings.squad.fieldArgs')}
                 </label>
                 <input
@@ -384,7 +384,7 @@ function PaneInlineEditor({
             </div>
 
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                 {t('settings.squad.fieldCwd')}
               </label>
               <input
@@ -398,7 +398,7 @@ function PaneInlineEditor({
             </div>
 
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                 {t('settings.squad.fieldEnv')}
               </label>
               <textarea
@@ -412,7 +412,7 @@ function PaneInlineEditor({
             </div>
 
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                 {t('settings.squad.fieldPrompt')}
               </label>
               <textarea
@@ -429,7 +429,7 @@ function PaneInlineEditor({
       </div>
 
       {/* Actions */}
-      <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
         <button
           type="button"
           onClick={onCancel}
@@ -597,19 +597,19 @@ export function SquadSection() {
 
   return (
     <section id="settings-squad" data-testid="squad-section" className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-[1_1_12rem]">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
               {t('settings.tab.squad')}
             </h3>
-            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {orderedPanes.length === 1
                 ? t('settings.squad.paneCountSingle', { count: orderedPanes.length })
                 : t('settings.squad.paneCountPlural', { count: orderedPanes.length })}
             </span>
           </div>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
+          <p className="mt-1 text-xs [overflow-wrap:anywhere] text-[var(--text-muted)]">
             {t('settings.squad.subtitle', { name: activeWorkspace.name })}
           </p>
         </div>
@@ -626,7 +626,7 @@ export function SquadSection() {
       </div>
 
       {/* Column-aligned pane table + inline creation/edit accordion */}
-      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         {/* Inline creation drawer at top when clicking + Add Pane */}
         {editingPaneId === 'new' && (
           <PaneInlineEditor
@@ -648,7 +648,7 @@ export function SquadSection() {
         )}
 
         {/* Table Header */}
-        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] md:grid md:grid-cols-[minmax(0,1.85fr)_minmax(185px,1.45fr)_minmax(145px,1.2fr)_76px_64px] md:gap-3">
+        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] @[45rem]:grid @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:gap-3">
           <span>{t('settings.squad.colPaneRole')}</span>
           <span>{t('settings.squad.colRuntimeModel')}</span>
           <span>{t('settings.squad.colScopeGroup')}</span>
@@ -674,16 +674,16 @@ export function SquadSection() {
           return (
             <div key={pane.id} data-testid={`squad-pane-${pane.id}`}>
               <div
-                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition md:grid-cols-[minmax(0,1.85fr)_minmax(185px,1.45fr)_minmax(145px,1.2fr)_76px_64px] md:items-center md:gap-3 ${
+                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:items-center @[45rem]:gap-3 ${
                   isEditing
                     ? 'bg-[var(--bg-elevated)]/60'
                     : 'hover:bg-[var(--bg-elevated)]/40'
                 }`}
               >
                 {/* Col 1: Fixed-width monochrome role chip + Pane Name + 1-line truncated prompt */}
-                <div className="col-span-2 flex min-w-0 items-start gap-2.5 md:col-span-1 md:items-center">
+                <div className="col-span-2 flex min-w-0 items-start gap-2.5 @[45rem]:col-span-1 @[45rem]:items-center">
                   <span
-                    className={`font-mono-code inline-flex w-10 shrink-0 items-center justify-center rounded border py-0.5 text-[10px] font-medium uppercase tracking-wider ${roleMeta.badgeClass}`}
+                    className={`font-mono-code inline-flex w-10 shrink-0 items-center justify-center rounded border py-0.5 text-[0.625rem] font-medium uppercase tracking-wider ${roleMeta.badgeClass}`}
                     title={getRoleLabel(pane.role, locale)}
                   >
                     {roleMeta.shortLabel}
@@ -694,14 +694,14 @@ export function SquadSection() {
                     </div>
                     {pane.systemPrompt ? (
                       <p
-                        className="truncate text-[11px] text-[var(--text-muted)]"
+                        className="truncate text-[0.6875rem] text-[var(--text-muted)]"
                         title={pane.systemPrompt}
                       >
                         {pane.systemPrompt}
                       </p>
                     ) : pane.cwd ? (
                       <p
-                        className="font-mono-code truncate text-[11px] text-[var(--text-faint)]"
+                        className="font-mono-code truncate text-[0.6875rem] text-[var(--text-faint)]"
                         title={`cwd: ${pane.cwd}`}
                       >
                         {pane.cwd}
@@ -711,9 +711,9 @@ export function SquadSection() {
                 </div>
 
                 {/* Col 2: Runtime & Model */}
-                <div className="col-span-2 min-w-0 pl-12 md:col-span-1 md:pl-0">
+                <div className="col-span-2 min-w-0 pl-12 @[45rem]:col-span-1 @[45rem]:pl-0">
                   <span
-                    className="font-mono-code block truncate text-[11px] text-[var(--text-secondary)]"
+                    className="font-mono-code block truncate text-[0.6875rem] text-[var(--text-secondary)]"
                     title={
                       pane.command ? `${runtimeLabel} · cmd: ${pane.command}` : runtimeLabel
                     }
@@ -723,9 +723,9 @@ export function SquadSection() {
                 </div>
 
                 {/* Col 3: Scope & Group */}
-                <div className="col-span-2 min-w-0 pl-12 md:col-span-1 md:pl-0">
+                <div className="col-span-2 min-w-0 pl-12 @[45rem]:col-span-1 @[45rem]:pl-0">
                   <span
-                    className="tabular-nums block truncate text-[11px] text-[var(--text-muted)]"
+                    className="tabular-nums block truncate text-[0.6875rem] text-[var(--text-muted)]"
                     title={pane.cwd ? `${scopeSummary} · cwd: ${pane.cwd}` : scopeSummary}
                   >
                     {scopeSummary}
@@ -733,9 +733,9 @@ export function SquadSection() {
                 </div>
 
                 {/* Col 4: Live Status */}
-                <div className="flex items-center pl-12 md:pl-0">
+                <div className="flex min-w-0 items-center pl-12 @[45rem]:pl-0">
                   <span
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px]"
+                    className="inline-flex min-w-0 items-center gap-1.5 text-[0.6875rem] [overflow-wrap:anywhere]"
                     title={shortStatusLabel}
                   >
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
@@ -748,7 +748,7 @@ export function SquadSection() {
                   className={`flex items-center justify-end gap-1 transition-opacity ${
                     isEditing
                       ? 'opacity-100'
-                      : 'opacity-100 md:opacity-50 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
+                      : 'opacity-100 @[45rem]:opacity-50 @[45rem]:group-hover:opacity-100 @[45rem]:group-focus-within:opacity-100'
                   }`}
                 >
                   <button

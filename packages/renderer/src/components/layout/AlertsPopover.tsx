@@ -68,24 +68,24 @@ export function AlertsPopover() {
       data-testid="alerts-popover"
       role="dialog"
       aria-label={t('alerts.ariaLabel')}
-      className="fixed bottom-3 left-3 right-3 z-50 flex max-h-[75vh] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl md:left-[calc(var(--rail-width,208px)+12px)] md:right-auto md:w-96"
+      className="fixed bottom-3 left-3 right-3 z-50 flex max-h-[75dvh] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl md:left-[calc(var(--rail-width)+0.75rem)] md:right-auto md:w-96 md:max-w-[calc(100vw-var(--rail-width)-1.5rem)]"
     >
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-        <div className="flex items-center gap-2">
-          <Bell className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+          <Bell className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <h3 className="text-xs font-semibold text-[var(--text-primary)]">
             {t('alerts.title')}
           </h3>
-          <span className="tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+          <span className="tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
             {t('alerts.unreadCount', { count: unacked.length })}
           </span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {unacked.length > 0 && (
             <button
               type="button"
               onClick={() => void ackAllAlerts()}
-              className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <CheckCheck className="h-3 w-3" />
               <span>{t('alerts.ackAll')}</span>
@@ -102,7 +102,7 @@ export function AlertsPopover() {
         </div>
       </div>
 
-      <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
+      <div className="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto overscroll-contain">
         {alerts.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
             {t('alerts.empty')}
@@ -115,25 +115,25 @@ export function AlertsPopover() {
                 key={alert.id}
                 className={`space-y-1.5 px-3.5 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-baseline gap-2">
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT_CLASSES[alert.severity]}`}
                       title={severityLabel}
                       aria-label={severityLabel}
                     />
-                    <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                    <span className="min-w-0 wrap-anywhere text-xs font-medium text-[var(--text-primary)]">
                       {alert.title}
                     </span>
                   </div>
-                  <span className="font-mono-code tabular-nums shrink-0 text-[10px] text-[var(--text-muted)]">
+                  <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-muted)]">
                     {formatRelativeTime(alert.createdAt, locale)}
                   </span>
                 </div>
-                <p className="pl-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                <p className="pl-3.5 text-xs leading-relaxed wrap-anywhere text-[var(--text-secondary)]">
                   {alert.message}
                 </p>
-                <div className="flex items-center gap-2.5 pl-3.5 pt-0.5">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-3.5 pt-0.5">
                   {alert.paneId && (
                     <button
                       type="button"
@@ -141,7 +141,7 @@ export function AlertsPopover() {
                         jumpToPane(alert.paneId!);
                         setOpen(false);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] hover:underline"
+                      className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] hover:underline"
                     >
                       <ExternalLink className="h-3 w-3" />
                       <span>{t('alerts.openPane')}</span>
@@ -155,7 +155,7 @@ export function AlertsPopover() {
                         setSelectedTaskId(alert.taskId!);
                         setOpen(false);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-fg)] transition hover:underline"
+                      className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
                     >
                       <ExternalLink className="h-3 w-3" />
                       <span>{t('alerts.openTask')}</span>
@@ -165,7 +165,7 @@ export function AlertsPopover() {
                     <button
                       type="button"
                       onClick={() => void ackAlert(alert.id)}
-                      className="ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                      className="ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                     >
                       <Check className="h-3 w-3" />
                       <span>{t('alerts.ack')}</span>

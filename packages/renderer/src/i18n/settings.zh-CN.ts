@@ -19,7 +19,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   // Workspaces Management section
   'settings.workspaces.subtitle': '统一管理本地 Git 工作区，快速切换、重命名、查看运行态或安全移除。',
   'settings.workspaces.newButton': '新建工作区',
-  'settings.workspaces.searchPlaceholder': '按名称、仓库路径或默认分支筛选…',
+  'settings.workspaces.searchPlaceholder': '筛选工作区…',
   'settings.workspaces.clearSearch': '清除筛选',
   'settings.workspaces.filteredCount': '显示 {shown} / {total}',
   'settings.workspaces.colWorkspacePath': '工作区与路径',
@@ -62,7 +62,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.workspaces.deleteConfirm': '确认移除',
 
   // General section
-  'settings.general.subtitle': '配置界面语言、外观主题、终端字号与桌面端行为。',
+  'settings.general.subtitle': '配置界面语言、外观主题、界面字号、终端字号与桌面端行为。',
   'settings.general.appearanceLanguage': '外观与语言',
   'settings.general.language': '界面语言',
   'settings.general.languageHint': '选择菜单、设置页与弹窗的界面显示语言。',
@@ -79,6 +79,11 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'theme.preset.dark': '碳黑深色',
   'theme.preset.light': '纸白浅色',
   'theme.preset.everforest-light': 'Everforest 浅色',
+  'settings.general.uiFontSize': '界面字号',
+  'settings.general.uiFontSizeHint': '调整应用界面的文字大小（11–18px）。',
+  'settings.general.decreaseUiFontSize': '减小界面字号',
+  'settings.general.increaseUiFontSize': '增大界面字号',
+  'settings.general.resetUiFontSize': '重置界面字号',
   'settings.general.terminalFontSize': '终端字号',
   'settings.general.terminalFontSizeHint': '调整所有实时 Agent 终端窗格的字体大小（10–22px）。',
   'settings.general.decreaseFontSize': '减小终端字号',
@@ -261,7 +266,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.adapterDefault': '使用适配器默认',
   'settings.squad.fieldPermissionScope': '权限范围',
   'settings.squad.fieldTabGroup': '标签分组',
-  'settings.squad.fieldTabPlaceholder': '默认分组（留空清除）',
+  'settings.squad.fieldTabPlaceholder': '默认分组',
   'settings.squad.autoRestart': '异常自动重启',
   'settings.squad.autoRestartHint': '进程意外退出后自动拉起 PTY',
   'settings.squad.persistent': '持久化会话',
