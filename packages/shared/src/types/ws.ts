@@ -65,6 +65,10 @@ export interface WsPtyDataEvent {
   paneId: string;
   data: string;
   seq: number;
+  /** Replay boundary and dimensions for events with seq 0. */
+  snapshotSeq?: number;
+  cols?: number;
+  rows?: number;
   ts: string;
 }
 

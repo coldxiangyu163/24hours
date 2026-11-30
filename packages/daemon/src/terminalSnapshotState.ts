@@ -1,0 +1,275 @@
+import type { SerializeAddon } from '@xterm/addon-serialize';
+import type { IBuffer, Terminal } from '@xterm/headless';
+import { DEFAULT_CHARSET, TerminalCharsets } from './terminalCharsets.js';
+import { TerminalRendition, serializeSavedRendition, type SavedRendition } from './terminalRendition.js';
+
+interface Margins {
+  top: number;
+  bottom: number;
+}
+
+interface SavedCursor {
+  x: number;
+  // Absolute buffer row. Null means that column reflow made it indeterminate.
+  line: number | null;
+  rendition: SavedRendition;
+  charset: string;
+}
+
+interface BufferState {
+  margins?: Margins;
+  saved?: SavedCursor;
+}
+
+const SERIALIZED_ALT_START = '\x1b[?1049h\x1b[H';
+const ENTER_ALT = '\x1b[?1047h';
+const LEAVE_ALT = '\x1b[?1047l';
+const SAVE_CURSOR = '\x1b7';
+const RESTORE_CURSOR = '\x1b8';
+const RESET_RENDITION = '\x1b[0m';
+const CLEAR_BUFFER = '\x1b[3J\x1b[2J\x1b[H';
+
+function position(x: number, y: number): string {
+  return `\x1b[${y + 1};${x + 1}H`;
+}
+
+function hasWrappedRows(buffer: IBuffer): boolean {
+  for (let i = 0; i < buffer.length; i++) {
+    if (buffer.getLine(i)?.isWrapped) return true;
+  }
+  return false;
+}
+
+function trimmedOnShrink(buffer: IBuffer, rows: number, scrollback: number): number {
+  const { baseY, cursorY, length } = buffer;
+  return Math.max(0, Math.min(length, baseY + Math.max(rows, cursorY + 1)) - rows - scrollback);
+}
+
+/** Observes the xterm controls whose state is absent from SerializeAddon output. */
+export class TerminalSnapshotState {
+  private readonly buffers: Record<IBuffer['type'], BufferState> = { normal: {}, alternate: {} };
+  private readonly rendition = new TerminalRendition();
+  private readonly charsets: TerminalCharsets;
+
+  constructor(private readonly terminal: Terminal) {
+    this.charsets = new TerminalCharsets(terminal.parser);
+    terminal.parser.registerCsiHandler({ final: 'm' }, (params) => {
+      this.rendition.apply(params);
+      return false;
+    });
+    const save = () => {
+      const buffer = terminal.buffer.active;
+      this.saveCursor(buffer.type, buffer.cursorX, buffer.baseY + buffer.cursorY);
+      return false;
+    };
+    terminal.parser.registerEscHandler({ final: '7' }, save);
+    terminal.parser.registerCsiHandler({ final: 's' }, save);
+    const restore = () => {
+      this.restoreSavedState(terminal.buffer.active.type);
+      return false;
+    };
+    terminal.parser.registerEscHandler({ final: '8' }, restore);
+    terminal.parser.registerCsiHandler({ final: 'u' }, restore);
+    terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+      this.recordPrivateSaves(params);
+      return false;
+    });
+    terminal.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
+      let type = terminal.buffer.active.type;
+      for (const param of params) {
+        if (param === 47 || param === 1047 || param === 1049) type = 'normal';
+        if (param === 1048 || param === 1049) this.restoreSavedState(type);
+      }
+      return false;
+    });
+    terminal.parser.registerCsiHandler({ final: 'r' }, (params) => {
+      let top = 0;
+      let bottom = 0;
+      for (const param of params) {
+        if (typeof param !== 'number') continue;
+        if (top) {
+          bottom = param;
+          break;
+        }
+        top = param || 1;
+      }
+      const rows = terminal.rows;
+      bottom = !bottom || bottom > rows ? rows : bottom;
+      if (bottom > top) {
+        this.buffers[terminal.buffer.active.type].margins = top === 1 && bottom === rows
+          ? undefined
+          : { top: top - 1, bottom: bottom - 1 };
+      }
+      return false;
+    });
+    terminal.parser.registerEscHandler({ final: 'c' }, () => {
+      this.buffers.normal = {};
+      this.buffers.alternate = {};
+      this.rendition.reset();
+      this.charsets.reset();
+      return false;
+    });
+    terminal.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, () => {
+      const buffer = terminal.buffer.active;
+      this.rendition.reset();
+      this.charsets.reset();
+      this.buffers[buffer.type] = {};
+      if (buffer.baseY) this.saveCursor(buffer.type, 0, buffer.baseY);
+      return false;
+    });
+    terminal.buffer.onBufferChange((active) => {
+      // Leaving the alternate buffer clears its scroll region. xterm retains its saved cursor.
+      if (active.type === 'normal') this.buffers.alternate.margins = undefined;
+    });
+  }
+
+  selectCharset(level: 0 | 1): void {
+    this.charsets.select(level);
+  }
+
+  resize(cols: number, rows: number): void {
+    const { terminal, buffers } = this;
+    const oldCols = terminal.cols;
+    if (cols === oldCols && rows === terminal.rows) return;
+    const normal = terminal.buffer.normal;
+    const { baseY, cursorY } = normal;
+    const alternate = terminal.buffer.alternate;
+    const saved = buffers.normal.saved;
+    const savedAlternate = buffers.alternate.saved;
+    const scrollback = terminal.options.scrollback ?? 0;
+    const shrinks = rows < terminal.rows;
+    const trimmed = shrinks && saved ? trimmedOnShrink(normal, rows, scrollback) : 0;
+    const alternateTrimmed = shrinks && savedAlternate ? trimmedOnShrink(alternate, rows, 0) : 0;
+    const resizeAlternateCursor = alternate.length > 0;
+    const mayMergeBelowCursor = saved?.line != null && cols > oldCols
+      && saved.line > baseY + cursorY && hasWrappedRows(normal);
+
+    terminal.resize(cols, rows);
+    buffers.normal.margins = buffers.alternate.margins = undefined;
+    if (resizeAlternateCursor && savedAlternate) {
+      savedAlternate.x = Math.min(savedAlternate.x, terminal.cols - 1);
+      if (savedAlternate.line !== null) savedAlternate.line = Math.max(0, savedAlternate.line - alternateTrimmed);
+    }
+
+    if (!saved) return;
+    saved.x = Math.min(saved.x, terminal.cols - 1);
+    if (saved.line === null) return;
+    const previousLine = baseY + cursorY - trimmed;
+    const currentLine = normal.baseY + normal.cursorY;
+    // xterm shifts the saved row by the same reflow delta as the cursor until
+    // the cursor hits the top of the buffer or the scrollback limit.
+    if ((mayMergeBelowCursor && currentLine === 0) || (cols < oldCols && normal.baseY === scrollback)) {
+      saved.line = null;
+      return;
+    }
+    const reflowDelta = cols === oldCols ? 0 : currentLine - previousLine;
+    saved.line = Math.max(0, saved.line - trimmed + reflowDelta);
+    if (reflowDelta > 0) saved.line = Math.min(saved.line, normal.baseY + terminal.rows - 1);
+  }
+
+  serialize(serializer: SerializeAddon): string | null {
+    const { terminal, buffers } = this;
+    const origin = terminal.modes.originMode;
+    const active = terminal.buffer.active;
+    const inAlternate = active.type === 'alternate';
+    const prepareNormal = this.prepareSave(buffers.normal.saved, false);
+    const prepareAlternate = this.prepareSave(buffers.alternate.saved, true);
+    if (prepareNormal === null || prepareAlternate === null) return null;
+
+    const normalState = this.restoreMargins(terminal.buffer.normal, buffers.normal.margins, !inAlternate && origin);
+    const textState = this.restoreTextState(active, origin);
+    if (normalState === null || textState === null) return null;
+    const preamble = prepareAlternate + prepareNormal;
+    const data = serializer.serialize();
+    if (!inAlternate) return preamble + data + normalState + textState;
+
+    const alternateState = this.restoreMargins(active, buffers.alternate.margins, origin);
+    const split = data.indexOf(SERIALIZED_ALT_START);
+    if (split === -1 || alternateState === null) return null;
+    // Restore normal margins before switching. 1047 preserves the normal
+    // saved cursor, and each serialized buffer starts with default rendition.
+    return preamble + data.slice(0, split) + normalState + RESET_RENDITION + ENTER_ALT + '\x1b[H'
+      + data.slice(split + SERIALIZED_ALT_START.length) + alternateState + textState;
+  }
+
+  private recordPrivateSaves(params: (number | number[])[]): void {
+    const active = this.terminal.buffer.active;
+    let { type, baseY, cursorX: x, cursorY: y } = active;
+    for (const param of params) {
+      if (param === 2) this.charsets.resetDesignations();
+      if (param === 6) {
+        x = 0;
+        y = this.buffers[type].margins?.top ?? 0;
+      }
+      if (param === 1048 || param === 1049) this.saveCursor(type, x, baseY + y);
+      if (param === 47 || param === 1047 || param === 1049) {
+        type = 'alternate';
+        baseY = 0;
+      }
+    }
+  }
+
+  private saveCursor(type: IBuffer['type'], x: number, line: number): void {
+    this.buffers[type].saved = { x, line, rendition: this.rendition.save(), charset: this.charsets.active };
+  }
+
+  private restoreSavedState(type: IBuffer['type']): void {
+    const saved = this.buffers[type].saved;
+    // xterm's DECRC restores the saved rendition and active character map.
+    // The invoked bank, its designation, origin and wrap modes stay as they were.
+    this.rendition.restore(saved?.rendition);
+    this.charsets.active = saved?.charset ?? DEFAULT_CHARSET;
+  }
+
+  private prepareSave(saved: SavedCursor | undefined, alternate: boolean): string | null {
+    if (!saved) return '';
+    const { cols, rows, options } = this.terminal;
+    const capacity = rows + (alternate ? 0 : options.scrollback ?? 0);
+    const { x, line } = saved;
+    if (line === null || line < 0 || line >= capacity || x > cols) return null;
+    const sgr = serializeSavedRendition(saved.rendition);
+    if (sgr === null) return null;
+
+    // Advance from a fresh buffer to the absolute saved row, even if that
+    // row is outside the viewport. ED clears the temporary lines but keeps DECSC.
+    const column = `\x1b[${Math.min(x + 1, cols)}G`;
+    const wrap = x === cols ? ' ' : '';
+    const charset = saved.charset === DEFAULT_CHARSET ? '' : `\x1b(${saved.charset}`;
+    const prepare = '\n'.repeat(line) + column + wrap + sgr + charset + SAVE_CURSOR
+      + (charset ? '\x1b(B' : '') + (sgr ? RESET_RENDITION : '') + CLEAR_BUFFER;
+    return alternate ? ENTER_ALT + prepare + LEAVE_ALT : prepare;
+  }
+
+  private restoreTextState(active: IBuffer, origin: boolean): string | null {
+    const sgr = this.rendition.serialize();
+    if (sgr === null) return null;
+    const { active: charset, invoked } = this.charsets;
+    const banks = this.charsets.serialize();
+    if (charset === invoked) return (sgr ? RESET_RENDITION + sgr : '') + banks;
+
+    // DECRC can leave the active map detached from the invoked bank. Restore
+    // the map from the saved slot, then put the cursor and rendition back.
+    const savedCharset = this.buffers[active.type].saved?.charset ?? DEFAULT_CHARSET;
+    const savedAlternate = this.buffers.alternate.saved?.charset ?? DEFAULT_CHARSET;
+    const restore = charset === savedCharset ? RESTORE_CURSOR
+      : active.type === 'normal' && charset === savedAlternate ? ENTER_ALT + RESTORE_CURSOR + LEAVE_ALT
+        : null;
+    const cursor = this.cursorPosition(active, this.buffers[active.type].margins, origin);
+    return restore === null || cursor === null ? null : banks + restore + RESET_RENDITION + sgr + cursor;
+  }
+
+  private restoreMargins(buffer: IBuffer, margins: Margins | undefined, origin: boolean): string | null {
+    if (!margins && !origin) return '';
+    const cursor = this.cursorPosition(buffer, margins, origin);
+    if (cursor === null) return null;
+    return (margins ? `\x1b[${margins.top + 1};${margins.bottom + 1}r` : '') + cursor;
+  }
+
+  private cursorPosition(buffer: IBuffer, margins: Margins | undefined, origin: boolean): string | null {
+    const top = origin ? margins?.top ?? 0 : 0;
+    const bottom = origin ? margins?.bottom ?? this.terminal.rows - 1 : this.terminal.rows - 1;
+    const { cursorX: x, cursorY: y } = buffer;
+    // CUP cannot express a pending wrap or a cursor outside the origin-relative region.
+    return x >= this.terminal.cols || y < top || y > bottom ? null : position(x, y - top);
+  }
+}

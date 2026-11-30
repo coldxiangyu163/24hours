@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 8 as const;
+export const LATEST_SCHEMA_VERSION = 9 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -398,6 +398,15 @@ const MIGRATIONS: readonly SchemaMigration[] = [
             COALESCE((SELECT MAX(seq) FROM tasks WHERE workspace_id = workspaces.id), 0)
           )`);
       }
+    },
+  },
+  {
+    version: 9,
+    name: 'pane_dimensions',
+    up: (db) => {
+      if (!hasTable(db, 'panes')) return;
+      addColumnIfMissing(db, 'panes', 'last_cols', 'INTEGER');
+      addColumnIfMissing(db, 'panes', 'last_rows', 'INTEGER');
     },
   },
 ];

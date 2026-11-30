@@ -55,6 +55,7 @@ export {
   type ResolvedPaneSpawnSpec,
   type ResolveSpawnSpecOptions,
 } from './ptyManager.js';
+export type { PaneSnapshot } from './terminalMirror.js';
 export {
   GitManager,
   parseGitPorcelainZ,

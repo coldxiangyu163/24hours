@@ -983,7 +983,15 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
         isNonEmptyString(value.workspaceId) &&
         isNonEmptyString(value.paneId) &&
         typeof value.data === 'string' &&
-        typeof value.seq === 'number'
+        typeof value.seq === 'number' &&
+        (value.seq === 0
+          ? (value.snapshotSeq === undefined ||
+              (typeof value.snapshotSeq === 'number' &&
+                Number.isSafeInteger(value.snapshotSeq) &&
+                value.snapshotSeq >= 0)) &&
+            (value.cols === undefined || isPositiveInt(value.cols)) &&
+            (value.rows === undefined || isPositiveInt(value.rows))
+          : value.snapshotSeq === undefined && value.cols === undefined && value.rows === undefined)
       );
     case 'pty:status':
       return (

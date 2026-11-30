@@ -189,6 +189,55 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     client.disconnect();
   });
 
+  it('passes snapshot geometry and drops live sequences already captured by the replay', () => {
+    const client = new DaemonWsClient();
+    const paneId = 'pane-dev';
+    const receive = vi.fn();
+    client.connect('http://daemon.test');
+    const sock = MockWebSocket.instances[0]!;
+    sock.emitOpen();
+    client.subscribePane(paneId, receive);
+    const emitData = (data: string, seq: number, snapshot?: Partial<{ snapshotSeq: number; cols: number; rows: number }>) => {
+      sock.emitMessage({
+        type: 'pty:data', workspaceId: 'ws-1', paneId, data, seq, ts: '2026-11-26T00:00:00.000Z', ...snapshot,
+      });
+    };
+
+    emitData('superseded live output', 12);
+    emitData('snapshot', 0, { snapshotSeq: 20, cols: 43, rows: 27 });
+    emitData('covered by snapshot', 19);
+    emitData('snapshot boundary', 20);
+    const receiveCachedSnapshot = vi.fn();
+    client.subscribePane(paneId, receiveCachedSnapshot);
+    expect(receiveCachedSnapshot).toHaveBeenCalledExactlyOnceWith('snapshot', 20, true, { cols: 43, rows: 27 });
+
+    emitData('live tail', 21);
+    emitData('duplicate', 21);
+    expect(receive.mock.calls).toEqual([
+      ['superseded live output', 12, false],
+      ['snapshot', 0, true, { cols: 43, rows: 27 }],
+      ['live tail', 21, false],
+    ]);
+    const receiveJoinedCache = vi.fn();
+    client.subscribePane(paneId, receiveJoinedCache);
+    expect(receiveJoinedCache).toHaveBeenCalledExactlyOnceWith('snapshotlive tail', 21, true);
+
+    emitData('cutoff only', 0, { snapshotSeq: 25 });
+    emitData('covered by cutoff', 25);
+    emitData('next chunk', 26);
+    expect(receive.mock.calls.slice(-2)).toEqual([['cutoff only', 0, true], ['next chunk', 26, false]]);
+
+    emitData('width only', 0, { cols: 78 });
+    expect(receive).toHaveBeenLastCalledWith('width only', 0, true, { cols: 78, rows: undefined });
+
+    emitData('legacy raw replay', 0);
+    emitData('next session', 1);
+    emitData('duplicate', 1);
+    expect(receive.mock.calls.slice(-2)).toEqual([['legacy raw replay', 0, true], ['next session', 1, false]]);
+    expect(client.getCachedPaneChars(paneId)).toBe('legacy raw replaynext session'.length);
+    client.disconnect();
+  });
+
   it('pauses PTY streaming while hidden, keeps workspace alert events flowing, and replays on resume', () => {
     const client = new DaemonWsClient();
     const serverEvents: string[] = [];
@@ -257,8 +306,8 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     client.setPtyStreamingPaused(false);
     expect(client.isPtyStreamingPaused()).toBe(false);
     expect(sock.sent.map((r) => JSON.parse(r))).toEqual([
-      { type: 'pty:subscribe', paneId: 'pane-dev', includeBuffer: true },
       { type: 'pty:resize', paneId: 'pane-dev', cols: 92, rows: 30 },
+      { type: 'pty:subscribe', paneId: 'pane-dev', includeBuffer: true },
     ]);
 
     sock.emitMessage({
@@ -281,7 +330,7 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     unsub();
   });
 
-  it('flushes only the latest valid grid after the WebSocket opens and subscribes', () => {
+  it('flushes only the latest valid grid before subscribing when the WebSocket opens', () => {
     const client = new DaemonWsClient();
     const paneId = 'pane-dev';
     client.subscribePane(paneId, vi.fn());
@@ -297,8 +346,8 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
 
     sock.emitOpen();
     expect(sock.ptyMessages()).toEqual([
-      { type: 'pty:subscribe', paneId, includeBuffer: true },
       { type: 'pty:resize', paneId, cols: 114, rows: 38 },
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
     ]);
     expect(client.sendResize(paneId, 122, 40)).toBe(true);
     expect(sock.ptyMessages().at(-1)).toEqual({ type: 'pty:resize', paneId, cols: 122, rows: 40 });
@@ -320,8 +369,8 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     const second = MockWebSocket.instances[1]!;
     second.emitOpen();
     expect(second.ptyMessages()).toEqual([
-      { type: 'pty:subscribe', paneId, includeBuffer: true },
       { type: 'pty:resize', paneId, cols: 131, rows: 44 },
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
     ]);
 
     second.close();
@@ -333,44 +382,63 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     expect(third.ptyMessages()).toEqual([]);
     client.setPtyStreamingPaused(false);
     expect(third.ptyMessages()).toEqual([
-      { type: 'pty:subscribe', paneId, includeBuffer: true },
       { type: 'pty:resize', paneId, cols: 140, rows: 45 },
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
     ]);
     client.disconnect();
   });
 
-  it('restores subscriptions without replaying the cleared grid of a hidden pane', () => {
-    const client = new DaemonWsClient();
-    const hiddenPane = 'pane-dev';
-    const visiblePane = 'pane-review';
-    client.subscribePane(hiddenPane, vi.fn());
-    client.subscribePane(visiblePane, vi.fn());
-    client.connect('http://daemon.test');
-    const first = MockWebSocket.instances[0]!;
-    first.emitOpen();
-    expect(client.sendResize(hiddenPane, 119, 28)).toBe(true);
-    expect(client.sendResize(visiblePane, 149, 35)).toBe(true);
-    client.clearDesiredResize(hiddenPane);
+  it('keeps the other client streaming while a hidden client reconnects without touching the pane', () => {
+    const paneId = 'pane-dev';
+    const subscribe = { type: 'pty:subscribe', paneId, includeBuffer: true };
+    const hiddenClient = new DaemonWsClient();
+    const visibleClient = new DaemonWsClient();
+    hiddenClient.connect('http://daemon.test');
+    visibleClient.connect('http://daemon.test');
+    const firstHidden = MockWebSocket.instances[0]!;
+    const visible = MockWebSocket.instances[1]!;
+    firstHidden.emitOpen();
+    visible.emitOpen();
+    hiddenClient.subscribeWorkspace('ws-1');
 
-    const restored = [
-      { type: 'pty:subscribe', paneId: hiddenPane, includeBuffer: true },
-      { type: 'pty:subscribe', paneId: visiblePane, includeBuffer: true },
-      { type: 'pty:resize', paneId: visiblePane, cols: 149, rows: 35 },
-    ];
-    first.close();
+    expect(hiddenClient.sendResize(paneId, 119, 28)).toBe(true);
+    const hide = hiddenClient.subscribePane(paneId, vi.fn());
+    expect(firstHidden.ptyMessages()).toEqual([{ type: 'pty:resize', paneId, cols: 119, rows: 28 }, subscribe]);
+    expect(visibleClient.sendResize(paneId, 149, 35)).toBe(true);
+    const receive = vi.fn();
+    visibleClient.subscribePane(paneId, receive);
+    const visibleMessages = [{ type: 'pty:resize', paneId, cols: 149, rows: 35 }, subscribe];
+    expect(visible.ptyMessages()).toEqual(visibleMessages);
+
+    const output = {
+      type: 'pty:data', workspaceId: 'ws-1', paneId, data: 'live output', seq: 1, ts: '2026-11-26T00:00:00.000Z',
+    };
+    firstHidden.emitMessage(output);
+    expect(hiddenClient.getCachedPaneCount()).toBe(1);
+    hide();
+    expect(hiddenClient.getCachedPaneCount()).toBe(0);
+    expect(firstHidden.ptyMessages().at(-1)).toEqual({ type: 'pty:unsubscribe', paneId });
+
+    firstHidden.close();
     vi.advanceTimersByTime(600);
-    const second = MockWebSocket.instances[1]!;
-    second.emitOpen();
-    expect(second.ptyMessages()).toEqual(restored);
+    const secondHidden = MockWebSocket.instances[2]!;
+    secondHidden.emitOpen();
+    hiddenClient.setPtyStreamingPaused(true);
+    hiddenClient.setPtyStreamingPaused(false);
+    expect(secondHidden.ptyMessages()).toEqual([]);
+    expect(secondHidden.sent.map((raw) => JSON.parse(raw))).toEqual([
+      { type: 'workspace:subscribe', workspaceId: '*' },
+      { type: 'workspace:subscribe', workspaceId: 'ws-1' },
+    ]);
+    visible.emitMessage(output);
+    expect(receive).toHaveBeenCalledExactlyOnceWith('live output', 1, false);
+    expect(visible.ptyMessages()).toEqual(visibleMessages);
 
-    client.setPtyStreamingPaused(true);
-    second.sent = [];
-    client.setPtyStreamingPaused(false);
-    expect(second.ptyMessages()).toEqual(restored);
-
-    expect(client.sendResize(hiddenPane, 124, 30)).toBe(true);
-    expect(second.ptyMessages().at(-1)).toEqual({ type: 'pty:resize', paneId: hiddenPane, cols: 124, rows: 30 });
-    client.disconnect();
+    expect(hiddenClient.sendResize(paneId, 124, 30)).toBe(true);
+    hiddenClient.subscribePane(paneId, vi.fn());
+    expect(secondHidden.ptyMessages()).toEqual([{ type: 'pty:resize', paneId, cols: 124, rows: 30 }, subscribe]);
+    hiddenClient.disconnect();
+    visibleClient.disconnect();
   });
 
   it('keeps the grid through disconnect while subscribed and drops it with the last listener', () => {
@@ -385,14 +453,14 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     expect(first.ptyMessages()).toEqual([]);
     const unsubscribeA = client.subscribePane(paneId, vi.fn());
     const unsubscribeB = client.subscribePane(paneId, vi.fn());
-    expect(first.ptyMessages()).toEqual([subscribeMessage, resizeMessage]);
+    expect(first.ptyMessages()).toEqual([resizeMessage, subscribeMessage]);
 
     unsubscribeA();
     client.disconnect();
     client.connect('http://daemon.test');
     const second = MockWebSocket.instances[1]!;
     second.emitOpen();
-    expect(second.ptyMessages()).toEqual([subscribeMessage, resizeMessage]);
+    expect(second.ptyMessages()).toEqual([resizeMessage, subscribeMessage]);
 
     unsubscribeB();
     const unsubscribeC = client.subscribePane(paneId, vi.fn());

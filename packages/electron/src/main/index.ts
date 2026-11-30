@@ -58,6 +58,7 @@ import {
   shouldSuspendWindowInTray,
   type AppTrayHandle,
 } from './tray.js';
+import { shouldPersistWindowState, toWindowBoundsState } from './windowState.js';
 
 // Note: electron-vite injects `__dirname` in ESM main bundles; never redeclare `const __dirname`.
 const mainDir = dirname(fileURLToPath(import.meta.url));
@@ -78,7 +79,7 @@ let desktopConfig: DesktopConfig = structuredClone(DEFAULT_DESKTOP_CONFIG);
 let daemonBridge: DaemonBridge | null = null;
 let isAppInitialized = false;
 let pendingSecondInstanceFocus = false;
-let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
+let flushMainWindowState: (() => void) | null = null;
 let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowSuspendedInTray = false;
 let backgroundAlertWatcher: BackgroundAlertWatcher | null = null;
@@ -110,51 +111,6 @@ function isSafeExternalUrl(raw: string): boolean {
   } catch {
     return false;
   }
-}
-
-function scheduleSaveWindowState(win: BrowserWindow): void {
-  if (win.isDestroyed()) return;
-  if (saveBoundsTimer) {
-    clearTimeout(saveBoundsTimer);
-  }
-  saveBoundsTimer = setTimeout(() => {
-    saveBoundsTimer = null;
-    if (win.isDestroyed()) return;
-    const isMaximized = win.isMaximized();
-    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
-    desktopConfig = {
-      ...desktopConfig,
-      window: {
-        x: bounds.x,
-        y: bounds.y,
-        width: Math.max(960, bounds.width),
-        height: Math.max(640, bounds.height),
-        isMaximized,
-      },
-    };
-    saveDesktopConfig(desktopConfig);
-  }, 250);
-}
-
-function flushSaveWindowState(win: BrowserWindow): void {
-  if (saveBoundsTimer) {
-    clearTimeout(saveBoundsTimer);
-    saveBoundsTimer = null;
-  }
-  if (win.isDestroyed()) return;
-  const isMaximized = win.isMaximized();
-  const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
-  desktopConfig = {
-    ...desktopConfig,
-    window: {
-      x: bounds.x,
-      y: bounds.y,
-      width: Math.max(960, bounds.width),
-      height: Math.max(640, bounds.height),
-      isMaximized,
-    },
-  };
-  saveDesktopConfig(desktopConfig);
 }
 
 function sendNavigateToRenderer(view: NavigateView): void {
@@ -256,7 +212,6 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
     });
     if (!stillCanSuspend) return;
 
-    flushSaveWindowState(win);
     isWindowSuspendedInTray = true;
     win.destroy();
     startBackgroundAlertWatcher();
@@ -293,6 +248,51 @@ function createMainWindow(): BrowserWindow {
       sandbox: false,
     },
   });
+  mainWindow = win;
+
+  let revealed = false;
+  let fullscreenBlocksPersistence = false;
+  let saveBoundsTimer: NodeJS.Timeout | null = null;
+
+  const cancelWindowStateSave = () => {
+    if (saveBoundsTimer === null) return;
+    clearTimeout(saveBoundsTimer);
+    saveBoundsTimer = null;
+  };
+
+  const canPersistWindowState = () => {
+    if (mainWindow !== win || win.isDestroyed()) return false;
+    return shouldPersistWindowState({
+      revealed,
+      isVisible: win.isVisible(),
+      isMinimized: win.isMinimized(),
+      isFullScreen: win.isFullScreen(),
+      // macOS reports a resizable window as non-resizable during native fullscreen transitions.
+      isFullScreenTransitioning: fullscreenBlocksPersistence ||
+        (process.platform === 'darwin' && !win.isResizable()),
+    });
+  };
+
+  const flushSaveWindowState = () => {
+    cancelWindowStateSave();
+    if (!canPersistWindowState()) return;
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    desktopConfig = { ...desktopConfig, window: toWindowBoundsState(bounds, isMaximized) };
+    saveDesktopConfig(desktopConfig);
+  };
+  flushMainWindowState = flushSaveWindowState;
+
+  const scheduleSaveWindowState = () => {
+    if (!canPersistWindowState()) return;
+    cancelWindowStateSave();
+    saveBoundsTimer = setTimeout(flushSaveWindowState, 250);
+  };
+
+  const suspendFullscreenPersistence = () => {
+    fullscreenBlocksPersistence = true;
+    cancelWindowStateSave();
+  };
 
   if (!useNativeMenu) {
     win.removeMenu();
@@ -308,8 +308,10 @@ function createMainWindow(): BrowserWindow {
         sendNavigateToRenderer('settings');
       } else if (action === 'toggle-fullscreen') {
         event.preventDefault();
-        if (!win.isDestroyed()) {
-          win.setFullScreen(!win.isFullScreen());
+        if (!win.isDestroyed() && win.isFullScreenable()) {
+          const fullscreen = !win.isFullScreen();
+          suspendFullscreenPersistence();
+          win.setFullScreen(fullscreen);
         }
       } else if (action === 'toggle-devtools') {
         event.preventDefault();
@@ -320,31 +322,42 @@ function createMainWindow(): BrowserWindow {
     });
   }
 
-  if (restored.isMaximized) {
-    win.maximize();
-  }
-
-  let revealed = false;
   const revealWindow = () => {
-    if (revealed || win.isDestroyed()) return;
+    if (revealed || mainWindow !== win || win.isDestroyed()) return;
+    clearTimeout(revealTimer);
     revealed = true;
+    if (restored.isMaximized) {
+      win.maximize();
+    }
     win.show();
+    scheduleSaveWindowState();
   };
+  const revealTimer = setTimeout(revealWindow, 1500);
   win.once('ready-to-show', revealWindow);
-  setTimeout(revealWindow, 1500);
 
-  win.on('resize', () => scheduleSaveWindowState(win));
-  win.on('move', () => scheduleSaveWindowState(win));
-  win.on('maximize', () => scheduleSaveWindowState(win));
-  win.on('unmaximize', () => scheduleSaveWindowState(win));
-  win.on('hide', () => scheduleTrayWindowSuspend(win));
+  win.on('resize', scheduleSaveWindowState);
+  win.on('move', scheduleSaveWindowState);
+  win.on('maximize', scheduleSaveWindowState);
+  win.on('unmaximize', scheduleSaveWindowState);
+  win.on('minimize', cancelWindowStateSave);
+  win.on('restore', scheduleSaveWindowState);
+  win.on('enter-full-screen', suspendFullscreenPersistence);
+  win.on('leave-full-screen', () => {
+    fullscreenBlocksPersistence = false;
+    scheduleSaveWindowState();
+  });
+  win.on('hide', () => {
+    cancelWindowStateSave();
+    scheduleTrayWindowSuspend(win);
+  });
   win.on('show', () => {
     cancelTrayWindowSuspend();
     isWindowSuspendedInTray = false;
     stopBackgroundAlertWatcher();
+    scheduleSaveWindowState();
   });
   win.on('close', (event) => {
-    flushSaveWindowState(win);
+    flushSaveWindowState();
     const hasTray = Boolean(appTray && !appTray.isDestroyed());
     if (
       shouldHideToTrayOnClose({
@@ -358,8 +371,11 @@ function createMainWindow(): BrowserWindow {
     }
   });
   win.on('closed', () => {
-    cancelTrayWindowSuspend();
+    clearTimeout(revealTimer);
+    cancelWindowStateSave();
     if (mainWindow === win) {
+      cancelTrayWindowSuspend();
+      flushMainWindowState = null;
       mainWindow = null;
     }
   });
@@ -389,7 +405,6 @@ function createMainWindow(): BrowserWindow {
     void win.loadFile(join(mainDir, '../renderer/index.html'));
   }
 
-  mainWindow = win;
   return win;
 }
 
@@ -631,11 +646,9 @@ async function performShutdown(): Promise<void> {
   stopBackgroundAlertWatcher();
   // Destroy all renderer windows first so WebSocket clients disconnect cleanly
   // before the embedded daemon shuts down (avoiding ERR_CONNECTION_REFUSED logs).
+  flushMainWindowState?.();
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      flushSaveWindowState(win);
-      win.destroy();
-    }
+    if (!win.isDestroyed()) win.destroy();
   }
   mainWindow = null;
 
