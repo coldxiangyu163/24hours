@@ -496,4 +496,34 @@ describe('board review escalations', () => {
       expect(getTask(source.id, task.id).status).toBe(task.status);
     }
   });
+
+  it('keeps the newest 100 alerts when an older task alert is acknowledged', async () => {
+    const reviewTask = makeTask('review', source.id, 'review');
+    const escalation = makeEscalation(reviewTask);
+    const older = {
+      ...makeEscalation(doneTask), kind: 'merge_ready' as const, createdAt: '2026-11-26T00:00:00.000Z',
+    };
+    const acknowledgedAt = '2026-11-28T00:00:00.000Z';
+    const newer = Array.from({ length: 99 }, (_, index) => ({
+      ...older,
+      id: `acknowledged-${index}`,
+      acknowledged: true,
+      acknowledgedAt,
+      createdAt: new Date(Date.parse(timestamp) + (99 - index) * 1000).toISOString(),
+    }));
+    await act(() => useAppStore.setState({ tasks: [reviewTask, doneTask], alerts: [...newer, escalation] }));
+    expect(byId('alerts-count').textContent).toBe('1');
+    expect(byId('board-alerts-banner').textContent).toContain(escalation.title);
+
+    await act(() => useAppStore.getState().handleWsEvent({
+      type: 'alert:updated',
+      workspaceId: source.id,
+      alert: { ...older, acknowledged: true, acknowledgedAt },
+      ts: acknowledgedAt,
+    }));
+
+    expect(useAppStore.getState().alerts).toEqual([...newer, escalation]);
+    expect(byId('alerts-count').textContent).toBe('1');
+    expect(byId('board-alerts-banner').textContent).toContain(escalation.title);
+  });
 });

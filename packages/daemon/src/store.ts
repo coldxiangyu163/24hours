@@ -1453,9 +1453,26 @@ export class DaemonStore {
     patch: InternalTaskUpdatePatch,
     actor = 'user',
   ): Task | undefined {
-    const existing = this.resolveTask(workspaceId, taskRef);
-    if (!existing) return undefined;
-    const resolvedTaskId = existing.id;
+    return this.updateTaskWith(workspaceId, taskRef, patch, actor, (_previous, updated) => updated);
+  }
+
+  /** Run synchronous database writes alongside the task update and return their result after commit. */
+  updateTaskWith<T>(
+    workspaceId: string,
+    taskRef: string,
+    patch: InternalTaskUpdatePatch,
+    actor: string,
+    afterUpdate: (previous: Task, updated: Task) => T,
+  ): T | undefined {
+    return this.runInTransaction(() => {
+      const previous = this.resolveTask(workspaceId, taskRef);
+      if (!previous) return undefined;
+      return afterUpdate(previous, this.writeTask(previous, patch, actor));
+    });
+  }
+
+  private writeTask(existing: Task, patch: InternalTaskUpdatePatch, actor: string): Task {
+    const { id: resolvedTaskId, workspaceId } = existing;
 
     const now = new Date().toISOString();
     const title = patch.title !== undefined ? patch.title.trim() : existing.title;
@@ -1511,75 +1528,73 @@ export class DaemonStore {
     const metadata =
       patch.metadata === undefined ? existing.metadata : (patch.metadata ?? undefined);
 
-    return this.runInTransaction(() => {
-      this.db
-        .prepare(
-          `UPDATE tasks SET
-            title = ?, description = ?, conclusion = ?, status = ?, priority = ?, labels_json = ?,
-            attachments_json = ?, archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
-            review_round = ?, max_review_rounds = ?, verified_sha = ?, reviewed_sha = ?,
-            merged_sha = ?, last_verify_result_json = ?, last_review_verdict_json = ?,
-            review_verdicts_json = ?, metadata_json = ?, updated_at = ?
-           WHERE workspace_id = ? AND id = ?`,
-        )
-        .run(
-          title,
-          description,
-          conclusion,
-          status,
-          priority,
-          JSON.stringify(labels),
-          JSON.stringify(attachments),
-          archived ? 1 : 0,
-          assignedPaneId ?? null,
-          branchName ?? null,
-          worktreePath ?? null,
-          reviewRound,
-          maxReviewRounds,
-          verifiedSha ?? null,
-          reviewedSha ?? null,
-          mergedSha ?? null,
-          lastVerifyResult ? JSON.stringify(lastVerifyResult) : null,
-          lastReviewVerdict ? JSON.stringify(lastReviewVerdict) : null,
-          reviewVerdicts ? JSON.stringify(reviewVerdicts) : null,
-          metadata ? JSON.stringify(metadata) : null,
-          now,
-          workspaceId,
-          resolvedTaskId,
-        );
+    this.db
+      .prepare(
+        `UPDATE tasks SET
+          title = ?, description = ?, conclusion = ?, status = ?, priority = ?, labels_json = ?,
+          attachments_json = ?, archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
+          review_round = ?, max_review_rounds = ?, verified_sha = ?, reviewed_sha = ?,
+          merged_sha = ?, last_verify_result_json = ?, last_review_verdict_json = ?,
+          review_verdicts_json = ?, metadata_json = ?, updated_at = ?
+         WHERE workspace_id = ? AND id = ?`,
+      )
+      .run(
+        title,
+        description,
+        conclusion,
+        status,
+        priority,
+        JSON.stringify(labels),
+        JSON.stringify(attachments),
+        archived ? 1 : 0,
+        assignedPaneId ?? null,
+        branchName ?? null,
+        worktreePath ?? null,
+        reviewRound,
+        maxReviewRounds,
+        verifiedSha ?? null,
+        reviewedSha ?? null,
+        mergedSha ?? null,
+        lastVerifyResult ? JSON.stringify(lastVerifyResult) : null,
+        lastReviewVerdict ? JSON.stringify(lastReviewVerdict) : null,
+        reviewVerdicts ? JSON.stringify(reviewVerdicts) : null,
+        metadata ? JSON.stringify(metadata) : null,
+        now,
+        workspaceId,
+        resolvedTaskId,
+      );
 
-      if (status !== existing.status) {
-        this.addTaskEvent({
-          taskId: resolvedTaskId,
-          workspaceId,
-          type: 'status_changed',
-          actor,
-          summary: `Moved from ${existing.status} to ${status}`,
-          payload: { from: existing.status, to: status },
-        });
-      }
-      if (archived !== existing.archived) {
-        this.addTaskEvent({
-          taskId: resolvedTaskId,
-          workspaceId,
-          type: archived ? 'archived' : 'unarchived',
-          actor,
-          summary: archived ? 'Task archived' : 'Task unarchived',
-        });
-      }
-      if (assignedPaneId !== existing.assignedPaneId && assignedPaneId) {
-        this.addTaskEvent({
-          taskId: resolvedTaskId,
-          workspaceId,
-          type: 'assigned',
-          actor,
-          summary: `Assigned to pane ${assignedPaneId}`,
-          payload: { assignedPaneId },
-        });
-      }
+    if (status !== existing.status) {
+      this.addTaskEvent({
+        taskId: resolvedTaskId,
+        workspaceId,
+        type: 'status_changed',
+        actor,
+        summary: `Moved from ${existing.status} to ${status}`,
+        payload: { from: existing.status, to: status },
+      });
+    }
+    if (archived !== existing.archived) {
+      this.addTaskEvent({
+        taskId: resolvedTaskId,
+        workspaceId,
+        type: archived ? 'archived' : 'unarchived',
+        actor,
+        summary: archived ? 'Task archived' : 'Task unarchived',
+      });
+    }
+    if (assignedPaneId !== existing.assignedPaneId && assignedPaneId) {
+      this.addTaskEvent({
+        taskId: resolvedTaskId,
+        workspaceId,
+        type: 'assigned',
+        actor,
+        summary: `Assigned to pane ${assignedPaneId}`,
+        payload: { assignedPaneId },
+      });
+    }
 
-      return this.getTask(resolvedTaskId)!;
-    });
+    return this.getTask(resolvedTaskId)!;
   }
 
   deleteTask(workspaceId: string, taskRef: string): boolean {

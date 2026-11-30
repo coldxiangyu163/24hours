@@ -25,8 +25,8 @@ import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import type { GitManager } from './gitManager.js';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 import type { PtyManager } from './ptyManager.js';
-import type { DaemonStore, InternalTaskUpdatePatch } from './store.js';
-import { acknowledgeTaskTransitionAlerts } from './taskAlerts.js';
+import type { CreateAlertRecordInput, DaemonStore, InternalTaskUpdatePatch } from './store.js';
+import { updateTaskWithAlerts } from './taskAlerts.js';
 
 export interface OrchestratorCallbacks {
   onBoardUpdated?: (
@@ -301,10 +301,22 @@ export class Orchestrator {
     actor: string,
     clearEscalation = false,
   ): Task {
-    const updated = this.store.updateTask(task.workspaceId, task.id, patch, actor);
-    if (!updated) return task;
-    acknowledgeTaskTransitionAlerts(this.store, task, updated, this.callbacks.onAlertUpdated, clearEscalation);
-    return updated;
+    const { workspaceId, id } = task;
+    const nextPatch = task.status === 'done' ? { ...patch, status: task.status } : patch;
+    const result = updateTaskWithAlerts(this.store, workspaceId, id, nextPatch, actor, clearEscalation);
+    if (!result) return task;
+    for (const alert of result.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+    return result.task;
+  }
+
+  private publishTaskReviewAlert(
+    task: Task,
+    input: Pick<CreateAlertRecordInput, 'kind' | 'severity' | 'title' | 'message' | 'paneId'>,
+  ): void {
+    const current = this.store.getTask(task.id);
+    if (!current || current.archived || current.status === 'done') return;
+    const alert = this.store.createAlert({ ...input, workspaceId: current.workspaceId, taskId: current.id });
+    this.callbacks.onAlertCreated?.(current.workspaceId, alert);
   }
 
   private async withTaskOperation<T>(taskId: string, run: () => Promise<T>): Promise<T> {
@@ -694,8 +706,8 @@ export class Orchestrator {
         },
       });
 
-      const alert = this.store.createAlert({
-        workspaceId,
+      this.callbacks.onHandoffCreated?.(workspaceId, handoff);
+      this.publishTaskReviewAlert(task, {
         kind: 'review_escalated',
         severity: 'warning',
         title: manualEscalation
@@ -704,11 +716,7 @@ export class Orchestrator {
         message: manualEscalation
           ? `Manual escalation requested ("${req.message.slice(0, 180)}"), but no Advisor pane is configured — human review is needed.`
           : `Task reached ${reviewRound}/${maxRounds} review rounds, and no Advisor pane is configured — human review is needed.`,
-        taskId: task.id,
       });
-
-      this.callbacks.onHandoffCreated?.(workspaceId, handoff);
-      this.callbacks.onAlertCreated?.(workspaceId, alert);
       this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
 
       return { handoff, task, escalated: true };
@@ -807,8 +815,7 @@ export class Orchestrator {
         },
       });
 
-      const alert = this.store.createAlert({
-        workspaceId,
+      this.publishTaskReviewAlert(task, {
         kind: 'review_escalated',
         severity: 'warning',
         title: manualEscalation
@@ -818,9 +825,7 @@ export class Orchestrator {
           ? `Task was manually escalated to Advisor (${advisorPane!.name}): ${req.message.slice(0, 200)}`
           : `Task reached ${reviewRound}/${maxRounds} review rounds and was automatically escalated to Advisor (${advisorPane!.name}).`,
         paneId: advisorPane!.id,
-        taskId: task.id,
       });
-      this.callbacks.onAlertCreated?.(workspaceId, alert);
     } else {
       this.store.addTaskEvent({
         taskId: task.id,
@@ -837,11 +842,12 @@ export class Orchestrator {
       });
     }
 
-    this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
+    const currentTask = this.store.getTask(task.id);
+    if (currentTask) this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', currentTask);
 
     return {
       handoff,
-      task,
+      task: currentTask ?? task,
       escalated,
     };
   }
@@ -1263,16 +1269,13 @@ export class Orchestrator {
           },
         });
 
-        const alert = this.store.createAlert({
-          workspaceId,
+        this.publishTaskReviewAlert(task, {
           kind: 'review_escalated',
           severity: 'warning',
           title: `Review escalated to Advisor: ${task.title}`,
           message: `Round ${verdictRound}/${maxRounds} (${req.decision}): ${req.summary}`,
           paneId: advisorPane.id,
-          taskId: task.id,
         });
-        this.callbacks.onAlertCreated?.(workspaceId, alert);
       } else {
         // No Advisor pane configured (e.g. 2-Pane Dev+Review): NEVER self-loop back to reviewerPane!
         this.store.addTaskEvent({
@@ -1290,15 +1293,12 @@ export class Orchestrator {
           },
         });
 
-        const alert = this.store.createAlert({
-          workspaceId,
+        this.publishTaskReviewAlert(task, {
           kind: 'review_escalated',
           severity: 'warning',
           title: `Human review needed (no Advisor pane): ${task.title}`,
           message: `No Advisor pane is present in this workspace. Round ${verdictRound}/${maxRounds} (${req.decision}): ${req.summary}`,
-          taskId: task.id,
         });
-        this.callbacks.onAlertCreated?.(workspaceId, alert);
       }
     } else if (shouldRouteToAdvisorSynthesis && advisorPane) {
       handoff = await this.sendAdvisorSynthesis(
@@ -1307,16 +1307,13 @@ export class Orchestrator {
         formatCollectedReviews(reviewPanes, votesByPane),
       );
     } else if (req.decision === 'approved' && consensusReached) {
-      const alert = this.store.createAlert({
-        workspaceId,
+      this.publishTaskReviewAlert(task, {
         kind: 'merge_ready',
         severity: 'info',
         title: `Ready to merge: ${task.title}`,
         message: `Approved by ${reviewerPane.name}${resolvedHeadSha ? ` at SHA ${resolvedHeadSha.slice(0, 8)}` : ''}.`,
         paneId: reviewerPane.id,
-        taskId: task.id,
       });
-      this.callbacks.onAlertCreated?.(workspaceId, alert);
 
       if (req.notifyPaneId) {
         handoff = await this.sendToPane(
@@ -1371,11 +1368,12 @@ export class Orchestrator {
       );
     }
 
-    this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
+    const currentTask = this.store.getTask(task.id);
+    if (currentTask) this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', currentTask);
 
     return {
       verdict,
-      task,
+      task: currentTask ?? task,
       escalated,
       handoff,
       roundVerdicts,

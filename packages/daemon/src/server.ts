@@ -53,7 +53,7 @@ import { PatrolEngine } from './patrolEngine.js';
 import { PtyManager } from './ptyManager.js';
 import { CliScanner } from './scanner.js';
 import { DaemonStore } from './store.js';
-import { acknowledgeTaskTransitionAlerts } from './taskAlerts.js';
+import { updateTaskWithAlerts } from './taskAlerts.js';
 
 export interface DaemonServerOptions {
   host?: string;
@@ -1226,9 +1226,8 @@ export async function startDaemonServer(
               );
               return;
             }
-            const previous = store.getTask(taskId);
-            const updated = store.updateTask(workspaceId, taskId, validated.data);
-            if (!previous || !updated) {
+            const result = updateTaskWithAlerts(store, workspaceId, taskId, validated.data);
+            if (!result) {
               sendError(
                 res,
                 404,
@@ -1239,7 +1238,8 @@ export async function startDaemonServer(
               );
               return;
             }
-            acknowledgeTaskTransitionAlerts(store, previous, updated, broadcastAlertUpdated);
+            const { task: updated, acknowledgedAlerts } = result;
+            for (const alert of acknowledgedAlerts) broadcastAlertUpdated(workspaceId, alert);
             if (updated.status === 'done' || updated.archived) {
               ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);
             }

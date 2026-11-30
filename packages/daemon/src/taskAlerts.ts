@@ -1,5 +1,5 @@
 import type { Alert, AlertKind, Task } from '@24hours/shared';
-import type { DaemonStore } from './store.js';
+import type { DaemonStore, InternalTaskUpdatePatch } from './store.js';
 
 export const TASK_COMPLETION_ALERT_KINDS = ['review_escalated', 'merge_ready'] as const;
 
@@ -7,14 +7,15 @@ const REVIEW_ESCALATED = ['review_escalated'] as const;
 const MERGE_READY = ['merge_ready'] as const;
 const NO_ALERTS: readonly AlertKind[] = [];
 
-type TaskAlertState = Pick<Task, 'status' | 'archived'>;
+type TaskAlertState = Pick<Task, 'status'>;
 
 function resolveStaleAlertKindsForTaskTransition(
   previous: TaskAlertState,
   next: TaskAlertState,
   clearEscalation: boolean,
+  archiveRequested: boolean,
 ): readonly AlertKind[] {
-  if ((previous.status !== 'done' && next.status === 'done') || (!previous.archived && next.archived)) {
+  if (archiveRequested || (previous.status !== 'done' && next.status === 'done')) {
     return TASK_COMPLETION_ALERT_KINDS;
   }
 
@@ -26,16 +27,16 @@ function resolveStaleAlertKindsForTaskTransition(
   return NO_ALERTS;
 }
 
-export function acknowledgeTaskTransitionAlerts(
+export function updateTaskWithAlerts(
   store: DaemonStore,
-  previous: Task,
-  next: Task,
-  onAlertUpdated?: (workspaceId: string, alert: Alert) => void,
+  workspaceId: string,
+  taskId: string,
+  patch: InternalTaskUpdatePatch,
+  actor = 'user',
   clearEscalation = false,
-): void {
-  const kinds = resolveStaleAlertKindsForTaskTransition(previous, next, clearEscalation);
-  if (kinds.length === 0) return;
-  for (const alert of store.acknowledgeAlertsByTask(next.workspaceId, next.id, kinds)) {
-    onAlertUpdated?.(next.workspaceId, alert);
-  }
+): { task: Task; acknowledgedAlerts: Alert[] } | undefined {
+  return store.updateTaskWith(workspaceId, taskId, patch, actor, (previous, task) => {
+    const kinds = resolveStaleAlertKindsForTaskTransition(previous, task, clearEscalation, patch.archived === true);
+    return { task, acknowledgedAlerts: store.acknowledgeAlertsByTask(workspaceId, task.id, kinds) };
+  });
 }

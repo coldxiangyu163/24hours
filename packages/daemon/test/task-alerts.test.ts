@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { request } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,9 +10,11 @@ import {
   API_ROUTES,
   type Alert,
   type AlertKind,
+  type MergeTaskResponse,
   type HandoffKind,
   type PaneConfig,
   type RecordReviewRequest,
+  type RecordReviewResponse,
   type ReviewMode,
   type Task,
   type TaskResponse,
@@ -26,6 +29,55 @@ const tempDirs: string[] = [];
 const paneDefaults = {
   adapterId: 'shell', autoRestart: false, persistent: false,
 } as const;
+
+async function streamTaskMutation<T>(
+  daemon: DaemonServerHandle,
+  path: string,
+  method: 'PATCH' | 'POST',
+  payload: object,
+  beforeBody: () => Promise<void>,
+): Promise<{ status: number | undefined; body: T }> {
+  const routeRead = Promise.withResolvers<void>();
+  const resolveTask = daemon.store.resolveTask.bind(daemon.store);
+  const spy = vi.spyOn(daemon.store, 'resolveTask').mockImplementationOnce((...args) => {
+    const task = resolveTask(...args);
+    routeRead.resolve();
+    return task;
+  });
+  const json = JSON.stringify(payload);
+  const pending = request(`${daemon.url}${path}`, {
+    method, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json) },
+  });
+  const response = once(pending, 'response') as Promise<[IncomingMessage]>;
+  void response.catch(() => {});
+  try {
+    pending.flushHeaders();
+    await routeRead.promise;
+    await beforeBody();
+    pending.end(json);
+    const [completed] = await response;
+    completed.setEncoding('utf8');
+    let body = '';
+    for await (const chunk of completed) body += chunk;
+    return { status: completed.statusCode, body: JSON.parse(body) as T };
+  } finally {
+    pending.destroy();
+    spy.mockRestore();
+  }
+}
+
+function failAcknowledgement(daemon: DaemonServerHandle): () => void {
+  daemon.database.db.exec(`
+    CREATE TEMP TRIGGER fail_alert_ack BEFORE UPDATE OF acknowledged ON alerts
+    WHEN OLD.acknowledged = 0 AND NEW.acknowledged = 1
+    BEGIN SELECT RAISE(ABORT, 'injected alert acknowledgement failure'); END
+  `);
+  return () => daemon.database.db.exec('DROP TRIGGER fail_alert_ack');
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
 
 async function subscribe(daemon: DaemonServerHandle, workspaceId: string) {
   const socket = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}${API_ROUTES.WS}`);
@@ -52,7 +104,7 @@ async function subscribe(daemon: DaemonServerHandle, workspaceId: string) {
   };
 }
 
-async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes') {
+async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes', withAdvisor = true) {
   const root = mkdtempSync(join(tmpdir(), '24h-task-alerts-'));
   tempDirs.push(root);
   const sourceDir = join(root, 'source');
@@ -71,7 +123,9 @@ async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes') {
       { ...paneDefaults, name: 'Dev', role: 'dev', permissionScope: 'workspace-write', order: 0 },
       { ...paneDefaults, name: 'Review A', role: 'review', permissionScope: 'read-only', order: 1 },
       { ...paneDefaults, name: 'Review B', role: 'review', permissionScope: 'read-only', order: 2 },
-      { ...paneDefaults, name: 'Advisor', role: 'advisor', permissionScope: 'read-only', order: 3 },
+      ...(withAdvisor ? [{
+        ...paneDefaults, name: 'Advisor', role: 'advisor', permissionScope: 'read-only', order: 3,
+      } as const] : []),
     ],
   });
   const target = store.createWorkspace({ name: 'Target', repoPath: targetDir, panes: [] });
@@ -82,10 +136,11 @@ async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes') {
   const alert = (task: Task, kind: AlertKind) => store.createAlert({
     workspaceId: task.workspaceId, taskId: task.id, kind, severity: 'info', title: kind, message: '',
   });
+  const send = (path: string, method: string, body: object) => fetch(`${daemon.url}${path}`, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
   const mutate = async (path: string, method: string, body: object): Promise<Task> => {
-    const response = await fetch(`${daemon.url}${path}`, {
-      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
+    const response = await send(path, method, body);
     expect(response.status).toBe(200);
     return ((await response.json()) as TaskResponse).task;
   };
@@ -110,7 +165,7 @@ async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes') {
     }
     for (const original of untouched) expect(store.getAlert(original.id)).toEqual(original);
   };
-  return { daemon, workspace, target, dev, reviewA, reviewB, advisor, ws, task, alert, patch, review, handoff, expectAcknowledged };
+  return { daemon, workspace, target, dev, reviewA, reviewB, advisor, ws, task, alert, send, patch, review, handoff, expectAcknowledged };
 }
 
 afterEach(async () => {
@@ -172,33 +227,217 @@ describe('task alert lifecycle', () => {
   it('uses the status at the time a streamed PATCH body finishes', async () => {
     const f = await fixture();
     const task = f.task('active');
-    const originalResolveTask = f.daemon.store.resolveTask.bind(f.daemon.store);
-    const routeRead = Promise.withResolvers<void>();
-    const spy = vi.spyOn(f.daemon.store, 'resolveTask').mockImplementationOnce((...args) => {
-      const resolved = originalResolveTask(...args);
-      routeRead.resolve();
-      return resolved;
-    });
-    const body = JSON.stringify({ status: 'review' });
-    const pending = request(`${f.daemon.url}${API_ROUTES.task(f.workspace.id, task.id)}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-    });
-    const response = once(pending, 'response');
-    try {
-      pending.flushHeaders();
-      await routeRead.promise;
+    const path = API_ROUTES.task(f.workspace.id, task.id);
+    const readiness: Alert[] = [];
+    const completed = await streamTaskMutation<TaskResponse>(f.daemon, path, 'PATCH', { status: 'review' }, async () => {
       expect((await f.patch(task, { status: 'ready' })).status).toBe('ready');
-      const readiness = f.alert(task, 'merge_ready');
-      pending.end(body);
-      const [completed] = await response;
-      completed.resume();
-      expect(completed.statusCode).toBe(200);
-      expect(f.daemon.store.getTask(task.id)?.status).toBe('review');
-      await f.expectAcknowledged([readiness]);
+      readiness.push(f.alert(task, 'merge_ready'));
+    });
+
+    expect(completed.status).toBe(200);
+    expect(completed.body.task.status).toBe('review');
+    expect(f.daemon.store.getTask(task.id)?.status).toBe('review');
+    await f.expectAcknowledged(readiness);
+  });
+
+  it('clears both legacy alert kinds when an already archived task is explicitly archived again', async () => {
+    const f = await fixture();
+    const task = f.task('review');
+    expect((await f.patch(task, { archived: true })).archived).toBe(true);
+    const escalation = f.alert(task, 'review_escalated');
+    const readiness = f.alert(task, 'merge_ready');
+    const unrelated = f.alert(task, 'human_input_needed');
+
+    expect((await f.patch(task, { archived: true })).archived).toBe(true);
+    await f.expectAcknowledged([escalation, readiness], [unrelated]);
+    expect(f.daemon.store.listTaskEvents(task.id).filter((event) => event.type === 'archived')).toHaveLength(1);
+  });
+
+  it.each(['PATCH', 'Advisor approval'] as const)('rolls back %s when alert acknowledgement fails', async (via) => {
+    const f = await fixture();
+    const { store } = f.daemon;
+    const task = f.task('review', { escalatedToAdvisor: true });
+    const escalation = f.alert(task, 'review_escalated');
+    const before = store.getTask(task.id);
+    const history = store.listTaskEvents(task.id);
+    const send = via === 'PATCH'
+      ? () => f.send(API_ROUTES.task(f.workspace.id, task.id), 'PATCH', { status: 'ready' })
+      : () => f.send(API_ROUTES.taskReview(f.workspace.id, task.id), 'POST', {
+          reviewerPaneId: f.advisor.id, decision: 'approved', summary: 'Approved with checks',
+        });
+    const recover = failAcknowledgement(f.daemon);
+    const failed = await send();
+
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain('injected alert acknowledgement failure');
+    expect(store.getTask(task.id)).toEqual(before);
+    expect(store.listTaskEvents(task.id)).toEqual(history);
+    await f.expectAcknowledged([], [escalation]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated' || event.type === 'alert:created')).toEqual([]);
+
+    recover();
+    const retry = await send();
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ task: { status: 'ready' } });
+    expect(store.listTaskEvents(task.id).filter((event) => event.type === 'status_changed')).toHaveLength(1);
+    if (via === 'Advisor approval') {
+      expect(store.getTask(task.id)?.reviewVerdicts).toMatchObject([{ decision: 'approved', reviewerPaneId: f.advisor.id }]);
+      expect(store.listTaskEvents(task.id).filter((event) => event.type === 'review_recorded')).toHaveLength(1);
+    }
+    await f.expectAcknowledged([escalation]);
+  });
+
+  it('rolls back the merge audit and retries after Git already squashed and removed its worktree', async () => {
+    const f = await fixture();
+    const { store } = f.daemon;
+    const workspace = store.updateWorkspace(f.workspace.id, { worktreeEnabled: true, defaultBranch: 'main' })!;
+    const repo = workspace.repoPath;
+    git(repo, ['init', '-b', 'main']);
+    git(repo, ['config', 'user.name', '24hours Test']);
+    git(repo, ['config', 'user.email', 'test@24hours.local']);
+    git(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+    const task = f.task('ready');
+    const { worktreePath, branchName } = await f.daemon.gitManager.ensureTaskWorktree(workspace, task);
+    writeFileSync(join(worktreePath, 'task-change.txt'), 'change for SQLite rollback test\n');
+    git(worktreePath, ['add', 'task-change.txt']);
+    git(worktreePath, ['commit', '-m', 'Implement task change']);
+    const expectedHeadSha = git(worktreePath, ['rev-parse', 'HEAD']);
+    const escalation = f.alert(task, 'review_escalated');
+    const readiness = f.alert(task, 'merge_ready');
+    const input = f.alert(task, 'human_input_needed');
+    const before = store.getTask(task.id);
+    const history = store.listTaskEvents(task.id);
+    const send = (sha = expectedHeadSha) => f.send(API_ROUTES.taskMerge(workspace.id, task.id), 'POST', {
+      expectedHeadSha: sha, strategy: 'squash', confirmHumanApproval: true, cleanupWorktree: true,
+    });
+    await f.ws.flush();
+    f.ws.events.length = 0;
+    const recover = failAcknowledgement(f.daemon);
+    const failed = await send();
+
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain('injected alert acknowledgement failure');
+    expect(store.getTask(task.id)).toEqual(before);
+    expect(store.listTaskEvents(task.id)).toEqual(history);
+    await f.expectAcknowledged([], [escalation, readiness, input]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated' || event.type === 'alert:created')).toEqual([]);
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(git(repo, ['branch', '--list', branchName])).toBe('');
+    expect(git(repo, ['show', 'HEAD:task-change.txt'])).toBe('change for SQLite rollback test');
+    const mergedSha = git(repo, ['rev-parse', 'HEAD']);
+
+    recover();
+    const wrongSha = `${expectedHeadSha[0] === '0' ? '1' : '0'}${expectedHeadSha.slice(1)}`;
+    const rejected = await send(wrongSha);
+    expect(rejected.status).toBe(409);
+    expect(await rejected.text()).toContain('SHA_MISMATCH');
+    const retry = await send();
+    expect(retry.status).toBe(200);
+    const { result, task: updated } = (await retry.json()) as MergeTaskResponse;
+    expect(result).toMatchObject({ mergedSha, headSha: expectedHeadSha, worktreeCleaned: true });
+    expect(updated).toMatchObject({ status: 'done', mergedSha });
+    expect(updated.worktreePath).toBeUndefined();
+    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(mergedSha);
+    expect(store.listTaskEvents(task.id).filter((event) => event.type === 'merged'))
+      .toMatchObject([{ payload: { mergedSha, worktreeCleaned: true } }]);
+    await f.expectAcknowledged([escalation, readiness], [input]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated'))
+      .toMatchObject([{ reason: 'task_merged', task: { id: task.id, status: 'done' } }]);
+  });
+
+  it.each([
+    { via: 'approval', withAdvisor: true, completed: { archived: true } },
+    { via: 'review', withAdvisor: true, completed: { archived: true } },
+    { via: 'review', withAdvisor: false, completed: { archived: true } },
+    { via: 'handoff', withAdvisor: true, completed: { archived: true } },
+    { via: 'handoff', withAdvisor: false, completed: { archived: true } },
+    { via: 'review', withAdvisor: false, completed: { status: 'done' } },
+    { via: 'handoff', withAdvisor: false, completed: { status: 'done' } },
+  ] as const)('retains late $via audit after $completed with Advisor=$withAdvisor', async ({ via, withAdvisor, completed }) => {
+    const f = await fixture('advisor_synthesizes', withAdvisor);
+    const { store } = f.daemon;
+    const task = f.task('review');
+    const escalation = f.alert(task, 'review_escalated');
+    const readiness = f.alert(task, 'merge_ready');
+    const approved = via === 'approval';
+    const path = via === 'handoff' ? API_ROUTES.taskHandoff(f.workspace.id, task.id) : API_ROUTES.taskReview(f.workspace.id, task.id);
+    const payload = via === 'handoff'
+      ? { fromPaneId: f.reviewA.id, toPaneId: f.advisor?.id ?? f.dev.id, kind: 'advisor_escalation', message: 'Late escalation' }
+      : { reviewerPaneId: approved ? f.advisor.id : f.reviewA.id, decision: approved ? 'approved' : 'escalated', summary: 'Late verdict', notifyPaneId: approved ? f.dev.id : undefined };
+    const response = await streamTaskMutation<RecordReviewResponse>(f.daemon, path, 'POST', payload, async () => {
+      expect(await f.patch(task, completed)).toMatchObject(completed);
+      await f.expectAcknowledged([escalation, readiness]);
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.task).toMatchObject(completed);
+    expect(store.getTask(task.id)).toMatchObject(completed);
+    const history = store.listTaskEvents(task.id);
+    if (via !== 'handoff') {
+      expect(response.body.verdict.decision).toBe(approved ? 'approved' : 'escalated');
+      expect(store.getTask(task.id)?.reviewVerdicts).toContainEqual(response.body.verdict);
+      expect(history).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'review_recorded' })]));
+    }
+    if (!approved) expect(history).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'escalated' })]));
+    if (via === 'handoff' || withAdvisor) {
+      expect(response.body.handoff).toMatchObject({ taskId: task.id, kind: approved ? 'review_approved' : 'advisor_escalation' });
+      expect(store.listHandoffs(f.workspace.id, { taskId: task.id })).toContainEqual(response.body.handoff);
+    }
+    await f.expectAcknowledged([escalation, readiness]);
+    expect(store.listAlerts(f.workspace.id, { unacknowledgedOnly: true })).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'alert:created')).toEqual([]);
+  });
+
+  it.each(['review', 'handoff'] as const)('uses the archived task after %s escalation delivery resumes', async (via) => {
+    const f = await fixture();
+    const task = f.task('review');
+    const previous = f.alert(task, 'review_escalated');
+    const { orchestrator, store } = f.daemon;
+    const sendToPane = orchestrator.sendToPane.bind(orchestrator);
+    const sent = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const spy = vi.spyOn(orchestrator, 'sendToPane').mockImplementationOnce(async (...args) => {
+      const handoff = await sendToPane(...args);
+      sent.resolve();
+      await resume.promise;
+      return handoff;
+    });
+    const operation = via === 'review' ? f.review(task, f.reviewA, 'escalated')
+      : f.handoff(task, f.reviewA, f.advisor, 'advisor_escalation');
+    try {
+      await Promise.race([sent.promise, operation.then(() => { throw new Error('Escalation skipped pane delivery'); })]);
+      expect((await f.patch(task, { archived: true })).archived).toBe(true);
+      await f.expectAcknowledged([previous]);
     } finally {
-      pending.destroy();
+      resume.resolve();
       spy.mockRestore();
     }
+
+    expect((await operation).archived).toBe(true);
+    expect(store.listHandoffs(f.workspace.id, { taskId: task.id })).toMatchObject([{ kind: 'advisor_escalation' }]);
+    expect(store.listTaskEvents(task.id)).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'escalated' })]));
+    await f.expectAcknowledged([previous]);
+    expect(store.listAlerts(f.workspace.id, { unacknowledgedOnly: true })).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'alert:created')).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'board:updated').at(-1))
+      .toMatchObject({ task: { id: task.id, archived: true } });
+  });
+
+  it('does not recreate an escalation when a streamed handoff outlives task deletion', async () => {
+    const f = await fixture();
+    const task = f.task('review');
+    const previous = f.alert(task, 'review_escalated');
+    const payload = { fromPaneId: f.reviewA.id, toPaneId: f.advisor.id, kind: 'advisor_escalation', message: 'Late escalation' };
+    const response = await streamTaskMutation(f.daemon, API_ROUTES.taskHandoff(f.workspace.id, task.id), 'POST', payload, async () => {
+      const deleted = await fetch(`${f.daemon.url}${API_ROUTES.task(f.workspace.id, task.id)}`, { method: 'DELETE' });
+      expect(deleted.status).toBe(200);
+    });
+
+    expect(response.status).toBe(404);
+    expect(f.daemon.store.getTask(task.id)).toBeUndefined();
+    await f.expectAcknowledged([previous]);
+    expect(f.daemon.store.listAlerts(f.workspace.id, { unacknowledgedOnly: true })).toEqual([]);
+    expect(f.ws.events.filter((event) => event.type === 'alert:created')).toEqual([]);
   });
 
   it('resolves an escalation when the Advisor advances the task by approval handoff', async () => {
