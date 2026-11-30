@@ -5,13 +5,17 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { wsClient } from '../../api/ws';
+import { isValidPtySize, wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
 
 export const DEFAULT_TERMINAL_SCROLLBACK = 3000;
+
+const TERMINAL_FONT_FAMILY = "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace";
+const FIRST_FIT_STABLE_MS = 150;
+const FIRST_FIT_LIMIT_MS = 600;
 
 export function shouldAttachWebgl(ctx: {
   isPaneVisible: boolean;
@@ -56,8 +60,8 @@ export function TerminalView({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchFocusFrameRef = useRef<number | null>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
-  const resetFitRef = useRef<(() => void) | null>(null);
-  const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
+  const stopStreamingRef = useRef<(() => void) | null>(null);
+  const lastSizeRef = useRef<PtySize | null>(null);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -82,8 +86,7 @@ export function TerminalView({
         if (visible) {
           scheduleFitRef.current?.(true);
         } else {
-          wsClient.clearDesiredResize(paneId);
-          resetFitRef.current?.();
+          stopStreamingRef.current?.();
         }
       }
       setIsDocumentVisible(documentVisible);
@@ -94,6 +97,8 @@ export function TerminalView({
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [isPaneVisible, paneId]);
+
+  useLayoutEffect(() => () => stopStreamingRef.current?.(), [paneId]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -169,7 +174,7 @@ export function TerminalView({
 
     const initialState = useAppStore.getState();
     const term = new Terminal({
-      fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace",
+      fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: initialState.terminalFontSize ?? 13,
       lineHeight: 1.32,
       cursorBlink: effectivelyVisibleRef.current,
@@ -210,66 +215,145 @@ export function TerminalView({
     let cancelled = false;
     let refreshMetrics = false;
     let resizePending = false;
-    const doFit = () => {
-      if (cancelled || !effectivelyVisibleRef.current || !container.offsetWidth || !container.offsetHeight) return;
+    const doFit = (): PtySize | undefined => {
+      if (!container.offsetWidth || !container.offsetHeight) return;
       try {
         if (refreshMetrics) {
-          // FitAddon reads xterm's cached cell dimensions. Clearing the atlas alone leaves them stale.
-          const core = (term as Terminal & { _core?: { _charSizeService?: { measure(): void } } })._core;
-          core?._charSizeService?.measure();
+          // An equivalent font value triggers xterm's public font-option remeasurement.
+          term.options.fontFamily = term.options.fontFamily === TERMINAL_FONT_FAMILY
+            ? `${TERMINAL_FONT_FAMILY} `
+            : TERMINAL_FONT_FAMILY;
           term.clearTextureAtlas?.();
         }
-        fitAddon.fit();
-        const cols = term.cols;
-        const rows = term.rows;
-        if (
-          cols > 1 &&
-          rows > 1 &&
-          (resizePending || cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows)
-        ) {
-          // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
-          resizePending = !wsClient.sendResize(paneId, cols, rows);
-          if (!resizePending) lastSizeRef.current = { cols, rows };
-        }
+        const size = fitAddon.proposeDimensions();
+        if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)) return;
+        if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
         if (refreshMetrics) {
           refreshMetrics = false;
-          term.refresh(0, Math.max(0, rows - 1));
+          term.refresh(0, term.rows - 1);
         }
         syncScrollState();
+        if (isValidPtySize(size.cols, size.rows)) return size;
       } catch {
         // ignore layout race
       }
     };
 
+    let unsubscribePty: (() => void) | null = null;
+    let subscriptionGeneration = 0;
+    let replay: { chunk: string; size?: Partial<PtySize>; tail: string[] } | null = null;
+    let replayParsing = false;
+    const writeReplay = () => {
+      if (replayParsing) return;
+      replayParsing = true;
+      // CAN cancels a partial escape sequence and its callback runs behind queued output.
+      term.write('\x18', () => {
+        if (cancelled) return;
+        const current = replay;
+        if (!current) {
+          replayParsing = false;
+          scheduleFit();
+          return;
+        }
+
+        term.reset();
+        if (current.size) term.resize(current.size.cols ?? term.cols, current.size.rows ?? term.rows);
+
+        const finishReplay = () => {
+          replayParsing = false;
+          if (cancelled || !effectivelyVisibleRef.current) return;
+          if (replay && replay !== current) writeReplay();
+          else scheduleFit();
+        };
+        if (current.chunk) term.write(current.chunk, finishReplay);
+        else finishReplay();
+      });
+    };
+
     let pendingRaf: number | null = null;
     let resizeTimer: number | null = null;
     let waitForLayout = false;
-    const fitFrame = () => {
+    let firstFitDeadline: number | null = null;
+    let firstFitSample: { size: PtySize; since: number } | null = null;
+    const fitFrame = (now: number) => {
       pendingRaf = null;
+      if (cancelled || !effectivelyVisibleRef.current) return;
       if (waitForLayout) {
         waitForLayout = false;
         pendingRaf = window.requestAnimationFrame(fitFrame);
         return;
       }
-      doFit();
+      if (replayParsing) return;
+
+      const size = doFit();
+      if (unsubscribePty) {
+        const lastSize = lastSizeRef.current;
+        if (size && (resizePending || !lastSize || size.cols !== lastSize.cols || size.rows !== lastSize.rows)) {
+          // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
+          resizePending = !wsClient.sendResize(paneId, size.cols, size.rows);
+          if (!resizePending) lastSizeRef.current = size;
+        }
+        const completedReplay = replay;
+        replay = null;
+        if (completedReplay) {
+          for (const chunk of completedReplay.tail) term.write(chunk);
+        }
+        return;
+      }
+
+      firstFitDeadline ??= now + FIRST_FIT_LIMIT_MS;
+      if (!size) {
+        firstFitSample = null;
+        if (now < firstFitDeadline) scheduleFit();
+        else firstFitDeadline = null;
+        return;
+      }
+      if (!firstFitSample || size.cols !== firstFitSample.size.cols || size.rows !== firstFitSample.size.rows) {
+        firstFitSample = { size, since: now };
+      }
+      if (now < firstFitDeadline && now - firstFitSample.since < FIRST_FIT_STABLE_MS) {
+        scheduleFit();
+        return;
+      }
+
+      // If the socket is unavailable, the desired size will be sent before subscribing on open.
+      wsClient.sendResize(paneId, size.cols, size.rows);
+      lastSizeRef.current = size;
+      const generation = ++subscriptionGeneration;
+      unsubscribePty = wsClient.subscribePane(paneId, (chunk, _seq, isReplay, replaySize) => {
+        if (generation !== subscriptionGeneration || cancelled || !effectivelyVisibleRef.current) return;
+        if (isReplay) {
+          replay = { chunk, size: replaySize, tail: [] };
+          writeReplay();
+        } else if (chunk) {
+          if (replay) replay.tail.push(chunk);
+          else term.write(chunk);
+        }
+      });
     };
     const scheduleFit = (settleLayout = false) => {
       if (cancelled || !effectivelyVisibleRef.current) return;
       waitForLayout ||= settleLayout;
       pendingRaf ??= window.requestAnimationFrame(fitFrame);
     };
-    const resetFit = () => {
+    const stopStreaming = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
       resizePending = false;
-      lastSizeRef.current = { cols: 0, rows: 0 };
+      firstFitDeadline = null;
+      firstFitSample = null;
+      lastSizeRef.current = null;
+      replay = null;
+      ++subscriptionGeneration;
+      unsubscribePty?.();
+      unsubscribePty = null;
     };
     scheduleFitRef.current = scheduleFit;
-    resetFitRef.current = resetFit;
-    scheduleFit();
+    stopStreamingRef.current = stopStreaming;
+    scheduleFit(true);
 
     const fitWithFreshMetrics = () => {
       if (cancelled) return;
@@ -414,29 +498,13 @@ export function TerminalView({
     observer.observe(container);
 
     const dataDisposable = term.onData((data) => {
+      if (!effectivelyVisibleRef.current) return;
       wsClient.sendInput(paneId, data, true);
-    });
-
-    let hasOutput = false;
-    const unsubscribePty = wsClient.subscribePane(paneId, (chunk, _seq, isReplay) => {
-      if (isReplay && hasOutput) {
-        term.reset();
-      }
-      if (chunk.length > 0) {
-        hasOutput = true;
-        term.write(chunk, () => {
-          if (cancelled) return;
-          syncScrollState();
-          if (isReplay) scheduleFit();
-        });
-      } else if (isReplay) {
-        scheduleFit();
-      }
     });
 
     return () => {
       cancelled = true;
-      resetFit();
+      stopStreaming();
       if (searchFocusFrameRef.current !== null) {
         window.cancelAnimationFrame(searchFocusFrameRef.current);
         searchFocusFrameRef.current = null;
@@ -445,13 +513,12 @@ export function TerminalView({
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
       scheduleFitRef.current = null;
-      resetFitRef.current = null;
+      stopStreamingRef.current = null;
       observer.disconnect();
       searchResultsDisposable.dispose();
       scrollDisposable.dispose();
       writeParsedDisposable.dispose();
       dataDisposable.dispose();
-      unsubscribePty();
       try {
         searchAddon.clearDecorations();
         searchAddon.dispose();
@@ -576,7 +643,7 @@ export function TerminalView({
     previousPaneRef.current = { pid: panePid, running: paneRunning };
     if (!previous) return;
     if ((panePid !== null && panePid !== previous.pid) || (paneRunning && !previous.running)) {
-      lastSizeRef.current = { cols: 0, rows: 0 };
+      lastSizeRef.current = null;
       scheduleFitRef.current?.();
     }
   }, [panePid, paneRunning]);

@@ -1211,6 +1211,19 @@ export class DaemonStore {
     return this.getPane(paneId);
   }
 
+  getPaneDimensions(paneId: string): { cols: number; rows: number } | undefined {
+    const row = this.db
+      .prepare('SELECT last_cols, last_rows FROM panes WHERE id = ?')
+      .get(paneId) as { last_cols: number | null; last_rows: number | null } | undefined;
+    if (row && row.last_cols !== null && row.last_rows !== null) {
+      return { cols: row.last_cols, rows: row.last_rows };
+    }
+  }
+
+  setPaneDimensions(paneId: string, cols: number, rows: number): void {
+    this.db.prepare('UPDATE panes SET last_cols = ?, last_rows = ? WHERE id = ?').run(cols, rows, paneId);
+  }
+
   deletePane(workspaceId: string, paneId: string): boolean {
     const res = this.db
       .prepare('DELETE FROM panes WHERE workspace_id = ? AND id = ?')

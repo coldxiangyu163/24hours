@@ -42,7 +42,7 @@ afterEach(() => {
   webgl.onContextLoss.mockClear();
 });
 
-function mountTerminal(props: Partial<TerminalViewProps> = {}) {
+function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHidden = false) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
@@ -50,17 +50,24 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
   useAppStore.setState({ panes: [] });
 
   let frameId = 0;
+  let frameTime = 0;
   const frames = new Map<number, FrameRequestCallback>();
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
     frames.set(++frameId, callback);
     return frameId;
   });
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => { frames.delete(id); });
-  const frame = () => act(() => {
+  const frame = (elapsed = 16) => act(() => {
+    frameTime += elapsed;
     for (const [id, callback] of [...frames]) {
-      if (frames.delete(id)) callback(0);
+      if (frames.delete(id)) callback(frameTime);
     }
   });
+  const settle = () => {
+    frame();
+    frame();
+    frame(150);
+  };
 
   let triggerObserver!: () => void;
   vi.stubGlobal('ResizeObserver', class {
@@ -73,7 +80,7 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
   const { promise: fontsReady, resolve: resolveFonts } = Promise.withResolvers<void>();
   const fonts = Object.assign(new EventTarget(), { ready: fontsReady });
   Object.defineProperty(document, 'fonts', { configurable: true, value: fonts });
-  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(initialDocumentHidden);
   vi.stubGlobal('devicePixelRatio', 1);
   const queries: Array<EventTarget & { media: string }> = [];
   vi.stubGlobal('matchMedia', (media: string) => {
@@ -83,7 +90,7 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
   });
 
   let terminal!: Terminal;
-  let grid = { cols: 100, rows: 30 };
+  let grid: { cols: number; rows: number } | undefined = { cols: 100, rows: 30 };
   let box = { width: 800, height: 600 };
   vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal, container) {
     terminal = this;
@@ -92,14 +99,13 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
       offsetHeight: { get: () => box.height },
     });
   });
-  const fit = vi.spyOn(FitAddon.prototype, 'fit').mockImplementation(() => terminal.resize(grid.cols, grid.rows));
+  const fit = vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockImplementation(() => grid);
   const clearAtlas = vi.spyOn(Terminal.prototype, 'clearTextureAtlas').mockImplementation(() => {});
   const refresh = vi.spyOn(Terminal.prototype, 'refresh').mockImplementation(() => {});
   const sendResize = vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
-  const clearDesiredResize = vi.spyOn(wsClient, 'clearDesiredResize');
   let receive!: Parameters<typeof wsClient.subscribePane>[1];
   const unsubscribe = vi.fn();
-  vi.spyOn(wsClient, 'subscribePane').mockImplementation((_paneId, listener) => {
+  const subscribe = vi.spyOn(wsClient, 'subscribePane').mockImplementation((_paneId, listener) => {
     receive = listener;
     return unsubscribe;
   });
@@ -125,9 +131,10 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
   render();
 
   return {
-    fit, clearAtlas, refresh, sendResize, frame, frames, render, unmount, fonts, resolveFonts, queries, unsubscribe,
-    clearDesiredResize,
+    terminal, fit, clearAtlas, refresh, sendResize, frame, frames, settle, render, unmount, fonts, resolveFonts, queries,
+    subscribe, unsubscribe,
     setGrid: (cols: number, rows: number) => { grid = { cols, rows }; },
+    clearGrid: () => { grid = undefined; },
     setBox: (width: number, height: number) => { box = { width, height }; },
     resizeWindow: () => window.dispatchEvent(new Event('resize')),
     resizeContainer: () => triggerObserver(),
@@ -135,29 +142,113 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
       hidden.mockReturnValue(value);
       act(() => document.dispatchEvent(new Event('visibilitychange')));
     },
-    receive: (chunk: string, seq: number, isReplay: boolean) => receive(chunk, seq, isReplay),
+    get receive() { return receive; },
     setPane: (state: PaneRuntimeState | null) => act(() => useAppStore.setState({ panes: state ? [state] : [] })),
   };
 }
 
-it('retries the same grid once the socket can send and de-duplicates subsequent fits', () => {
+it('waits for a stable grid before resizing or subscribing through a transient first layout', () => {
+  const view = mountTerminal();
+  view.setGrid(43, 30);
+  view.frame();
+  expect(view.fit).not.toHaveBeenCalled();
+  view.frame();
+  view.frame(120);
+  expect(view.terminal.cols).toBe(43);
+  expect(view.subscribe).not.toHaveBeenCalled();
+  expect(view.sendResize).not.toHaveBeenCalled();
+
+  view.setGrid(106, 30);
+  view.frame(30);
+  view.frame(149);
+  expect(view.subscribe).not.toHaveBeenCalled();
+  expect(view.sendResize).not.toHaveBeenCalled();
+
+  view.frame(1);
+  expect(view.sendResize).toHaveBeenCalledExactlyOnceWith(paneId, 106, 30);
+  expect(view.subscribe).toHaveBeenCalledExactlyOnceWith(paneId, expect.any(Function));
+  expect(view.sendResize.mock.invocationCallOrder[0]).toBeLessThan(view.subscribe.mock.invocationCallOrder[0]!);
+});
+
+it('uses the latest measurable grid at the first-fit deadline even when the grid keeps changing', () => {
+  const view = mountTerminal();
+  view.frame();
+  view.frame();
+  for (let cols = 101; cols <= 105; cols++) {
+    view.setGrid(cols, 30);
+    view.frame(100);
+  }
+  view.setGrid(106, 30);
+  view.frame(99);
+  expect(view.subscribe).not.toHaveBeenCalled();
+  expect(view.sendResize).not.toHaveBeenCalled();
+
+  view.setGrid(107, 30);
+  view.frame(1);
+  expect(view.sendResize).toHaveBeenCalledExactlyOnceWith(paneId, 107, 30);
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+});
+
+it.each(['pane', 'document'] as const)('opens no initial PTY subscription while the %s is hidden', (source) => {
+  const view = mountTerminal({ isPaneVisible: source !== 'pane' }, source === 'document');
+  view.resizeWindow();
+  view.resizeContainer();
+  view.settle();
+  view.frame(600);
+  expect(view.fit).not.toHaveBeenCalled();
+  expect(view.sendResize).not.toHaveBeenCalled();
+  expect(view.subscribe).not.toHaveBeenCalled();
+});
+
+it('cancels settling when hidden and starts a fresh settling window on return', () => {
+  const view = mountTerminal();
+  view.frame();
+  view.frame();
+  view.frame(140);
+  view.render({ isPaneVisible: false });
+  expect(view.frames.size).toBe(0);
+  view.frame(600);
+  expect(view.subscribe).not.toHaveBeenCalled();
+
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  view.frame(149);
+  expect(view.subscribe).not.toHaveBeenCalled();
+  view.frame(1);
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+});
+
+it('trusts the queued first grid to be flushed on subscribe and avoids a duplicate replay resize', () => {
   const view = mountTerminal();
   view.sendResize.mockReturnValueOnce(false);
+  view.settle();
+  vi.spyOn(view.terminal, 'write').mockImplementation((_text, done) => done?.());
+  view.receive('', 0, true, { cols: 43 });
   view.frame();
-  view.frame();
-  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+  expect(view.sendResize).toHaveBeenCalledExactlyOnceWith(paneId, 100, 30);
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+});
 
-  view.receive('', 0, true);
+it('retries the same grid once the socket can send and de-duplicates subsequent fits', () => {
+  const view = mountTerminal();
+  view.settle();
+  view.setGrid(106, 30);
+  view.sendResize.mockReturnValueOnce(false);
+  view.resizeWindow();
+  view.frame();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30], [paneId, 106, 30]]);
   view.frame();
   view.resizeWindow();
   view.frame();
-  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30], [paneId, 100, 30]]);
+  view.resizeWindow();
+  view.frame();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30], [paneId, 106, 30], [paneId, 106, 30]]);
 });
 
 it('replaces the queued resize if layout returns to the last sent grid while disconnected', () => {
   const view = mountTerminal();
-  view.frame();
-  view.frame();
+  view.settle();
   view.sendResize.mockReturnValue(false);
   view.setGrid(80, 24);
   view.resizeWindow();
@@ -170,8 +261,7 @@ it('replaces the queued resize if layout returns to the last sent grid while dis
 
 it('re-fits and redraws with fresh metrics after fonts become ready or load later', async () => {
   const view = mountTerminal();
-  view.frame();
-  view.frame();
+  view.settle();
   expect(view.clearAtlas).not.toHaveBeenCalled();
 
   view.setGrid(92, 27);
@@ -193,8 +283,7 @@ it('re-fits and redraws with fresh metrics after fonts become ready or load late
 it('fits with WebGL after attachment and again with the fallback after context loss', () => {
   const view = mountTerminal();
   webgl.activate.mockImplementationOnce(() => view.setGrid(104, 33));
-  view.frame();
-  view.frame();
+  view.settle();
   expect(view.sendResize.mock.calls).toEqual([[paneId, 104, 33]]);
 
   view.setGrid(101, 31);
@@ -214,12 +303,28 @@ it('ignores zero-size boxes and waits for a second frame after visibility or lay
   view.render({ isPaneVisible: true });
   view.frame();
   expect(view.sendResize).not.toHaveBeenCalled();
+  expect(view.subscribe).not.toHaveBeenCalled();
 
   view.setDocumentHidden(false);
   view.frame();
   expect(view.fit).not.toHaveBeenCalled();
-  view.setBox(800, 600);
   view.frame();
+  view.frame(600);
+  expect(view.fit).not.toHaveBeenCalled();
+  expect(view.subscribe).not.toHaveBeenCalled();
+
+  view.setBox(800, 600);
+  view.clearGrid();
+  view.resizeWindow();
+  view.frame();
+  expect(view.terminal.cols).toBe(80);
+  expect(view.sendResize).not.toHaveBeenCalled();
+  expect(view.subscribe).not.toHaveBeenCalled();
+  view.setGrid(100, 30);
+  view.frame();
+  view.frame(149);
+  expect(view.subscribe).not.toHaveBeenCalled();
+  view.frame(1);
   expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
 
   view.render({ layoutKey: 'changed split' });
@@ -239,16 +344,16 @@ it.each(['pane', 'document'] as const)('clears the size while the %s is hidden a
     else view.setDocumentHidden(!visible);
   };
   view.setGrid(119, 28);
-  view.frame();
-  view.frame();
+  view.settle();
   expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28]]);
+  const oldReceive = view.receive;
+  const measureCount = view.fit.mock.calls.length;
 
   view.resizeWindow();
   view.resizeContainer();
   setVisible(false);
-  expect(view.clearDesiredResize).toHaveBeenCalledExactlyOnceWith(paneId);
   expect(view.frames.size).toBe(0);
-  expect(view.unsubscribe).not.toHaveBeenCalled();
+  expect(view.unsubscribe).toHaveBeenCalledTimes(1);
 
   // A hidden surface can still have a box, for example when the whole document is hidden.
   view.setGrid(149, 35);
@@ -256,13 +361,16 @@ it.each(['pane', 'document'] as const)('clears the size while the %s is hidden a
   await view.fonts.ready;
   view.fonts.dispatchEvent(new Event('loadingdone'));
   view.queries[0]!.dispatchEvent(new Event('change'));
-  view.receive('', 0, true);
+  const write = vi.spyOn(view.terminal, 'write');
+  oldReceive('in-flight output', 1, false);
   view.resizeWindow();
   view.resizeContainer();
   vi.advanceTimersByTime(45);
   view.frame();
   view.frame();
-  expect(view.fit).toHaveBeenCalledTimes(1);
+  expect(view.fit).toHaveBeenCalledTimes(measureCount);
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+  expect(write).not.toHaveBeenCalled();
   expect(view.sendResize).toHaveBeenCalledTimes(1);
 
   setVisible(true);
@@ -272,14 +380,17 @@ it.each(['pane', 'document'] as const)('clears the size while the %s is hidden a
   const grid = source === 'pane' ? [124, 30] as const : [119, 28] as const;
   view.setGrid(...grid);
   view.frame();
+  view.frame(150);
   expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28], [paneId, ...grid]]);
   expect(view.clearAtlas).toHaveBeenCalledTimes(1);
+  expect(view.subscribe).toHaveBeenCalledTimes(2);
+  oldReceive('late output from the previous subscription', 1, false);
+  expect(write).not.toHaveBeenCalled();
 });
 
 it('fits on window resize and rebinds the DPR listener after each change', () => {
   const view = mountTerminal();
-  view.frame();
-  view.frame();
+  view.settle();
   view.setGrid(117, 26);
   view.resizeWindow();
   view.frame();
@@ -309,8 +420,7 @@ it('fits on window resize and rebinds the DPR listener after each change', () =>
 it('retains the observer debounce and fits only the latest box', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const view = mountTerminal();
-  view.frame();
-  view.frame();
+  view.settle();
   view.setGrid(96, 32);
   view.resizeContainer();
   vi.advanceTimersByTime(30);
@@ -324,32 +434,88 @@ it('retains the observer debounce and fits only the latest box', () => {
   expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30], [paneId, 90, 32]]);
 });
 
-it('checks the grid after a replay has been written and also after empty replay', () => {
+it('waits for queued writes before resetting, then parses a snapshot at its own size before refitting', () => {
   const view = mountTerminal();
-  view.frame();
-  view.frame();
-  let finishWrite: (() => void) | undefined;
-  vi.spyOn(Terminal.prototype, 'write').mockImplementation((_text, callback) => { finishWrite = callback; });
+  view.settle();
+  const { terminal } = view;
+  const reset = vi.spyOn(terminal, 'reset');
+  const writes: Array<{ text: string | Uint8Array; cols: number; rows: number; done?: () => void }> = [];
+  vi.spyOn(terminal, 'write').mockImplementation((text, done) => {
+    writes.push({ text, done, cols: terminal.cols, rows: terminal.rows });
+  });
 
-  view.setGrid(98, 28);
-  view.receive('shell prompt', 0, true);
+  view.receive('queued live output', 10, false);
+  view.receive('snapshot', 0, true, { cols: 43, rows: 20 });
+  view.receive('live tail', 12, false);
+  expect(writes.map(({ text }) => text)).toEqual(['queued live output', '\x18']);
+  expect(reset).not.toHaveBeenCalled();
+
+  act(() => writes[1]!.done?.());
+  expect(reset).toHaveBeenCalledTimes(1);
+  expect(writes[2]).toMatchObject({ text: 'snapshot', cols: 43, rows: 20 });
+  view.setGrid(106, 28);
+  view.resizeWindow();
   view.frame();
+  expect(terminal.cols).toBe(43);
+  expect(writes).toHaveLength(3);
   expect(view.sendResize).toHaveBeenCalledTimes(1);
-  expect(finishWrite).toBeDefined();
-  act(() => finishWrite?.());
+
+  act(() => writes[2]!.done?.());
   view.frame();
-  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 98, 28);
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30], [paneId, 106, 28]]);
+  expect(writes[3]).toMatchObject({ text: 'live tail', cols: 106, rows: 28 });
 
   view.setGrid(90, 26);
   view.receive('', 0, true);
+  act(() => writes[4]!.done?.());
   view.frame();
+  expect(reset).toHaveBeenCalledTimes(2);
   expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 90, 26);
+});
+
+it('replaces live buffer contents and cancels a partial escape before parsing a snapshot', async () => {
+  const view = mountTerminal();
+  view.settle();
+  const { terminal } = view;
+  const parsed = Promise.withResolvers<void>();
+  const write = terminal.write.bind(terminal);
+  vi.spyOn(terminal, 'write').mockImplementation((text, done) => write(text, () => {
+    done?.();
+    if (text === 'fresh snapshot') parsed.resolve();
+  }));
+
+  await act(async () => {
+    view.receive('old prompt\r\n\x1b[', 10, false);
+    view.receive('fresh snapshot', 0, true, { cols: 43, rows: 20 });
+    await parsed.promise;
+  });
+  expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('fresh snapshot');
+  expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe('');
+});
+
+it.each(['hiding', 'unmounting'] as const)('discards a pending replay tail after %s', (action) => {
+  const view = mountTerminal();
+  view.settle();
+  let finishReplay: (() => void) | undefined;
+  const write = vi.spyOn(view.terminal, 'write').mockImplementation((text, done) => {
+    if (text === '\x18') done?.();
+    else finishReplay = done;
+  });
+  view.receive('snapshot', 0, true, { cols: 43, rows: 20 });
+  view.receive('queued live output', 11, false);
+  expect(write).toHaveBeenCalledTimes(2);
+
+  if (action === 'hiding') view.render({ isPaneVisible: false });
+  else view.unmount();
+  expect(view.unsubscribe).toHaveBeenCalledTimes(1);
+  act(() => finishReplay?.());
+  expect(view.frames.size).toBe(0);
+  expect(write).toHaveBeenCalledTimes(2);
 });
 
 it('re-sends an unchanged grid for a starting or restarted PTY', () => {
   const view = mountTerminal();
-  view.frame();
-  view.frame();
+  view.settle();
   view.setPane(runtime);
   view.frame();
   view.setPane({ ...runtime, pid: 102 });
@@ -379,5 +545,6 @@ it('cancels scheduled fits and ignores late font, DPR, and window events after u
   view.resizeWindow();
   expect(view.frames.size).toBe(0);
   expect(view.fit).not.toHaveBeenCalled();
-  expect(view.unsubscribe).toHaveBeenCalledTimes(1);
+  expect(view.subscribe).not.toHaveBeenCalled();
+  expect(view.unsubscribe).not.toHaveBeenCalled();
 });

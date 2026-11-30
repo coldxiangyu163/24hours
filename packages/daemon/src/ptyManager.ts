@@ -47,11 +47,13 @@ import { execFileCapture, randomToken } from './execUtil.js';
 import type { WorktreeCleanupCheckResult } from './gitManager.js';
 import type { CliScanner } from './scanner.js';
 import type { DaemonStore } from './store.js';
+import { TerminalMirror, type PaneSnapshot } from './terminalMirror.js';
 
 const require = createRequire(import.meta.url);
 const pty = require('node-pty') as typeof NodePty;
 
 const DEFAULT_MAX_SCROLLBACK_BYTES = 512 * 1024;
+const PANE_SIZE_SAVE_DELAY_MS = 1_000;
 const DEFAULT_SILENCE_IDLE_MS = 3_000;
 const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
@@ -609,12 +611,18 @@ interface PendingDelivery {
   onUpdate: (update: AutomatedSendUpdate) => void;
 }
 
+type PaneDimensions = Pick<PaneRuntimeState, 'cols' | 'rows'>;
+
 interface PaneSession {
   paneId: string;
   workspaceId: string;
   ptyProcess?: NodePty.IPty;
   state: PaneRuntimeState;
   scrollback: ScrollbackBuffer;
+  mirror?: TerminalMirror;
+  savedSize?: PaneDimensions;
+  pendingSize?: PaneDimensions;
+  sizeSaveTimer?: NodeJS.Timeout;
   oscParser: OscStreamParser;
   bracketedPaste: BracketedPasteTracker;
   hookToken: string;
@@ -1432,6 +1440,7 @@ export class PtyManager {
     if (!session) {
       const ws = this.store.getWorkspace(pane.workspaceId);
       const cwd = pane.cwd || ws?.repoPath || process.cwd();
+      const savedSize = this.store.getPaneDimensions(pane.id);
       session = {
         paneId: pane.id,
         workspaceId: pane.workspaceId,
@@ -1446,12 +1455,13 @@ export class PtyManager {
           cwd,
           worktreePath: null,
           sessionId: pane.sessionId,
-          cols: DEFAULT_PTY_COLS,
-          rows: DEFAULT_PTY_ROWS,
+          cols: savedSize?.cols ?? DEFAULT_PTY_COLS,
+          rows: savedSize?.rows ?? DEFAULT_PTY_ROWS,
           restartCount: 0,
           stalled: false,
         },
         scrollback: new ScrollbackBuffer(),
+        savedSize,
         oscParser: new OscStreamParser(),
         bracketedPaste: new BracketedPasteTracker(),
         hookToken: randomToken(24),
@@ -1520,9 +1530,21 @@ export class PtyManager {
     };
   }
 
-  /** Returns lossless raw scrollback for live xterm.js WebSocket replay. */
+  /** Raw PTY stream retained for scrollback consumers and snapshot fallback. */
   getPaneRawScrollback(paneId: string): string {
     return this.sessions.get(paneId)?.scrollback.getRaw() ?? '';
+  }
+
+  getPaneSnapshot(paneId: string): Promise<PaneSnapshot | null> {
+    const session = this.sessions.get(paneId);
+    if (!session?.mirror) return Promise.resolve(null);
+    return session.mirror.snapshot(session.seq);
+  }
+
+  private disposeMirror(session: PaneSession): void {
+    const mirror = session.mirror;
+    session.mirror = undefined;
+    mirror?.dispose();
   }
 
   /**
@@ -2396,13 +2418,20 @@ export class PtyManager {
     session.lastResizeAtMs = 0;
 
     const launchSeq = ++this.paneStartSeq;
-    const proc = pty.spawn(spawnTarget.file, spawnTarget.args, {
-      name: 'xterm-256color',
-      cols: session.state.cols || DEFAULT_PTY_COLS,
-      rows: session.state.rows || DEFAULT_PTY_ROWS,
-      cwd,
-      env,
-    });
+    // A visible renderer can supply the grid before a stopped pane is started.
+    const size = session.pendingSize ?? session.savedSize;
+    const cols = size?.cols ?? DEFAULT_PTY_COLS;
+    const rows = size?.rows ?? DEFAULT_PTY_ROWS;
+    const mirror = new TerminalMirror(cols, rows, session.seq);
+    let proc: NodePty.IPty;
+    try {
+      proc = pty.spawn(spawnTarget.file, spawnTarget.args, { name: 'xterm-256color', cols, rows, cwd, env });
+    } catch (error) {
+      mirror.dispose();
+      throw error;
+    }
+    this.disposeMirror(session);
+    session.mirror = mirror;
 
     session.hasLaunchedBefore = true;
     session.lastLaunch = { seq: launchSeq, cwd };
@@ -2417,6 +2446,8 @@ export class PtyManager {
       status: 'idle',
       statusSource: 'manual',
       pid: proc.pid,
+      cols,
+      rows,
       cwd,
       worktreePath: session.worktreePath ?? null,
       sessionId: pane.sessionId,
@@ -2477,9 +2508,11 @@ export class PtyManager {
   }
 
   private handlePtyOutput(session: PaneSession, chunk: string): void {
+    if (!chunk.length) return;
     const nowIso = new Date().toISOString();
-    session.seq += 1;
+    const seq = ++session.seq;
     session.scrollback.append(chunk);
+    session.mirror?.write(chunk, seq);
     session.bracketedPaste.feed(chunk);
     session.state.lastOutputAt = nowIso;
     if (session.state.stalled) {
@@ -2496,7 +2529,7 @@ export class PtyManager {
       workspaceId: session.workspaceId,
       paneId: session.paneId,
       data: chunk,
-      seq: session.seq,
+      seq,
       ts: nowIso,
     });
 
@@ -2632,6 +2665,7 @@ export class PtyManager {
     }
 
     session.ptyProcess = undefined;
+    this.flushPaneSize(session);
     session.bracketedPaste.reset();
     session.lastDraftStatusBroadcastAt = 0;
     session.recentCleanText = '';
@@ -2692,6 +2726,7 @@ export class PtyManager {
     }
     const session = this.getOrCreateSession(pane);
     session.manualStop = true;
+    this.flushPaneSize(session);
 
     this.capturePaneSessionFromLog(session);
     this.clearSessionCaptureTimer(session);
@@ -2775,7 +2810,10 @@ export class PtyManager {
       session.manualStop = true;
       if (!purgeSessionData) {
         this.capturePaneSessionFromLog(session);
+        this.flushPaneSize(session);
       }
+      if (session.sizeSaveTimer) clearTimeout(session.sizeSaveTimer);
+      this.disposeMirror(session);
       this.clearSessionCaptureTimer(session);
       if (session.restartTimer) clearTimeout(session.restartTimer);
       if (session.silenceTimer) clearTimeout(session.silenceTimer);
@@ -2834,23 +2872,57 @@ export class PtyManager {
   }
 
   resize(paneId: string, cols: number, rows: number): void {
-    const session = this.sessions.get(paneId);
-    if (!session) return;
+    if (this.stopped || !Number.isFinite(cols) || !Number.isFinite(rows)) return;
+    let session = this.sessions.get(paneId);
+    if (!session) {
+      // The first resize can arrive before the pane has been started or subscribed.
+      const pane = this.store.getPane(paneId);
+      if (!pane) return;
+      session = this.getOrCreateSession(pane);
+    }
+    if (session.removing) return;
     const safeCols = Math.max(10, Math.min(500, Math.floor(cols)));
     const safeRows = Math.max(4, Math.min(200, Math.floor(rows)));
     const dimensionsChanged =
       session.state.cols !== safeCols || session.state.rows !== safeRows;
-    session.state.cols = safeCols;
-    session.state.rows = safeRows;
     if (dimensionsChanged) {
-      session.lastResizeAtMs = Date.now();
-    }
-    if (session.ptyProcess) {
       try {
-        session.ptyProcess.resize(safeCols, safeRows);
+        session.ptyProcess?.resize(safeCols, safeRows);
       } catch {
-        // ignore transient resize errors
+        return;
       }
+      session.state.cols = safeCols;
+      session.state.rows = safeRows;
+      session.lastResizeAtMs = Date.now();
+
+      session.mirror?.resize(safeCols, safeRows);
+    }
+    if (cols === safeCols && rows === safeRows) this.schedulePaneSizeSave(session, cols, rows);
+  }
+
+  private schedulePaneSizeSave(session: PaneSession, cols: number, rows: number): void {
+    if (session.pendingSize?.cols === cols && session.pendingSize.rows === rows && session.sizeSaveTimer) return;
+    if (session.sizeSaveTimer) clearTimeout(session.sizeSaveTimer);
+    session.sizeSaveTimer = undefined;
+    session.pendingSize = undefined;
+    if (session.savedSize?.cols === cols && session.savedSize.rows === rows) return;
+
+    session.pendingSize = { cols, rows };
+    session.sizeSaveTimer = setTimeout(() => this.flushPaneSize(session), PANE_SIZE_SAVE_DELAY_MS);
+    session.sizeSaveTimer.unref();
+  }
+
+  private flushPaneSize(session: PaneSession): void {
+    if (session.sizeSaveTimer) clearTimeout(session.sizeSaveTimer);
+    session.sizeSaveTimer = undefined;
+    const size = session.pendingSize;
+    if (!size) return;
+    try {
+      this.store.setPaneDimensions(session.paneId, size.cols, size.rows);
+      session.savedSize = size;
+      session.pendingSize = undefined;
+    } catch (error) {
+      console.warn(`[24hours-daemon] Failed to save dimensions for pane ${session.paneId}`, error);
     }
   }
 

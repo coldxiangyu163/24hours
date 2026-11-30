@@ -214,6 +214,45 @@ describe('@24hours/shared contracts', () => {
     ).toBe(true);
   });
 
+  it('parses legacy PTY events and validates optional snapshot metadata on replays', () => {
+    const replay = {
+      type: 'pty:data',
+      workspaceId: 'w1',
+      paneId: 'p1',
+      data: '',
+      seq: 0,
+      ts: new Date().toISOString(),
+    };
+    const snapshot = { ...replay, snapshotSeq: 0, cols: 120, rows: 36 };
+    for (const event of [
+      replay,
+      { ...replay, seq: 1 },
+      snapshot,
+      { ...replay, snapshotSeq: Number.MAX_SAFE_INTEGER },
+      { ...replay, cols: 120 },
+      { ...replay, rows: 36 },
+      { ...replay, cols: 120, rows: 36 },
+    ]) {
+      expect(parseWsServerEvent(JSON.stringify(event))).toEqual({ ok: true, data: event });
+    }
+
+    for (const event of [
+      { ...snapshot, seq: 1 },
+      { ...replay, seq: 1, snapshotSeq: 0 },
+      { ...replay, seq: 1, cols: 120, rows: 36 },
+      { ...snapshot, snapshotSeq: -1 },
+      { ...snapshot, snapshotSeq: 0.5 },
+      { ...snapshot, snapshotSeq: Number.MAX_SAFE_INTEGER + 1 },
+      { ...snapshot, snapshotSeq: '0' },
+      { ...snapshot, cols: 0 },
+      { ...snapshot, rows: 1.5 },
+      { ...snapshot, rows: null },
+    ]) {
+      const raw = JSON.stringify(event);
+      expect(parseWsServerEvent(raw).ok, raw).toBe(false);
+    }
+  });
+
   it('resolves cross-platform shells and data directories cleanly', () => {
     expect(resolvePlatformShell('win32', { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' }).command).toBe(
       'C:\\Windows\\System32\\cmd.exe',

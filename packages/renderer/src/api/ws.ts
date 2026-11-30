@@ -7,11 +7,26 @@ import {
 
 export type WsConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
-type PtyDataListener = (data: string, seq: number, isReplay: boolean) => void;
+export interface PtySize {
+  readonly cols: number;
+  readonly rows: number;
+}
+
+type PtyDataListener = (data: string, seq: number, isReplay: boolean, replaySize?: Partial<PtySize>) => void;
 type ServerEventListener = (event: WsServerEvent) => void;
 type ConnectionStatusListener = (status: WsConnectionStatus) => void;
 
 const MAX_PANE_CACHE_BYTES = 256 * 1024;
+
+type PaneCache = {
+  buffer: BoundedChunkBuffer;
+  lastSeq?: number;
+  replaySize?: Partial<PtySize>;
+};
+
+export function isValidPtySize(cols: number, rows: number): boolean {
+  return Number.isInteger(cols) && Number.isInteger(rows) && cols >= 2 && rows >= 2;
+}
 
 /**
  * Bounded O(1)-amortized chunk ring buffer replacing repeated `prev + chunk`
@@ -110,9 +125,9 @@ export class DaemonWsClient {
 
   private subscribedWorkspaceId: string | null = null;
   private ptyListeners = new Map<string, Set<PtyDataListener>>();
-  private desiredSizeByPane = new Map<string, { cols: number; rows: number }>();
-  private paneCache = new Map<string, BoundedChunkBuffer>();
-  private lastSeqByPane = new Map<string, number>();
+  private desiredSizeByPane = new Map<string, PtySize & { sentGeneration: number | null }>();
+  private resizeGeneration = 0;
+  private paneCache = new Map<string, PaneCache>();
   private ptyStreamingPaused = false;
   private eventListeners = new Set<ServerEventListener>();
   private statusListeners = new Set<ConnectionStatusListener>();
@@ -130,7 +145,7 @@ export class DaemonWsClient {
   }
 
   getCachedPaneChars(paneId: string): number {
-    return this.paneCache.get(paneId)?.length ?? 0;
+    return this.paneCache.get(paneId)?.buffer.length ?? 0;
   }
 
   /**
@@ -143,9 +158,9 @@ export class DaemonWsClient {
     this.ptyStreamingPaused = paused;
 
     if (paused) {
+      this.resizeGeneration++;
       for (const paneId of this.ptyListeners.keys()) {
-        this.paneCache.delete(paneId);
-        this.lastSeqByPane.delete(paneId);
+        this.clearPaneCache(paneId);
         if (this.ws?.readyState === WebSocket.OPEN) {
           this.send({ type: 'pty:unsubscribe', paneId });
         }
@@ -198,7 +213,6 @@ export class DaemonWsClient {
     this.clearTimers();
     this.closeSocketOnly();
     this.paneCache.clear();
-    this.lastSeqByPane.clear();
     for (const paneId of this.desiredSizeByPane.keys()) {
       if (!this.ptyListeners.has(paneId)) this.desiredSizeByPane.delete(paneId);
     }
@@ -224,9 +238,12 @@ export class DaemonWsClient {
     if (isFirst) {
       this.subscribePty(paneId);
     } else if (!this.ptyStreamingPaused) {
-      const existing = this.paneCache.get(paneId)?.toString();
+      const cache = this.paneCache.get(paneId);
+      const existing = cache?.buffer.toString();
       if (existing) {
-        listener(existing, this.lastSeqByPane.get(paneId) ?? 0, true);
+        const seq = cache?.lastSeq ?? 0;
+        if (cache?.replaySize) listener(existing, seq, true, cache.replaySize);
+        else listener(existing, seq, true);
       }
     }
 
@@ -237,8 +254,7 @@ export class DaemonWsClient {
       if (current.size === 0) {
         this.ptyListeners.delete(paneId);
         this.clearDesiredResize(paneId);
-        this.paneCache.delete(paneId);
-        this.lastSeqByPane.delete(paneId);
+        this.clearPaneCache(paneId);
         if (!this.ptyStreamingPaused && this.ws?.readyState === WebSocket.OPEN) {
           this.send({ type: 'pty:unsubscribe', paneId });
         }
@@ -248,7 +264,6 @@ export class DaemonWsClient {
 
   clearPaneCache(paneId: string): void {
     this.paneCache.delete(paneId);
-    this.lastSeqByPane.delete(paneId);
   }
 
   clearDesiredResize(paneId: string): void {
@@ -260,20 +275,27 @@ export class DaemonWsClient {
   }
 
   sendResize(paneId: string, cols: number, rows: number): boolean {
-    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 2) return false;
-    this.desiredSizeByPane.set(paneId, { cols, rows });
-    return !this.ptyStreamingPaused && this.send({ type: 'pty:resize', paneId, cols, rows });
+    if (!isValidPtySize(cols, rows)) return false;
+    const size: PtySize & { sentGeneration: number | null } = { cols, rows, sentGeneration: null };
+    this.desiredSizeByPane.set(paneId, size);
+    if (this.ptyStreamingPaused || !this.send({ type: 'pty:resize', paneId, cols, rows })) return false;
+    size.sentGeneration = this.resizeGeneration;
+    return true;
   }
 
   private subscribePty(paneId: string): void {
     // A fresh server replay replaces the local output cache.
+    // Reuse a size already sent on this socket since its last streaming pause.
     this.clearPaneCache(paneId);
-    if (this.ptyStreamingPaused || !this.send({ type: 'pty:subscribe', paneId, includeBuffer: true })) return;
+    if (this.ptyStreamingPaused) return;
 
     const size = this.desiredSizeByPane.get(paneId);
-    if (size) {
-      this.send({ type: 'pty:resize', paneId, ...size });
+    if (size && size.sentGeneration !== this.resizeGeneration) {
+      const { cols, rows } = size;
+      if (!this.send({ type: 'pty:resize', paneId, cols, rows })) return;
+      size.sentGeneration = this.resizeGeneration;
     }
+    this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
   }
 
   private send(msg: WsClientMessage): boolean {
@@ -332,7 +354,7 @@ export class DaemonWsClient {
 
     ws.onopen = () => {
       this.reconnectAttempt = 0;
-      this.setStatus('connected');
+      this.resizeGeneration++;
 
       // Subscribe wildcard for cross-workspace Live Agents status radar
       this.send({ type: 'workspace:subscribe', workspaceId: '*' });
@@ -352,6 +374,7 @@ export class DaemonWsClient {
           this.send({ type: 'ping', ts: Date.now() });
         }
       }, 25_000);
+      this.setStatus('connected');
     };
 
     ws.onmessage = (ev) => {
@@ -370,27 +393,33 @@ export class DaemonWsClient {
           return;
         }
 
-        const isReplay = event.seq === 0;
-        let buf = this.paneCache.get(event.paneId);
-        if (!buf) {
-          buf = new BoundedChunkBuffer(MAX_PANE_CACHE_BYTES);
-          this.paneCache.set(event.paneId, buf);
+        const { paneId, data, seq } = event;
+        const isReplay = seq === 0;
+        let cache = this.paneCache.get(paneId);
+        if (!isReplay && cache?.lastSeq !== undefined && seq <= cache.lastSeq) return;
+        if (!cache) {
+          cache = { buffer: new BoundedChunkBuffer() };
+          this.paneCache.set(paneId, cache);
         }
 
         if (isReplay) {
-          this.lastSeqByPane.delete(event.paneId);
-          buf.reset(event.data);
-        } else {
-          const lastSeq = this.lastSeqByPane.get(event.paneId);
-          if (lastSeq !== undefined && event.seq <= lastSeq) {
-            return;
+          const { snapshotSeq, cols, rows } = event;
+          const replaySize = cols !== undefined || rows !== undefined ? { cols, rows } : undefined;
+          cache.lastSeq = snapshotSeq;
+          cache.buffer.reset(data);
+          cache.replaySize = cache.buffer.length === data.length ? replaySize : undefined;
+          for (const listener of listeners) {
+            if (replaySize) listener(data, seq, true, replaySize);
+            else listener(data, seq, true);
           }
-          this.lastSeqByPane.set(event.paneId, event.seq);
-          buf.push(event.data);
-        }
-
-        for (const listener of listeners) {
-          listener(event.data, event.seq, isReplay);
+        } else {
+          cache.lastSeq = seq;
+          cache.buffer.push(data);
+          // The joined cache can now contain output from multiple terminal sizes.
+          if (data.length > 0) cache.replaySize = undefined;
+          for (const listener of listeners) {
+            listener(data, seq, false);
+          }
         }
         return;
       }

@@ -1,0 +1,273 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from '@24hours/shared';
+import xtermHeadless, { type Terminal } from '@xterm/headless';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { listSchemaMigrations, openDaemonDatabase } from '../src/db.js';
+import { PtyManager } from '../src/ptyManager.js';
+import { CliScanner } from '../src/scanner.js';
+import { DaemonStore } from '../src/store.js';
+import { TerminalMirror } from '../src/terminalMirror.js';
+
+let root: string;
+let close: (() => void) | undefined;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), '24h-snapshot-'));
+  mkdirSync(join(root, 'repo'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  close?.();
+  close = undefined;
+  rmSync(root, { recursive: true, force: true });
+});
+
+function openFixture(dbPath = ':memory:') {
+  close?.();
+  const database = openDaemonDatabase(dbPath);
+  const store = new DaemonStore(database);
+  const manager = new PtyManager({ store, scanner: new CliScanner(), dataDir: root, daemonUrl: 'http://127.0.0.1:0' });
+  close = () => {
+    manager.stopAll();
+    database.close();
+  };
+  return { database, store, manager };
+}
+
+function createPane(store: DaemonStore, program: string) {
+  const workspace = store.createWorkspace({ name: 'Terminal fixture', repoPath: join(root, 'repo'), worktreeEnabled: false, panes: [] });
+  const pane = store.createPane(workspace.id, {
+    name: 'Shell', role: 'dev', adapterId: 'shell', command: process.execPath, args: ['-e', program], autoRestart: false,
+  })!;
+  return { workspace, pane };
+}
+
+function write(terminal: Terminal, data: string): Promise<void> {
+  return new Promise((resolve) => terminal.write(data, resolve));
+}
+
+function screen(terminal: Terminal) {
+  const buffer = terminal.buffer.active;
+  return Array.from({ length: buffer.length }, (_, index) => buffer.getLine(index)!.translateToString(true));
+}
+
+const startupGrid = String.raw`
+  process.stdout.write('START_GRID:' + process.stdout.columns + 'x' + process.stdout.rows + '\r\n');
+  process.stdin.resume();
+`;
+
+describe('mirror parser sequence', () => {
+  it('captures both sides of a pending resize at their exact chunk boundaries', async () => {
+    const mirror = new TerminalMirror(120, 36, 0);
+    const restored = new xtermHeadless.Terminal({ cols: 106, rows: 42, allowProposedApi: true });
+    try {
+      const border = '┌' + '─'.repeat(118) + '┐';
+      mirror.write(`${border}\r\nFIRST_LINE\r\n`, 1);
+      const beforeResize = mirror.snapshot(1);
+      mirror.resize(106, 42);
+      const firstAfterResize = 'FIRST_AFTER_RESIZE\r\n';
+      mirror.write(firstAfterResize, 2);
+      const afterResize = mirror.snapshot(2);
+      const firstLiveLine = 'FIRST_LIVE_LINE\r\n';
+      mirror.write(firstLiveLine, 3);
+
+      const [before, after, latest] = await Promise.all([beforeResize, afterResize, mirror.snapshot(3)]);
+      expect(before).toMatchObject({ seq: 1, cols: 120, rows: 36 });
+      expect(before!.data).toContain(border);
+      expect(before!.data).toContain('FIRST_LINE');
+      expect(before!.data).not.toContain('FIRST_AFTER_RESIZE');
+      expect(after).toMatchObject({ seq: 2, cols: 106, rows: 42 });
+      expect(after!.data).not.toContain('FIRST_LIVE_LINE');
+      expect(latest).toMatchObject({ seq: 3, cols: 106, rows: 42 });
+      expect(latest!.data).toContain('FIRST_LIVE_LINE');
+
+      await write(restored, after!.data + firstLiveLine);
+      expect(screen(restored).filter((line) => line.startsWith('FIRST_'))).toEqual([
+        'FIRST_LINE', 'FIRST_AFTER_RESIZE', 'FIRST_LIVE_LINE',
+      ]);
+      expect(screen(restored).join('')).toContain(border);
+    } finally {
+      mirror.dispose();
+      restored.dispose();
+    }
+  });
+
+  it('releases all pending snapshot requests when the mirror is disposed', async () => {
+    const mirror = new TerminalMirror(120, 36, 0);
+    mirror.write('old process output', 1);
+    const first = mirror.snapshot(1);
+    mirror.resize(106, 42);
+    mirror.write('queued output', 2);
+    const second = mirror.snapshot(2);
+    mirror.dispose();
+    await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+  });
+
+  it('releases a snapshot with no parser acknowledgement at its deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(xtermHeadless.Terminal.prototype, 'write').mockImplementation(() => {});
+    const mirror = new TerminalMirror(120, 36, 0);
+    try {
+      mirror.write('unacknowledged output', 1);
+      const snapshot = mirror.snapshot(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(snapshot).resolves.toBeNull();
+    } finally {
+      mirror.dispose();
+    }
+  });
+});
+
+describe('PTY screen snapshots', () => {
+  it('replays the reflowed screen at its captured geometry and starts with a fresh mirror after restart', async () => {
+    const { store, manager } = openFixture();
+    const { workspace, pane } = createPane(store, String.raw`
+      const csi = '\x1b[';
+      process.stdin.setRawMode?.(true);
+      process.stdin.once('data', () => process.stdout.write('OLD_ONLY'));
+      process.stdin.resume();
+      const top = '┌' + '─'.repeat(118) + '┐';
+      process.stdout.write(top + '\r\n' + 'stale text\r\n' + 'final line\r\n' +
+        csi + '2A\r' + csi + '2K' + '│ refreshed 界 │' + csi + '2B\r' + csi + '?2004h');
+    `);
+    expect(manager.startPane(workspace.id, pane.id)).toMatchObject({ cols: 120, rows: 36 });
+    await vi.waitFor(() => expect(manager.getPaneRawScrollback(pane.id)).toContain('\x1b[?2004h'));
+    const raw = manager.getPaneRawScrollback(pane.id);
+    expect(raw).toContain('stale text');
+    expect(raw).toContain('\x1b[2K');
+
+    const before = manager.getPaneSnapshot(pane.id);
+    manager.resize(pane.id, 106, 42);
+    const [original, resized] = await Promise.all([before, manager.getPaneSnapshot(pane.id)]);
+    expect(original).toMatchObject({ cols: 120, rows: 36 });
+    expect(resized).toMatchObject({ cols: 106, rows: 42, seq: original!.seq });
+    expect(resized!.seq).toBeGreaterThan(0);
+    expect(resized!.data).not.toContain('stale text');
+
+    const reference = new xtermHeadless.Terminal({ cols: 120, rows: 36, allowProposedApi: true });
+    const restored = new xtermHeadless.Terminal({ cols: 106, rows: 42, allowProposedApi: true });
+    try {
+      await write(reference, raw);
+      reference.resize(106, 42);
+      await write(restored, resized!.data);
+      expect(screen(restored)).toEqual(screen(reference));
+      expect(screen(restored).join('')).toContain('┌' + '─'.repeat(118) + '┐');
+      expect(screen(restored)).toContain('│ refreshed 界 │');
+      expect(restored.modes.bracketedPasteMode).toBe(true);
+    } finally {
+      reference.dispose();
+      restored.dispose();
+    }
+
+    expect(manager.writeInput(pane.id, 'x', false)).toBe(true);
+    await vi.waitFor(() => expect(manager.getPaneRawScrollback(pane.id)).toContain('OLD_ONLY'));
+    const beforeRestart = await manager.getPaneSnapshot(pane.id);
+    expect(beforeRestart!.seq).toBeGreaterThan(resized!.seq);
+    expect(beforeRestart!.data).toContain('OLD_ONLY');
+    const dispose = vi.spyOn(xtermHeadless.Terminal.prototype, 'dispose');
+    expect(manager.restartPane(workspace.id, pane.id)).toMatchObject({ cols: 106, rows: 42 });
+    const restarted = await manager.getPaneSnapshot(pane.id);
+    expect(restarted!.seq).toBeGreaterThanOrEqual(beforeRestart!.seq);
+    expect(restarted!.data).not.toContain('OLD_ONLY');
+    expect(manager.getPaneRawScrollback(pane.id)).toContain('OLD_ONLY');
+    expect(dispose).toHaveBeenCalledTimes(1);
+    manager.removePaneSession(workspace.id, pane.id);
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(await manager.getPaneSnapshot(pane.id)).toBeNull();
+  });
+
+  it('restores both buffers, the alternate cursor and application modes', async () => {
+    const { store, manager } = openFixture();
+    const { workspace, pane } = createPane(store, String.raw`
+      process.stdout.write('normal content\x1b[?1049h\x1b[3;5Halternate content\x1b[?2004h');
+      process.stdin.resume();
+    `);
+    manager.startPane(workspace.id, pane.id);
+    await vi.waitFor(() => expect(manager.getPaneRawScrollback(pane.id)).toContain('\x1b[?2004h'));
+    const snapshot = (await manager.getPaneSnapshot(pane.id))!;
+    const restored = new xtermHeadless.Terminal({ cols: snapshot.cols, rows: snapshot.rows, allowProposedApi: true });
+    try {
+      await write(restored, snapshot.data);
+      expect(restored.buffer.active.type).toBe('alternate');
+      expect(restored.buffer.active.getLine(2)?.translateToString(true)).toBe('    alternate content');
+      expect(restored.buffer.active.cursorY).toBe(2);
+      expect(restored.buffer.active.cursorX).toBe(21);
+      expect(restored.buffer.normal.getLine(0)?.translateToString(true)).toBe('normal content');
+      expect(restored.modes.bracketedPasteMode).toBe(true);
+    } finally {
+      restored.dispose();
+    }
+  });
+});
+
+describe('stable pane dimensions', () => {
+  it('migrates an existing v8 database to nullable dimensions without changing pane configuration', () => {
+    const dbPath = join(root, 'legacy.db');
+    const first = openFixture(dbPath);
+    const { pane } = createPane(first.store, startupGrid);
+    close!();
+    close = undefined;
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(`ALTER TABLE panes DROP COLUMN last_cols;
+        ALTER TABLE panes DROP COLUMN last_rows;
+        DELETE FROM schema_migrations WHERE version = 9;
+        UPDATE meta SET value = '8' WHERE key = 'schema_version';`);
+    } finally {
+      legacy.close();
+    }
+    const migrated = openFixture(dbPath);
+    expect(migrated.database.schemaVersion).toBe(9);
+    expect(listSchemaMigrations(migrated.database.db).at(-1)?.version).toBe(9);
+    expect(migrated.store.getPane(pane.id)).toEqual(pane);
+    expect(migrated.database.db.prepare('SELECT last_cols, last_rows FROM panes WHERE id = ?').get(pane.id))
+      .toEqual({ last_cols: null, last_rows: null });
+  });
+
+  it('writes only stable legal grids and keeps them through configuration edits', () => {
+    const { store, manager } = openFixture();
+    const { workspace, pane } = createPane(store, startupGrid);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    manager.resize(pane.id, 43, 18);
+    vi.advanceTimersByTime(700);
+    manager.resize(pane.id, 106, 42);
+    vi.advanceTimersByTime(999);
+    expect(store.getPaneDimensions(pane.id)).toBeUndefined();
+    vi.advanceTimersByTime(1);
+    expect(store.getPaneDimensions(pane.id)).toEqual({ cols: 106, rows: 42 });
+
+    manager.resize(pane.id, 501, 42);
+    manager.resize(pane.id, 106, 3);
+    manager.resize(pane.id, 106.5, 42);
+    vi.advanceTimersByTime(1_000);
+    expect(store.getPaneDimensions(pane.id)).toEqual({ cols: 106, rows: 42 });
+    expect(store.updatePane(workspace.id, pane.id, { name: 'Renamed shell' })?.name).toBe('Renamed shell');
+    expect(store.getPaneDimensions(pane.id)).toEqual({ cols: 106, rows: 42 });
+  });
+
+  it('spawns at defaults with no record, flushes on restart and reuses the last grid after shutdown', async () => {
+    const dbPath = join(root, 'sizes.db');
+    const first = openFixture(dbPath);
+    const { workspace, pane } = createPane(first.store, startupGrid);
+    expect(first.manager.startPane(workspace.id, pane.id)).toMatchObject({ cols: DEFAULT_PTY_COLS, rows: DEFAULT_PTY_ROWS });
+    await vi.waitFor(() => expect(first.manager.getPaneRawScrollback(pane.id)).toContain(`START_GRID:${DEFAULT_PTY_COLS}x${DEFAULT_PTY_ROWS}`));
+
+    first.manager.resize(pane.id, 106, 42);
+    expect(first.store.getPaneDimensions(pane.id)).toBeUndefined();
+    expect(first.manager.restartPane(workspace.id, pane.id)).toMatchObject({ cols: 106, rows: 42 });
+    expect(first.store.getPaneDimensions(pane.id)).toEqual({ cols: 106, rows: 42 });
+    await vi.waitFor(() => expect(first.manager.getPaneRawScrollback(pane.id)).toContain('START_GRID:106x42'));
+
+    first.manager.resize(pane.id, 112, 39);
+    const second = openFixture(dbPath);
+    expect(second.store.getPaneDimensions(pane.id)).toEqual({ cols: 112, rows: 39 });
+    expect(second.manager.startPane(workspace.id, pane.id)).toMatchObject({ cols: 112, rows: 39 });
+    await vi.waitFor(() => expect(second.manager.getPaneRawScrollback(pane.id)).toContain('START_GRID:112x39'));
+    expect(await second.manager.getPaneSnapshot(pane.id)).toMatchObject({ cols: 112, rows: 39 });
+  });
+});

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { Terminal, type IBufferRange } from '@xterm/xterm';
 import { act, createElement } from 'react';
@@ -27,16 +28,23 @@ it('recolors one mounted terminal and its live search while preserving the hit, 
   useAppStore.setState({ focusedPaneId: paneId });
   useAppStore.getState().setThemePreset('tokyo-night');
   const unsubscribe = vi.fn();
-  const subscribe = vi.spyOn(wsClient, 'subscribePane').mockReturnValue(unsubscribe);
+  vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+  const subscribed = Promise.withResolvers<void>();
+  const subscribe = vi.spyOn(wsClient, 'subscribePane').mockImplementation(() => {
+    subscribed.resolve();
+    return unsubscribe;
+  });
   const terminals: Terminal[] = [];
   const loadAddon = vi.spyOn(Terminal.prototype, 'loadAddon');
   const findNext = vi.spyOn(SearchAddon.prototype, 'findNext');
+  vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({ cols: 80, rows: 24 });
 
   // DOM painting and mouse selection need a browser. The buffer, PTY writes,
   // search algorithm, result counter and decoration registration use real xterm.
-  vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal) {
+  vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal, container) {
     expect(this.options.theme).toEqual(getThemePreset('tokyo-night').xtermTheme);
     terminals.push(this);
+    Object.defineProperties(container, { offsetWidth: { value: 800 }, offsetHeight: { value: 600 } });
   });
   let selection: IBufferRange | undefined;
   vi.spyOn(Terminal.prototype, 'getSelectionPosition').mockImplementation(() => selection);
@@ -53,9 +61,7 @@ it('recolors one mounted terminal and its live search while preserving the hit, 
     await act(() => root.render(createElement(TerminalView, {
       paneId, isFocused: true, searchRequestSeq: 1, onFocus: vi.fn(),
     })));
-    const frame = Promise.withResolvers<void>();
-    window.requestAnimationFrame(() => frame.resolve());
-    await act(() => frame.promise);
+    await act(() => subscribed.promise);
     expect(terminals).toHaveLength(1);
     const [term] = terminals;
     const addonCount = loadAddon.mock.calls.length;

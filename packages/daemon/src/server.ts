@@ -43,6 +43,7 @@ import {
   type Task,
   type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
+  type WsPtyDataEvent,
   type WsServerEvent,
 } from '@24hours/shared';
 import { openDaemonDatabase, type DaemonDatabase } from './db.js';
@@ -54,6 +55,7 @@ import { PtyManager } from './ptyManager.js';
 import { CliScanner } from './scanner.js';
 import { DaemonStore } from './store.js';
 import { updateTaskWithAlerts } from './taskAlerts.js';
+import type { PaneSnapshot } from './terminalMirror.js';
 
 export interface DaemonServerOptions {
   host?: string;
@@ -88,13 +90,23 @@ export interface DaemonServerHandle {
   stop(): Promise<void>;
 }
 
+interface PendingPtyReplay {
+  events: WsPtyDataEvent[];
+  chars: number;
+  timer: NodeJS.Timeout;
+  fallback(): void;
+}
+
 interface WsClientState {
   ws: WebSocket;
   workspaceSubs: Set<string>;
-  paneSubs: Set<string>;
+  paneSubs: Map<string, PendingPtyReplay | null>; // null marks a live subscription
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const PTY_SNAPSHOT_TIMEOUT_MS = 1_000;
+const MAX_PENDING_PTY_CHARS = 512 * 1024;
+const MAX_PENDING_PTY_CHUNKS = 1_024;
 
 /**
  * Returns true if `host` refers to a local loopback interface (`127.x.x.x`, `localhost`, `::1`).
@@ -308,6 +320,15 @@ function sendWs(ws: WebSocket, event: WsServerEvent): void {
   }
 }
 
+function discardPtySubscription(client: WsClientState, paneId: string): void {
+  const pending = client.paneSubs.get(paneId);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pending.events.length = 0;
+  }
+  client.paneSubs.delete(paneId);
+}
+
 function safeTokenEquals(a: string | undefined, b: string | undefined): boolean {
   if (!a || !b) return false;
   const bufA = Buffer.from(a, 'utf8');
@@ -478,7 +499,7 @@ export async function startDaemonServer(
     restartBackoffBaseMs: options.restartBackoffBaseMs,
     callbacks: {
       onData: (ev) => {
-        const wsEvent: WsServerEvent = {
+        const wsEvent: WsPtyDataEvent = {
           type: 'pty:data',
           workspaceId: ev.workspaceId,
           paneId: ev.paneId,
@@ -487,9 +508,20 @@ export async function startDaemonServer(
           ts: ev.ts,
         };
         for (const client of clients) {
-          if (client.paneSubs.has(ev.paneId)) {
+          const subscription = client.paneSubs.get(ev.paneId);
+          if (subscription === undefined) continue;
+          if (subscription === null) {
             sendWs(client.ws, wsEvent);
+            continue;
           }
+
+          const chars = subscription.chars + ev.data.length;
+          if (chars > MAX_PENDING_PTY_CHARS || subscription.events.length >= MAX_PENDING_PTY_CHUNKS) {
+            subscription.fallback();
+            continue;
+          }
+          subscription.chars = chars;
+          subscription.events.push(wsEvent);
         }
       },
       onStatus: (ev) => {
@@ -547,6 +579,54 @@ export async function startDaemonServer(
       },
     },
   });
+
+  const startPtyReplay = (client: WsClientState, paneId: string, workspaceId: string): void => {
+    const finish = (snapshot: PaneSnapshot | null): void => {
+      if (client.paneSubs.get(paneId) !== pending) return;
+      clearTimeout(pending.timer);
+
+      if (client.ws.readyState === client.ws.OPEN) {
+        // Raw scrollback is updated before onData, including the chunk that can trigger fallback.
+        const replay: WsPtyDataEvent = {
+          type: 'pty:data',
+          workspaceId,
+          paneId,
+          data: snapshot?.data ?? ptyManager.getPaneRawScrollback(paneId),
+          seq: 0,
+          ts: new Date().toISOString(),
+        };
+        if (snapshot) {
+          replay.snapshotSeq = snapshot.seq;
+          replay.cols = snapshot.cols;
+          replay.rows = snapshot.rows;
+        }
+        sendWs(client.ws, replay);
+
+        if (snapshot) {
+          for (const event of pending.events) {
+            if (event.seq > snapshot.seq) sendWs(client.ws, event);
+          }
+        }
+      }
+
+      pending.events.length = 0;
+      client.paneSubs.set(paneId, null);
+    };
+    const fallback = () => finish(null);
+    const pending: PendingPtyReplay = {
+      events: [],
+      chars: 0,
+      timer: setTimeout(fallback, PTY_SNAPSHOT_TIMEOUT_MS),
+      fallback,
+    };
+    client.paneSubs.set(paneId, pending);
+
+    try {
+      void ptyManager.getPaneSnapshot(paneId).then(finish, fallback);
+    } catch {
+      fallback();
+    }
+  };
 
   const gitManager = new GitManager(store, {
     onBoardUpdated: (workspaceId, reason, task) => broadcastBoardUpdated(workspaceId, reason, task),
@@ -1815,11 +1895,14 @@ export async function startDaemonServer(
     const clientState: WsClientState = {
       ws,
       workspaceSubs: new Set(),
-      paneSubs: new Set(),
+      paneSubs: new Map(),
     };
     clients.add(clientState);
 
     ws.on('close', () => {
+      for (const paneId of clientState.paneSubs.keys()) {
+        discardPtySubscription(clientState, paneId);
+      }
       clients.delete(clientState);
     });
 
@@ -1859,37 +1942,31 @@ export async function startDaemonServer(
         }
 
         case 'pty:subscribe': {
-          clientState.paneSubs.add(msg.paneId);
+          discardPtySubscription(clientState, msg.paneId);
           const pane = store.getPane(msg.paneId);
-          if (pane) {
-            const state = ptyManager.getPaneState(pane);
-            const ts = new Date().toISOString();
-            if (msg.includeBuffer !== false) {
-              const rawBuf = ptyManager.getPaneRawScrollback(msg.paneId);
-              if (rawBuf.length > 0) {
-                sendWs(ws, {
-                  type: 'pty:data',
-                  workspaceId: pane.workspaceId,
-                  paneId: pane.id,
-                  data: rawBuf,
-                  seq: 0,
-                  ts,
-                });
-              }
-            }
-            sendWs(ws, {
-              type: 'pty:status',
-              workspaceId: pane.workspaceId,
-              paneId: pane.id,
-              state,
-              ts,
-            });
+          if (!pane) {
+            clientState.paneSubs.set(msg.paneId, null);
+            break;
           }
+
+          const state = ptyManager.getPaneState(pane);
+          if (msg.includeBuffer === false) {
+            clientState.paneSubs.set(pane.id, null);
+          } else {
+            startPtyReplay(clientState, pane.id, pane.workspaceId);
+          }
+          sendWs(ws, {
+            type: 'pty:status',
+            workspaceId: pane.workspaceId,
+            paneId: pane.id,
+            state,
+            ts: new Date().toISOString(),
+          });
           break;
         }
 
         case 'pty:unsubscribe':
-          clientState.paneSubs.delete(msg.paneId);
+          discardPtySubscription(clientState, msg.paneId);
           break;
 
         case 'pty:input':
