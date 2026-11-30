@@ -60,31 +60,46 @@ Electron 和 `24h` 可以连接本地 Daemon，也可以连接 24/7 运行的远
 
 Daemon 默认监听 `127.0.0.1:24042`，通过 `/api/*` 提供 HTTP API，通过 `/ws` 提供 WebSocket 连接。访问 `/` 会返回 `404 WEB_UI_DISABLED`。先在主机上构建项目，绑定到网络接口时设置 Bearer 令牌。绑定到非回环地址且未设置令牌时，Daemon 会记录告警。
 
+`TWENTYFOUR_HOST` 和 `TWENTYFOUR_AUTH_TOKEN` 仅在启动新实例时生效。`pnpm start:daemon` 会复用目标端口上健康的 Daemon。如果该端口已有 Daemon 在运行，先停止旧实例，或用 `TWENTYFOUR_PORT` 指定空闲端口。下文的 URL 使用你选定的端口。
+
 ```bash
 TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:daemon
 ```
 
+确认 `/api/health` 返回 `"authEnabled": true`。下面两次对 `/api/workspaces` 的请求应分别返回 `401`（无令牌）和 `200`（携带配置的 Bearer 令牌）。
+
+```bash
+daemon_url="http://<host>:24042"
+daemon_token="replace-with-your-token"
+curl -fsS "$daemon_url/api/health"
+curl -sS -o /dev/null -w '%{http_code}\n' "$daemon_url/api/workspaces"
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_token" "$daemon_url/api/workspaces"
+```
+
 ### 从 Electron 或 `24h` 连接
 
-进入**设置与环境 → 服务与远程 → 目标服务地址**，填写主机 URL 和令牌，再点击**连接**。Electron 将目标保存到 `<userData>/desktop-config.json`。也可以通过环境变量指定连接目标并启动已构建的桌面客户端。
+进入**设置与环境 → 服务与远程 → 目标服务地址**，填写主机 URL 和令牌，再点击**连接**切换当前会话。要在重启后继续使用远端目标，每次启动已构建的桌面客户端时设置 `TWENTYFOUR_REMOTE_URL` 和 `TWENTYFOUR_AUTH_TOKEN`。
 
 ```bash
 TWENTYFOUR_REMOTE_URL="http://<host>:24042" TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:electron
 ```
 
-可以通过命令行参数向 `24h` 传入 URL 和令牌，也可以设置 `TWENTYFOUR_API_URL` 和 `TWENTYFOUR_AUTH_TOKEN` 环境变量。
+可以通过命令行参数向 `24h` 传入 URL 和令牌，也可以设置 `TWENTYFOUR_API_URL` 和 `TWENTYFOUR_AUTH_TOKEN` 环境变量。先运行 `workspaces list` 验证连接并查找工作区，再用列表中的 ID 或名称替换 `<id-or-name>`，查看该工作区的窗格状态。
 
 ```bash
-24h --url "http://<host>:24042" --token "replace-with-your-token" status
+24h --url "http://<host>:24042" --token "replace-with-your-token" workspaces list
+24h --url "http://<host>:24042" --token "replace-with-your-token" --workspace "<id-or-name>" status
 ```
 
 ### 网络接入方式
 
-在私有网络中可使用 Tailscale 或 WireGuard 地址。要让主机上的 Daemon 保持绑定在回环地址，在客户端建立 SSH 隧道，然后将 Electron 或 `24h` 指向 `http://127.0.0.1:24042`。
+在私有网络中可使用 Tailscale 或 WireGuard 地址。要让主机上的 Daemon 保持绑定在回环地址，将其端口转发到客户端的空闲回环端口。此示例使用本机端口 `24043` 和 Daemon 端口 `24042`。
 
 ```bash
-ssh -N -L 24042:127.0.0.1:24042 user@host
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:24043:127.0.0.1:24042 user@host
 ```
+
+隧道建立后，设置 `TWENTYFOUR_REMOTE_URL="http://127.0.0.1:24043"` 并启动 Electron。`24h` 使用 `--url "http://127.0.0.1:24043"` 连接。如果 Daemon 要求认证，为 Electron 设置 `TWENTYFOUR_AUTH_TOKEN`，并通过 `--token` 或 `TWENTYFOUR_AUTH_TOKEN` 将同一令牌传给 `24h`。
 
 使用 Caddy 或 Nginx 时，通过 HTTPS 提供端点，并转发 `/ws` 的 WebSocket 升级请求。
 

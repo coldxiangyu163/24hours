@@ -60,31 +60,46 @@ Electron and `24h` can connect to a local daemon or a 24/7 remote host. A remote
 
 The daemon defaults to `127.0.0.1:24042` and serves the HTTP API at `/api/*` and WebSocket connections at `/ws`. Opening `/` returns `404 WEB_UI_DISABLED`. On the host, build the project and set a bearer token when binding to a network interface. The daemon logs a warning if a non-loopback bind has no token.
 
+`TWENTYFOUR_HOST` and `TWENTYFOUR_AUTH_TOKEN` take effect only when a new instance starts. `pnpm start:daemon` reuses a healthy daemon on the target port. If a daemon is already running on that port, stop it first or set `TWENTYFOUR_PORT` to a free port. Use the selected port in the URLs below.
+
 ```bash
 TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:daemon
 ```
 
+Verify that `/api/health` reports `"authEnabled": true`. The two `/api/workspaces` requests should return `401` without a token and `200` with the configured bearer token.
+
+```bash
+daemon_url="http://<host>:24042"
+daemon_token="replace-with-your-token"
+curl -fsS "$daemon_url/api/health"
+curl -sS -o /dev/null -w '%{http_code}\n' "$daemon_url/api/workspaces"
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_token" "$daemon_url/api/workspaces"
+```
+
 ### Connect from Electron or `24h`
 
-In **Runtimes & Config → Daemon & Remote → Target Daemon**, enter the host URL and token, then click **Connect**. Electron saves the target in `<userData>/desktop-config.json`. You can also launch the built desktop client with environment overrides.
+In **Runtimes & Config → Daemon & Remote → Target Daemon**, enter the host URL and token, then click **Connect** to switch the current session. To keep using the remote target after a restart, set `TWENTYFOUR_REMOTE_URL` and `TWENTYFOUR_AUTH_TOKEN` each time you launch the built desktop client.
 
 ```bash
 TWENTYFOUR_REMOTE_URL="http://<host>:24042" TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:electron
 ```
 
-Pass the URL and token to `24h` as flags or set `TWENTYFOUR_API_URL` and `TWENTYFOUR_AUTH_TOKEN` in its environment.
+Pass the URL and token to `24h` as flags or set `TWENTYFOUR_API_URL` and `TWENTYFOUR_AUTH_TOKEN` in its environment. Run `workspaces list` first to verify the connection and find a workspace. Replace `<id-or-name>` with an ID or name from the list to check that workspace’s pane status.
 
 ```bash
-24h --url "http://<host>:24042" --token "replace-with-your-token" status
+24h --url "http://<host>:24042" --token "replace-with-your-token" workspaces list
+24h --url "http://<host>:24042" --token "replace-with-your-token" --workspace "<id-or-name>" status
 ```
 
 ### Network options
 
-For a private network, use a Tailscale or WireGuard address. To keep the daemon bound to loopback on the host, run an SSH tunnel on the client and point Electron or `24h` to `http://127.0.0.1:24042`.
+For a private network, use a Tailscale or WireGuard address. To keep the daemon bound to loopback on the host, forward it to a free loopback port on the client. This example uses local port `24043` and daemon port `24042`.
 
 ```bash
-ssh -N -L 24042:127.0.0.1:24042 user@host
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:24043:127.0.0.1:24042 user@host
 ```
+
+With the tunnel open, launch Electron with `TWENTYFOUR_REMOTE_URL="http://127.0.0.1:24043"`. For `24h`, use `--url "http://127.0.0.1:24043"`. If the daemon requires authentication, set `TWENTYFOUR_AUTH_TOKEN` for Electron and pass the same token to `24h` via `--token` or `TWENTYFOUR_AUTH_TOKEN`.
 
 With Caddy or Nginx, serve the endpoint over HTTPS and forward WebSocket upgrades for `/ws`.
 

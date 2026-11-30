@@ -33,7 +33,7 @@ On pane startup, messages queued while it was stopped are delivered in their ori
 
 The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail. The terminal status bar shows the workspace branch, running pane count, and items that need attention. **Activity** shows recent handoffs.
 
-**Settings → General** previews a theme’s workspace and terminal colors together. The sidebar theme menu and command palette apply the same presets to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
+**Runtimes & Config → General** previews a theme’s workspace and terminal colors together. The sidebar theme menu and command palette apply the same presets to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
 
 When creating a workspace or editing a pane in squad settings, search for a model by name, model ID, or provider. The daemon queries the installed `omp`, `agy`, and `opencode` clients on its host and caches each list for five minutes. Refresh the field after changing CLI configuration. Select a preset, enter a custom model ID, or leave the field blank to use the CLI default.
 
