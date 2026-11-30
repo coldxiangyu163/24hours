@@ -1,0 +1,58 @@
+# 24hours architecture notes
+
+[English README](../README.md) · [简体中文 README](../README.zh-CN.md)
+
+## Worktrees and review
+
+The Kanban states are `inbox`, `active`, `review`, `ready`, and `done`. Archiving sets a separate filter flag. Git worktrees isolate task changes. Workspaces can run configured verification commands in the task worktree, and the local Merge Gate requires approval of the inspected SHA according to the workspace’s merge authority. Running `git push` is a human action.
+
+Tracked pane handoffs use a bounded review loop (`maxReviewRounds = 2` by default) that can escalate to Advisor. The Draft Shield protects human input with `draftWaitMs = 15000` by default.
+
+- In `advisor_synthesizes`, the daemon sends a summary to Advisor when every Review pane approves the same SHA in the same round. Change requests and escalations can reach Advisor immediately. A reviewer’s existing vote stays associated with its round when another pane receives a new dispatch. A first vote on the SHA can complete the active round after a failed dispatch. Advisor can rule before reviewers report. Approval retries use delivery receipts keyed to the exact decisions and summaries.
+- Advisor decides when a task is ready in `advisor_synthesizes`. An Advisor `review_approved` handoff records the completed round and, for Git tasks, the current commit. A reviewer can use `review_approved` to report a vote to Advisor.
+- In `dual_consensus`, every Review pane must approve the current round. For Git tasks, each vote must also match the task branch HEAD. A Review pane can return feedback to Dev for its dispatched round after another pane has completed that round.
+- A late approval preserves a valid Advisor decision for the current round and task HEAD. The daemon keeps approval for an older commit on a bound task or for a completed task in review history, preserving task status and the last effective verdict. Approval notices for completed tasks preserve the recipient’s active task and working directory.
+
+## Alerts and merge recovery
+
+Entering Ready or receiving rework from Advisor clears prior review escalation alerts. Leaving Ready clears merge readiness alerts. Completing or explicitly archiving a task clears both in the same transaction as the task update. Task history retains late reviews and handoffs. Existing, unfinished, unarchived tasks can raise new review alerts. Deleting or transferring a task acknowledges all its alerts in the source workspace. Worktree cleanup warnings remain actionable after a merge.
+
+If Git succeeds and saving the merge fails, reopen or refresh Merge Gate while the daemon is still running. The preview retains the original SHA and strategy so approval can finish saving the task status and alert acknowledgements.
+
+## Task creation and transfer
+
+**+ Task** in the top bar opens a dialog with a target workspace selector. **Transfer to another workspace** in the card or task details menu moves the task and its attachments to the destination inbox. Worktree changes, nonempty submodule directories, unmerged commits, terminal occupancy, and in-flight task operations can block transfer. Cleanup preserves checkouts and Git metadata referenced by task or handoff attachments. Deleting or transferring a task retires its number in the source workspace.
+
+## Terminal sessions and message delivery
+
+The daemon owns the long-lived `node-pty` sessions, so renderer reloads keep their terminal context. The `@xterm/headless` mirror produces screen snapshots for the `@xterm/xterm` renderer. Split terminals fit their available space as the window, layout, or font metrics change. Panes remember their last stable size across restarts. Returning to a hidden terminal replays the screen snapshot at the fitted size, and pane status stays visible while terminal output is paused.
+
+On pane startup, messages queued while it was stopped are delivered in their original order ahead of later submissions. An automated send waits for the preceding paste’s Enter before writing the next payload. Stopping the pane cancels messages waiting behind that submission.
+
+## Sidebar, appearance, and pane models
+
+The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail. The terminal status bar shows the workspace branch, running pane count, and items that need attention. **Activity** shows recent handoffs.
+
+**Settings → General** previews a theme’s workspace and terminal colors together. The sidebar theme menu and command palette apply the same presets to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
+
+When creating a workspace or editing a pane in squad settings, search for a model by name, model ID, or provider. The daemon queries the installed `omp`, `agy`, and `opencode` clients on its host and caches each list for five minutes. Refresh the field after changing CLI configuration. Select a preset, enter a custom model ID, or leave the field blank to use the CLI default.
+
+## Electron runtime
+
+Headless Electron sessions skip native dialogs, desktop notifications, and the system tray. Closing the window exits the app in a headless session. Set `TWENTYFOUR_SKIP_QUIT_CONFIRM=1` to skip quit confirmation in a desktop session.
+
+## Verified toolchain and ABI matrix
+
+Verified on Linux x64 (Arch/Omarchy, Wayland/XWayland). [`pnpm smoke:toolchain`](../scripts/verify-toolchain.mjs) checks real PTY and SQLite operations in plain Node, Electron Node mode, and Electron main mode.
+
+| Component | Verified version | Notes |
+| --- | --- | --- |
+| Node.js | `24.21.0` (ABI `137`) | LTS runtime for daemon, CLI, and tooling, pinned in [`.nvmrc`](../.nvmrc) |
+| pnpm | `12.11.2` | Workspace manager with `allowBuilds` in [`pnpm-workspace.yaml`](../pnpm-workspace.yaml) |
+| Electron | `45.4.1` (Node `24.22.3`, ABI `150`) | Chromium desktop shell |
+| `node-pty` | `1.1.0` (`node-addon-api@7.1.1`) | The same N-API `pty.node` binary runs in plain Node (ABI `137`) and Electron (ABI `150`) |
+| SQLite | Built-in `node:sqlite` (`DatabaseSync`) | WAL works in plain Node `24.21.0` and Electron `45.4.1` with zero C++ SQLite rebuilds |
+| `electron-vite` | `6.0.0` (Vite `8.3.8`) | Builds Electron main, preload, and the renderer |
+| `electron-builder` | `26.18.0` | [`electron-builder.yml`](../electron-builder.yml) configures Linux (`AppImage`, `deb`), macOS (`dmg`, `zip`), and Windows (`nsis`, `zip`) |
+| UI stack | React `19.3.1`, Tailwind CSS `4.3.5`, Zustand `5.1.0`, `@xterm/xterm` `6.0.0` | Electron renderer |
+| Testing | Vitest `5.1.1` | Unit and contract test runner |
