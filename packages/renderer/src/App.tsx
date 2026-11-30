@@ -55,6 +55,7 @@ export type GlobalAppShortcutAction =
   | 'toggle-sidebar'
   | 'toggle-zoom'
   | 'toggle-changes'
+  | 'toggle-files'
   | 'prev-tab'
   | 'next-tab'
   | { type: 'select-tab'; index: number }
@@ -81,11 +82,12 @@ export function resolveGlobalAppShortcut(e: {
     return null;
   }
 
-  // Cmd/Ctrl+Shift+B/Z/D -> toggle sidebar / zoom-or-exit-compare / changes drawer
+  // Cmd/Ctrl+Shift+B/Z/D/E -> sidebar, zoom or exit compare, Changes, Files
   if (mod && e.shiftKey && !e.altKey) {
     if (lower === 'b') return 'toggle-sidebar';
     if (lower === 'z') return 'toggle-zoom';
     if (lower === 'd') return 'toggle-changes';
+    if (lower === 'e') return 'toggle-files';
     return null;
   }
 
@@ -233,16 +235,9 @@ export function App() {
         useAppStore.getState().toggleRailCollapsed();
         return;
       }
-      if (action === 'toggle-changes') {
+      if (action === 'toggle-changes' || action === 'toggle-files') {
         const st = useAppStore.getState();
-        if (st.activeWorkspace) {
-          if (st.activeView !== 'panes') {
-            st.setActiveView('panes');
-            st.setChangesDrawerOpen(true);
-          } else {
-            st.toggleChangesDrawer();
-          }
-        }
+        if (st.activeWorkspace) st.toggleCompanionDrawer(action === 'toggle-files' ? 'files' : 'changes');
         return;
       }
       if (action === 'toggle-zoom') {

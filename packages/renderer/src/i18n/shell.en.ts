@@ -96,6 +96,9 @@ export const SHELL_EN = {
   'topbar.compareMenuHeading': 'Compare side-by-side',
   'topbar.changes': 'Changes',
   'topbar.changesTitle': 'Toggle Diff & Merge companion drawer ({shortcut})',
+  'topbar.files': 'Files',
+  'topbar.filesTitle': 'Toggle Files drawer ({shortcut})',
+  'companion.ariaLabel': 'Workspace companion drawer',
 
   // Command palette & global modals
   'palette.title': 'Command Palette',
@@ -140,6 +143,8 @@ export const SHELL_EN = {
   'palette.category.layout': 'Workspace & Layout',
   'palette.toggleChangesDrawer': 'Toggle Changes & Diff Drawer',
   'palette.toggleChangesDrawerSubtitle': 'Inspect live working tree diff & task Merge Gate side-by-side',
+  'palette.toggleFilesDrawer': 'Toggle Files Drawer',
+  'palette.toggleFilesDrawerSubtitle': 'Browse workspace files and open previews next to the terminal',
   'palette.toggleSidebar': 'Toggle Sidebar Rail',
   'palette.toggleSidebarSubtitle': 'Collapse or expand the workspace sidebar',
   'palette.togglePaneZoom': 'Zoom Focused Pane / Exit Compare',
@@ -168,6 +173,7 @@ export const SHELL_EN = {
   'shortcuts.toggleSidebar': 'Toggle sidebar rail',
   'shortcuts.togglePaneZoom': 'Zoom pane / Exit compare',
   'shortcuts.toggleChangesDrawer': 'Toggle Changes / Diff drawer',
+  'shortcuts.toggleFilesDrawer': 'Toggle Files drawer',
   'shortcuts.searchScrollback': 'Search scrollback',
   'shortcuts.terminalFontSize': 'Terminal font size',
   'shortcuts.copyPaste': 'Copy / Paste',

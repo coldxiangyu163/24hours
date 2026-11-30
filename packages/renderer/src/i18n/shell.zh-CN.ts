@@ -98,6 +98,9 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'topbar.compareMenuHeading': '选择右侧对照终端',
   'topbar.changes': '变更',
   'topbar.changesTitle': '展开 / 收起右侧 Diff 与合并伴读栏（{shortcut}）',
+  'topbar.files': '文件',
+  'topbar.filesTitle': '展开 / 收起文件伴读栏（{shortcut}）',
+  'companion.ariaLabel': '工作区伴读栏',
 
   // Command palette & global modals
   'palette.title': '命令面板',
@@ -142,6 +145,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.category.layout': '工作台与布局',
   'palette.toggleChangesDrawer': '展开 / 收起变更与 Diff 伴读栏',
   'palette.toggleChangesDrawerSubtitle': '在终端右侧实时查看未提交变更与任务合并门禁',
+  'palette.toggleFilesDrawer': '展开 / 收起文件伴读栏',
+  'palette.toggleFilesDrawerSubtitle': '在终端旁浏览工作区文件和预览',
   'palette.toggleSidebar': '展开 / 收起左侧边栏',
   'palette.toggleSidebarSubtitle': '折叠或展开工作区侧边栏',
   'palette.togglePaneZoom': '独享当前窗格 / 退出对照',
@@ -170,6 +175,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shortcuts.toggleSidebar': '展开 / 收起侧边栏',
   'shortcuts.togglePaneZoom': '独享当前窗格 / 退出对照',
   'shortcuts.toggleChangesDrawer': '展开 / 收起变更伴读栏',
+  'shortcuts.toggleFilesDrawer': '展开 / 收起文件伴读栏',
   'shortcuts.searchScrollback': '搜索终端历史',
   'shortcuts.terminalFontSize': '调整终端字号',
   'shortcuts.copyPaste': '复制 / 粘贴',

@@ -54,6 +54,9 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/trust-config`,
   workspaceGitChanges: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/git/changes`,
+  workspaceFiles: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/files`,
+  workspaceFileContent: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/files/content`,
   panes: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/panes`,
   pane: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}`,
@@ -239,6 +242,55 @@ export interface WorkspaceGitChangesResponse {
   totalDeletions: number;
   truncated: boolean;
   truncatedReason?: string;
+  generatedAt: string;
+}
+
+export interface WorkspaceFilesQuery {
+  path?: string;
+  paneId?: string;
+  maxEntries?: number;
+}
+
+export type WorkspaceFileEntry = {
+  name: string;
+  kind: 'directory' | 'file' | 'symlink';
+  sizeBytes?: number;
+  modifiedAt?: string;
+  isSymlink?: boolean;
+} & (
+  | { path: string; nameBytes?: never }
+  // A filename that cannot be queried has a lossless, hexadecimal identity for display.
+  | { path?: never; nameBytes: string }
+);
+
+export interface WorkspaceFilesResponse {
+  workspaceId: string;
+  paneId?: string;
+  rootPath: string;
+  path: string;
+  entries: WorkspaceFileEntry[];
+  truncated: boolean;
+  generatedAt: string;
+}
+
+export interface WorkspaceFileContentQuery {
+  path: string;
+  paneId?: string;
+  maxBytes?: number;
+}
+
+export interface WorkspaceFileContentResponse {
+  workspaceId: string;
+  paneId?: string;
+  rootPath: string;
+  path: string;
+  name: string;
+  sizeBytes: number;
+  modifiedAt: string;
+  isBinary: boolean;
+  content: string | null;
+  truncated: boolean;
+  lineCount?: number;
   generatedAt: string;
 }
 

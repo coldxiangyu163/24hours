@@ -44,6 +44,10 @@ import {
   type UpdateWorkspaceRequest,
   type VerifyTaskResponse,
   type WorkspaceConfig,
+  type WorkspaceFileContentQuery,
+  type WorkspaceFileContentResponse,
+  type WorkspaceFilesQuery,
+  type WorkspaceFilesResponse,
   type WorkspaceGitChangesResponse,
   type WorkspaceResponse,
   type WorkspaceSnapshotResponse,
@@ -218,6 +222,34 @@ export class DaemonApiClient {
   deleteWorkspace(workspaceId: string): Promise<DeleteResponse> {
     return this.request<DeleteResponse>(API_ROUTES.workspace(workspaceId), {
       method: 'DELETE',
+    });
+  }
+
+  listWorkspaceFiles(
+    workspaceId: string,
+    { path, paneId, maxEntries, signal }: WorkspaceFilesQuery & { signal?: AbortSignal } = {},
+  ): Promise<WorkspaceFilesResponse> {
+    const params = new URLSearchParams();
+    if (path !== undefined) params.set('path', path);
+    if (paneId !== undefined) params.set('paneId', paneId);
+    if (maxEntries !== undefined) params.set('maxEntries', String(maxEntries));
+    const query = params.size > 0 ? `?${params}` : '';
+    return this.request<WorkspaceFilesResponse>(`${API_ROUTES.workspaceFiles(workspaceId)}${query}`, {
+      signal,
+      cache: 'no-store',
+    });
+  }
+
+  readWorkspaceFileContent(
+    workspaceId: string,
+    { path, paneId, maxBytes, signal }: WorkspaceFileContentQuery & { signal?: AbortSignal },
+  ): Promise<WorkspaceFileContentResponse> {
+    const params = new URLSearchParams({ path });
+    if (paneId !== undefined) params.set('paneId', paneId);
+    if (maxBytes !== undefined) params.set('maxBytes', String(maxBytes));
+    return this.request<WorkspaceFileContentResponse>(`${API_ROUTES.workspaceFileContent(workspaceId)}?${params}`, {
+      signal,
+      cache: 'no-store',
     });
   }
 

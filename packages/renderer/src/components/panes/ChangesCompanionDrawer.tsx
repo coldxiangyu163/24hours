@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   FileDiff,
+  FolderOpen,
   GitBranch,
   GitMerge,
   Loader2,
@@ -19,8 +20,15 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { MergeGateCard } from '../board/MergeGateCard';
+import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 
-type CompanionTabId = 'changes' | 'gate';
+const COMPANION_TABS = [
+  { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: FileDiff },
+  { id: 'files', testId: 'changes-tab-files', label: 'panes.files.tab', icon: FolderOpen },
+  { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: GitMerge },
+] as const;
+
+const HEADER_ACTION_CLASS = 'inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
 
 const FILE_STATUS_BADGE: Record<
   GitChangeFileStatus,
@@ -58,11 +66,13 @@ export function ChangesCompanionDrawer() {
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
+  const activeTab = useAppStore((s) => s.companionDrawerTab);
+  const openCompanionDrawer = useAppStore((s) => s.openCompanionDrawer);
   const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
 
-  const [activeTab, setActiveTab] = useState<CompanionTabId>('changes');
+  const tabId = useId();
   const [changes, setChanges] = useState<WorkspaceGitChangesResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,8 +82,8 @@ export function ChangesCompanionDrawer() {
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
 
   const workspaceId = activeWorkspace?.id ?? '';
-  const focusedRuntime = panes.find((p) => p.paneId === focusedPaneId);
   const focusedConfig = activeWorkspace?.panes.find((p) => p.id === focusedPaneId);
+  const focusedRuntime = panes.find((p) => p.paneId === focusedConfig?.id && p.workspaceId === workspaceId);
 
   const openTasks = useMemo(() => {
     const rank: Record<string, number> = { ready: 0, review: 1, active: 2, inbox: 3 };
@@ -135,6 +145,28 @@ export function ChangesCompanionDrawer() {
 
   const selectedTask = tasks.find((item) => item.id === selectedTaskId) ?? openTasks[0] ?? null;
   const hasReadyTask = openTasks.some((item) => item.status === 'ready');
+  const panelProps = {
+    id: `${tabId}-${activeTab}-panel`,
+    role: 'tabpanel',
+    'aria-labelledby': `${tabId}-${activeTab}`,
+    tabIndex: 0,
+    className: 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+  };
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = COMPANION_TABS.length - 1;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = index === 0 ? last : index - 1; break;
+      case 'ArrowRight': next = index === last ? 0 : index + 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+    openCompanionDrawer(COMPANION_TABS[next]!.id);
+  };
 
   const toggleFileExpand = async (file: WorkspaceGitChangeFile) => {
     const nextOpen = !expandedFiles[file.path];
@@ -165,52 +197,45 @@ export function ChangesCompanionDrawer() {
 
   return (
     <aside
+      id="changes-companion-drawer"
       data-testid="changes-companion-drawer"
-      aria-label={t('panes.changes.ariaLabel')}
-      className="flex h-full w-[380px] max-w-[46vw] shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] md:max-w-[48%] xl:w-[420px]"
+      aria-label={t('companion.ariaLabel')}
+      className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] lg:static lg:z-auto lg:h-full lg:w-[23.75rem] lg:max-w-[48%] lg:shrink-0 lg:border-l lg:border-[var(--border-subtle)] xl:w-[26.25rem]"
     >
-      <header className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/65 px-2.5 py-1">
+      <header className="flex shrink-0 items-start justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/65 px-2 py-1">
         <div
           role="tablist"
-          className="inline-flex min-w-0 flex-wrap items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+          aria-label={t('companion.ariaLabel')}
+          className="inline-flex min-w-0 flex-wrap items-stretch rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
         >
-          <button
-            type="button"
-            role="tab"
-            data-testid="changes-tab-working-tree"
-            aria-selected={activeTab === 'changes'}
-            onClick={() => setActiveTab('changes')}
-            className={`inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[0.6875rem] font-medium transition ${
-              activeTab === 'changes'
-                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <FileDiff className="h-3 w-3 shrink-0" />
-            <span>{t('panes.changes.tabWorkingTree')}</span>
-            {changes && changes.files.length > 0 && (
-              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] text-[var(--text-secondary)]">
-                {changes.files.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            data-testid="changes-tab-task-gate"
-            aria-selected={activeTab === 'gate'}
-            onClick={() => setActiveTab('gate')}
-            className={`inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[0.6875rem] font-medium transition ${
-              activeTab === 'gate'
-                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <GitMerge className="h-3 w-3 shrink-0" />
-            <span>{t('panes.changes.tabTaskGate')}</span>
-            {hasReadyTask && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
-          </button>
+          {COMPANION_TABS.map(({ id, testId, label, icon: Icon }, index) => (
+            <button
+              key={id}
+              id={`${tabId}-${id}`}
+              type="button"
+              role="tab"
+              data-testid={testId}
+              aria-controls={`${tabId}-${id}-panel`}
+              aria-selected={activeTab === id}
+              tabIndex={activeTab === id ? 0 : -1}
+              onClick={() => openCompanionDrawer(id)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
+              className={`inline-flex min-h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 text-left text-[0.6875rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${
+                activeTab === id
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon aria-hidden="true" className="size-3 shrink-0" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{t(label)}</span>
+              {id === 'changes' && changes && changes.files.length > 0 && (
+                <span aria-hidden="true" className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] text-[var(--text-secondary)]">
+                  {changes.files.length}
+                </span>
+              )}
+              {id === 'gate' && hasReadyTask && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-500" />}
+            </button>
+          ))}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -222,9 +247,9 @@ export function ChangesCompanionDrawer() {
               onClick={() => void loadChanges()}
               title={t('panes.changes.refreshTitle')}
               aria-label={t('panes.changes.refreshTitle')}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              className={`${HEADER_ACTION_CLASS} disabled:opacity-50`}
             >
-              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             </button>
           )}
           <button
@@ -233,16 +258,18 @@ export function ChangesCompanionDrawer() {
             onClick={() => setChangesDrawerOpen(false)}
             title={t('panes.changes.closeTitle')}
             aria-label={t('panes.changes.closeTitle')}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className={HEADER_ACTION_CLASS}
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>
 
-      {/* Tab 1: Live Working Tree Changes */}
+      {COMPANION_TABS.map(({ id }) => id !== activeTab && (
+        <div key={id} id={`${tabId}-${id}-panel`} role="tabpanel" aria-labelledby={`${tabId}-${id}`} hidden />
+      ))}
       {activeTab === 'changes' ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div {...panelProps}>
           {/* Context strip: branch + SHA + focused pane scope + totals */}
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1.5 text-[0.6875rem]">
             <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
@@ -431,9 +458,17 @@ export function ChangesCompanionDrawer() {
             )}
           </div>
         </div>
+      ) : activeTab === 'files' ? (
+        <div {...panelProps}>
+          <WorkspaceFilesPanel
+            workspaceId={workspaceId}
+            paneId={focusedConfig?.id}
+            paneName={focusedConfig?.name}
+            contextPath={focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace.repoPath}
+          />
+        </div>
       ) : (
-        /* Tab 2: P1.5 Task Merge Gate Side-by-Side */
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div {...panelProps}>
           {openTasks.length > 0 && selectedTask ? (
             <>
               <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1.5">

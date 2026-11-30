@@ -393,6 +393,11 @@ export function TerminalView({
       const key = event.key.toLowerCase();
       const isKeyDown = event.type === 'keydown';
 
+      // Let the app handle companion shortcuts without sending them to the PTY.
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && (key === 'd' || key === 'e')) {
+        return false;
+      }
+
       // Cmd+F on macOS; Ctrl+F / Cmd+F on Linux & Windows -> open terminal search bar
       const searchMod = isMac
         ? event.metaKey && !event.ctrlKey

@@ -1439,8 +1439,6 @@ export class PtyManager {
   private getOrCreateSession(pane: PaneConfig): PaneSession {
     let session = this.sessions.get(pane.id);
     if (!session) {
-      const ws = this.store.getWorkspace(pane.workspaceId);
-      const cwd = pane.cwd || ws?.repoPath || process.cwd();
       const savedSize = this.store.getPaneDimensions(pane.id);
       session = {
         paneId: pane.id,
@@ -1453,7 +1451,7 @@ export class PtyManager {
           adapterId: pane.adapterId,
           status: 'exited',
           statusSource: 'manual',
-          cwd,
+          cwd: '',
           worktreePath: null,
           sessionId: pane.sessionId,
           cols: savedSize?.cols ?? DEFAULT_PTY_COLS,
@@ -1486,6 +1484,9 @@ export class PtyManager {
       session.state.role = pane.role;
       session.state.adapterId = pane.adapterId;
       session.state.sessionId = pane.sessionId;
+    }
+    if (!session.ptyProcess && !session.worktreePath) {
+      session.state.cwd = pane.cwd || this.store.getWorkspace(pane.workspaceId)?.repoPath || '';
     }
     return session;
   }
