@@ -1246,9 +1246,14 @@ export class DaemonStore {
     return rows.map((row) => this.mapTask(row));
   }
 
-  *taskAttachmentPaths(): IterableIterator<string> {
+  *attachmentPaths(): IterableIterator<string> {
     const rows = this.db
-      .prepare(`SELECT attachments_json FROM tasks WHERE attachments_json <> '[]'`)
+      .prepare(`
+        SELECT attachments_json FROM tasks WHERE attachments_json <> '[]'
+        UNION ALL
+        SELECT attachments_json FROM handoffs
+        WHERE attachments_json <> '[]' AND delivery_status NOT IN ('cancelled', 'failed')
+      `)
       .iterate();
     for (const row of rows) {
       const attachments = parseJson<TaskAttachment[]>(row.attachments_json, []);

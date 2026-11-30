@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -584,6 +586,7 @@ function createPtyManagerFixture() {
 
   return {
     ptyManager,
+    store,
     createWorkspace,
     attachPty,
     send,
@@ -739,6 +742,115 @@ describe('PTY worktree occupancy', () => {
       }
     },
   );
+
+  it('defers removal when a pane starts during occupancy or the final Git recheck', async () => {
+    const { ptyManager, store, createWorkspace, close } = createPtyManagerFixture();
+    try {
+      const worktree = makeTempDir('24h-pty-occupancy-lock-');
+      const ws = createWorkspace('occupancy-lock', 'Shell');
+      const pane = store.updatePane(ws.id, ws.panes[0].id, { adapterId: 'shell', cwd: worktree })!;
+      let verified = false;
+      const verify = async () => {
+        await Promise.resolve();
+        verified = true;
+        return true;
+      };
+      const remove = vi.fn(async (beginRemoval: () => boolean) => {
+        await Promise.resolve();
+        ptyManager.startPane(ws.id, pane.id);
+        expect(beginRemoval()).toBe(false);
+      });
+      const probe = vi.spyOn(ptyManager, 'findOccupiedWorktree').mockImplementationOnce(async () => {
+        expect(verified).toBe(true);
+        ptyManager.startPane(ws.id, pane.id);
+        return undefined;
+      });
+
+      const startSeq = ptyManager.getPaneStartSeq();
+      await ptyManager.withWorktreeRemovalLock([worktree], verify, remove);
+      expect(probe).toHaveBeenCalledOnce();
+      expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 1);
+      expect(remove).not.toHaveBeenCalled();
+
+      const processProbe = vi.spyOn(execUtil, 'execFileCapture');
+      try {
+        await expect(ptyManager.findOccupiedWorktree([ws.repoPath, worktree], startSeq))
+          .resolves.toBe(realpathSync.native(worktree));
+        expect(processProbe).not.toHaveBeenCalled();
+      } finally {
+        processProbe.mockRestore();
+      }
+
+      ptyManager.stopPane(ws.id, pane.id);
+      await ptyManager.withWorktreeRemovalLock([worktree], verify, remove);
+      expect(remove).toHaveBeenCalledOnce();
+      expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 2);
+    } finally {
+      close();
+    }
+  });
+
+  it('fences overlapping launches during removal and releases the fence after failure', async () => {
+    const { ptyManager, store, createWorkspace, close } = createPtyManagerFixture();
+    try {
+      const root = makeTempDir('24h-pty-removal-lock-');
+      const worktree = join(root, 'checkout');
+      const nested = join(worktree, 'src');
+      const unrelated = join(root, 'checkout-other');
+      const alias = join(root, 'checkout-alias');
+      mkdirSync(nested, { recursive: true });
+      mkdirSync(unrelated);
+      symlinkSync(worktree, alias, 'junction');
+      const ws = createWorkspace('removal-lock', 'Inside', 'Outside');
+      const inside = store.updatePane(ws.id, ws.panes[0].id, { adapterId: 'shell', cwd: nested })!;
+      const outside = store.updatePane(ws.id, ws.panes[1].id, { adapterId: 'shell', cwd: unrelated })!;
+      const conflict = expect.objectContaining({
+        statusCode: 409,
+        code: 'WORKTREE_REMOVAL_IN_PROGRESS',
+        message: expect.stringContaining('Retry after cleanup completes'),
+      });
+      const nestedVerify = vi.fn(async () => true);
+      const nestedRemove = vi.fn(async () => {});
+      const failure = new Error('Worktree removal failed');
+      const startSeq = ptyManager.getPaneStartSeq();
+
+      await expect(ptyManager.withWorktreeRemovalLock([alias], async () => {
+        await ptyManager.withWorktreeRemovalLock([nested], nestedVerify, nestedRemove);
+        expect(nestedVerify).not.toHaveBeenCalled();
+        expect(nestedRemove).not.toHaveBeenCalled();
+        return true;
+      }, async (beginRemoval) => {
+        expect(beginRemoval()).toBe(true);
+        await Promise.resolve();
+        expect(() => ptyManager.startPane(ws.id, inside.id)).toThrow(conflict);
+        expect(ptyManager.getPaneStartSeq()).toBe(startSeq);
+        expect(ptyManager.startPane(ws.id, outside.id).cwd).toBe(unrelated);
+        store.updatePane(ws.id, outside.id, { cwd: root });
+        const running = ptyManager.restartPane(ws.id, outside.id);
+        expect(running.cwd).toBe(root);
+        expect(ptyManager.alignPaneWorktree(outside.id, nested)).toBe(false);
+        const updated = store.updatePane(ws.id, outside.id, { cwd: join(alias, 'src') })!;
+        expect(() => ptyManager.restartPane(ws.id, outside.id)).toThrow(conflict);
+        expect(ptyManager.getPaneState(updated)).toMatchObject({
+          pid: running.pid,
+          cwd: root,
+          restartCount: running.restartCount,
+          worktreePath: null,
+        });
+        expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 2);
+        throw failure;
+      })).rejects.toBe(failure);
+
+      expect(ptyManager.restartPane(ws.id, outside.id)).toMatchObject({
+        cwd: join(alias, 'src'),
+        pid: expect.any(Number),
+        restartCount: 2,
+      });
+      expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 3);
+    } finally {
+      close();
+    }
+  });
 });
 
 describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {

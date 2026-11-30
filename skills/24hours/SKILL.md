@@ -98,7 +98,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
 | `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
 | `24h read <pane> [--lines 80] [--ansi]` | Read clean ANSI-stripped (or `--ansi` raw) scrollback |
-| `24h send <pane> <msg...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text/local attachments to a pane (respects Draft Shield; `--attach` repeatable) |
+| `24h send <pane> <msg...> [--task <id\|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text or local attachments to a pane with Draft Shield. An explicit `--task` must resolve in the target workspace before the message can be queued. |
 | `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--attach <path>] [--if-idle] [--queue]` | Tracked task/pane handoff with review-round enforcement & local file path injection |
 | `24h escalate <reason...> [--task #N] [--queue]` | Escalate to Advisor (or human review if no Advisor pane) |
 | `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`; alias `24h task`) |

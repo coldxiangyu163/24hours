@@ -4,6 +4,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  opendirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -43,6 +44,7 @@ import {
   slugify,
   type ExecFileCaptureResult,
 } from './execUtil.js';
+import type { PtyManager } from './ptyManager.js';
 import { inspectRepoWorkspaceConfig, type DaemonStore } from './store.js';
 
 export type GitCommandRunner = (
@@ -174,6 +176,8 @@ interface TaskTransferGitCheck {
   checkedHeadSha?: string;
   defaultSha?: string;
   cleanupPath?: string;
+  cleanupGitDir?: string;
+  cleanupGitlinkPaths?: string[];
   cleanupIdentity?: string;
 }
 
@@ -238,6 +242,42 @@ function pathDependsOnDirectory(candidatePath: string, protectedDirs: readonly s
     pending.push(...target.slice(targetRoot.length).split(separator).reverse());
   }
   return false;
+}
+
+function assertEmptyGitlinks(worktreePath: string, gitlinkPaths: readonly string[]): void {
+  for (const gitlinkPath of gitlinkPaths) {
+    const segments = gitlinkPath.split('/');
+    // The Git runner decodes UTF-8, so a replacement character makes the path ambiguous.
+    if (gitlinkPath.includes('\uFFFD') || segments.some((segment) => (
+      !segment || segment === '.' || segment === '..' || (sep === '\\' && /[:\\]|[. ]$/.test(segment))
+    ))) {
+      throw new Error(`Git reported an unsafe submodule path at ${worktreePath}.`);
+    }
+
+    let path = worktreePath;
+    let missing = false;
+    for (const segment of segments) {
+      path = join(path, segment);
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (!entry) {
+        missing = true;
+        break;
+      }
+      if (!entry.isDirectory()) {
+        throw new Error(`The task checkout has an unsafe submodule entry at ${path}.`);
+      }
+    }
+    if (missing) continue;
+
+    const directory = opendirSync(path, { bufferSize: 1 });
+    try {
+      if (directory.readSync()) {
+        throw taskTransferConflict('dirty', `The task worktree has a nonempty submodule directory at ${path}.`);
+      }
+    } finally {
+      directory.closeSync();
+    }
+  }
 }
 
 export interface GitManagerCallbacks {
@@ -913,6 +953,27 @@ export class GitManager {
     return sha;
   }
 
+  private async inspectTaskTransferIndex(path: string): Promise<string[]> {
+    const index = await this.git(path, ['ls-files', '-v', '--stage', '-z']);
+    const gitlinkPaths: string[] = [];
+    if (index.exitCode !== 0 || (index.stdout.length > 0 && !index.stdout.endsWith('\0'))) {
+      throw new Error(`Git could not inspect index entries at ${path}.`);
+    }
+    if (index.stdout.length === 0) return gitlinkPaths;
+
+    for (const record of index.stdout.slice(0, -1).split('\0')) {
+      const entry = /^([A-Za-z]) ([0-7]{6}) [a-f0-9]+ [0-3]\t/.exec(record);
+      if (!entry || entry[0].length === record.length) {
+        throw new Error(`Git reported an invalid index entry at ${path}.`);
+      }
+      if (/[a-zS]/.test(entry[1])) {
+        throw new Error(`The task worktree at ${path} has assume-unchanged or skip-worktree index entries.`);
+      }
+      if (entry[2] === '160000') gitlinkPaths.push(record.slice(entry[0].length));
+    }
+    return gitlinkPaths;
+  }
+
   async checkTaskTransfer(workspace: WorkspaceConfig, task: Task): Promise<TaskTransferGitCheck> {
     if (!task.branchName && !task.worktreePath) return { worktreePaths: [] };
 
@@ -963,12 +1024,14 @@ export class GitManager {
           realpathOrResolve(taskWorktreeRoot(workspace)),
           taskWorktreeDirectoryName(task.id, task.branchName),
         ) ? explicitPath : undefined;
+      let cleanupGitDir: string | undefined;
+      let cleanupGitlinkPaths: string[] | undefined;
       let cleanupIdentity: string | undefined;
       if (cleanupPath) {
-        const gitDir = await this.absoluteGitPath(cleanupPath, '--git-dir');
-        if (gitDir === commonDir) throw new Error(`The checkout at ${cleanupPath} is not a linked worktree.`);
-        const { dev, ino } = statSync(gitDir, { bigint: true });
-        cleanupIdentity = `${gitDir}\0${dev}:${ino}`;
+        cleanupGitDir = await this.absoluteGitPath(cleanupPath, '--git-dir');
+        if (cleanupGitDir === commonDir) throw new Error(`The checkout at ${cleanupPath} is not a linked worktree.`);
+        const { dev, ino } = statSync(cleanupGitDir, { bigint: true });
+        cleanupIdentity = `${dev}:${ino}`;
       }
 
       const worktreePaths = checkouts.map((worktree) => worktree.path);
@@ -989,13 +1052,9 @@ export class GitManager {
           throw new Error(`The task checkout HEAD at ${path} does not match its registered Git state.`);
         }
 
-        const index = await this.git(path, ['ls-files', '-v', '-z']);
-        if (index.exitCode !== 0 || (index.stdout.length > 0 && !index.stdout.endsWith('\0'))) {
-          throw new Error(`Git could not inspect index entries at ${path}.`);
-        }
-        if (/(?:^|\0)[a-zS] /.test(index.stdout)) {
-          throw new Error(`The task worktree at ${path} has assume-unchanged or skip-worktree index entries.`);
-        }
+        const gitlinkPaths = await this.inspectTaskTransferIndex(path);
+        assertEmptyGitlinks(path, gitlinkPaths);
+        if (path === cleanupPath) cleanupGitlinkPaths = gitlinkPaths;
         const status = await this.git(path, [
           'status',
           '--porcelain=v1',
@@ -1021,7 +1080,7 @@ export class GitManager {
         throw new Error('The task branch or default branch changed during Git inspection.');
       }
 
-      return { worktreePaths, checkedHeadSha, defaultSha, cleanupPath, cleanupIdentity };
+      return { worktreePaths, checkedHeadSha, defaultSha, cleanupPath, cleanupGitDir, cleanupGitlinkPaths, cleanupIdentity };
     } catch (err) {
       if (err instanceof DaemonHttpError) throw err;
       const message = err instanceof Error ? err.message : String(err);
@@ -1033,42 +1092,51 @@ export class GitManager {
     workspace: WorkspaceConfig,
     source: Task,
     check: TaskTransferGitCheck,
-    findOccupant: (paths: readonly string[]) => Promise<string | undefined>,
+    ptyManager: Pick<PtyManager, 'withWorktreeRemovalLock'>,
   ): Promise<void> {
-    const path = check.cleanupPath;
-    if (!path) return;
-    if (await findOccupant([path])) {
-      throw new Error(`The worktree at ${path} became occupied before cleanup.`);
-    }
+    const { cleanupPath: path, cleanupGitDir: gitDir } = check;
+    if (!path || !gitDir) return;
 
-    // Git's non-force removal can still delete ignored files such as local notes and configuration.
-    const ignored = await this.git(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']);
-    if (ignored.exitCode !== 0 || ignored.stdout.length > 0) return;
+    const recheck = async (): Promise<string[] | undefined> => {
+      const current = await this.checkTaskTransfer(workspace, source);
+      if (
+        current.cleanupPath !== path || current.cleanupGitDir !== gitDir ||
+        current.checkedHeadSha !== check.checkedHeadSha || current.defaultSha !== check.defaultSha ||
+        current.cleanupIdentity !== check.cleanupIdentity || !current.cleanupGitlinkPaths
+      ) {
+        throw new Error(`The registered worktree at ${path} changed before cleanup.`);
+      }
 
-    const current = await this.checkTaskTransfer(workspace, source);
-    if (
-      current.cleanupPath !== path || current.checkedHeadSha !== check.checkedHeadSha ||
-      current.defaultSha !== check.defaultSha || current.cleanupIdentity !== check.cleanupIdentity
-    ) {
-      throw new Error(`The registered worktree at ${path} changed before cleanup.`);
-    }
+      // Git's non-force removal can still delete ignored files such as local notes and configuration.
+      const ignored = await this.git(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']);
+      if (ignored.exitCode !== 0 || ignored.stdout.length > 0) return;
+      return current.cleanupGitlinkPaths;
+    };
 
-    const protectedDirs = [path, resolve(source.worktreePath ?? path)];
-    const dependsOnWorktree = (candidate: string) => pathDependsOnDirectory(candidate, protectedDirs);
-    if (source.attachments?.some(({ path }) => dependsOnWorktree(path)) ||
-      this.store.listWorkspaces().some((other) => dependsOnWorktree(other.repoPath))) {
-      return;
-    }
-    for (const attachmentPath of this.store.taskAttachmentPaths()) {
-      if (dependsOnWorktree(attachmentPath)) return;
-    }
+    const verify = async () => (await recheck()) !== undefined;
+    await ptyManager.withWorktreeRemovalLock([path, gitDir], verify, async (beginRemoval) => {
+      // The final process scan can yield to changes in the checkout.
+      const gitlinkPaths = await recheck();
+      if (!gitlinkPaths) return;
 
-    const repoPath = realpathSync.native(workspace.repoPath);
+      const protectedDirs = [path, gitDir, resolve(source.worktreePath ?? path)];
+      const dependsOnWorktree = (candidate: string) => pathDependsOnDirectory(candidate, protectedDirs);
+      if (source.attachments?.some(({ path }) => dependsOnWorktree(path)) ||
+        this.store.listWorkspaces().some((other) => dependsOnWorktree(other.repoPath))) {
+        return;
+      }
+      for (const attachmentPath of this.store.attachmentPaths()) {
+        if (dependsOnWorktree(attachmentPath)) return;
+      }
 
-    const result = await this.git(repoPath, ['worktree', 'remove', '--', path]);
-    if (result.exitCode !== 0) {
-      throw new Error(`Git could not remove the worktree at ${path}. ${result.stderr.trim()}`);
-    }
+      const repoPath = realpathSync.native(workspace.repoPath);
+      assertEmptyGitlinks(path, gitlinkPaths);
+      if (!beginRemoval()) return;
+      const result = await this.git(repoPath, ['worktree', 'remove', '--', path]);
+      if (result.exitCode !== 0) {
+        throw new Error(`Git could not remove the worktree at ${path}. ${result.stderr.trim()}`);
+      }
+    });
   }
 
   /**

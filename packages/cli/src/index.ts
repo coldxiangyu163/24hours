@@ -170,7 +170,7 @@ export function buildHelpText(baseUrl: string): string {
     '      Inspect or control interactive PTY panes in the workspace.',
     '  24h read <role-or-pane-id> [--lines 80] [--ansi]',
     '      Read ANSI-stripped scrollback lines from another pane (use --ansi / --raw for raw ANSI stream).',
-    '  24h send <role-or-pane-id> <message...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
+    '  24h send <role-or-pane-id> <message...> [--task <id|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
     '      Send text/attachments to another pane (respects human typing shield unless --force; --queue queues if stopped).',
     '  24h handoff <to-role-or-pane-id> <message...> [--task <id|#N>] [--kind <kind>] [--attach <path>] [--if-idle] [--force] [--queue]',
     '      Send a tracked handoff (auto-resolves active task from calling pane; enforces review-round cap).',
@@ -744,7 +744,7 @@ export async function runCli(
       const attachments = resolveCliAttachments(getStringListOption(options, 'attach'), cwd);
       if (!selector || (!text && !attachments?.length)) {
         throw new CliUsageError(
-          'Usage: 24h send <role-or-pane-id> <message...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
+          'Usage: 24h send <role-or-pane-id> <message...> [--task <id|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
         );
       }
 

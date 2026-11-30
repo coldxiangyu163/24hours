@@ -419,6 +419,11 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           return;
         }
         const body = parsedBody as Record<string, unknown>;
+        const task = validated.data.taskId ? findMockTask(validated.data.taskId) : undefined;
+        if (validated.data.taskId && !task) {
+          sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${validated.data.taskId} not found` } });
+          return;
+        }
         const target = mockPanes.find((p) => p.paneId === paneId);
         const queueRequested =
           body.queueIfStopped === true || body.deliveryMode === 'queue_if_stopped';
@@ -441,6 +446,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           handoff: {
             id: 'hoff-1',
             workspaceId: 'ws-1',
+            taskId: task?.id,
             toPaneId: paneId,
             toRole: target?.role ?? 'custom',
             fromPaneId: body.fromPaneId,
@@ -1070,6 +1076,16 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       respectDraftShield: false,
       waitForIdle: true,
     });
+  });
+
+  it('reports a missing explicit --task reference even when --queue is requested', async () => {
+    const result = await execCli(['send', 'advisor', 'Old assignment', '--task', '#99', '--queue', '--json'], {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('Task #99 not found');
   });
 
   it('routes tracked handoff and escalate commands cleanly', async () => {

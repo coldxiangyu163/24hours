@@ -149,9 +149,9 @@ export class Orchestrator {
     req: SendPaneMessageRequest,
     extra: SendToPaneContext = {},
   ): Promise<HandoffEvent> {
-    if (!req.taskId) return this.deliverToPane(workspaceId, paneId, req, extra);
-    const task = this.store.getTaskInWorkspace(workspaceId, req.taskId);
-    return this.withTaskOperation(task?.id ?? req.taskId, () =>
+    const taskRef = req.taskId?.trim();
+    if (!taskRef) return this.deliverToPane(workspaceId, paneId, req, extra);
+    return this.runTaskOperation(workspaceId, taskRef, (task) =>
       this.deliverToPane(workspaceId, paneId, req, extra, task),
     );
   }
@@ -221,7 +221,7 @@ export class Orchestrator {
       } else if (req.attachments && req.attachments.length > 0) {
         effectiveText = appendMissingAttachments(effectiveText, req.attachments);
       }
-    } else if (!req.taskId && req.attachments && req.attachments.length > 0) {
+    } else if (req.attachments && req.attachments.length > 0) {
       effectiveText = appendMissingAttachments(effectiveText, req.attachments);
     }
 
@@ -232,7 +232,7 @@ export class Orchestrator {
 
     const handoff = this.store.createHandoff({
       workspaceId,
-      taskId: task?.id ?? req.taskId,
+      taskId: task?.id,
       fromPaneId: fromPane?.id ?? req.fromPaneId,
       fromRole: extra.fromRole ?? fromPane?.role ?? 'human',
       toPaneId: toPane.id,
@@ -288,7 +288,7 @@ export class Orchestrator {
   }
 
   private requireTask(workspaceId: string, taskId: string): Task {
-    const task = this.store.getTaskInWorkspace(workspaceId, taskId);
+    const task = this.store.resolveTask(workspaceId, taskId);
     if (!task) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found in workspace ${workspaceId}.`);
     return task;
   }
@@ -308,8 +308,8 @@ export class Orchestrator {
   }
 
   async runTaskOperation<T>(workspaceId: string, taskRef: string, run: (task: Task) => Promise<T>): Promise<T> {
-    const task = this.requireTask(workspaceId, taskRef);
-    return this.withTaskOperation(task.id, () => run(task));
+    const { id } = this.requireTask(workspaceId, taskRef);
+    return this.withTaskOperation(id, () => run(this.requireTask(workspaceId, id)));
   }
 
   private assertTaskIdle(taskId: string): void {
@@ -442,33 +442,43 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${targetWorkspaceId} not found.`);
     }
 
+    const transferStartSeq = this.ptyManager.getPaneStartSeq();
     const gitCheck = await this.gitManager.checkTaskTransfer(workspace, source).catch((err: unknown) => {
       if (!this.store.getTask(taskId)) {
         throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
       }
       throw err;
     });
-    const occupied = await this.ptyManager.findOccupiedWorktree(gitCheck.worktreePaths);
-    if (occupied) {
-      throw taskTransferConflict(
-        'in_use',
-        `A running terminal session may still be using the task worktree at ${occupied}.`,
-      );
-    }
+    let rechecked = gitCheck;
+    if (gitCheck.checkedHeadSha) {
+      const paths = gitCheck.cleanupGitDir
+        ? [...gitCheck.worktreePaths, gitCheck.cleanupGitDir]
+        : gitCheck.worktreePaths;
+      for (;;) {
+        const startSeqBefore = this.ptyManager.getPaneStartSeq();
+        const occupied = await this.ptyManager.findOccupiedWorktree(paths, transferStartSeq);
+        if (occupied) {
+          throw taskTransferConflict(
+            'in_use',
+            `A running terminal session may still be using the task worktree at ${occupied}.`,
+          );
+        }
 
-    // The PTY scan can yield to external edits. Refresh the Git proof before moving the row.
-    const rechecked = gitCheck.checkedHeadSha
-      ? await this.gitManager.checkTaskTransfer(workspace, source)
-      : gitCheck;
-    if (
-      rechecked.checkedHeadSha !== gitCheck.checkedHeadSha ||
-      rechecked.defaultSha !== gitCheck.defaultSha ||
-      rechecked.cleanupPath !== gitCheck.cleanupPath ||
-      rechecked.cleanupIdentity !== gitCheck.cleanupIdentity ||
-      rechecked.worktreePaths.length !== gitCheck.worktreePaths.length ||
-      rechecked.worktreePaths.some((path, index) => path !== gitCheck.worktreePaths[index])
-    ) {
-      throw taskTransferConflict('unverifiable', 'The task’s Git state changed during transfer. Try again.');
+        // Refresh Git after sampling PTYs, and repeat if a pane launched during either check.
+        rechecked = await this.gitManager.checkTaskTransfer(workspace, source);
+        if (
+          rechecked.checkedHeadSha !== gitCheck.checkedHeadSha ||
+          rechecked.defaultSha !== gitCheck.defaultSha ||
+          rechecked.cleanupPath !== gitCheck.cleanupPath ||
+          rechecked.cleanupGitDir !== gitCheck.cleanupGitDir ||
+          rechecked.cleanupIdentity !== gitCheck.cleanupIdentity ||
+          rechecked.worktreePaths.length !== gitCheck.worktreePaths.length ||
+          rechecked.worktreePaths.some((path, index) => path !== gitCheck.worktreePaths[index])
+        ) {
+          throw taskTransferConflict('unverifiable', 'The task’s Git state changed during transfer. Try again.');
+        }
+        if (paths.length === 0 || this.ptyManager.getPaneStartSeq() === startSeqBefore) break;
+      }
     }
 
     const moved = this.store.transferTask(workspace, source, targetWorkspaceId);
@@ -495,7 +505,7 @@ export class Orchestrator {
           workspace,
           moved.source,
           rechecked,
-          (paths) => this.ptyManager.findOccupiedWorktree(paths),
+          this.ptyManager,
         );
       } catch (err) {
         console.warn(`[24hours-daemon] Worktree cleanup after transferring ${taskId} failed:`, err);
