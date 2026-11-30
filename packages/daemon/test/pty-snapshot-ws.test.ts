@@ -10,6 +10,7 @@ import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
 import type { PaneSnapshot } from '../src/terminalMirror.js';
 
 const daemons: DaemonServerHandle[] = [];
+const terminals: Terminal[] = [];
 const tempDirs: string[] = [];
 const exactFixtureReady = '\x1b[0m';
 const replaySize = { cols: 24, rows: 6 };
@@ -17,6 +18,7 @@ const replaySize = { cols: 24, rows: 6 };
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  for (const terminal of terminals.splice(0)) terminal.dispose();
   for (const daemon of daemons.splice(0)) await daemon.stop();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -126,11 +128,11 @@ async function setupRunningPane() {
   return { ...fixture, observer, emit };
 }
 
-async function setupExactOutputPane() {
+async function setupExactOutputPane(size = replaySize) {
   const fixture = await setupPane(true, 'exact');
   const { daemon, workspaceId, paneId } = fixture;
   const observer = await connectWs(daemon);
-  observer.send({ type: 'pty:resize', paneId, ...replaySize });
+  observer.send({ type: 'pty:resize', paneId, ...size });
   observer.send({ type: 'pty:subscribe', paneId, includeBuffer: false });
   await observer.flush();
 
@@ -138,7 +140,7 @@ async function setupExactOutputPane() {
     const output = dataEvents(observer.events).slice(start).map(({ data }) => data).join('');
     expect(output).toBe(expected);
   }, { interval: 5 });
-  expect(daemon.ptyManager.startPane(workspaceId, paneId)).toMatchObject(replaySize);
+  expect(daemon.ptyManager.startPane(workspaceId, paneId)).toMatchObject(size);
   await waitForOutput(exactFixtureReady, 0);
 
   const emit = async (data: string) => {
@@ -147,7 +149,35 @@ async function setupExactOutputPane() {
     await waitForOutput(data, start);
     return dataEvents(observer.events).slice(start);
   };
-  return { ...fixture, observer, emit };
+  const resize = async ({ cols, rows }: typeof replaySize, ...localTerminals: Terminal[]) => {
+    observer.send({ type: 'pty:resize', paneId, cols, rows });
+    await observer.flush();
+    for (const terminal of localTerminals) terminal.resize(cols, rows);
+  };
+  const subscribeSnapshot = async (reference: Terminal, restored: Terminal) => {
+    const snapshotSeq = dataEvents(observer.events).at(-1)!.seq;
+    const client = await connectWs(daemon);
+    client.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+    await vi.waitFor(() => expect(dataEvents(client.events)).toHaveLength(1), { interval: 5 });
+    const [snapshot] = dataEvents(client.events);
+    expect(snapshot).toMatchObject({
+      workspaceId, paneId, seq: 0, snapshotSeq, cols: reference.cols, rows: reference.rows,
+    });
+    expect(snapshot.data).toBeTruthy();
+    await writeData(restored, [snapshot]);
+    expect(viewport(restored)).toEqual(viewport(reference));
+
+    return async (data: string) => {
+      const start = dataEvents(client.events).length;
+      const live = await emit(data);
+      await client.flush();
+      const received = dataEvents(client.events).slice(start);
+      expect(received).toEqual(live);
+      await Promise.all([writeData(reference, live), writeData(restored, received)]);
+      expect(viewport(restored)).toEqual(viewport(reference));
+    };
+  };
+  return { ...fixture, observer, emit, resize, subscribeSnapshot };
 }
 
 async function writeData(terminal: Terminal, events: readonly WsPtyDataEvent[]) {
@@ -167,6 +197,35 @@ function viewport(terminal: Terminal) {
       buffer.getLine(buffer.viewportY + row)!.translateToString(true)),
     cursorX: buffer.cursorX,
     cursorY: buffer.cursorY,
+  };
+}
+
+function createTerminal(size = replaySize) {
+  const terminal = new xtermHeadless.Terminal({ ...size, allowProposedApi: true });
+  terminals.push(terminal);
+  return terminal;
+}
+
+function cellRendition(terminal: Terminal, row: number, column: number) {
+  const buffer = terminal.buffer.active;
+  const cell = buffer.getLine(buffer.viewportY + row)!.getCell(column)!;
+  return {
+    chars: cell.getChars(),
+    fgColor: cell.getFgColor(),
+    fgColorMode: cell.getFgColorMode(),
+    bgColor: cell.getBgColor(),
+    bgColorMode: cell.getBgColorMode(),
+    fgDefault: cell.isFgDefault(),
+    bgDefault: cell.isBgDefault(),
+    bold: Boolean(cell.isBold()),
+    dim: Boolean(cell.isDim()),
+    italic: Boolean(cell.isItalic()),
+    underline: Boolean(cell.isUnderline()),
+    blink: Boolean(cell.isBlink()),
+    inverse: Boolean(cell.isInverse()),
+    invisible: Boolean(cell.isInvisible()),
+    overline: Boolean(cell.isOverline()),
+    strikethrough: Boolean(cell.isStrikethrough()),
   };
 }
 
@@ -400,50 +459,146 @@ describe('PTY snapshot subscriptions', () => {
         expected: { rows: ['', '   saverestored', '', '     redraw', '', ''], cursorX: 15, cursorY: 1 },
       })),
     ])('preserves $name across snapshot replay', async ({ before, after, expected }) => {
-      const { daemon, paneId, observer, emit } = await setupExactOutputPane();
+      const { observer, emit, subscribeSnapshot } = await setupExactOutputPane();
       if (buffer === 'alternate') {
         // Mode 47 leaves the normal buffer's saved cursor distinct from its current cursor.
         await emit('\x1b[2;3Hnormal\x1b7\x1b[5;12H\x1b[?47h');
       }
       await emit(before);
-      const history = dataEvents(observer.events);
-      const client = await connectWs(daemon);
-      client.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
-      await vi.waitFor(() => expect(dataEvents(client.events)).toHaveLength(1), { interval: 5 });
-      const [snapshot] = dataEvents(client.events);
-      expect(snapshot).toMatchObject({ paneId, seq: 0, snapshotSeq: history.at(-1)!.seq, ...replaySize });
+      const reference = createTerminal();
+      const restored = createTerminal();
+      await writeData(reference, dataEvents(observer.events));
+      expect(viewport(reference).type).toBe(buffer);
+      const applyLive = await subscribeSnapshot(reference, restored);
+      await applyLive(after);
+      expect(viewport(reference)).toEqual({ type: buffer, ...expected });
 
-      const reference = new xtermHeadless.Terminal({ ...replaySize, allowProposedApi: true });
-      const restored = new xtermHeadless.Terminal({ ...replaySize, allowProposedApi: true });
-      try {
-        await Promise.all([writeData(reference, history), writeData(restored, [snapshot])]);
-        expect(viewport(reference).type).toBe(buffer);
-        expect(viewport(restored)).toEqual(viewport(reference));
-
-        const applyLive = async (data: string) => {
-          const start = dataEvents(client.events).length;
-          const live = await emit(data);
-          await vi.waitFor(() => expect(dataEvents(client.events).slice(start)).toEqual(live), { interval: 5 });
-          await Promise.all([
-            writeData(reference, live),
-            writeData(restored, dataEvents(client.events).slice(start)),
-          ]);
-          expect(viewport(restored)).toEqual(viewport(reference));
-        };
-
-        await applyLive(after);
-        expect(viewport(reference)).toEqual({ type: buffer, ...expected });
-
-        if (buffer === 'alternate') {
-          await applyLive('\x1b[?47l\x1b8-return');
-          expect(viewport(reference)).toEqual({
-            type: 'normal', rows: ['', '  normal-return', '', '', '', ''], cursorX: 15, cursorY: 1,
-          });
-        }
-      } finally {
-        reference.dispose();
-        restored.dispose();
+      if (buffer === 'alternate') {
+        await applyLive('\x1b[?47l\x1b8-return');
+        expect(viewport(reference)).toEqual({
+          type: 'normal', rows: ['', '  normal-return', '', '', '', ''], cursorX: 15, cursorY: 1,
+        });
       }
     });
+  });
+
+  describe('saved cursor rows across resizes', () => {
+    const expandedSize = { cols: 106, rows: 42 };
+    const compactSize = { cols: 106, rows: 23 };
+
+    it('restores row 35 after replay at 23 rows and expansion back to 42 rows', async () => {
+      const { observer, emit, resize, subscribeSnapshot } = await setupExactOutputPane(expandedSize);
+      const reference = createTerminal(expandedSize);
+      const restored = createTerminal(expandedSize);
+
+      await emit('\x1b[35;4H\x1b7\x1b[4;6Hanchor');
+      await writeData(reference, dataEvents(observer.events));
+      await resize(compactSize, reference, restored);
+      const applyLive = await subscribeSnapshot(reference, restored);
+
+      await resize(expandedSize, reference, restored);
+      expect(viewport(restored)).toEqual(viewport(reference));
+      await applyLive('\x1b8PATCH');
+      const frame = viewport(reference);
+      expect(frame).toMatchObject({ cursorX: 8, cursorY: 34 });
+      expect(frame.rows[34]).toBe('   PATCH');
+    });
+
+    it.each([
+      { when: 'immediately', expand: false, cursorY: 0, patchedRow: 'row-06PATCH' },
+      { when: 'after expansion', expand: true, cursorY: 2, patchedRow: 'row-02PATCH' },
+    ])('restores a saved scrollback row $when', async ({ expand, cursorY, patchedRow }) => {
+      const { observer, emit, resize, subscribeSnapshot } = await setupExactOutputPane(compactSize);
+      const reference = createTerminal(compactSize);
+      const restored = createTerminal(compactSize);
+      const savedRow = 2;
+      const scrollbackRows = 6;
+      const history = Array.from({ length: compactSize.rows + scrollbackRows }, (_, row) => {
+        const text = `row-${String(row).padStart(2, '0')}`;
+        return row === savedRow ? `${text}\x1b7` : text;
+      });
+
+      await emit(history.join('\r\n'));
+      await writeData(reference, dataEvents(observer.events));
+      expect(reference.buffer.active.baseY).toBe(scrollbackRows);
+      const applyLive = await subscribeSnapshot(reference, restored);
+      expect(restored.buffer.active.baseY).toBe(scrollbackRows);
+
+      if (expand) {
+        await resize(expandedSize, reference, restored);
+        expect(reference.buffer.active.baseY).toBe(0);
+        expect(restored.buffer.active.baseY).toBe(0);
+        expect(viewport(restored)).toEqual(viewport(reference));
+      }
+
+      await applyLive('\x1b8PATCH');
+      const frame = viewport(reference);
+      expect(frame).toMatchObject({ cursorX: patchedRow.length, cursorY });
+      expect(frame.rows[cursorY]).toBe(patchedRow);
+    });
+  });
+
+  it.each([
+    {
+      name: 'DEC line charset and red foreground',
+      beforeSave: '\x1b(0\x1b[31m',
+      afterSave: '\x1b(B\x1b[32m',
+      expectedSaved: { chars: '\u2500', fgColor: 1 },
+      expectedCurrent: { fgColor: 2 },
+    },
+    {
+      name: '256-color palette',
+      beforeSave: '\x1b[38;5;9;48;5;153m',
+      afterSave: '\x1b[91;46m',
+      expectedSaved: { chars: 'q', fgColor: 9, bgColor: 153 },
+      expectedCurrent: { fgColor: 9, bgColor: 6 },
+    },
+    {
+      name: 'RGB foreground and background',
+      beforeSave: '\x1b[38;2;17;34;51;48;2;68;85;102m',
+      afterSave: '\x1b[33;45m',
+      expectedSaved: { chars: 'q', fgColor: 0x112233, bgColor: 0x445566 },
+      expectedCurrent: { fgColor: 3, bgColor: 5 },
+    },
+    {
+      name: 'colon colors and saved modifiers',
+      beforeSave: '\x1b[1;2;3;4;5;7;8;9;53;38:2::11:22:33;48:5:142m',
+      afterSave: '\x1b[22;23;24;25;27;28;29;55;39;49m',
+      expectedSaved: {
+        chars: 'q', fgColor: 0x0b1621, bgColor: 142, bold: true, dim: true, italic: true,
+        underline: true, blink: true, inverse: true, invisible: true, overline: true, strikethrough: true,
+      },
+      expectedCurrent: {
+        fgDefault: true, bgDefault: true, bold: false, dim: false, italic: false,
+        underline: false, blink: false, inverse: false, invisible: false, overline: false, strikethrough: false,
+      },
+    },
+    {
+      name: 'SGR reset and selective attribute resets',
+      beforeSave: '\x1b[1;2;4;31;44m\x1b[0;1;2;3;9m\x1b[22m',
+      afterSave: '\x1b[0;1;2;32;45m',
+      expectedSaved: {
+        chars: 'q', fgDefault: true, bgDefault: true, bold: false, dim: false,
+        underline: false, italic: true, strikethrough: true,
+      },
+      expectedCurrent: { fgColor: 2, bgColor: 5, bold: true, dim: true, italic: false, strikethrough: false },
+    },
+  ])('restores saved $name after snapshot replay', async ({ beforeSave, afterSave, expectedSaved, expectedCurrent }) => {
+    const { observer, emit, subscribeSnapshot } = await setupExactOutputPane();
+    const reference = createTerminal();
+    const restored = createTerminal();
+
+    await emit(`\x1b[2;4H${beforeSave}\x1b7${afterSave}\x1b[4;6Hanchor`);
+    await writeData(reference, dataEvents(observer.events));
+    const applyLive = await subscribeSnapshot(reference, restored);
+    await applyLive('q\x1b8q');
+
+    const current = cellRendition(reference, 3, 11);
+    const saved = cellRendition(reference, 1, 3);
+    expect(current).toMatchObject({ chars: 'q', ...expectedCurrent });
+    expect(saved).toMatchObject(expectedSaved);
+    expect(cellRendition(restored, 3, 11)).toEqual(current);
+    expect(cellRendition(restored, 1, 3)).toEqual(saved);
+    expect(viewport(reference)).toMatchObject({ cursorX: 4, cursorY: 1 });
   });
 });

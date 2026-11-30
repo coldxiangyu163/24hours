@@ -232,6 +232,83 @@ describe('mirror parser sequence', () => {
       restored.dispose();
     }
   });
+
+  it.each([
+    { buffer: 'normal', rows: 42, smallerRows: 23, before: '\n'.repeat(1_041) + '\x1b7\x1b[H' },
+    { buffer: 'alternate', rows: 6, smallerRows: 4, before: '\x1b[?1047h\x1b[6;1H\x1b7\x1b[?1047l' },
+  ])('falls back when a saved $buffer row exceeds buffer capacity', async ({ rows, smallerRows, before }) => {
+    const mirror = new TerminalMirror('test-pane', 24, rows, 0);
+    try {
+      mirror.write(before, 1);
+      expect(await mirror.snapshot(1)).toMatchObject({ seq: 1, rows });
+      mirror.resize(24, smallerRows);
+      await expect(mirror.snapshot(1)).resolves.toBeNull();
+      mirror.resize(24, rows);
+      expect(await mirror.snapshot(1)).toMatchObject({ seq: 1, rows });
+    } finally {
+      mirror.dispose();
+    }
+  });
+
+  it('saves the pending-wrap column so it becomes addressable after widening', async () => {
+    const mirror = new TerminalMirror('test-pane', 20, 6, 0);
+    const restored = new xtermHeadless.Terminal({ cols: 20, rows: 6, allowProposedApi: true });
+    try {
+      const row = 'x'.repeat(20);
+      mirror.write(`${row}\x1b7\x1b[2;1H`, 1);
+      const snapshot = await mirror.snapshot(1);
+      expect(snapshot?.seq).toBe(1);
+      await write(restored, snapshot!.data);
+      restored.resize(22, 6);
+      await write(restored, '\x1b8X');
+      expect(screen(restored)[0]).toBe(`${row}X`);
+      expect([restored.buffer.active.cursorX, restored.buffer.active.cursorY]).toEqual([21, 0]);
+    } finally {
+      mirror.dispose();
+      restored.dispose();
+    }
+  });
+
+  it('keeps invoked banks and a DECRC-selected map across a replay', async () => {
+    const mirror = new TerminalMirror('test-pane', 24, 6, 0);
+    const restored = new xtermHeadless.Terminal({ cols: 24, rows: 6, allowProposedApi: true });
+    try {
+      // SO selects G1 before the save. SI selects ASCII again, and the SO within OSC is ignored.
+      mirror.write('\x1b)0\x1b*0\x1b+0\x0e\x1b7\x0f\x1b]2;title\x0e\x07q\x1b8\x1b[2;1H', 1);
+      const snapshot = await mirror.snapshot(1);
+      expect(snapshot?.seq).toBe(1);
+      await write(restored, snapshot!.data);
+      expect(screen(restored)[0]).toBe('q');
+      await write(restored, 'q\x0fq\x1bnq\x1boq\x0eq');
+      expect(screen(restored)[1]).toBe('─q───');
+      expect([restored.buffer.active.cursorX, restored.buffer.active.cursorY]).toEqual([5, 1]);
+    } finally {
+      mirror.dispose();
+      restored.dispose();
+    }
+  });
+
+  it('preserves the saved charset and color through private buffer save modes', async () => {
+    const mirror = new TerminalMirror('test-pane', 24, 6, 0);
+    const restored = new xtermHeadless.Terminal({ cols: 24, rows: 6, allowProposedApi: true });
+    try {
+      mirror.write('\x1b[2;2H\x1b(0\x1b[91m\x1b[?1049h\x1b(B\x1b[32m\x1b[3;3H\x1b[?1048h\x1b[34m', 1);
+      const snapshot = await mirror.snapshot(1);
+      expect(snapshot?.seq).toBe(1);
+      await write(restored, snapshot!.data);
+      expect(restored.buffer.active.type).toBe('alternate');
+      await write(restored, '\x1b[?1048lq');
+      const alternateCell = restored.buffer.active.getLine(2)!.getCell(2)!;
+      expect([alternateCell.getChars(), alternateCell.getFgColor()]).toEqual(['q', 2]);
+      await write(restored, '\x1b[?1049lq');
+      expect(restored.buffer.active.type).toBe('normal');
+      const normalCell = restored.buffer.active.getLine(1)!.getCell(1)!;
+      expect([normalCell.getChars(), normalCell.getFgColor()]).toEqual(['─', 9]);
+    } finally {
+      mirror.dispose();
+      restored.dispose();
+    }
+  });
 });
 
 describe('PTY screen snapshots', () => {

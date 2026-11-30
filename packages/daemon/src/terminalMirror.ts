@@ -6,6 +6,7 @@ import { TerminalSnapshotState } from './terminalSnapshotState.js';
 const MIRROR_SCROLLBACK_LINES = 1_000;
 const SNAPSHOT_WAIT_MS = 1_000;
 const MAX_DEFERRED_OUTPUT_CHARS = 50_000_000;
+const CHARSET_SHIFTS = /[\x0e\x0f]+/g;
 
 export interface PaneSnapshot {
   data: string;
@@ -111,20 +112,39 @@ export class TerminalMirror {
     if (!this.terminal) return;
     this.writtenSeq = seq;
     try {
-      this.terminal.instance.write(data, () => {
-        if (!this.terminal) return;
-        this.terminal.escapeTail.accept(data);
-        this.parsedSeq = seq;
-        if (seq === this.writtenSeq && this.queueHead < this.queue.length) {
-          // Run resize and serialization after xterm finishes its parser callback.
-          queueMicrotask(() => this.drain());
-        }
-      });
+      // The public parser has no SI/SO hook. Split after each run of shifts so
+      // their completion callback precedes any later saved-cursor handler.
+      let start = 0;
+      CHARSET_SHIFTS.lastIndex = 0;
+      while (CHARSET_SHIFTS.test(data)) {
+        const end = CHARSET_SHIFTS.lastIndex;
+        const level = data.charCodeAt(end - 1) === 0x0e ? 1 : 0;
+        this.writePart(this.terminal.instance, data.slice(start, end), end === data.length ? seq : undefined, level);
+        start = end;
+      }
+      if (start < data.length) {
+        this.writePart(this.terminal.instance, start ? data.slice(start) : data, seq);
+      }
     } catch (error) {
       // Keep the raw PTY stream usable if the mirror cannot accept more writes.
       console.warn(`[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: xterm write failed`, error);
       this.dispose();
     }
+  }
+
+  private writePart(instance: Terminal, data: string, seq: number | undefined, shift?: 0 | 1): void {
+    instance.write(data, () => {
+      const terminal = this.terminal;
+      if (!terminal) return;
+      terminal.escapeTail.accept(data);
+      if (shift !== undefined && terminal.escapeTail.executesC0) terminal.state.selectCharset(shift);
+      if (seq === undefined) return;
+      this.parsedSeq = seq;
+      if (seq === this.writtenSeq && this.queueHead < this.queue.length) {
+        // Run resize and serialization after xterm finishes its parser callback.
+        queueMicrotask(() => this.drain());
+      }
+    });
   }
 
   private drain(): void {

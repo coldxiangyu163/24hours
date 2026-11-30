@@ -91,6 +91,10 @@ export class TerminalEscapeTail {
     return this.tail;
   }
 
+  get executesC0(): boolean {
+    return this.state <= State.CsiIgnore;
+  }
+
   accept(data: string): void {
     let state = this.state;
     let tail = this.tail;
