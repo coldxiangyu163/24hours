@@ -18,19 +18,19 @@ function shellColors(preset: ThemePreset) {
 }
 
 // WCAG 2 relative luminance, using linearized sRGB channels.
-function luminance(hex: string): number {
+function luminance(hex: string, transformChannel = (value: number) => value): number {
   const channels = /^#([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
   if (!channels) throw new Error(`Expected an opaque sRGB color, received ${hex}`);
   const [r, g, b] = channels.slice(1).map((channel) => {
-    const value = parseInt(channel, 16) / 255;
+    const value = Math.min(1, transformChannel(parseInt(channel, 16) / 255));
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-function contrast(foreground: string, background: string): number {
+function contrast(foreground: string, background: string, transformBackground?: (value: number) => number): number {
   const a = luminance(foreground);
-  const b = luminance(background);
+  const b = luminance(background, transformBackground);
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
@@ -64,9 +64,13 @@ describe('shell and terminal presets', () => {
     expect(contrast(xtermTheme.foreground, xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it.each(THEME_PRESETS)('$id meets AA for white button labels and body text on all three reading surfaces', (preset) => {
+  it.each(THEME_PRESETS)('$id keeps action labels and body text readable in every state', (preset) => {
     const color = shellColors(preset);
-    expect(contrast('#ffffff', color('--accent'))).toBeGreaterThanOrEqual(4.5);
+    const accent = color('--accent');
+    expect(contrast('#ffffff', accent), 'ready and pending accent button').toBeGreaterThanOrEqual(5.48);
+    expect(contrast('#ffffff', accent, (channel) => channel * 1.1), 'hovered accent button and shortcut').toBeGreaterThanOrEqual(4.5);
+    expect(contrast('#ffffff', accent, (channel) => channel * 0.92 + 0.08), 'shortcut on 8% white').toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color('--text-secondary'), color('--bg-elevated')), 'unavailable action').toBeGreaterThanOrEqual(4.5);
     for (const surface of ['--bg-app', '--bg-surface', '--bg-terminal']) {
       expect(contrast(color('--text-primary'), color(surface)), surface).toBeGreaterThanOrEqual(4.5);
     }

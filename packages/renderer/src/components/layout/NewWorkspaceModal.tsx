@@ -791,7 +791,7 @@ export function WorkspaceCreatorForm({
           type="submit"
           data-testid="create-workspace-submit"
           disabled={submitting}
-          className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
         >
           <Rocket className="h-3.5 w-3.5 shrink-0" />
           <span>

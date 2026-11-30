@@ -1182,7 +1182,7 @@ export function MergeGateCard({
                   setOptionsOpen(false);
                   setConfirmOpen(true);
                 }}
-                className="inline-flex min-h-8 max-w-full items-center gap-2 rounded-md bg-[var(--accent)] px-3.5 py-1 text-left text-xs font-semibold text-white shadow-xs transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
+                className="group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md bg-[var(--accent)] px-3.5 py-1 text-left text-xs font-semibold text-white shadow-xs enabled:hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <GitMerge className="h-3.5 w-3.5 shrink-0" />
                 <span>
@@ -1193,7 +1193,7 @@ export function MergeGateCard({
                       : t('board.merge.approveAndMerge')}
                 </span>
                 {!advisorOnlyAuthority && (
-                  <code className="font-mono-code tabular-nums rounded bg-white/15 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white">
+                  <code className="font-mono-code tabular-nums rounded border border-white/40 bg-white/8 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white group-hover/merge-approve:bg-transparent">
                     {shortSha(preview.headSha)}
                   </code>
                 )}
@@ -1234,7 +1234,7 @@ export function MergeGateCard({
                   data-testid="confirm-merge-button"
                   disabled={merging || !canApproveMerge}
                   onClick={() => void handleConfirmMerge()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-50"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   <span>

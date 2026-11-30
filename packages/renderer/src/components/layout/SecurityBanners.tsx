@@ -158,7 +158,7 @@ export function UntrustedRepoConfigBanner() {
           data-testid="trust-repo-config-button"
           disabled={trusting}
           onClick={() => void handleTrust()}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-amber-500 disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-800 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-amber-700 disabled:opacity-50"
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           <span>{trusting ? t('banners.applying') : t('banners.trustAndApply')}</span>

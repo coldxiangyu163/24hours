@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
   Filter,
+  Loader2,
   Paperclip,
   Radar,
   Search,
@@ -109,6 +110,8 @@ const DONE_SOURCE_OPTIONS: Array<{
   { id: 'agent', labelKey: 'board.doneSection.source.agent' },
 ];
 
+const QUICK_CREATE_DISABLED_CLASSES = 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]';
+
 function matchesDoneSourceFilter(source: TaskSource, filter: DoneSourceFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'agent') return source === 'agent' || source === 'webhook';
@@ -192,7 +195,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [quickTitle, setQuickTitle] = useState('');
   const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
   const [quickDragOver, setQuickDragOver] = useState(false);
-  const [quickCreating, setQuickCreating] = useState(false);
+  const [quickCreateMode, setQuickCreateMode] = useState<'queue' | 'dispatch' | null>(null);
   const quickWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
   const visibleTaskActionDialog = taskActionDialog?.task.workspaceId === quickWorkspaceId
     ? taskActionDialog
@@ -208,7 +211,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setQuickTitle('');
     setQuickAttachments([]);
     setQuickDragOver(false);
-    setQuickCreating(false);
+    setQuickCreateMode(null);
     setTaskActionDialog(null);
     return () => {
       quickDraft.active = false;
@@ -294,7 +297,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
+  const quickCreating = quickCreateMode !== null;
+  const quickQueueing = quickCreateMode === 'queue';
+  const quickDispatching = quickCreateMode === 'dispatch';
   const quickCreateDisabled = quickCreating || activeWorkspace.id !== activeWorkspaceId;
+  const quickCreatingLabel = t('board.newTaskModal.creating');
   const ownsQuickDraft = () =>
     quickDraft.active && useAppStore.getState().activeWorkspaceId === quickDraft.workspaceId;
 
@@ -370,8 +377,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     const trimmed = quickTitle.trim();
     if (!trimmed || quickDraft.creating || !quickDraft.workspaceId || !ownsQuickDraft()) return;
     quickDraft.creating = true;
-    setQuickCreating(true);
     const targetPane = dispatchImmediately ? intakePane : undefined;
+    setQuickCreateMode(targetPane ? 'dispatch' : 'queue');
     let created: Task | null = null;
     try {
       created = await createTask({
@@ -406,7 +413,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       });
     } finally {
       quickDraft.creating = false;
-      if (ownsQuickDraft()) setQuickCreating(false);
+      if (ownsQuickDraft()) setQuickCreateMode(null);
     }
   };
 
@@ -549,7 +556,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         }`}
       >
         <div
-          aria-busy={quickCreateDisabled}
           className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-1.5"
         >
           <div className="relative flex min-w-0 flex-[1_1_14rem] items-center">
@@ -600,27 +606,56 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 type="button"
                 data-testid="board-quick-create-submit"
                 disabled={quickCreateDisabled}
-                title={t('board.quickCreate.submitTitle')}
+                aria-busy={quickQueueing}
+                title={quickCreateDisabled ? undefined : t('board.quickCreate.submitTitle')}
                 onClick={() => void handleQuickCreate(false)}
-                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50"
+                className={`inline-grid h-7 shrink-0 place-items-center whitespace-nowrap rounded-md border px-2 text-[0.6875rem] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
+                  quickCreateDisabled && !quickQueueing
+                    ? QUICK_CREATE_DISABLED_CLASSES
+                    : `border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${quickQueueing ? 'cursor-wait' : 'cursor-pointer'}`
+                }`}
               >
-                <span>{t('board.quickCreate.add')}</span>
+                {/* Both labels reserve space so the toolbar does not reflow during submission. */}
+                <span aria-hidden={quickQueueing} className="col-start-1 row-start-1 aria-hidden:invisible">
+                  {t('board.quickCreate.add')}
+                </span>
+                <span aria-hidden={!quickQueueing} className="relative col-start-1 row-start-1 pl-3.5 aria-hidden:invisible">
+                  {quickQueueing && (
+                    <Loader2 className="absolute left-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  )}
+                  {quickCreatingLabel}
+                </span>
               </button>
               {intakePane && (
                 <button
                   type="button"
                   data-testid="board-quick-create-dispatch"
                   disabled={quickCreateDisabled}
-                  title={t('board.quickCreate.dispatchTitle', {
+                  aria-busy={quickDispatching}
+                  title={quickCreateDisabled ? undefined : t('board.quickCreate.dispatchTitle', {
                     shortcut: modKey,
                     name: intakePane.name,
                   })}
                   onClick={() => void handleQuickCreate(true)}
-                  className="inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md bg-[var(--accent-fg)] px-2.5 text-[0.6875rem] font-medium text-[var(--bg-surface)] shadow-2xs transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50 dark:bg-[var(--accent)]"
+                  className={`inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md border px-2.5 text-[0.6875rem] font-medium enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
+                    quickCreateDisabled && !quickDispatching
+                      ? QUICK_CREATE_DISABLED_CLASSES
+                      : `border-transparent bg-[var(--accent)] text-white shadow-2xs forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${quickDispatching ? 'cursor-wait' : 'cursor-pointer'}`
+                  }`}
                 >
-                  <Send className="h-2.5 w-2.5 shrink-0" />
-                  <span className="truncate">
-                    {t('board.quickCreate.dispatchTo', { name: intakePane.name })}
+                  {quickDispatching ? (
+                    <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  ) : (
+                    <Send className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  )}
+                  {/* Both labels reserve space so the toolbar does not reflow during submission. */}
+                  <span className="grid min-w-0">
+                    <span aria-hidden={quickDispatching} className="col-start-1 row-start-1 truncate aria-hidden:invisible">
+                      {t('board.quickCreate.dispatchTo', { name: intakePane.name })}
+                    </span>
+                    <span aria-hidden={!quickDispatching} className="col-start-1 row-start-1 truncate aria-hidden:invisible">
+                      {quickCreatingLabel}
+                    </span>
                   </span>
                 </button>
               )}
