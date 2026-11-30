@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -108,10 +108,24 @@ export function App() {
 
   const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | null>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const mobileNavOpen = navigationDialog === 'drawer';
+  const commandPaletteOpen = navigationDialog === 'palette';
+  const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
+  const workspaceInert = taskDialogVisible || commandPaletteOpen;
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const desktop = window.matchMedia('(min-width: 48rem)');
+    const closeOnDesktop = (event: MediaQueryListEvent) => {
+      if (event.matches) setNavigationDialog((open) => open === 'drawer' ? null : open);
+    };
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
+  }, [mobileNavOpen]);
 
   // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {
@@ -188,7 +202,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && mobileNavOpen) {
-        setMobileNavOpen(false);
+        closeNavigationDialog();
         return;
       }
 
@@ -197,7 +211,14 @@ export function App() {
 
       e.preventDefault();
       if (action === 'toggle-palette') {
-        if (!taskDialogVisible) setCommandPaletteOpen((open) => !open);
+        if (!commandPaletteOpen) {
+          const otherDialogOpen = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+          ).some((dialog) => !sidebarRef.current?.contains(dialog)
+            && dialog.checkVisibility?.({ visibilityProperty: true }) !== false);
+          if (otherDialogOpen) return;
+        }
+        setNavigationDialog((open) => open === 'palette' ? null : 'palette');
         return;
       }
       if (action === 'toggle-sidebar') {
@@ -292,7 +313,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setActiveView, mobileNavOpen, taskDialogVisible]);
+  }, [setActiveView, closeNavigationDialog, mobileNavOpen, commandPaletteOpen]);
 
   // Initial data bootstrap & WebSocket connection
   useEffect(() => {
@@ -374,19 +395,19 @@ export function App() {
       style={appShellStyle}
       className="flex h-full w-full max-w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
     >
-      <div className="contents" inert={taskDialogVisible}>
+      <div ref={sidebarRef} className="contents" inert={workspaceInert}>
         <SidebarRail
           mobileOpen={mobileNavOpen}
-          onCloseMobile={() => setMobileNavOpen(false)}
+          onCloseMobile={closeNavigationDialog}
         />
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={taskDialogVisible}>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={workspaceInert}>
         <InsecureNetworkBanner />
         <TopBar
           onQuickNewTask={() => setNewTaskModalOpen(true)}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          onOpenMobileNav={() => setMobileNavOpen(true)}
+          onOpenCommandPalette={() => setNavigationDialog('palette')}
+          onOpenMobileNav={() => setNavigationDialog('drawer')}
         />
         <UntrustedRepoConfigBanner />
         {!showOnboarding && activeWorkspace && activeView === 'board' && <MorningBriefingBar />}
@@ -429,7 +450,7 @@ export function App() {
       {/* Global Modals & Overlays */}
       <CommandPalette
         open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
+        onClose={closeNavigationDialog}
         onNewTask={() => setNewTaskModalOpen(true)}
         onNewPatrol={() => setNewPatrolModalOpen(true)}
       />

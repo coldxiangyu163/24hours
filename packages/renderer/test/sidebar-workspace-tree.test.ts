@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PaneRuntimeState, WorkspaceConfig } from '@24hours/shared';
+import { SidebarRail } from '../src/components/layout/SidebarRail';
+import { useAppStore } from '../src/store/appStore';
+
+function workspace(id: string, name: string): WorkspaceConfig {
+  return {
+    id,
+    name,
+    repoPath: `/tmp/${id}`,
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    panes: [{
+      id: `${id}-dev`,
+      workspaceId: id,
+      name: 'Dev',
+      role: 'dev',
+      adapterId: 'shell',
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: false,
+      order: 0,
+    }],
+    patrols: [],
+    autoStartPanes: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function item(id: string): HTMLElement {
+  const node = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  if (!node) throw new Error(`Missing sidebar item ${id}`);
+  return node;
+}
+
+function click(id: string) {
+  act(() => item(id).click());
+}
+
+const expansionKey = '24hours:sidebarExpandedWorkspaces';
+
+function expanded(workspaceId: string) {
+  return item(`workspace-toggle-${workspaceId}`).getAttribute('aria-expanded');
+}
+
+const alpha = workspace('alpha', 'Alpha');
+const beta = workspace('beta', 'Beta');
+const gamma = workspace('gamma', 'Gamma');
+const betaRuntime: PaneRuntimeState = {
+  paneId: 'beta-dev',
+  workspaceId: 'beta',
+  name: 'Dev',
+  role: 'dev',
+  adapterId: 'shell',
+  status: 'blocked',
+  statusSource: 'hook',
+  cwd: beta.repoPath,
+  cols: 100,
+  rows: 30,
+  restartCount: 0,
+  stalled: false,
+};
+
+describe('sidebar workspace tree', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const originalState = useAppStore.getInitialState();
+  const selectWorkspace = vi.fn().mockResolvedValue(undefined);
+  const jumpToWorkspacePane = vi.fn().mockResolvedValue(undefined);
+  const onCloseMobile = vi.fn();
+
+  function render(mobileOpen = false) {
+    act(() => root.render(createElement(SidebarRail, { mobileOpen, onCloseMobile })));
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    useAppStore.setState({
+      locale: 'en',
+      railCollapsed: false,
+      activeView: 'panes',
+      activeWorkspaceId: alpha.id,
+      activeWorkspace: alpha,
+      workspaces: [alpha, beta, gamma],
+      workspaceSummaries: {
+        beta: { runningPaneCount: 1, openTaskCount: 0, enabledPatrolCount: 0, readyTaskCount: 2, panes: [betaRuntime] },
+        gamma: { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, readyTaskCount: 1 },
+      },
+      selectWorkspace,
+      jumpToWorkspacePane,
+    });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    useAppStore.setState(originalState, true);
+    localStorage.clear();
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps explicit expansion and collapse across selection changes and remounts after invalid storage', () => {
+    localStorage.setItem(expansionKey, '{invalid');
+    render();
+    expect(expanded('alpha')).toBe('true');
+    expect(expanded('beta')).toBe('false');
+    expect(document.getElementById('workspace-agents-beta')?.hidden).toBe(true);
+
+    click('workspace-toggle-alpha');
+    click('workspace-toggle-beta');
+    act(() => useAppStore.setState({ activeWorkspaceId: gamma.id, activeWorkspace: gamma }));
+    expect(expanded('alpha')).toBe('false');
+    expect(expanded('beta')).toBe('true');
+    expect(expanded('gamma')).toBe('true');
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    useAppStore.setState({ activeWorkspaceId: alpha.id, activeWorkspace: alpha });
+    render();
+    expect(expanded('alpha')).toBe('false');
+    expect(expanded('beta')).toBe('true');
+    expect(expanded('gamma')).toBe('false');
+  });
+
+  it('persists batched toggles across workspaces and applies repeated toggles in order', () => {
+    render();
+    act(() => {
+      item('workspace-toggle-alpha').click();
+      item('workspace-toggle-beta').click();
+      item('workspace-toggle-beta').click();
+    });
+    expect(expanded('alpha')).toBe('false');
+    expect(expanded('beta')).toBe('false');
+    expect(JSON.parse(localStorage.getItem(expansionKey)!)).toEqual({ alpha: false, beta: false });
+  });
+
+  it('expands background agents without switching or dismissing, then jumps to the clicked pane', () => {
+    render(true);
+    click('workspace-toggle-beta');
+    expect(expanded('beta')).toBe('true');
+    expect(item('workspace-option-alpha').getAttribute('aria-current')).toBe('true');
+    expect(selectWorkspace).not.toHaveBeenCalled();
+    expect(onCloseMobile).not.toHaveBeenCalled();
+
+    const group = document.getElementById('workspace-agents-beta');
+    expect(group?.getAttribute('aria-label')).toBe('Agents in Beta');
+    expect(group?.contains(item('live-agent-beta-dev'))).toBe(true);
+    click('live-agent-beta-dev');
+    expect(onCloseMobile).toHaveBeenCalledOnce();
+    expect(jumpToWorkspacePane).toHaveBeenCalledWith('beta', 'beta-dev');
+  });
+
+  it.each([false, true])('distinguishes aggregate status shapes with railCollapsed=%s', (railCollapsed) => {
+    useAppStore.setState(({ workspaceSummaries }) => ({
+      railCollapsed,
+      panes: [{ ...betaRuntime, paneId: 'alpha-dev', workspaceId: 'alpha', status: 'working' }],
+      workspaceSummaries: {
+        ...workspaceSummaries,
+        gamma: {
+          ...workspaceSummaries.gamma!,
+          panes: [{ ...betaRuntime, paneId: 'gamma-dev', workspaceId: 'gamma', status: 'waiting_input' }],
+        },
+      },
+    }));
+    render();
+
+    const blocked = item('workspace-option-beta').querySelector('[title="Agent status: Blocked"]')!;
+    const waiting = item('workspace-option-gamma').querySelector('[title="Agent status: Waiting Input"]')!;
+    const working = item('workspace-option-alpha').querySelector('[title="Agent status: Working"]')!;
+    expect(blocked.classList.contains('rotate-45')).toBe(true);
+    expect(waiting.classList.contains('rounded-full')).toBe(true);
+    expect(waiting.classList.contains('border-2')).toBe(true);
+    expect(working.classList.contains('rounded-full')).toBe(true);
+    expect(working.classList.contains('border-2')).toBe(false);
+    expect(working.classList.contains('status-pulse-working')).toBe(true);
+  });
+
+  it('puts aggregate or ready status on workspace avatars in the narrow rail', () => {
+    useAppStore.setState({ railCollapsed: true });
+    render();
+    const workspaceButton = item('workspace-option-beta');
+    const label = 'Beta (Alt+2) · 1/1 active · 2 ready to merge · Agent status: Blocked';
+    expect(workspaceButton.getAttribute('aria-label')).toBe(label);
+    expect(workspaceButton.title).toContain(label);
+    const status = workspaceButton.querySelector('[title="Agent status: Blocked"]');
+    expect(status?.parentElement?.textContent).toBe('B');
+    const ready = item('workspace-option-gamma').querySelector('[title="1 ready to merge"]');
+    expect(ready?.parentElement?.textContent).toBe('G');
+    expect(ready?.classList.contains('bg-emerald-700')).toBe(true);
+    expect(ready?.classList.contains('dark:bg-emerald-500')).toBe(true);
+    expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
+    expect(host.querySelector('[data-testid^="live-agent-"]')).toBeNull();
+    expect(host.querySelector('[data-testid="sidebar-live-agents"]')).toBeNull();
+  });
+});

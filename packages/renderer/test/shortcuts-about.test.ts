@@ -383,7 +383,10 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(sidebarHtml).toContain('data-testid="sidebar-workspaces"');
     expect(sidebarHtml).toContain('data-testid="workspace-option-ws-1"');
     expect(sidebarHtml).toContain('工作区');
-    expect(sidebarHtml).toContain('活跃 Agent');
+    expect(sidebarHtml).toContain('收起 demo-repo 的 Agent');
+    expect(sidebarHtml).toContain('aria-controls="workspace-agents-ws-1"');
+    expect(sidebarHtml).toContain('暂无已配置 Agent');
+    expect(sidebarHtml).not.toContain('data-testid="sidebar-live-agents"');
     expect(sidebarHtml).toContain('24h 巡检');
     expect(sidebarHtml).toContain('设置与环境');
 

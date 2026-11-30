@@ -182,6 +182,49 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.sidebar-workspace-tree button:focus-visible,
+.sidebar-drawer-close:focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .sidebar-workspace-tree button:focus-visible,
+  .sidebar-drawer-close:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .sidebar-workspace-tree button[aria-current='true']:not(:focus-visible) {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+
+  .workspace-status-indicator {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+    border: 1px solid CanvasText;
+    outline-color: Canvas;
+  }
+
+  .workspace-status-indicator.status-pulse-working {
+    animation: none;
+  }
+
+  .workspace-status-indicator[data-workspace-status='blocked'],
+  .workspace-status-indicator[data-workspace-status='ready'] {
+    background-color: Highlight;
+  }
+
+  .workspace-status-indicator[data-workspace-status='waiting_input'] {
+    background-color: Canvas;
+    border-width: 2px;
+  }
+
+  .workspace-status-indicator::before {
+    display: none;
+  }
+}
+
 .model-picker-option[aria-selected='true'] {
   background-color: var(--bg-elevated);
   outline: 2px solid var(--accent-fg);
