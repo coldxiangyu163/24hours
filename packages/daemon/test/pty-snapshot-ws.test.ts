@@ -4,12 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { API_ROUTES, type WsClientMessage, type WsServerEvent } from '@24hours/shared';
+import { API_ROUTES, type WsClientMessage, type WsPtyDataEvent, type WsServerEvent } from '@24hours/shared';
+import xtermHeadless, { type Terminal } from '@xterm/headless';
 import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
 import type { PaneSnapshot } from '../src/terminalMirror.js';
 
 const daemons: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
+const exactFixtureReady = '\x1b[0m';
+const replaySize = { cols: 24, rows: 6 };
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -18,7 +21,7 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function setupPane(announceBoot = true) {
+async function setupPane(announceBoot = true, outputMode: 'lines' | 'exact' = 'lines') {
   const root = mkdtempSync(join(tmpdir(), '24h-pty-snapshot-'));
   tempDirs.push(root);
   const daemon = await startDaemonServer({
@@ -34,9 +37,32 @@ async function setupPane(announceBoot = true) {
   const script = [
     'process.stdin.setRawMode?.(true);',
     'process.stdin.setEncoding("utf8");',
-    'process.stdin.on("data", (text) => process.stdout.write(text + "\\n"));',
   ];
-  if (announceBoot) script.push('process.stdout.write("READY\\n");');
+  if (outputMode === 'exact') {
+    script.push(String.raw`
+      if (process.platform !== 'win32') {
+        require('node:child_process').execFileSync('stty', ['-opost'], {
+          stdio: ['inherit', 'ignore', 'inherit'],
+        });
+      }
+      let pending = '';
+      process.stdin.on('data', (text) => {
+        pending += text;
+        let end = pending.indexOf('\n');
+        while (end !== -1) {
+          process.stdout.write(JSON.parse(pending.slice(0, end)));
+          pending = pending.slice(end + 1);
+          end = pending.indexOf('\n');
+        }
+      });
+    `);
+  } else {
+    script.push('process.stdin.on("data", (text) => process.stdout.write(text + "\\n"));');
+  }
+  if (announceBoot) {
+    const ready = outputMode === 'exact' ? exactFixtureReady : 'READY\n';
+    script.push(`process.stdout.write(${JSON.stringify(ready)});`);
+  }
   const workspace = daemon.store.createWorkspace({
     name: 'PTY snapshot WebSocket test',
     repoPath: root,
@@ -98,6 +124,50 @@ async function setupRunningPane() {
     await waitForOutput(line);
   };
   return { ...fixture, observer, emit };
+}
+
+async function setupExactOutputPane() {
+  const fixture = await setupPane(true, 'exact');
+  const { daemon, workspaceId, paneId } = fixture;
+  const observer = await connectWs(daemon);
+  observer.send({ type: 'pty:resize', paneId, ...replaySize });
+  observer.send({ type: 'pty:subscribe', paneId, includeBuffer: false });
+  await observer.flush();
+
+  const waitForOutput = (expected: string, start: number) => vi.waitFor(() => {
+    const output = dataEvents(observer.events).slice(start).map(({ data }) => data).join('');
+    expect(output).toBe(expected);
+  }, { interval: 5 });
+  expect(daemon.ptyManager.startPane(workspaceId, paneId)).toMatchObject(replaySize);
+  await waitForOutput(exactFixtureReady, 0);
+
+  const emit = async (data: string) => {
+    const start = dataEvents(observer.events).length;
+    expect(daemon.ptyManager.writeInput(paneId, `${JSON.stringify(data)}\n`, false)).toBe(true);
+    await waitForOutput(data, start);
+    return dataEvents(observer.events).slice(start);
+  };
+  return { ...fixture, observer, emit };
+}
+
+async function writeData(terminal: Terminal, events: readonly WsPtyDataEvent[]) {
+  for (const { data } of events) {
+    if (!data) continue;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    terminal.write(data, resolve);
+    await promise;
+  }
+}
+
+function viewport(terminal: Terminal) {
+  const buffer = terminal.buffer.active;
+  return {
+    type: buffer.type,
+    rows: Array.from({ length: terminal.rows }, (_, row) =>
+      buffer.getLine(buffer.viewportY + row)!.translateToString(true)),
+    cursorX: buffer.cursorX,
+    cursorY: buffer.cursorY,
+  };
 }
 
 describe('PTY snapshot subscriptions', () => {
@@ -301,5 +371,79 @@ describe('PTY snapshot subscriptions', () => {
       type: 'pty:status', workspaceId, paneId, state: expect.objectContaining({ status: 'done' }),
     }));
     expect(dataEvents(client.events)).toEqual([]);
+  });
+
+  describe.each(['normal', 'alternate'] as const)('%s buffer', (buffer) => {
+    it.each([
+      {
+        name: 'an unfinished CSI',
+        before: '\x1b[2;3Hanchor\x1b[4;',
+        after: '7Hresume',
+        expected: { rows: ['', '  anchor', '', '      resume', '', ''], cursorX: 12, cursorY: 3 },
+      },
+      {
+        name: 'DECSTBM margins across a line feed',
+        before: [
+          '\x1b[1;1Hheader', '\x1b[2;1Hfirst', '\x1b[3;1Hsecond', '\x1b[4;1Hthird', '\x1b[5;1Hfooter',
+          '\x1b[2;4r', '\x1b[4;3H',
+        ].join(''),
+        after: '\nreplacement',
+        expected: { rows: ['header', 'second', 'third', '  replacement', 'footer', ''], cursorX: 13, cursorY: 3 },
+      },
+      ...[
+        { name: 'DECSC/DECRC', save: '\x1b7', restore: '\x1b8' },
+        { name: 'CSI s/u', save: '\x1b[s', restore: '\x1b[u' },
+      ].map(({ name, save, restore }) => ({
+        name,
+        before: `\x1b[2;4Hsave${save}\x1b[4;6Hredraw`,
+        after: `${restore}restored`,
+        expected: { rows: ['', '   saverestored', '', '     redraw', '', ''], cursorX: 15, cursorY: 1 },
+      })),
+    ])('preserves $name across snapshot replay', async ({ before, after, expected }) => {
+      const { daemon, paneId, observer, emit } = await setupExactOutputPane();
+      if (buffer === 'alternate') {
+        // Mode 47 leaves the normal buffer's saved cursor distinct from its current cursor.
+        await emit('\x1b[2;3Hnormal\x1b7\x1b[5;12H\x1b[?47h');
+      }
+      await emit(before);
+      const history = dataEvents(observer.events);
+      const client = await connectWs(daemon);
+      client.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+      await vi.waitFor(() => expect(dataEvents(client.events)).toHaveLength(1), { interval: 5 });
+      const [snapshot] = dataEvents(client.events);
+      expect(snapshot).toMatchObject({ paneId, seq: 0, snapshotSeq: history.at(-1)!.seq, ...replaySize });
+
+      const reference = new xtermHeadless.Terminal({ ...replaySize, allowProposedApi: true });
+      const restored = new xtermHeadless.Terminal({ ...replaySize, allowProposedApi: true });
+      try {
+        await Promise.all([writeData(reference, history), writeData(restored, [snapshot])]);
+        expect(viewport(reference).type).toBe(buffer);
+        expect(viewport(restored)).toEqual(viewport(reference));
+
+        const applyLive = async (data: string) => {
+          const start = dataEvents(client.events).length;
+          const live = await emit(data);
+          await vi.waitFor(() => expect(dataEvents(client.events).slice(start)).toEqual(live), { interval: 5 });
+          await Promise.all([
+            writeData(reference, live),
+            writeData(restored, dataEvents(client.events).slice(start)),
+          ]);
+          expect(viewport(restored)).toEqual(viewport(reference));
+        };
+
+        await applyLive(after);
+        expect(viewport(reference)).toEqual({ type: buffer, ...expected });
+
+        if (buffer === 'alternate') {
+          await applyLive('\x1b[?47l\x1b8-return');
+          expect(viewport(reference)).toEqual({
+            type: 'normal', rows: ['', '  normal-return', '', '', '', ''], cursorX: 15, cursorY: 1,
+          });
+        }
+      } finally {
+        reference.dispose();
+        restored.dispose();
+      }
+    });
   });
 });

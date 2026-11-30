@@ -2422,7 +2422,7 @@ export class PtyManager {
     const size = session.pendingSize ?? session.savedSize;
     const cols = size?.cols ?? DEFAULT_PTY_COLS;
     const rows = size?.rows ?? DEFAULT_PTY_ROWS;
-    const mirror = new TerminalMirror(cols, rows, session.seq);
+    const mirror = new TerminalMirror(session.paneId, cols, rows, session.seq);
     let proc: NodePty.IPty;
     try {
       proc = pty.spawn(spawnTarget.file, spawnTarget.args, { name: 'xterm-256color', cols, rows, cwd, env });

@@ -1,5 +1,7 @@
 import { SerializeAddon } from '@xterm/addon-serialize';
 import xtermHeadless, { type Terminal } from '@xterm/headless';
+import { TerminalEscapeTail } from './terminalEscapeTail.js';
+import { TerminalSnapshotState } from './terminalSnapshotState.js';
 
 const MIRROR_SCROLLBACK_LINES = 1_000;
 const SNAPSHOT_WAIT_MS = 1_000;
@@ -18,23 +20,28 @@ type MirrorOperation =
   | { type: 'snapshot'; targetSeq: number; finish: (snapshot: PaneSnapshot | null) => void };
 
 export class TerminalMirror {
-  private terminal: { instance: Terminal; serializer: SerializeAddon } | undefined;
+  private terminal: {
+    instance: Terminal;
+    serializer: SerializeAddon;
+    state: TerminalSnapshotState;
+    escapeTail: TerminalEscapeTail;
+  } | undefined;
   private parsedSeq: number;
   private writtenSeq: number;
   private readonly queue: MirrorOperation[] = [];
   private queueHead = 0;
   private deferredChars = 0;
 
-  constructor(cols: number, rows: number, previousSeq: number) {
+  constructor(private readonly paneId: string, cols: number, rows: number, previousSeq: number) {
     const instance = new xtermHeadless.Terminal({ cols, rows, allowProposedApi: true, scrollback: MIRROR_SCROLLBACK_LINES });
     const serializer = new SerializeAddon();
     try {
       instance.loadAddon(serializer);
+      this.terminal = { instance, serializer, state: new TerminalSnapshotState(instance), escapeTail: new TerminalEscapeTail() };
     } catch (error) {
       instance.dispose();
       throw error;
     }
-    this.terminal = { instance, serializer };
     // The new screen starts empty, with all output from the previous process behind it.
     this.parsedSeq = this.writtenSeq = previousSeq;
   }
@@ -47,6 +54,7 @@ export class TerminalMirror {
     }
     this.deferredChars += data.length;
     if (this.deferredChars > MAX_DEFERRED_OUTPUT_CHARS) {
+      console.warn(`[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: deferred output exceeded ${MAX_DEFERRED_OUTPUT_CHARS} characters`);
       this.dispose();
       return;
     }
@@ -105,14 +113,16 @@ export class TerminalMirror {
     try {
       this.terminal.instance.write(data, () => {
         if (!this.terminal) return;
+        this.terminal.escapeTail.accept(data);
         this.parsedSeq = seq;
         if (seq === this.writtenSeq && this.queueHead < this.queue.length) {
           // Run resize and serialization after xterm finishes its parser callback.
           queueMicrotask(() => this.drain());
         }
       });
-    } catch {
+    } catch (error) {
       // Keep the raw PTY stream usable if the mirror cannot accept more writes.
+      console.warn(`[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: xterm write failed`, error);
       this.dispose();
     }
   }
@@ -147,7 +157,7 @@ export class TerminalMirror {
 
   private resizeTerminal(cols: number, rows: number): void {
     try {
-      this.terminal?.instance.resize(cols, rows);
+      this.terminal?.state.resize(cols, rows);
     } catch {
       this.dispose();
     }
@@ -155,9 +165,12 @@ export class TerminalMirror {
 
   private capture(): PaneSnapshot | null {
     if (!this.terminal) return null;
-    const { instance, serializer } = this.terminal;
+    const { instance, serializer, state, escapeTail } = this.terminal;
+    const tail = escapeTail.pending;
+    if (tail === null) return null;
     try {
-      return { data: serializer.serialize(), seq: this.parsedSeq, cols: instance.cols, rows: instance.rows };
+      const data = state.serialize(serializer);
+      return data === null ? null : { data: data + tail, seq: this.parsedSeq, cols: instance.cols, rows: instance.rows };
     } catch {
       return null;
     }

@@ -63,7 +63,7 @@ const startupGrid = String.raw`
 
 describe('mirror parser sequence', () => {
   it('captures both sides of a pending resize at their exact chunk boundaries', async () => {
-    const mirror = new TerminalMirror(120, 36, 0);
+    const mirror = new TerminalMirror('test-pane', 120, 36, 0);
     const restored = new xtermHeadless.Terminal({ cols: 106, rows: 42, allowProposedApi: true });
     try {
       const border = '┌' + '─'.repeat(118) + '┐';
@@ -98,7 +98,7 @@ describe('mirror parser sequence', () => {
   });
 
   it('releases all pending snapshot requests when the mirror is disposed', async () => {
-    const mirror = new TerminalMirror(120, 36, 0);
+    const mirror = new TerminalMirror('test-pane', 120, 36, 0);
     mirror.write('old process output', 1);
     const first = mirror.snapshot(1);
     mirror.resize(106, 42);
@@ -111,7 +111,7 @@ describe('mirror parser sequence', () => {
   it('releases a snapshot with no parser acknowledgement at its deadline', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.spyOn(xtermHeadless.Terminal.prototype, 'write').mockImplementation(() => {});
-    const mirror = new TerminalMirror(120, 36, 0);
+    const mirror = new TerminalMirror('test-pane', 120, 36, 0);
     try {
       mirror.write('unacknowledged output', 1);
       const snapshot = mirror.snapshot(1);
@@ -119,6 +119,117 @@ describe('mirror parser sequence', () => {
       await expect(snapshot).resolves.toBeNull();
     } finally {
       mirror.dispose();
+    }
+  });
+
+  it.each([
+    { escape: '\x1b(', rest: '0q\x1b(B', lastLine: 'BEFORE─' },
+    { escape: '\x1b]2;part', rest: 'ial\x07AFTER', lastLine: 'BEFOREAFTER' },
+    { escape: '\x1bP$q', rest: 'm\x1b\\AFTER', lastLine: 'BEFOREAFTER' },
+    { escape: '\x1bXignored', rest: '\x1b\\AFTER', lastLine: 'BEFOREAFTER' },
+    { escape: '\x1b^ignored', rest: '\x9cAFTER', lastLine: 'BEFOREAFTER' },
+    { escape: '\x1b_ignored', rest: '\x1b\\AFTER', lastLine: 'BEFOREAFTER' },
+    { escape: '\x9b', rest: '2K\rAFTER', lastLine: 'AFTER' },
+    { escape: '\x1b[\r', rest: 'KAFTER', lastLine: 'AFTER' },
+  ])('preserves parser state at an unfinished $escape boundary', async ({ escape, rest, lastLine }) => {
+    const mirror = new TerminalMirror('test-pane', 80, 24, 0);
+    const restored = new xtermHeadless.Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    try {
+      mirror.write(`BEFORE${escape}`, 1);
+      const snapshot = await mirror.snapshot(1);
+      expect(snapshot?.seq).toBe(1);
+      await write(restored, snapshot!.data + rest);
+      expect(screen(restored).filter(Boolean)).toEqual([lastLine]);
+    } finally {
+      mirror.dispose();
+      restored.dispose();
+    }
+  });
+
+  it.each([{ lead: '\x1b]2;', end: '\x07' }, { lead: '\x1bP$q', end: '\x1b\\' }])(
+    'uses raw replay while a long control string is open and resumes snapshots after its terminator',
+    async ({ lead, end }) => {
+      const mirror = new TerminalMirror('test-pane', 80, 24, 0);
+      try {
+        mirror.write(`BEFORE${lead}${'a'.repeat(2_048)}`, 1);
+        expect(await mirror.snapshot(1)).toMatchObject({ seq: 1 });
+        mirror.write('b'.repeat(2_048), 2);
+        await expect(mirror.snapshot(2)).resolves.toBeNull();
+        mirror.write(`${end}AFTER`, 3);
+        expect(await mirror.snapshot(3)).toMatchObject({ seq: 3, data: expect.stringContaining('BEFOREAFTER') });
+      } finally {
+        mirror.dispose();
+      }
+    },
+  );
+
+  it('releases pending replay to the raw fallback and warns once when deferred output overflows', async () => {
+    vi.spyOn(xtermHeadless.Terminal.prototype, 'write').mockImplementationOnce(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mirror = new TerminalMirror('pane-overflow', 80, 24, 0);
+    try {
+      mirror.write('delayed parser output', 1);
+      const pending = mirror.snapshot(1);
+      mirror.write('x'.repeat(50_000_001), 2);
+      await expect(pending).resolves.toBeNull();
+      mirror.write('later raw output', 3);
+      await expect(mirror.snapshot(3)).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/pane-overflow.*deferred output exceeded/));
+    } finally {
+      mirror.dispose();
+    }
+  });
+
+  it.each([
+    { name: 'origin mode', change: '', resize: false, after: '\x1b8RESTORED\x1b[3;1H\nAFTER' },
+    { name: 'DECSTR', change: '\x1b[!p', resize: false, after: '\x1b8RESTORED\x1b[6;1H\nAFTER' },
+    { name: 'RIS', change: '\x1bcFRESH', resize: false, after: '\x1b8RESTORED\x1b[6;1H\nAFTER' },
+    { name: 'resize', change: '\x1b[?6l', resize: true, after: '\x1b8RESTORED\x1b[6;1H\nAFTER' },
+  ])('keeps the saved cursor and margins consistent after $name', async ({ change, resize, after }) => {
+    const mirror = new TerminalMirror('test-pane', 20, 6, 0);
+    const reference = new xtermHeadless.Terminal({ cols: 20, rows: 6, allowProposedApi: true });
+    const restored = new xtermHeadless.Terminal({ cols: resize ? 22 : 20, rows: 6, allowProposedApi: true });
+    try {
+      const before = '\x1b[1;1HHEADER\x1b[5;1HFOOTER\x1b[2;4r\x1b[?6h\x1b[2;2H\x1b7\x1b[3;4H' + change;
+      mirror.write(before, 1);
+      await write(reference, before);
+      if (resize) {
+        mirror.resize(22, 6);
+        reference.resize(22, 6);
+      }
+      const snapshot = await mirror.snapshot(1);
+      expect(snapshot?.seq).toBe(1);
+      await write(restored, snapshot!.data);
+      expect(restored.modes.originMode).toBe(reference.modes.originMode);
+      expect([restored.buffer.active.cursorX, restored.buffer.active.cursorY])
+        .toEqual([reference.buffer.active.cursorX, reference.buffer.active.cursorY]);
+      await Promise.all([write(reference, after), write(restored, after)]);
+      expect(screen(restored)).toEqual(screen(reference));
+      expect([restored.buffer.active.cursorX, restored.buffer.active.cursorY])
+        .toEqual([reference.buffer.active.cursorX, reference.buffer.active.cursorY]);
+    } finally {
+      mirror.dispose();
+      reference.dispose();
+      restored.dispose();
+    }
+  });
+
+  it('keeps a saved alternate cursor through replay on the normal screen', async () => {
+    const mirror = new TerminalMirror('test-pane', 24, 6, 0);
+    const restored = new xtermHeadless.Terminal({ cols: 24, rows: 6, allowProposedApi: true });
+    try {
+      mirror.write('\x1b[?1047h\x1b[3;4H\x1b7\x1b[?1047l\x1b[1;1HNORMAL', 1);
+      const snapshot = await mirror.snapshot(1);
+      expect(snapshot?.seq).toBe(1);
+      await write(restored, snapshot!.data);
+      expect(restored.buffer.active.type).toBe('normal');
+      expect(screen(restored)[0]).toBe('NORMAL');
+      await write(restored, '\x1b[?1047h\x1b8ALT');
+      expect(screen(restored)[2]).toBe('   ALT');
+      expect([restored.buffer.active.cursorX, restored.buffer.active.cursorY]).toEqual([6, 2]);
+    } finally {
+      mirror.dispose();
+      restored.dispose();
     }
   });
 });
