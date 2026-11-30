@@ -10,6 +10,7 @@ const {
   openPathMock,
   showItemInFolderMock,
   clipboardReadMock,
+  commandLineSwitches,
   createdTrays,
 } = vi.hoisted(() => ({
   showMessageBoxMock: vi.fn(async () => ({ response: 0, checkboxChecked: false })),
@@ -23,6 +24,7 @@ const {
         getType: (type: string) => Promise<Blob>;
       }>,
   ),
+  commandLineSwitches: new Map<string, string>(),
   createdTrays: [] as Array<{
     setToolTip: ReturnType<typeof vi.fn>;
     setContextMenu: ReturnType<typeof vi.fn>;
@@ -36,6 +38,10 @@ vi.mock('electron', () => ({
   app: {
     name: '24hours',
     isPackaged: false,
+    commandLine: {
+      getSwitchValue: (name: string) => commandLineSwitches.get(name) ?? '',
+      hasSwitch: (name: string) => commandLineSwitches.has(name),
+    },
     getPath: vi.fn(() => tmpdir()),
     getAppPath: vi.fn(() => process.cwd()),
     getLocale: vi.fn(() => 'en-US'),
@@ -127,6 +133,7 @@ import {
   buildApplicationMenuTemplate,
   getQuitDialogStrings,
   resolveDesktopShortcutAction,
+  showAboutAndShortcutsDialog,
   shouldUseNativeApplicationMenu,
   type DesktopShortcutInput,
 } from '../src/main/menu.js';
@@ -527,6 +534,11 @@ describe('Electron app icon & application menu template', () => {
     ensureMainWindow: () => fakeWindow as never,
   };
 
+  afterEach(() => {
+    commandLineSwitches.clear();
+    vi.unstubAllEnvs();
+  });
+
   it('resolves root build/icon.png asset on disk', () => {
     const iconPath = resolveAppIconPath();
     expect(iconPath).toBeDefined();
@@ -668,9 +680,26 @@ describe('Electron app icon & application menu template', () => {
     expect(aboutItem).toBeDefined();
     expect(typeof aboutItem?.click).toBe('function');
 
+    vi.stubEnv('DISPLAY', ':99');
     showMessageBoxMock.mockClear();
     (aboutItem!.click as () => void)();
     expect(showMessageBoxMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['ozone-platform', 'headless'],
+    ['headless', ''],
+  ])('skips the tray and About dialog with --%s even with both display variables', (name, value) => {
+    vi.stubEnv('DISPLAY', ':99');
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-1');
+    commandLineSwitches.set(name, value);
+    showMessageBoxMock.mockClear();
+    const trayCount = createdTrays.length;
+
+    expect(createAppTray({ ...callbacks, getMainWindow: () => null, onNavigate: vi.fn() })).toBeNull();
+    expect(createdTrays).toHaveLength(trayCount);
+    showAboutAndShortcutsDialog();
+    expect(showMessageBoxMock).not.toHaveBeenCalled();
   });
 });
 

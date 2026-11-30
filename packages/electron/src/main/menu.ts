@@ -8,6 +8,7 @@ import {
 } from 'electron';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
 import { IPC_CHANNELS, type DesktopLocale, type NavigateView } from '../shared/ipc.js';
+import { isHeadlessSession } from './headless.js';
 
 export interface QuitDialogParams {
   activePaneCount: number;
@@ -130,6 +131,8 @@ function withFocusedWebContents(action: (wc: WebContents) => void): void {
 }
 
 export function showAboutAndShortcutsDialog(parent?: BrowserWindow): void {
+  if (isHeadlessSession({ commandLine: app.commandLine })) return;
+
   const detail = [
     `${APP_NAME} v${APP_VERSION} — Cross-platform multi-agent persistent pane workbench`,
     '',

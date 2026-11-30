@@ -4,6 +4,7 @@ import { deflateSync } from 'node:zlib';
 import { app, BrowserWindow, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
 import { APP_NAME } from '@24hours/shared';
 import type { DesktopLocale, NavigateView } from '../shared/ipc.js';
+import { isHeadlessSession } from './headless.js';
 
 export function normalizeDesktopLocale(raw?: string | null): DesktopLocale {
   if (typeof raw !== 'string') return 'en';
@@ -346,12 +347,10 @@ export function refreshTrayMenu(
 
 /**
  * Creates an optional system tray with quick show/hide/navigate/quit actions.
- * Falls back silently (returns null) on headless Linux or unsupported desktop environments.
+ * Falls back silently (returns null) in headless sessions or unsupported desktop environments.
  */
 export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
-  if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-    return null;
-  }
+  if (isHeadlessSession({ commandLine: app.commandLine })) return null;
 
   try {
     const icon = createTrayIconImage(callbacks.mainDir);

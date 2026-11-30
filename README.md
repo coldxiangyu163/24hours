@@ -67,6 +67,8 @@ pnpm package:win         # Package Windows NSIS installer & zip
 pnpm package:mac         # Package macOS dmg & zip
 ```
 
+Headless Electron sessions skip native dialogs, desktop notifications, and the system tray. Closing the window exits the app. Set `TWENTYFOUR_SKIP_QUIT_CONFIRM=1` to skip the quit confirmation in a desktop session.
+
 ## Built-In `24h` Pane CLI
 
 Every 24hours-managed PTY pane automatically gets a cross-platform `24h` shim prepended to `PATH` along with scoped pane env vars (`TWENTYFOUR_API_URL`, `TWENTYFOUR_WORKSPACE_ID`, `TWENTYFOUR_PANE_ID`, `TWENTYFOUR_HOOK_TOKEN`). Humans can also run `24h` from any terminal with `--url`, `--workspace` (`-w`), `--token`, and `--json`.

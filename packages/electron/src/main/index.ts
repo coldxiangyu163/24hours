@@ -40,12 +40,14 @@ import {
   type DesktopConfig,
 } from './config.js';
 import { DaemonBridge } from './daemonBridge.js';
+import { isHeadlessSession, shouldSkipQuitConfirmation } from './headless.js';
 import {
   buildApplicationMenu,
   getQuitDialogStrings,
   resolveDesktopShortcutAction,
   shouldUseNativeApplicationMenu,
 } from './menu.js';
+import { createQuitController } from './quit.js';
 import {
   TRAY_SUSPEND_GRACE_MS,
   createAppTray,
@@ -59,6 +61,7 @@ import {
 
 // Note: electron-vite injects `__dirname` in ESM main bundles; never redeclare `const __dirname`.
 const mainDir = dirname(fileURLToPath(import.meta.url));
+const headlessSession = isHeadlessSession({ commandLine: app.commandLine });
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('app.24hours.desktop');
@@ -73,17 +76,21 @@ let mainWindow: BrowserWindow | null = null;
 let appTray: AppTrayHandle | null = null;
 let desktopConfig: DesktopConfig = structuredClone(DEFAULT_DESKTOP_CONFIG);
 let daemonBridge: DaemonBridge | null = null;
-let isQuitting = false;
-let isConfirmingQuit = false;
-let quitConfirmed = false;
-let isShuttingDown = false;
-let shutdownComplete = false;
 let isAppInitialized = false;
 let pendingSecondInstanceFocus = false;
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
 let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowSuspendedInTray = false;
 let backgroundAlertWatcher: BackgroundAlertWatcher | null = null;
+
+const quitController = createQuitController({
+  shouldSkipConfirmation: () => shouldSkipQuitConfirmation({ commandLine: app.commandLine }),
+  getActivePaneCount: async () => daemonBridge?.getActivePaneCount(1200) ?? 0,
+  confirmQuit,
+  shutdown: performShutdown,
+  quit: () => app.quit(),
+  exit: () => app.exit(0),
+});
 
 function getActiveLocale(): DesktopLocale {
   if (desktopConfig.locale) {
@@ -169,7 +176,7 @@ function showDesktopNotification(
   body: string,
   target?: NotificationTarget,
 ): void {
-  if (!Notification.isSupported()) {
+  if (headlessSession || !Notification.isSupported()) {
     return;
   }
   const icon = loadAppIconImage(mainDir);
@@ -229,7 +236,7 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
   const canSuspend = shouldSuspendWindowInTray({
     minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
     suspendWindowInTray: desktopConfig.suspendWindowInTray,
-    isQuitting,
+    isQuitting: quitController.isQuitting,
     hasTray,
     isWindowVisible: !win.isDestroyed() && win.isVisible(),
     isDevToolsOpened: !win.isDestroyed() && win.webContents.isDevToolsOpened(),
@@ -242,7 +249,7 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
     const stillCanSuspend = shouldSuspendWindowInTray({
       minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
       suspendWindowInTray: desktopConfig.suspendWindowInTray,
-      isQuitting,
+      isQuitting: quitController.isQuitting,
       hasTray: Boolean(appTray && !appTray.isDestroyed()),
       isWindowVisible: win.isVisible(),
       isDevToolsOpened: win.webContents.isDevToolsOpened(),
@@ -295,7 +302,7 @@ function createMainWindow(): BrowserWindow {
       if (!action) return;
       if (action === 'quit') {
         event.preventDefault();
-        void handleQuitRequest();
+        void quitController.requestQuit();
       } else if (action === 'settings') {
         event.preventDefault();
         sendNavigateToRenderer('settings');
@@ -342,7 +349,7 @@ function createMainWindow(): BrowserWindow {
     if (
       shouldHideToTrayOnClose({
         minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
-        isQuitting,
+        isQuitting: quitController.isQuitting,
         hasTray,
       })
     ) {
@@ -397,6 +404,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.DIALOG_PICK_DIRECTORY,
     async (_event, options?: PickDirectoryOptions): Promise<string | null> => {
+      if (headlessSession) return null;
       const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
       const dialogOptions: Electron.OpenDialogOptions = {
         title:
@@ -418,6 +426,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.ATTACHMENTS_PICK_FILES,
     async (_event, options?: PickAttachmentsOptions) => {
+      if (headlessSession) return [];
       const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
       const dialogOptions: Electron.OpenDialogOptions = {
         title:
@@ -617,78 +626,50 @@ function registerIpcHandlers(): void {
 }
 
 async function performShutdown(): Promise<void> {
-  if (shutdownComplete || isShuttingDown) return;
-  isShuttingDown = true;
   cancelTrayWindowSuspend();
   isWindowSuspendedInTray = false;
   stopBackgroundAlertWatcher();
-  try {
-    // Destroy all renderer windows first so WebSocket clients disconnect cleanly
-    // before the embedded daemon shuts down (avoiding ERR_CONNECTION_REFUSED logs).
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        flushSaveWindowState(win);
-        win.destroy();
-      }
+  // Destroy all renderer windows first so WebSocket clients disconnect cleanly
+  // before the embedded daemon shuts down (avoiding ERR_CONNECTION_REFUSED logs).
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      flushSaveWindowState(win);
+      win.destroy();
     }
-    mainWindow = null;
+  }
+  mainWindow = null;
 
-    if (appTray && !appTray.isDestroyed()) {
-      appTray.destroy();
-      appTray = null;
-    }
-    if (daemonBridge) {
-      await daemonBridge.stop();
-    }
-  } finally {
-    shutdownComplete = true;
-    isShuttingDown = false;
+  if (appTray && !appTray.isDestroyed()) {
+    appTray.destroy();
+    appTray = null;
+  }
+  if (daemonBridge) {
+    await daemonBridge.stop();
   }
 }
 
-async function handleQuitRequest(options: { force?: boolean } = {}): Promise<void> {
-  if (shutdownComplete || isShuttingDown) return;
-
-  const forceQuit = Boolean(options.force || quitConfirmed);
-  if (!forceQuit && daemonBridge) {
-    isConfirmingQuit = true;
-    try {
-      const activePaneCount = await daemonBridge.getActivePaneCount(1200);
-      if (activePaneCount > 0) {
-        const daemonInfo = daemonBridge.getInfo();
-        const quitStrings = getQuitDialogStrings(getActiveLocale(), {
-          activePaneCount,
-          embedded: daemonInfo.embedded,
-        });
-        const parent =
-          mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
-            ? mainWindow
-            : undefined;
-        const dialogOptions: Electron.MessageBoxOptions = {
-          type: 'warning',
-          buttons: [quitStrings.cancelLabel, quitStrings.quitLabel],
-          defaultId: 0,
-          cancelId: 0,
-          title: quitStrings.title,
-          message: quitStrings.message,
-          detail: quitStrings.detail,
-        };
-        const result = parent
-          ? await dialog.showMessageBox(parent, dialogOptions)
-          : await dialog.showMessageBox(dialogOptions);
-        if (result.response !== 1) {
-          return;
-        }
-      }
-    } finally {
-      isConfirmingQuit = false;
-    }
-  }
-
-  quitConfirmed = true;
-  isQuitting = true;
-  await performShutdown();
-  app.quit();
+async function confirmQuit(activePaneCount: number): Promise<boolean> {
+  const quitStrings = getQuitDialogStrings(getActiveLocale(), {
+    activePaneCount,
+    embedded: daemonBridge?.getInfo().embedded ?? false,
+  });
+  const parent =
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+      ? mainWindow
+      : undefined;
+  const options: Electron.MessageBoxOptions = {
+    type: 'warning',
+    buttons: [quitStrings.cancelLabel, quitStrings.quitLabel],
+    defaultId: 0,
+    cancelId: 0,
+    title: quitStrings.title,
+    message: quitStrings.message,
+    detail: quitStrings.detail,
+  };
+  const result = parent
+    ? await dialog.showMessageBox(parent, options)
+    : await dialog.showMessageBox(options);
+  return result.response === 1;
 }
 
 if (gotSingleInstanceLock) {
@@ -705,20 +686,18 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('before-quit', (event) => {
-    if (shutdownComplete) return;
+    if (quitController.shutdownComplete) return;
     event.preventDefault();
-    if (isShuttingDown || isConfirmingQuit) {
-      return;
-    }
-    void handleQuitRequest();
+    void quitController.requestQuit();
   });
 
   app.on('window-all-closed', () => {
     const hasTray = Boolean(appTray && !appTray.isDestroyed());
     if (
+      headlessSession ||
       shouldQuitOnAllWindowsClosed({
         platform: process.platform,
-        isQuitting,
+        isQuitting: quitController.isQuitting,
         hasTray,
         isWindowSuspendedInTray,
       })
@@ -727,15 +706,8 @@ if (gotSingleInstanceLock) {
     }
   });
 
-  const handleSignal = () => {
-    quitConfirmed = true;
-    isQuitting = true;
-    void performShutdown().finally(() => {
-      app.exit(0);
-    });
-  };
-  process.once('SIGINT', handleSignal);
-  process.once('SIGTERM', handleSignal);
+  process.once('SIGINT', quitController.requestExit);
+  process.once('SIGTERM', quitController.requestExit);
 
   app.whenReady().then(async () => {
     desktopConfig = loadDesktopConfig();
@@ -769,7 +741,7 @@ if (gotSingleInstanceLock) {
       ensureMainWindow,
       onNavigate: sendNavigateToRenderer,
       onQuit: () => {
-        void handleQuitRequest();
+        void quitController.requestQuit();
       },
     });
 
