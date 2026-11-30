@@ -10,6 +10,8 @@ import {
   API_ROUTES,
   type Alert,
   type AlertKind,
+  type MergePreviewResponse,
+  type MergeStrategy,
   type MergeTaskResponse,
   type HandoffKind,
   type PaneConfig,
@@ -77,6 +79,14 @@ function failAcknowledgement(daemon: DaemonServerHandle): () => void {
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function initRepo(repo: string): string {
+  git(repo, ['init', '-b', 'main']);
+  git(repo, ['config', 'user.name', '24hours Test']);
+  git(repo, ['config', 'user.email', 'test@24hours.local']);
+  git(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+  return git(repo, ['rev-parse', 'HEAD']);
 }
 
 async function subscribe(daemon: DaemonServerHandle, workspaceId: string) {
@@ -287,15 +297,61 @@ describe('task alert lifecycle', () => {
     await f.expectAcknowledged([escalation]);
   });
 
-  it('rolls back the merge audit and retries after Git already squashed and removed its worktree', async () => {
+  it.each([
+    { kind: 'review_recorded', table: 'task_events', column: 'type' },
+    { kind: 'merge_ready', table: 'alerts', column: 'kind' },
+  ])('rolls back approval when inserting $kind fails, then records it once on retry', async ({ kind, table, column }) => {
+    const f = await fixture();
+    const { database, store } = f.daemon;
+    const headSha = initRepo(f.workspace.repoPath);
+    const task = f.task('review', { escalatedToAdvisor: true });
+    const before = store.updateTask(f.workspace.id, task.id, { branchName: 'main' });
+    const escalation = f.alert(task, 'review_escalated');
+    const history = store.listTaskEvents(task.id);
+    const request: RecordReviewRequest = {
+      reviewerPaneId: f.advisor.id, decision: 'approved', headSha, summary: 'Approved with checks',
+    };
+    const approve = () => f.send(API_ROUTES.taskReview(f.workspace.id, task.id), 'POST', request);
+    database.db.exec(`CREATE TEMP TRIGGER fail_review_insert BEFORE INSERT ON ${table}
+      WHEN NEW.${column} = '${kind}' BEGIN SELECT RAISE(ABORT, 'injected review insert failure'); END`);
+
+    const failed = await approve();
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain('injected review insert failure');
+    expect(store.getTask(task.id)).toEqual(before);
+    expect(store.listTaskEvents(task.id)).toEqual(history);
+    expect(store.listAlerts(f.workspace.id)).toEqual([escalation]);
+    const published = () => f.ws.events.filter((event) =>
+      event.type === 'alert:updated' || event.type === 'alert:created' || event.type === 'board:updated',
+    );
+    await f.ws.flush();
+    expect(published()).toEqual([]);
+
+    database.db.exec('DROP TRIGGER fail_review_insert');
+    const retried = await approve();
+    expect(retried.status).toBe(200);
+    const { verdict, task: updated } = (await retried.json()) as RecordReviewResponse;
+    expect(verdict).toMatchObject({ decision: 'approved', headSha, summary: request.summary });
+    expect(updated).toMatchObject({ status: 'ready', reviewedSha: headSha, reviewVerdicts: [verdict] });
+    expect(store.listTaskEvents(task.id).filter((event) => event.type === 'review_recorded')).toMatchObject([
+      { payload: { decision: 'approved', headSha } },
+    ]);
+    const readiness = store.listAlerts(f.workspace.id, { unacknowledgedOnly: true });
+    expect(readiness).toMatchObject([{ taskId: task.id, kind: 'merge_ready', acknowledged: false }]);
+    await f.expectAcknowledged([escalation]);
+    expect(published()).toMatchObject([
+      { type: 'alert:updated', alert: { id: escalation.id, acknowledged: true } },
+      { type: 'alert:created', alert: { id: readiness[0].id, kind: 'merge_ready', acknowledged: false } },
+      { type: 'board:updated', reason: 'task_updated', task: { id: task.id, status: 'ready' } },
+    ]);
+  });
+
+  it('previews and retries the original squash after Git removed its worktree and SQLite rolled back', async () => {
     const f = await fixture();
     const { store } = f.daemon;
     const workspace = store.updateWorkspace(f.workspace.id, { worktreeEnabled: true, defaultBranch: 'main' })!;
     const repo = workspace.repoPath;
-    git(repo, ['init', '-b', 'main']);
-    git(repo, ['config', 'user.name', '24hours Test']);
-    git(repo, ['config', 'user.email', 'test@24hours.local']);
-    git(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+    initRepo(repo);
     const task = f.task('ready');
     const { worktreePath, branchName } = await f.daemon.gitManager.ensureTaskWorktree(workspace, task);
     writeFileSync(join(worktreePath, 'task-change.txt'), 'change for SQLite rollback test\n');
@@ -307,8 +363,8 @@ describe('task alert lifecycle', () => {
     const input = f.alert(task, 'human_input_needed');
     const before = store.getTask(task.id);
     const history = store.listTaskEvents(task.id);
-    const send = (sha = expectedHeadSha) => f.send(API_ROUTES.taskMerge(workspace.id, task.id), 'POST', {
-      expectedHeadSha: sha, strategy: 'squash', confirmHumanApproval: true, cleanupWorktree: true,
+    const send = (sha = expectedHeadSha, strategy: MergeStrategy = 'squash') => f.send(API_ROUTES.taskMerge(workspace.id, task.id), 'POST', {
+      expectedHeadSha: sha, strategy, confirmHumanApproval: true, cleanupWorktree: true,
     });
     await f.ws.flush();
     f.ws.events.length = 0;
@@ -331,13 +387,41 @@ describe('task alert lifecycle', () => {
     const rejected = await send(wrongSha);
     expect(rejected.status).toBe(409);
     expect(await rejected.text()).toContain('SHA_MISMATCH');
-    const retry = await send();
+    const loadPreview = () => fetch(`${f.daemon.url}${API_ROUTES.taskMergePreview(workspace.id, task.id)}`);
+    git(repo, ['branch', branchName, mergedSha]);
+    const changedBranch = await loadPreview();
+    expect(changedBranch.status).toBe(409);
+    expect(await changedBranch.text()).toContain('MERGE_FINALIZATION_PENDING');
+    git(repo, ['branch', '-d', branchName]);
+
+    store.updateTask(workspace.id, task.id, { branchName: 'other-checkout' });
+    const changedCheckout = await loadPreview();
+    expect(changedCheckout.status).toBe(409);
+    expect(await changedCheckout.text()).toContain('The task checkout changed');
+    store.updateTask(workspace.id, task.id, { branchName });
+
+    git(repo, ['commit', '--allow-empty', '-m', 'Another commit after the squash']);
+    const targetSha = git(repo, ['rev-parse', 'HEAD']);
+    writeFileSync(join(repo, 'uncommitted.txt'), 'Unrelated local change\n');
+    const response = await loadPreview();
+    expect(response.status).toBe(200);
+    const { preview } = (await response.json()) as MergePreviewResponse;
+    expect(preview).toMatchObject({
+      sourceBranch: branchName, targetBranch: 'main', headSha: expectedHeadSha, targetSha,
+      canMerge: true, pendingFinalizationStrategy: 'squash', hasMainRepoChanges: true,
+      warnings: [expect.stringContaining('Git merge already completed')],
+    });
+    const wrongStrategy = await send(preview.headSha, 'merge');
+    expect(wrongStrategy.status).toBe(409);
+    expect(await wrongStrategy.text()).toContain('original strategy');
+
+    const retry = await send(preview.headSha, preview.pendingFinalizationStrategy);
     expect(retry.status).toBe(200);
     const { result, task: updated } = (await retry.json()) as MergeTaskResponse;
     expect(result).toMatchObject({ mergedSha, headSha: expectedHeadSha, worktreeCleaned: true });
     expect(updated).toMatchObject({ status: 'done', mergedSha });
     expect(updated.worktreePath).toBeUndefined();
-    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(mergedSha);
+    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(targetSha);
     expect(store.listTaskEvents(task.id).filter((event) => event.type === 'merged'))
       .toMatchObject([{ payload: { mergedSha, worktreeCleaned: true } }]);
     await f.expectAcknowledged([escalation, readiness], [input]);

@@ -91,6 +91,8 @@ A late approval report preserves a valid Advisor decision for the current round 
 
 Entering Ready or receiving rework from the Advisor clears prior review escalation alerts. Leaving Ready clears merge readiness alerts. Completing a task or explicitly archiving it clears both in the same transaction as the task update. The task history retains late reviews and handoffs, and only existing, unfinished, unarchived tasks raise new review alerts. Deleting or transferring a task acknowledges all its alerts in the source workspace. Worktree cleanup warnings remain actionable after a merge.
 
+When Git succeeds and saving the merge fails, reopen or refresh Merge Gate while the daemon is still running. The preview retains the original SHA and strategy so approval can finish saving the task status and alert acknowledgements.
+
 On startup, each pane delivers messages queued while it was stopped in their original order, ahead of later submissions. Automated sends wait for the preceding paste's Enter before writing the next payload. Stopping the pane cancels messages waiting behind that submission.
 
 ## Remote Access & Cross-Device Usage

@@ -120,10 +120,12 @@ function isPreviewEligibleForInlineMerge(preview: MergePreview): boolean {
     preview.canMerge &&
       preview.headSha &&
       preview.mergeAuthority !== 'advisor' &&
-      !preview.conflictCheckIndeterminate &&
-      preview.conflictFiles.length === 0 &&
-      !preview.hasMainRepoChanges &&
-      !preview.hasWorktreeChanges,
+      (preview.pendingFinalizationStrategy || (
+        !preview.conflictCheckIndeterminate &&
+        preview.conflictFiles.length === 0 &&
+        !preview.hasMainRepoChanges &&
+        !preview.hasWorktreeChanges
+      )),
   );
 }
 
@@ -358,6 +360,7 @@ export function TaskCard({
     try {
       const res = await apiClient.mergeTask(workspaceId, task.id, {
         expectedHeadSha: preview.headSha,
+        strategy: preview.pendingFinalizationStrategy,
         confirmHumanApproval: true,
         cleanupWorktree: true,
       });

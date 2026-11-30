@@ -26,7 +26,7 @@ import type { GitManager } from './gitManager.js';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 import type { PtyManager } from './ptyManager.js';
 import type { CreateAlertRecordInput, DaemonStore, InternalTaskUpdatePatch } from './store.js';
-import { updateTaskWithAlerts } from './taskAlerts.js';
+import { resolveStaleAlertKindsForTaskTransition, updateTaskWithAlerts } from './taskAlerts.js';
 
 export interface OrchestratorCallbacks {
   onBoardUpdated?: (
@@ -1178,10 +1178,12 @@ export class Orchestrator {
       Boolean(task.metadata?.escalatedToAdvisor || task.metadata?.needsHumanReview)
     ));
 
-    task = this.updateTaskAndAlerts(
-      task,
+    const approvalReached = req.decision === 'approved' && consensusReached;
+    const saved = this.store.updateTaskWith(
+      workspaceId,
+      task.id,
       {
-        status: nextStatus,
+        status: task.status === 'done' ? task.status : nextStatus,
         reviewRound: nextRound,
         reviewedSha: nextReviewedSha,
         lastReviewVerdict: isApproval && !appliesApproval ? task.lastReviewVerdict : verdict,
@@ -1205,24 +1207,46 @@ export class Orchestrator {
             : {}),
       },
       reviewerPane.name,
-      shouldClearStaleEscalation,
+      (previous, updated) => {
+        const kinds = resolveStaleAlertKindsForTaskTransition(previous, updated, shouldClearStaleEscalation, false);
+        const acknowledgedAlerts = this.store.acknowledgeAlertsByTask(workspaceId, updated.id, kinds);
+        this.store.addTaskEvent({
+          taskId: updated.id,
+          workspaceId,
+          type: 'review_recorded',
+          actor: reviewerPane.name,
+          summary: `Review round ${verdictRound}: ${req.decision} — ${req.summary}`,
+          payload: {
+            round: verdictRound,
+            decision: req.decision,
+            headSha: resolvedHeadSha,
+            reviewMode,
+            consensusReached,
+            pendingReviewerPaneIds,
+          },
+        });
+
+        let mergeReadyAlert: Alert | undefined;
+        if (!escalated && !(shouldRouteToAdvisorSynthesis && advisorPane) &&
+          approvalReached && !updated.archived && updated.status !== 'done') {
+          mergeReadyAlert = this.store.createAlert({
+            workspaceId,
+            taskId: updated.id,
+            kind: 'merge_ready',
+            severity: 'info',
+            title: `Ready to merge: ${updated.title}`,
+            message: `Approved by ${reviewerPane.name}${resolvedHeadSha ? ` at SHA ${resolvedHeadSha.slice(0, 8)}` : ''}.`,
+            paneId: reviewerPane.id,
+          });
+        }
+        return { task: updated, acknowledgedAlerts, mergeReadyAlert };
+      },
     );
 
-    this.store.addTaskEvent({
-      taskId: task.id,
-      workspaceId,
-      type: 'review_recorded',
-      actor: reviewerPane.name,
-      summary: `Review round ${verdictRound}: ${req.decision} — ${req.summary}`,
-      payload: {
-        round: verdictRound,
-        decision: req.decision,
-        headSha: resolvedHeadSha,
-        reviewMode,
-        consensusReached,
-        pendingReviewerPaneIds,
-      },
-    });
+    if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+    task = saved.task;
+    for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+    if (saved.mergeReadyAlert) this.callbacks.onAlertCreated?.(workspaceId, saved.mergeReadyAlert);
 
     if (escalated) {
       if (advisorPane) {
@@ -1306,15 +1330,7 @@ export class Orchestrator {
         computeSynthesisKey(verdictRound, resolvedHeadSha, reviewPanes, votesByPane),
         formatCollectedReviews(reviewPanes, votesByPane),
       );
-    } else if (req.decision === 'approved' && consensusReached) {
-      this.publishTaskReviewAlert(task, {
-        kind: 'merge_ready',
-        severity: 'info',
-        title: `Ready to merge: ${task.title}`,
-        message: `Approved by ${reviewerPane.name}${resolvedHeadSha ? ` at SHA ${resolvedHeadSha.slice(0, 8)}` : ''}.`,
-        paneId: reviewerPane.id,
-      });
-
+    } else if (approvalReached) {
       if (req.notifyPaneId) {
         handoff = await this.sendToPane(
           workspaceId,

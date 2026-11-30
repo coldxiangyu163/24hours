@@ -408,6 +408,7 @@ export function MergeGateCard({
   }, []);
 
   useEffect(() => {
+    setStrategy('merge');
     setAllowUnverified(false);
     setConfirmOpen(false);
     setOptionsOpen(false);
@@ -435,6 +436,7 @@ export function MergeGateCard({
     try {
       const { preview: data } = await apiClient.getMergePreview(workspaceId, task.id);
       setPreview(data);
+      if (data.pendingFinalizationStrategy) setStrategy(data.pendingFinalizationStrategy);
       onPreviewSummary?.({
         filesCount: data.filesChanged.length,
         canMerge: data.canMerge,
@@ -618,14 +620,15 @@ export function MergeGateCard({
     : 0;
 
   const advisorOnlyAuthority = effectiveMergeAuthority === 'advisor';
-  const hasHardMergeBlocker = preview
+  const pendingFinalization = Boolean(preview?.pendingFinalizationStrategy);
+  const hasHardMergeBlocker = preview && !pendingFinalization
     ? preview.sourceBranch === preview.targetBranch ||
       preview.aheadCount <= 0 ||
       preview.hasMainRepoChanges ||
       preview.hasWorktreeChanges ||
       preview.conflictFiles.length > 0
-    : true;
-  const needsVerificationOverride = preview
+    : !preview;
+  const needsVerificationOverride = preview && !pendingFinalization
     ? !preview.verificationOptional && !preview.shaMatchesVerification
     : false;
   const canApproveMerge = preview
@@ -1082,7 +1085,7 @@ export function MergeGateCard({
                   </label>
                   <select
                     value={strategy}
-                    disabled={advisorOnlyAuthority}
+                    disabled={advisorOnlyAuthority || pendingFinalization}
                     onChange={(e) => setStrategy(e.target.value as MergeStrategy)}
                     className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                   >
@@ -1098,7 +1101,7 @@ export function MergeGateCard({
                   <input
                     type="text"
                     value={commitMessage}
-                    disabled={advisorOnlyAuthority}
+                    disabled={advisorOnlyAuthority || pendingFinalization}
                     onChange={(e) => setCommitMessage(e.target.value)}
                     placeholder={t('board.merge.options.commitMessagePlaceholder')}
                     className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
@@ -1110,7 +1113,7 @@ export function MergeGateCard({
                 <Switch
                   id="merge-cleanup-worktree-switch"
                   size="sm"
-                  disabled={advisorOnlyAuthority}
+                  disabled={advisorOnlyAuthority || pendingFinalization}
                   checked={cleanupWorktree}
                   onChange={setCleanupWorktree}
                   aria-label={t('board.merge.options.cleanupWorktree')}

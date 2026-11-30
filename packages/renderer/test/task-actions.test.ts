@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Alert, Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import type { Alert, MergePreview, Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -525,5 +525,54 @@ describe('board review escalations', () => {
     expect(useAppStore.getState().alerts).toEqual([...newer, escalation]);
     expect(byId('alerts-count').textContent).toBe('1');
     expect(byId('board-alerts-banner').textContent).toContain(escalation.title);
+  });
+});
+
+describe('pending Merge Gate finalization', () => {
+  it.each(['drawer', 'quick merge'] as const)('retries the original squash from %s', async (entry) => {
+    const task: Task = {
+      ...makeTask('pending-merge', source.id, 'ready'), branchName: '24h/squash-task',
+    };
+    const headSha = 'a'.repeat(40);
+    const targetSha = 'b'.repeat(40);
+    const preview: MergePreview = {
+      taskId: task.id, workspaceId: source.id, sourceBranch: task.branchName!, targetBranch: 'main',
+      worktreePath: '/tmp/squash-task', headSha, targetSha, shaMatchesVerification: false,
+      shaMatchesReview: true, verificationOptional: false, canMerge: true,
+      pendingFinalizationStrategy: 'squash', hasWorktreeChanges: false, hasMainRepoChanges: true,
+      aheadCount: 0, behindCount: 0, canFastForward: false, conflictFiles: [],
+      mergeAuthority: 'human', diffStat: '', filesChanged: [], warnings: ['Git merge already completed locally.'],
+    };
+    const mergedTask: Task = { ...task, status: 'done', mergedSha: targetSha };
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+    const mergeTask = vi.spyOn(apiClient, 'mergeTask').mockResolvedValue({ task: mergedTask, result: {
+      ok: true, taskId: task.id, mergedSha: targetSha, headSha, targetBranch: 'main',
+      strategy: 'squash', pushed: false, worktreeCleaned: true, mergedAt: timestamp,
+    } });
+    await act(() => useAppStore.setState({ tasks: [task] }));
+
+    if (entry === 'drawer') {
+      await click(card(task));
+      await click('drawer-tab-changes');
+      await click('refresh-merge-preview');
+      const approve = byId<HTMLButtonElement>('merge-approve-start');
+      expect(approve.disabled).toBe(false);
+      expect(approve.textContent).toContain('Squash Merge Locally');
+      await click('merge-approve-start');
+      await click('confirm-merge-button');
+      expect(byId('merge-gate-merged-banner')).toBeTruthy();
+      expect(getTask(source.id, task.id).status).toBe('done');
+    } else {
+      await click(`task-quick-merge-${task.id}`);
+      const confirm = byId<HTMLButtonElement>(`task-confirm-merge-${task.id}`);
+      expect(confirm.disabled).toBe(false);
+      expect(confirm.textContent).toContain(headSha.slice(0, 7));
+      await click(`task-confirm-merge-${task.id}`);
+      expect(query('task-detail-drawer')).toBeNull();
+    }
+    expect(mergeTask).toHaveBeenCalledExactlyOnceWith(source.id, task.id, expect.objectContaining({
+      expectedHeadSha: headSha, strategy: 'squash', confirmHumanApproval: true,
+    }));
+    expect(useAppStore.getState().pushToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
   });
 });

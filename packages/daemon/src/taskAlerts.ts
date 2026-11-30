@@ -9,7 +9,7 @@ const NO_ALERTS: readonly AlertKind[] = [];
 
 type TaskAlertState = Pick<Task, 'status'>;
 
-function resolveStaleAlertKindsForTaskTransition(
+export function resolveStaleAlertKindsForTaskTransition(
   previous: TaskAlertState,
   next: TaskAlertState,
   clearEscalation: boolean,
