@@ -611,12 +611,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   type="button"
                   data-testid="board-quick-create-dispatch"
                   disabled={quickCreateDisabled}
+                  aria-busy={quickCreating}
                   title={t('board.quickCreate.dispatchTitle', {
                     shortcut: modKey,
                     name: intakePane.name,
                   })}
                   onClick={() => void handleQuickCreate(true)}
-                  className="inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md bg-[var(--accent-fg)] px-2.5 text-[0.6875rem] font-medium text-[var(--bg-surface)] shadow-2xs transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-50 dark:bg-[var(--accent)]"
+                  className={`inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md border border-transparent bg-[var(--accent)] px-2.5 text-[0.6875rem] font-medium text-white shadow-2xs enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] forced-colors:focus-visible:outline-[Highlight] ${
+                    quickCreating ? 'cursor-wait' : 'cursor-pointer disabled:cursor-not-allowed'
+                  }`}
                 >
                   <Send className="h-2.5 w-2.5 shrink-0" />
                   <span className="truncate">

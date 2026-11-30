@@ -130,8 +130,8 @@ export function ConfirmDialog({
             onClick={() => void onConfirm()}
             className={`rounded-md px-3.5 py-1.5 text-xs font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] disabled:opacity-50 ${
               destructive
-                ? 'bg-rose-600 hover:bg-rose-500 focus-visible:ring-rose-500'
-                : 'bg-emerald-600 hover:bg-emerald-500 focus-visible:ring-emerald-500'
+                ? 'bg-rose-700 hover:brightness-110 focus-visible:ring-rose-500'
+                : 'bg-[var(--accent)] hover:brightness-110 focus-visible:ring-[var(--accent-fg)]'
             }`}
           >
             {busy ? t('confirm.working') : resolvedConfirmLabel}

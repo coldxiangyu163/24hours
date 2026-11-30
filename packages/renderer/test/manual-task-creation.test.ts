@@ -142,6 +142,13 @@ const quick = () => byId<HTMLInputElement>('board-quick-create-input');
 const route = (name: 'none' | 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
 const namedInput = (key: TranslationKey) => get<HTMLInputElement>(`input[aria-label="${translate('en', key)}"]`);
 
+function expectAccentAction(button: HTMLButtonElement) {
+  const classes = [...button.classList];
+  expect(classes).toEqual(expect.arrayContaining(['bg-[var(--accent)]', 'text-white', 'enabled:hover:brightness-110']));
+  expect(classes).not.toContain('dark:bg-[var(--accent)]');
+  expect(classes).not.toContain('text-[var(--bg-surface)]');
+}
+
 function click(control: HTMLElement) {
   return act(() => control.click());
 }
@@ -224,6 +231,8 @@ describe('NewTaskModal', () => {
     await fill(description(), body);
     expect(title().value).toBe('');
     expect(submit().disabled).toBe(false);
+    expectAccentAction(submit());
+    expect([...get('kbd', submit()).classList]).toEqual(expect.arrayContaining(['bg-white/8', 'text-white']));
     await click(submit());
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
       title: '修复登录 retry', description: body.trim(), source: 'manual',
@@ -313,6 +322,8 @@ describe('NewTaskModal', () => {
     await act(() => useAppStore.setState({ workspaces: [workspace] }));
     expect(destination().selectedOptions[0]?.textContent).toBe('Workspace no longer available');
     expect(submit().disabled).toBe(true);
+    expect(submit().classList.contains('disabled:cursor-not-allowed')).toBe(true);
+    expect(submit().classList.contains('cursor-wait')).toBe(false);
     await enter(title(), { ctrlKey: true });
     expect(apiClient.createTask).not.toHaveBeenCalled();
     expect(title().value).toBe('Keep my draft');
@@ -451,6 +462,8 @@ describe('NewTaskModal', () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(title().value).toBe('New draft');
       expect(submit().disabled).toBe(true);
+      expect(submit().classList.contains('cursor-wait')).toBe(true);
+      expectAccentAction(submit());
 
       await act(() => current.reject(new Error('Retry this draft')));
       expect(submit().disabled).toBe(false);
@@ -506,6 +519,7 @@ describe('BoardView quick create', () => {
   ('dispatches to $target with the intake panes $roles and shortcut $shortcut', async ({ roles, target, shortcut }) => {
     await act(() => activate(makeWorkspace(workspace.id, roles)));
     await fill(quick(), '  Dispatch me  ');
+    expectAccentAction(byId<HTMLButtonElement>('board-quick-create-dispatch'));
     if (shortcut) await enter(quick(), shortcut);
     else await click(byId('board-quick-create-dispatch'));
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
@@ -526,6 +540,10 @@ describe('BoardView quick create', () => {
     await enter(quick(), { ctrlKey: true });
     await click(byId('board-quick-create-submit'));
     expect(apiClient.createTask).toHaveBeenCalledTimes(1);
+    const pending = byId<HTMLButtonElement>('board-quick-create-dispatch');
+    expect(pending.disabled).toBe(true);
+    expect(pending.getAttribute('aria-busy')).toBe('true');
+    expectAccentAction(pending);
     await act(() => create.reject(new Error('Create failed')));
     expect(quick().value).toBe('  Preserve this  ');
     expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
