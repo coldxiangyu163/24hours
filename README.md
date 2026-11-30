@@ -1,112 +1,141 @@
 # 24hours
 
-Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench.
+English | [简体中文](README.zh-CN.md)
 
-## Philosophy
+Pane-native, CLI-agnostic, local-first autonomous multi-agent desktop workbench.
 
-- **5-State Kanban Only**: `inbox` -> `active` -> `review` -> `ready` -> `done` (plus `archived` boolean filter). No rigid 13-state FSM or mandatory plan ceremony.
-- **Persistent Interactive PTY Panes**: Real long-lived terminals (`dev`, `review`, `advisor`, or custom roles) powered by `node-pty` and `@xterm/xterm`. Never silently wipes agent context between tasks.
-- **Native Pane-to-Pane Handoffs**: Bounded review loop (`maxReviewRounds = 2` by default) with automatic escalation to the `advisor` pane, protected by a human-typing shield (`draftWaitMs = 15000`). In `advisor_synthesizes` mode, the Advisor receives a summary when every Review pane approves the same SHA in the same round. Change requests and escalations can reach the Advisor immediately. A reviewer’s existing vote stays with its round when another pane receives a new dispatch. A first vote on the SHA can complete the active round after a failed dispatch. The Advisor can rule before the reviewers report. Approval retries use delivery receipts for the exact set of decisions and summaries.
-- **Quiet-by-Default Patrols**: Background triggers record `quiet` vs `triggered` runs with output-hash deduplication so zero LLM tokens are spent when nothing changed.
-- **Worktree Isolation & SHA-Bound Merge Gate**: Automated coding stays isolated in Git worktrees with optional verify commands and explicit human SHA-bound merge approval. `24hours` never auto-pushes.
+[MIT](LICENSE) · [CI](.github/workflows/ci.yml) · [Contributing](CONTRIBUTING.md)
 
-The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail.
+**Linux: Verified** · **macOS / Windows: Experimental, PRs welcome**
 
-The terminal status bar shows the workspace branch, running pane count, and items that need attention. Open **Activity** to read recent handoffs.
+<!-- Screenshot / demo placeholder -->
 
-Split terminals fit their available space as the window, layout, or font metrics change. Panes remember their last stable size across restarts. Returning to a hidden terminal restores a screen snapshot at the fitted size, and pane status stays visible while terminal output is paused.
+## Features
 
-Use **+ Task** in the top bar to open the new task dialog and choose a target workspace. To correct a task’s destination later, open the card or task details menu and select **Transfer to another workspace**. The task and its attachments move to the destination inbox. Worktree changes, nonempty submodule directories, unmerged commits, terminal occupancy, and in-flight task operations can block a transfer. Cleanup preserves checkouts and Git metadata still referenced by task or handoff attachments. Deleting or transferring a task retires its number in the source workspace.
+- **Mix coding CLIs by role.** Use Claude Code (`claude`), Codex (`codex`), Gemini CLI (`gemini`), or OpenCode (`opencode`) in the same workspace. Assign different CLIs to Dev, Review A, Review B, and Advisor. The built-in adapters also include `pi`, `omp`, `agy`, and a configurable `shell`.
+- **Keep terminal context across tasks.** Persistent `node-pty` panes run real interactive sessions. The daemon mirrors each screen with `@xterm/headless` for fitted snapshot replay when you switch tabs or splits. Panes retain their last stable dimensions across restarts.
+- **Take a task from inbox to local merge.** Tasks move through `inbox` → `active` → `review` → `ready` → `done`, with an `archived` filter. Git worktrees isolate changes. The Draft Shield protects human typing with a default 15-second window. The dual-review template defaults to Advisor adjudication. The review cap defaults to two rounds. The local Merge Gate binds approval to the inspected Git SHA. Running `git push` stays a manual step.
+- **Inspect work beside the terminal.** Open **Changes** for the working-tree diff, **Files** for read-only browsing and previews, or **Merge Gate** for task commits in the companion drawer. Choose from eight themes and set interface and terminal font sizes independently.
+- **Watch for changes with quiet patrols.** Background checks use output hashes to deduplicate results and spend zero model tokens when nothing changes.
 
-## Appearance
+Give agents project instructions in `AGENTS.md` and configure deterministic verification commands. The same serial workflow can organize documentation or run editorial reviews, with each task verified, reviewed, and merged before the next assignment.
 
-Choose a preset in **Settings → General** to see its workspace and terminal colors together. The sidebar theme menu and the command palette apply the same preset to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
+## Quickstart
 
-## Monorepo Layout
+You need Git, Node.js 24 or later ([`.nvmrc`](.nvmrc) pins `24.21.0`), and pnpm `10.26.0` or later for the workspace’s `allowBuilds` setting and `node-pty` installation. CI uses pnpm `12.11.2`. Configure at least one coding CLI for your panes or start with the `shell` adapter.
 
-```
-packages/
-├── shared/    # @24hours/shared   — Domain types, constants, CLI presets, Squad templates, API & WS contracts, runtime validators
-├── daemon/    # @24hours/daemon   — Local HTTP/WS + node-pty + node:sqlite daemon (survives renderer reloads)
-├── cli/       # @24hours/cli      — `24h` CLI bridge for agents and humans
-├── renderer/  # @24hours/renderer — React 19 + Vite 8 + Tailwind CSS 4 + Zustand + xterm.js UI (works standalone or inside Electron)
-└── electron/  # @24hours/electron — Cross-platform Electron desktop shell (electron-vite + electron-builder)
-scripts/
-└── verify-toolchain.mjs           — Verifies node-pty + node:sqlite in BOTH plain Node and Electron
+From the repository root, install, build, and launch the desktop app.
+
+```bash
+pnpm install
+pnpm build
+pnpm start
 ```
 
-## Pane models
+1. Click **New workspace**. Enter a **Workspace Name** and the **Git Repository Path** for the project you want to work on.
+2. Choose a **Squad Template** and map its roles to available CLIs. To start with one terminal, choose **Solo Dev Pane** and set its adapter to **Interactive Shell**.
+3. Enable **Launch Panes Immediately** and click **Create & Launch Squad**. Add your first task with **+ Task** in the top bar.
 
-When creating a workspace or editing a pane in squad settings, search the model field by name, model ID, or provider. The daemon queries installed `omp`, `agy`, and `opencode` clients on its own host and caches each list for five minutes. Refresh the field to check again after changing your CLI configuration. You can also select a suggested preset, enter a custom model ID, or clear the field to use the CLI default.
+For development, use `pnpm dev`. To launch the compiled app in the background, use `pnpm app:start` (`bash scripts/24hours.sh start`).
 
-## Verified Toolchain & ABI Matrix
+Directory browsing in **Files** requires a verified Linux `/proc/self/fd` directory handle. On macOS and Windows, directory listings fail closed with `403 PATH_UNVERIFIED` while native directory-handle support is pending.
 
-Verified on Linux x64 (Arch/Omarchy, Wayland/XWayland):
+## The `24h` CLI
 
-| Component | Verified Version | Notes |
-|---|---|---|
-| Node.js | `24.21.0` (ABI `137`, pinned in `.nvmrc`) | LTS runtime for daemon, CLI, and tooling |
-| pnpm | `12.11.2` | Workspace manager (`allowBuilds` configured in `pnpm-workspace.yaml`) |
-| Electron | `45.4.1` (Node `24.22.3`, ABI `150`) | Bundled Chromium desktop shell |
-| `node-pty` | `1.1.0` (`node-addon-api@7.1.1`) | **N-API native module** — single compiled `pty.node` runs in BOTH plain Node (ABI 137) and Electron (ABI 150) with zero ABI mismatch |
-| SQLite | Built-in `node:sqlite` (`DatabaseSync`) | Works natively in BOTH plain Node `24.21.0` and Electron `45.4.1` with WAL mode and zero C++ SQLite rebuilds |
-| `electron-vite` | `6.0.0` (Vite `8.3.8`) | Builds `main`, `preload`, and `packages/renderer` |
-| `electron-builder` | `26.18.0` | Configured in `electron-builder.yml` for Linux (`AppImage`, `deb`), macOS (`dmg`, `zip`), Windows (`nsis`, `zip`) |
-| UI Stack | React `19.3.1`, Tailwind `4.3.5`, Zustand `5.1.0`, `@xterm/xterm` `6.0.0` | Shared across Electron and standalone web viewer |
-| Testing | Vitest `5.1.1` | Fast unit & contract test runner |
+Run `pnpm install:cli` to link `24h` into `~/.local/bin/24h`. Run `pnpm install:skill` to install the [24hours Agent Skill](skills/24hours/SKILL.md) into detected local agent skill directories.
+
+Managed panes already have a `24h` shim on `PATH` and the scoped variables `TWENTYFOUR_API_URL`, `TWENTYFOUR_WORKSPACE_ID`, `TWENTYFOUR_PANE_ID`, and `TWENTYFOUR_HOOK_TOKEN`. From a pane or a terminal in your workspace, you can check pane status and available adapters, read Dev scrollback, and inspect the task board.
+
+```bash
+24h status
+24h adapters
+24h read dev --lines 80
+24h tasks list --json
+24h tasks show '#1'
+```
+
+## Remote daemon
+
+Electron and `24h` can connect to a local daemon or a 24/7 remote host. A remote workspace’s `repoPath` points to a Git repository on the daemon host, where the pane CLIs also run.
+
+The daemon defaults to `127.0.0.1:24042` and serves the HTTP API at `/api/*` and WebSocket connections at `/ws`. Opening `/` returns `404 WEB_UI_DISABLED`. On the host, build the project and set a bearer token when binding to a network interface. The daemon logs a warning if a non-loopback bind has no token.
+
+`TWENTYFOUR_HOST` and `TWENTYFOUR_AUTH_TOKEN` take effect only when a new instance starts. `pnpm start:daemon` reuses a healthy daemon on the target port. If a daemon is already running on that port, stop it first or set `TWENTYFOUR_PORT` to a free port. Use the selected port in the URLs below.
+
+```bash
+TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:daemon
+```
+
+Verify that `/api/health` reports `"authEnabled": true`. The two `/api/workspaces` requests should return `401` without a token and `200` with the configured bearer token.
+
+```bash
+daemon_url="http://<host>:24042"
+daemon_token="replace-with-your-token"
+curl -fsS "$daemon_url/api/health"
+curl -sS -o /dev/null -w '%{http_code}\n' "$daemon_url/api/workspaces"
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_token" "$daemon_url/api/workspaces"
+```
+
+### Connect from Electron or `24h`
+
+In **Runtimes & Config → Daemon & Remote → Target Daemon**, enter the host URL and token, then click **Connect** to switch the current session. To keep using the remote target after a restart, set `TWENTYFOUR_REMOTE_URL` and `TWENTYFOUR_AUTH_TOKEN` each time you launch the built desktop client.
+
+```bash
+TWENTYFOUR_REMOTE_URL="http://<host>:24042" TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:electron
+```
+
+Pass the URL and token to `24h` as flags or set `TWENTYFOUR_API_URL` and `TWENTYFOUR_AUTH_TOKEN` in its environment. Run `workspaces list` first to verify the connection and find a workspace. Replace `<id-or-name>` with an ID or name from the list to check that workspace’s pane status.
+
+```bash
+24h --url "http://<host>:24042" --token "replace-with-your-token" workspaces list
+24h --url "http://<host>:24042" --token "replace-with-your-token" --workspace "<id-or-name>" status
+```
+
+### Network options
+
+For a private network, use a Tailscale or WireGuard address. To keep the daemon bound to loopback on the host, forward it to a free loopback port on the client. This example uses local port `24043` and daemon port `24042`.
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:24043:127.0.0.1:24042 user@host
+```
+
+With the tunnel open, launch Electron with `TWENTYFOUR_REMOTE_URL="http://127.0.0.1:24043"`. For `24h`, use `--url "http://127.0.0.1:24043"`. If the daemon requires authentication, set `TWENTYFOUR_AUTH_TOKEN` for Electron and pass the same token to `24h` via `--token` or `TWENTYFOUR_AUTH_TOKEN`.
+
+With Caddy or Nginx, serve the endpoint over HTTPS and forward WebSocket upgrades for `/ws`.
+
+## Packages
+
+| Package | Responsibility |
+| --- | --- |
+| [`@24hours/shared`](packages/shared) | Domain types, API and WebSocket contracts, CLI presets, squad templates, and validation |
+| [`@24hours/daemon`](packages/daemon) | HTTP and WebSocket server, SQLite, PTYs, Git worktrees, and orchestration |
+| [`@24hours/cli`](packages/cli) | `24h` control client for agent panes and external terminals |
+| [`@24hours/renderer`](packages/renderer) | React, Tailwind CSS, Zustand, and xterm.js desktop UI |
+| [`@24hours/electron`](packages/electron) | Native desktop shell and daemon connection |
 
 ## Scripts
 
-```bash
-pnpm install             # Install workspace deps (use ELECTRON_MIRROR if behind slow GitHub link)
-pnpm smoke:toolchain     # Verify node-pty + node:sqlite in BOTH plain Node and Electron
-pnpm dev                 # Start daemon + Electron desktop app in dev mode
-pnpm dev:daemon          # Start local daemon only
-pnpm dev:renderer        # Start standalone web renderer (Vite)
-pnpm build               # Build all 5 workspace packages
-pnpm typecheck           # Type-check all packages
-pnpm test                # Run Vitest test suite
-pnpm package:linux       # Package Linux AppImage & deb
-pnpm package:win         # Package Windows NSIS installer & zip
-pnpm package:mac         # Package macOS dmg & zip
-```
+| Command | Purpose |
+| --- | --- |
+| `pnpm dev`, `pnpm dev:daemon`, `pnpm dev:electron` | Run both components, the daemon alone, or Electron alone in development mode |
+| `pnpm start`, `pnpm start:detach` | Launch the compiled app in the foreground or detach it |
+| `pnpm start:daemon`, `pnpm start:electron` | Launch only the compiled daemon or only the compiled Electron app |
+| `pnpm app:start`, `pnpm app:stop`, `pnpm app:restart` | Start detached, stop, or restart the app with the Bash lifecycle script |
+| `pnpm app:restart:ui` | Restart Electron while keeping the daemon and PTY panes running |
+| `pnpm app:status`, `pnpm app:logs` | Show process status or inspect app logs |
+| `pnpm build` | Build all five packages |
+| `pnpm typecheck` | Build shared and daemon, then type-check all five packages |
+| `pnpm test` | Build shared and run the Vitest suite |
+| `pnpm smoke:toolchain` | Exercise real PTY and SQLite operations in plain Node, Electron Node mode, and Electron main mode |
+| `pnpm install:cli`, `pnpm install:skill` | Install the `24h` command or Agent Skill locally |
+| `pnpm rebuild:electron` | Rebuild `node-pty` for Electron |
+| `pnpm package:linux`, `pnpm package:win`, `pnpm package:mac` | Build and package AppImage and deb, NSIS and zip, or dmg and zip, respectively |
+| `pnpm clean` | Run the package cleanup scripts |
 
-Headless Electron sessions skip native dialogs, desktop notifications, and the system tray. Closing the window exits the app. Set `TWENTYFOUR_SKIP_QUIT_CONFIRM=1` to skip the quit confirmation in a desktop session.
+## Documentation
 
-## Built-In `24h` Pane CLI
-
-Every 24hours-managed PTY pane automatically gets a cross-platform `24h` shim prepended to `PATH` along with scoped pane env vars (`TWENTYFOUR_API_URL`, `TWENTYFOUR_WORKSPACE_ID`, `TWENTYFOUR_PANE_ID`, `TWENTYFOUR_HOOK_TOKEN`). Humans can also run `24h` from any terminal with `--url`, `--workspace` (`-w`), `--token`, and `--json`.
-
-```bash
-24h status                                              # Live status of all panes in the workspace
-24h read dev --lines 80                                 # Read recent scrollback of another pane (by role, name, or ID)
-24h send review "Please check auth.ts" --if-idle        # Send text respecting the human-typing shield (--force overrides)
-24h handoff review "Ready for review" --task <id>       # Tracked handoff (auto-escalates to Advisor past maxReviewRounds)
-24h escalate "Deadlock on schema choice" --task <id>    # Escalate directly to the workspace Advisor pane
-24h tasks list                                          # 5-state Kanban CLI: list | show | create | move | verify | review
-24h tasks delete '#42' --yes                            # Permanently delete a task record by number or ID
-24h tasks review <id> approved "All tests pass"         # Record review verdict (approved | changes_requested | escalated)
-24h hook Stop --detail "Finished build"                 # Scoped lifecycle hook (exits 0 silently outside 24hours panes)
-```
-
-In a multi-review workspace, the Advisor decides when a task is ready in `advisor_synthesizes` mode. An Advisor’s `review_approved` handoff records the completed round and, for a Git task, the current commit. A reviewer can use the same handoff kind to report a vote to the Advisor. In `dual_consensus` mode, every Review pane must approve the current round. For Git tasks, the votes must also match the task branch HEAD. A Review pane can return feedback to Dev for its dispatched round even after another pane has completed that round.
-
-A late approval report preserves a valid Advisor decision for the current round and task HEAD. An approval for an older commit on a bound task, or for a completed task, is kept in the review history and preserves the task’s status and last effective verdict. Approval notices for completed tasks preserve the recipient's active task and working directory.
-
-Entering Ready or receiving rework from the Advisor clears prior review escalation alerts. Leaving Ready clears merge readiness alerts. Completing a task or explicitly archiving it clears both in the same transaction as the task update. The task history retains late reviews and handoffs, and only existing, unfinished, unarchived tasks raise new review alerts. Deleting or transferring a task acknowledges all its alerts in the source workspace. Worktree cleanup warnings remain actionable after a merge.
-
-When Git succeeds and saving the merge fails, reopen or refresh Merge Gate while the daemon is still running. The preview retains the original SHA and strategy so approval can finish saving the task status and alert acknowledgements.
-
-On startup, each pane delivers messages queued while it was stopped in their original order, ahead of later submissions. Automated sends wait for the preceding paste's Enter before writing the next payload. Stopping the pane cancels messages waiting behind that submission.
-
-## Remote Access & Cross-Device Usage
-
-Run the daemon 24/7 on a Linux/macOS/Windows host and control it from a MacBook, tablet, or remote browser:
-
-```bash
-# On the 24/7 host machine (after `pnpm build`):
-TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN="your-secret-token" node packages/daemon/dist/index.js
-```
-
-- **Browser access**: Open `http://<host>:24042` directly in any browser (the daemon serves the built SPA + WebSocket endpoint automatically) and enter your auth token in **Settings -> Daemon Connection**.
-- **Remote Electron desktop app**: Open **Settings -> Daemon Connection** in the 24hours desktop app (or launch with `TWENTYFOUR_REMOTE_URL=http://<host>:24042 TWENTYFOUR_AUTH_TOKEN="your-secret-token"`) to connect the desktop app to your remote 24/7 host; the target is persisted in `<userData>/desktop-config.json`.
+- [Architecture notes and verified toolchain](docs/architecture-notes.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Engineering handbook](AGENTS.md)
+- [24hours Agent Skill and CLI reference](skills/24hours/SKILL.md)
+- [MIT license](LICENSE)
