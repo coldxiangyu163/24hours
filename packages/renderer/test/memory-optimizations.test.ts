@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WsClientMessage } from '@24hours/shared';
 import { BoundedChunkBuffer, DaemonWsClient } from '../src/api/ws';
 import {
   DEFAULT_TERMINAL_SCROLLBACK,
@@ -43,6 +44,10 @@ class MockWebSocket {
   emitMessage(payload: unknown): void {
     this.onmessage?.({ data: JSON.stringify(payload) });
   }
+
+  ptyMessages(): WsClientMessage[] {
+    return this.sent.map((raw) => JSON.parse(raw) as WsClientMessage).filter((msg) => msg.type.startsWith('pty:'));
+  }
 }
 
 describe('BoundedChunkBuffer', () => {
@@ -83,6 +88,7 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
   const originalWindow = globalThis.window;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     MockWebSocket.instances = [];
     Object.defineProperty(globalThis, 'WebSocket', {
       value: MockWebSocket,
@@ -102,6 +108,7 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     Object.defineProperty(globalThis, 'WebSocket', {
       value: originalWebSocket,
       configurable: true,
@@ -214,6 +221,9 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     expect(sock.sent.map((r) => JSON.parse(r))).toEqual([
       { type: 'pty:unsubscribe', paneId: 'pane-dev' },
     ]);
+    expect(client.sendResize('pane-dev', 88, 28)).toBe(false);
+    expect(client.sendResize('pane-dev', 92, 30)).toBe(false);
+    expect(sock.ptyMessages()).toEqual([{ type: 'pty:unsubscribe', paneId: 'pane-dev' }]);
 
     // While paused, pty:data is ignored, but workspace alerts still arrive
     sock.emitMessage({
@@ -248,6 +258,7 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     expect(client.isPtyStreamingPaused()).toBe(false);
     expect(sock.sent.map((r) => JSON.parse(r))).toEqual([
       { type: 'pty:subscribe', paneId: 'pane-dev', includeBuffer: true },
+      { type: 'pty:resize', paneId: 'pane-dev', cols: 92, rows: 30 },
     ]);
 
     sock.emitMessage({
@@ -268,6 +279,92 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     client.disconnect();
     expect(client.getCachedPaneCount()).toBe(0);
     unsub();
+  });
+
+  it('flushes only the latest valid grid after the WebSocket opens and subscribes', () => {
+    const client = new DaemonWsClient();
+    const paneId = 'pane-dev';
+    client.subscribePane(paneId, vi.fn());
+    client.connect('http://daemon.test');
+    const sock = MockWebSocket.instances[0]!;
+    expect(client.sendResize(paneId, 80, 24)).toBe(false);
+    expect(client.sendResize(paneId, 114, 38)).toBe(false);
+    for (const invalid of [NaN, Infinity, -Infinity, 2.5, 1]) {
+      expect(client.sendResize(paneId, invalid, 40)).toBe(false);
+      expect(client.sendResize(paneId, 120, invalid)).toBe(false);
+    }
+    expect(sock.ptyMessages()).toEqual([]);
+
+    sock.emitOpen();
+    expect(sock.ptyMessages()).toEqual([
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
+      { type: 'pty:resize', paneId, cols: 114, rows: 38 },
+    ]);
+    expect(client.sendResize(paneId, 122, 40)).toBe(true);
+    expect(sock.ptyMessages().at(-1)).toEqual({ type: 'pty:resize', paneId, cols: 122, rows: 40 });
+    client.disconnect();
+  });
+
+  it('waits for streaming to resume when a reconnect opens while paused', () => {
+    const client = new DaemonWsClient();
+    const paneId = 'pane-dev';
+    client.subscribePane(paneId, vi.fn());
+    client.connect('http://daemon.test');
+    const first = MockWebSocket.instances[0]!;
+    first.emitOpen();
+    client.sendResize(paneId, 96, 32);
+    first.close();
+    expect(client.sendResize(paneId, 131, 44)).toBe(false);
+
+    vi.advanceTimersByTime(600);
+    const second = MockWebSocket.instances[1]!;
+    second.emitOpen();
+    expect(second.ptyMessages()).toEqual([
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
+      { type: 'pty:resize', paneId, cols: 131, rows: 44 },
+    ]);
+
+    second.close();
+    client.setPtyStreamingPaused(true);
+    expect(client.sendResize(paneId, 140, 45)).toBe(false);
+    vi.advanceTimersByTime(600);
+    const third = MockWebSocket.instances[2]!;
+    third.emitOpen();
+    expect(third.ptyMessages()).toEqual([]);
+    client.setPtyStreamingPaused(false);
+    expect(third.ptyMessages()).toEqual([
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
+      { type: 'pty:resize', paneId, cols: 140, rows: 45 },
+    ]);
+    client.disconnect();
+  });
+
+  it('keeps the grid through disconnect while subscribed and drops it with the last listener', () => {
+    const client = new DaemonWsClient();
+    const paneId = 'pane-dev';
+    const subscribeMessage = { type: 'pty:subscribe', paneId, includeBuffer: true };
+    const resizeMessage = { type: 'pty:resize', paneId, cols: 130, rows: 38 };
+    expect(client.sendResize(paneId, 130, 38)).toBe(false);
+    client.connect('http://daemon.test');
+    const first = MockWebSocket.instances[0]!;
+    first.emitOpen();
+    expect(first.ptyMessages()).toEqual([]);
+    const unsubscribeA = client.subscribePane(paneId, vi.fn());
+    const unsubscribeB = client.subscribePane(paneId, vi.fn());
+    expect(first.ptyMessages()).toEqual([subscribeMessage, resizeMessage]);
+
+    unsubscribeA();
+    client.disconnect();
+    client.connect('http://daemon.test');
+    const second = MockWebSocket.instances[1]!;
+    second.emitOpen();
+    expect(second.ptyMessages()).toEqual([subscribeMessage, resizeMessage]);
+
+    unsubscribeB();
+    const unsubscribeC = client.subscribePane(paneId, vi.fn());
+    expect(second.ptyMessages().slice(2)).toEqual([{ type: 'pty:unsubscribe', paneId }, subscribeMessage]);
+    unsubscribeC();
+    client.disconnect();
   });
 });
 
