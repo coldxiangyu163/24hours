@@ -42,8 +42,9 @@ async function setupPane(announceBoot = true, outputMode: 'lines' | 'exact' = 'l
   ];
   if (outputMode === 'exact') {
     script.push(String.raw`
+      const { execFileSync } = require('node:child_process');
       if (process.platform !== 'win32') {
-        require('node:child_process').execFileSync('stty', ['-opost'], {
+        execFileSync('stty', ['-opost'], {
           stdio: ['inherit', 'ignore', 'inherit'],
         });
       }
@@ -52,7 +53,10 @@ async function setupPane(announceBoot = true, outputMode: 'lines' | 'exact' = 'l
         pending += text;
         let end = pending.indexOf('\n');
         while (end !== -1) {
-          process.stdout.write(JSON.parse(pending.slice(0, end)));
+          const input = JSON.parse(pending.slice(0, end));
+          process.stdout.write(input === null
+            ? execFileSync('stty', ['size'], { stdio: ['inherit', 'pipe', 'inherit'] })
+            : input);
           pending = pending.slice(end + 1);
           end = pending.indexOf('\n');
         }
@@ -313,6 +317,31 @@ describe('PTY snapshot subscriptions', () => {
       type: 'pty:data', workspaceId, paneId, data: '', seq: 0,
       snapshotSeq: 0, cols: 83, rows: 21, ts: expect.any(String),
     }]), { interval: 5 });
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a narrow PTY grid and its right-edge redraw consistent on replay', async () => {
+    const { paneId, observer, resize, emit, subscribeSnapshot } = await setupExactOutputPane({ cols: 10, rows: 21 });
+    const size = { cols: 8, rows: 21 };
+    const reference = createTerminal({ cols: 10, rows: 21 });
+    await resize(size, reference);
+
+    const start = dataEvents(observer.events).length;
+    observer.send({ type: 'pty:input', paneId, data: 'null\n', fromHuman: false });
+    const sttySize = await vi.waitFor(() => {
+      const output = dataEvents(observer.events).slice(start).map(({ data }) => data).join('');
+      expect(output).toMatch(/^\d+\s+\d+\s*\n$/);
+      const [rows, cols] = output.trim().split(/\s+/).map(Number);
+      return { cols, rows };
+    }, { interval: 5 });
+    expect(sttySize).toEqual(size);
+
+    const text = 'ABCDEFGHIJ';
+    // Start the second-row redraw after whichever characters the real PTY wrapped.
+    const redrawColumn = 1 + Math.max(0, text.length - size.cols);
+    await writeData(reference, await emit(`\x1b[2J\x1b[H${text}\x1b[2;${redrawColumn}HROW2`));
+    const restored = createTerminal(size);
+    await subscribeSnapshot(reference, restored);
+    expect(viewport(restored).rows.slice(0, 2)).toEqual(['ABCDEFGH', 'IJROW2']);
   });
 
   it('drops pending data and late snapshots on replacement and unsubscribe', async () => {

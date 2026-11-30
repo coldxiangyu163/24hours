@@ -1,5 +1,6 @@
 import {
   API_ROUTES,
+  isValidPtySize,
   parseWsServerEvent,
   type WsClientMessage,
   type WsServerEvent,
@@ -23,10 +24,6 @@ type PaneCache = {
   lastSeq?: number;
   replaySize?: Partial<PtySize>;
 };
-
-export function isValidPtySize(cols: number, rows: number): boolean {
-  return Number.isInteger(cols) && Number.isInteger(rows) && cols >= 2 && rows >= 2;
-}
 
 /**
  * Bounded O(1)-amortized chunk ring buffer replacing repeated `prev + chunk`

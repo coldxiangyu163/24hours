@@ -317,9 +317,8 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             : 'hidden'
         } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] md:static md:z-auto md:flex md:w-[var(--rail-width)] md:shadow-none`}
       >
-        {/* Brand header (h-10 = 40px aligned flush with TopBar) */}
         <div
-          className={`flex h-10 shrink-0 items-center border-b border-[var(--border-subtle)] ${
+          className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
             effectiveCollapsed ? 'justify-center px-1' : 'justify-between px-2.5'
           }`}
         >
@@ -361,7 +360,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               data-testid="mobile-nav-close"
               onClick={closeDrawer}
               aria-label={t('shell.closeNavMenu')}
-              className="sidebar-drawer-close flex size-10 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
+              className="sidebar-drawer-close flex size-[44px] shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
             >
               <X className="h-4 w-4" />
             </button>

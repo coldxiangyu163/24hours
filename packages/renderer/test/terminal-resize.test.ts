@@ -170,6 +170,21 @@ it('waits for a stable grid before resizing or subscribing through a transient f
   expect(view.sendResize.mock.invocationCallOrder[0]).toBeLessThan(view.subscribe.mock.invocationCallOrder[0]!);
 });
 
+it('uses the same bounded grid for xterm and the PTY resize request', () => {
+  const view = mountTerminal();
+  view.setGrid(640, 260);
+  view.settle();
+  expect(view.terminal).toMatchObject({ cols: 500, rows: 200 });
+  expect(view.sendResize).toHaveBeenCalledExactlyOnceWith(paneId, 500, 200);
+
+  view.setGrid(2, 1);
+  view.render({ layoutKey: 'narrow split' });
+  view.frame();
+  view.frame();
+  expect(view.terminal).toMatchObject({ cols: 2, rows: 2 });
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 2, 2);
+});
+
 it('uses the latest measurable grid at the first-fit deadline even when the grid keeps changing', () => {
   const view = mountTerminal();
   view.frame();

@@ -167,7 +167,7 @@ export function ChangesCompanionDrawer() {
     <aside
       data-testid="changes-companion-drawer"
       aria-label={t('panes.changes.ariaLabel')}
-      className="flex h-full w-[380px] max-w-[46vw] shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] xl:w-[420px]"
+      className="flex h-full w-[380px] max-w-[46vw] shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] md:max-w-[48%] xl:w-[420px]"
     >
       <header className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/65 px-2.5 py-1">
         <div
