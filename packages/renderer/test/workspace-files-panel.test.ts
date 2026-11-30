@@ -128,6 +128,36 @@ describe('WorkspaceFilesPanel', () => {
     expect(list.mock.calls.map(([, query]) => query?.path)).toEqual(['', 'src', 'src/nested']);
   });
 
+  it('lists colliding display names as unavailable while opening only the exact queryable name', async () => {
+    const name = 'caf�.txt';
+    const consoleError = vi.spyOn(console, 'error');
+    list.mockResolvedValueOnce(listing('', [
+      { name, nameBytes: '636166e92e747874', kind: 'file' },
+      { name, nameBytes: '636166ff2e747874', kind: 'file' },
+      entry(name),
+    ]));
+    read.mockResolvedValueOnce(preview(name, 'valid UTF-8 name'));
+    await render();
+    await filter('caf');
+
+    const unavailable = [...host.querySelectorAll<HTMLElement>('[data-testid="workspace-files-unavailable-entry"]')];
+    expect(unavailable.map((row) => row.textContent)).toEqual([`${name}Cannot open`, `${name}Cannot open`]);
+    expect(unavailable[0]?.title).toContain('636166e92e747874');
+    expect(unavailable[1]?.title).toContain('636166ff2e747874');
+    for (const row of unavailable) {
+      expect(row.matches('[data-path],button,[tabindex]')).toBe(false);
+      expect(row.querySelector('button,a,[tabindex]')).toBeNull();
+      await act(async () => row.click());
+    }
+    expect(read).not.toHaveBeenCalled();
+    await click(entryId, name);
+    expect(read).toHaveBeenCalledExactlyOnceWith('work', {
+      path: name, paneId: 'dev', maxBytes: 131_072, signal: expect.any(AbortSignal),
+    });
+    expect(get('workspace-file-code-text').textContent).toBe('valid UTF-8 name');
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
   it('shows the capped listing and communicates when entries were omitted', async () => {
     const entries = Array.from({ length: 250 }, (_, index) => entry(`file-${index}.txt`));
     list.mockResolvedValueOnce(listing('', entries, { truncated: true }));

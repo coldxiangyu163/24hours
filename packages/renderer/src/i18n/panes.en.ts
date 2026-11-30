@@ -111,6 +111,8 @@ export const PANES_EN = {
   'panes.files.folderTruncated': 'Showing {count} entries. This folder has more.',
   'panes.files.symbolicLink': 'Symbolic link',
   'panes.files.symbolicLinkTitle': '{path} (symbolic link)',
+  'panes.files.unavailableName': 'Cannot open',
+  'panes.files.unavailableNameTitle': '{name} cannot be used as a workspace path (filename bytes {bytes}).',
   'panes.files.forbidden': 'This path cannot be accessed from the current workspace root.',
   'panes.files.notFound': 'This path could not be found.',
   'panes.files.retry': 'Retry',

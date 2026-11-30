@@ -251,14 +251,17 @@ export interface WorkspaceFilesQuery {
   maxEntries?: number;
 }
 
-export interface WorkspaceFileEntry {
+export type WorkspaceFileEntry = {
   name: string;
-  path: string;
   kind: 'directory' | 'file' | 'symlink';
   sizeBytes?: number;
   modifiedAt?: string;
   isSymlink?: boolean;
-}
+} & (
+  | { path: string; nameBytes?: never }
+  // A filename that cannot be queried has a lossless, hexadecimal identity for display.
+  | { path?: never; nameBytes: string }
+);
 
 export interface WorkspaceFilesResponse {
   workspaceId: string;

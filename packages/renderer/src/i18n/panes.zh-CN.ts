@@ -111,6 +111,8 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.files.folderTruncated': '已显示 {count} 项，此目录还有更多内容。',
   'panes.files.symbolicLink': '符号链接',
   'panes.files.symbolicLinkTitle': '{path}（符号链接）',
+  'panes.files.unavailableName': '无法打开',
+  'panes.files.unavailableNameTitle': '{name} 无法用作工作区路径（文件名字节 {bytes}）。',
   'panes.files.forbidden': '当前工作区根目录下无法访问此路径。',
   'panes.files.notFound': '找不到此路径。',
   'panes.files.retry': '重试',

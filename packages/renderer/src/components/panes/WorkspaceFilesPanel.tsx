@@ -152,7 +152,7 @@ function FileViewer({ file, rootName, backRef, onBack, onDirectory, onReload }: 
           <ArrowLeft className="size-3.5" aria-hidden="true" />
         </button>
         <nav aria-label={t('panes.files.breadcrumbs')} className="min-w-0 flex-1">
-          <ol className="flex max-h-14 flex-wrap items-center gap-y-0.5 overflow-y-auto overflow-x-hidden">
+          <ol className="flex max-h-16 flex-wrap items-center gap-y-0.5 overflow-y-auto overflow-x-hidden">
             {ancestors.map((label, index) => {
               const path = segments.slice(0, index).join('/');
               return (
@@ -402,39 +402,57 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
         {(entries) => (
           <ul>
             {entries.map((entry) => {
-              const isDirectory = entry.kind === 'directory' || directoryLinks.has(entry.path);
+              const entryPath = entry.path;
+              const isDirectory = entry.kind === 'directory' || (entryPath !== undefined && directoryLinks.has(entryPath));
               if (needle && !isDirectory && !entry.name.toLocaleLowerCase(locale).includes(needle)) return null;
               const isLink = entry.kind === 'symlink' || entry.isSymlink;
-              const matched = matchingAncestors.has(entry.path);
-              const isOpen = expanded.has(entry.path) || (matched && !collapsedMatches.has(entry.path));
-              const active = selectedPath === entry.path;
+              if (entryPath === undefined) {
+                const Icon = isLink ? Link2 : isDirectory ? Folder : FileText;
+                return (
+                  <li
+                    key={`bytes:${entry.nameBytes}`}
+                    data-testid="workspace-files-unavailable-entry"
+                    title={t('panes.files.unavailableNameTitle', { name: entry.name, bytes: entry.nameBytes })}
+                    className="flex min-h-7 min-w-0 items-center gap-1.5 py-0.5 pr-2 text-[var(--text-secondary)]"
+                    style={{ paddingInlineStart: indentation(depth) }}
+                  >
+                    <span className="size-3 shrink-0" aria-hidden="true" />
+                    <Icon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                    <span className="min-w-0 truncate">{entry.name}</span>
+                    <span className="ms-auto shrink-0 text-[0.6875rem]">{t('panes.files.unavailableName')}</span>
+                  </li>
+                );
+              }
+              const matched = matchingAncestors.has(entryPath);
+              const isOpen = expanded.has(entryPath) || (matched && !collapsedMatches.has(entryPath));
+              const active = selectedPath === entryPath;
               const Icon = isLink ? Link2 : isDirectory ? (isOpen ? FolderOpen : Folder) : FileText;
               const size = formatAttachmentSize(entry.sizeBytes);
               return (
-                <li key={entry.path}>
+                <li key={`path:${entryPath}`}>
                   <button
                     ref={active ? selectedRef : undefined}
                     type="button"
                     data-testid="workspace-files-entry"
-                    data-path={entry.path}
-                    title={isLink ? t('panes.files.symbolicLinkTitle', { path: entry.path }) : entry.path}
+                    data-path={entryPath}
+                    title={isLink ? t('panes.files.symbolicLinkTitle', { path: entryPath }) : entryPath}
                     aria-expanded={isDirectory ? isOpen : undefined}
                     aria-current={active || undefined}
                     className={`flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 pr-2 text-start hover:bg-[var(--bg-hover)] ${FOCUS} ${active ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}
                     style={{ paddingInlineStart: indentation(depth) }}
                     onClick={() => {
-                      setSelectedPath(entry.path);
+                      setSelectedPath(entryPath);
                       if (!isDirectory) {
-                        void loadFile(entry.path);
+                        void loadFile(entryPath);
                         return;
                       }
                       setExpanded((current) => {
                         const next = new Set(current);
-                        if (isOpen) next.delete(entry.path);
-                        else next.add(entry.path);
+                        if (isOpen) next.delete(entryPath);
+                        else next.add(entryPath);
                         return next;
                       });
-                      if (isOpen && matched) setCollapsedMatches((current) => new Set(current).add(entry.path));
+                      if (isOpen && matched) setCollapsedMatches((current) => new Set(current).add(entryPath));
                     }}
                   >
                     {isDirectory ? (
@@ -451,7 +469,7 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
                     )}
                     {isLink && <span className="sr-only">{t('panes.files.symbolicLink')}</span>}
                   </button>
-                  {isDirectory && isOpen && renderDirectory(entry.path, depth + 1)}
+                  {isDirectory && isOpen && renderDirectory(entryPath, depth + 1)}
                 </li>
               );
             })}

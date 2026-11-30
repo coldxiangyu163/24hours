@@ -7,6 +7,8 @@ import {
   API_ROUTES,
   type ApiErrorResponse,
   type CreatePaneRequest,
+  type ListPanesResponse,
+  type PaneRuntimeResponse,
   type WorkspaceFileContentResponse,
   type WorkspaceFilesResponse,
 } from '@24hours/shared';
@@ -82,6 +84,16 @@ async function expectError(request: Promise<Response>, status: number, code: str
   return body;
 }
 
+async function patchCwd(daemon: DaemonServerHandle, workspaceId: string, paneId: string, cwd: string | null) {
+  const response = await fetch(daemon.url + API_ROUTES.pane(workspaceId, paneId), {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${AUTH_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cwd }),
+  });
+  expect(response.status).toBe(200);
+  return await response.json() as PaneRuntimeResponse;
+}
+
 describe('workspace file HTTP routes', () => {
   it('lists one directory at a time with stable directory-first ordering, dotfiles and metadata', async () => {
     const { daemon, workspace, repoPath } = await setup();
@@ -152,6 +164,9 @@ describe('workspace file HTTP routes', () => {
     const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(workspace, task);
     daemon.ptyManager.setActiveTask(pane.id, task.id, { worktreePath, branchName });
     writeFileSync(join(worktreePath, 'context.txt'), 'worktree');
+    expect((await patchCwd(daemon, workspace.id, pane.id, repoPath)).runtime).toMatchObject({
+      cwd, worktreePath,
+    });
     const worktreeFile = await read(daemon, workspace.id, { path: 'context.txt', paneId: pane.id });
     expect(worktreeFile).toMatchObject({
       rootPath: realpathSync.native(worktreePath), paneId: pane.id, content: 'worktree',
@@ -160,6 +175,77 @@ describe('workspace file HTTP routes', () => {
     expect(worktreeFiles).toMatchObject({
       rootPath: realpathSync.native(worktreePath), paneId: pane.id, entries: [{ name: 'context.txt' }],
     });
+  });
+
+  it('refreshes the cached cwd of an unstarted pane when PATCH changes and clears it', async () => {
+    const { daemon, fixture, workspace, repoPath } = await setup();
+    const newCwd = join(fixture, 'updated');
+    mkdirSync(newCwd);
+    for (const [root, name] of [[repoPath, 'main'], [newCwd, 'updated']]) {
+      execFileSync('git', ['init', '-b', name], { cwd: root });
+      execFileSync('git', ['-c', 'user.email=test@24hours.local', '-c', 'user.name=24hours Test', 'commit', '--allow-empty', '-m', 'Initial'], { cwd: root });
+      writeFileSync(join(root, 'context.txt'), `file from ${name}`);
+    }
+    const pane = daemon.store.createPane(workspace.id, shellPane)!;
+    const query = { paneId: pane.id };
+
+    async function expectContext(cwd: string, branch: string) {
+      const rootPath = realpathSync.native(cwd);
+      const content = `file from ${branch}`;
+      expect(await list(daemon, workspace.id, query)).toMatchObject({
+        rootPath, entries: [{ name: 'context.txt', sizeBytes: Buffer.byteLength(content) }],
+      });
+      expect(await read(daemon, workspace.id, { ...query, path: 'context.txt' })).toMatchObject({ rootPath, content });
+      const panesResponse = await get(daemon, API_ROUTES.panes(workspace.id));
+      expect(panesResponse.status).toBe(200);
+      const { panes } = await panesResponse.json() as ListPanesResponse;
+      expect(panes).toMatchObject([{ paneId: pane.id, status: 'exited', cwd, worktreePath: null }]);
+      const changes = await get(daemon, API_ROUTES.workspaceGitChanges(workspace.id), query);
+      expect(changes.status).toBe(200);
+      expect(await changes.json()).toMatchObject({ cwd, branch });
+    }
+
+    await expectContext(repoPath, 'main');
+    expect((await patchCwd(daemon, workspace.id, pane.id, newCwd)).runtime.cwd).toBe(newCwd);
+    await expectContext(newCwd, 'updated');
+    expect((await patchCwd(daemon, workspace.id, pane.id, '')).runtime.cwd).toBe(repoPath);
+    await expectContext(repoPath, 'main');
+  });
+
+  it.skipIf(process.platform === 'win32')('opens a literal POSIX colon name and omits paths for disallowed name characters', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const name = 'a:agenda.md';
+    writeFileSync(join(repoPath, name), 'Monday agenda');
+    writeFileSync(join(repoPath, 'line\nfeed'), 'one');
+    writeFileSync(join(repoPath, 'back\\slash'), 'two');
+
+    const { entries } = await list(daemon, workspace.id);
+    const agenda = entries.find((entry) => entry.name === name)!;
+    expect(agenda.path).toBe(name);
+    expect(await read(daemon, workspace.id, { path: agenda.path! })).toMatchObject({ name, content: 'Monday agenda' });
+    for (const name of ['line\nfeed', 'back\\slash']) {
+      const entry = entries.find((entry) => entry.name === name)!;
+      expect(entry).toMatchObject({ nameBytes: Buffer.from(name).toString('hex'), sizeBytes: 3 });
+      expect(entry).not.toHaveProperty('path');
+    }
+  });
+
+  it.skipIf(process.platform !== 'linux')('returns distinct metadata and no openable paths for lossy names', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const names = [Buffer.from('caf\xe9.txt', 'latin1'), Buffer.from('caf\xff.txt', 'latin1')] as const;
+    writeFileSync(Buffer.concat([Buffer.from(`${repoPath}/`), names[0]]), 'first');
+    writeFileSync(Buffer.concat([Buffer.from(`${repoPath}/`), names[1]]), 'second-file');
+    writeFileSync(join(repoPath, 'caf�.txt'), 'valid replacement character');
+
+    const { entries } = await list(daemon, workspace.id);
+    const blocked = entries.filter((entry) => entry.path === undefined);
+    expect(blocked.map(({ name, nameBytes, sizeBytes }) => ({ name, nameBytes, sizeBytes }))).toEqual([
+      { name: 'caf�.txt', nameBytes: names[0].toString('hex'), sizeBytes: 5 },
+      { name: 'caf�.txt', nameBytes: names[1].toString('hex'), sizeBytes: 11 },
+    ]);
+    const [openable] = entries.filter((entry) => entry.path !== undefined);
+    expect(openable?.path).toBe('caf�.txt');
+    expect(await read(daemon, workspace.id, { path: openable!.path! })).toMatchObject({ content: 'valid replacement character' });
   });
 
   it('requires existing workspace and exact member pane IDs and an existing directory root', async () => {
@@ -209,10 +295,11 @@ describe('workspace file HTTP routes', () => {
     const contentRoute = API_ROUTES.workspaceFileContent(workspace.id);
     const listRoute = API_ROUTES.workspaceFiles(workspace.id);
     const invalidPaths = [
-      '/etc/passwd', '//host/share', 'C:/Windows', 'C:relative', 'dir/d:drive',
+      '/etc/passwd', '//host/share',
       'C:\\Windows', '\\\\host\\share', 'dir\\file.txt', '..', '../file.txt', 'dir/../file.txt', 'dir/..',
       'nul\x00file', 'line\nfeed', 'tab\tfile', 'carriage\rreturn', 'control\x1ffile', 'delete\x7ffile', 'c1\x85file',
     ];
+    if (process.platform === 'win32') invalidPaths.push('C:/Windows', 'C:relative', 'dir/d:drive', 'file.txt:stream');
     for (const route of [listRoute, contentRoute]) {
       for (const path of invalidPaths) await expectError(get(daemon, route, { path }), 400, 'INVALID_PATH');
       await expectError(get(daemon, route, { path: 'missing' }), 404, 'FILE_NOT_FOUND');
@@ -285,6 +372,42 @@ describe('workspace file HTTP routes', () => {
     });
     expect(await read(daemon, workspace.id, { path: name, maxBytes: '6' })).toMatchObject({
       isBinary: false, content: 'α🙂', truncated: true, lineCount: 1,
+    });
+  });
+
+  it('rejects an incomplete UTF-8 tail at EOF with or without truncation', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const path = 'incomplete.txt';
+    const limit = 131_072;
+    writeFileSync(join(repoPath, path), Buffer.concat([Buffer.alloc(limit, 'a'), Buffer.from([0xe2])]));
+
+    for (const maxBytes of [limit, limit + 1]) {
+      expect(await read(daemon, workspace.id, { path, maxBytes: String(maxBytes) })).toMatchObject({
+        isBinary: true, content: null, sizeBytes: limit + 1, truncated: maxBytes === limit,
+      });
+    }
+    const fullLookahead = Buffer.concat([Buffer.from('abc汉'), Buffer.from([0xe2, 0x82])]);
+    writeFileSync(join(repoPath, path), fullLookahead);
+    expect(await read(daemon, workspace.id, { path, maxBytes: '4' })).toMatchObject({
+      isBinary: true, content: null, sizeBytes: 8, truncated: true,
+    });
+  });
+
+  it('validates UTF-8 across the preview boundary at EOF and with more data available', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const path = 'boundary.txt';
+    const maxBytes = '4';
+    for (const point of ['汉', '🙂']) {
+      for (const suffix of ['', 'more bytes after the lookahead']) {
+        writeFileSync(join(repoPath, path), `abc${point}${suffix}`);
+        expect(await read(daemon, workspace.id, { path, maxBytes })).toMatchObject({
+          isBinary: false, content: 'abc', truncated: true, lineCount: 1,
+        });
+      }
+    }
+    writeFileSync(join(repoPath, path), Buffer.concat([Buffer.from('abc'), Buffer.from([0xf0, 0x9f, 0x41])]));
+    expect(await read(daemon, workspace.id, { path, maxBytes })).toMatchObject({
+      isBinary: true, content: null, truncated: true,
     });
   });
 
