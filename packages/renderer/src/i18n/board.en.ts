@@ -57,6 +57,7 @@ export const BOARD_EN = {
   'board.col.empty': 'No tasks',
 
   // TaskCard
+  'board.card.actionsAria': 'Actions for {title}',
   'board.card.roleShort.custom': 'Aux',
   'board.card.priorityTitle': '{priority} priority',
   'board.card.mergedAtTitle': 'Merged @ {sha}',
@@ -96,6 +97,8 @@ export const BOARD_EN = {
   'board.newTaskModal.descPlaceholder':
     'Add description, reproduction notes, or acceptance criteria...',
   'board.newTaskModal.descAria': 'Task description',
+  'board.newTaskModal.targetWorkspace': 'Target workspace',
+  'board.newTaskModal.targetUnavailable': 'Workspace no longer available',
   'board.newTaskModal.emptyContent': 'Enter a title or describe the task.',
   'board.newTaskModal.createFailed': 'Couldn’t create the task. Try again.',
   'board.newTaskModal.closeHint': 'to close',
@@ -114,6 +117,19 @@ export const BOARD_EN = {
   'board.newTaskModal.dispatchDev': '{name} (Direct)',
   'board.newTaskModal.creating': 'Creating...',
   'board.newTaskModal.create': 'Create Task',
+
+  // TransferTaskModal
+  'board.transferTask.action': 'Transfer to workspace…',
+  'board.transferTask.title': 'Transfer task',
+  'board.transferTask.targetWorkspace': 'Target workspace',
+  'board.transferTask.dispatchAdvisor': 'Dispatch to Advisor immediately',
+  'board.transferTask.noAdvisor': 'The selected workspace has no Advisor pane.',
+  'board.transferTask.submitting': 'Transferring…',
+  'board.transferTask.error.generic': 'Couldn’t transfer the task. Try again.',
+  'board.transferTask.error.dirty': 'This task’s worktree has uncommitted changes. Resolve them before transferring.',
+  'board.transferTask.error.ahead': 'This task’s branch has commits that haven’t been merged into the default branch.',
+  'board.transferTask.error.in_use': 'A task operation is in progress, or a terminal may still be using its worktree. Wait for the operation or close the terminal before retrying.',
+  'board.transferTask.error.unverifiable': 'The task’s Git state could not be verified. Check its branch and worktree before trying again.',
 
   // Review verdict decisions
   'board.verdict.decision.approved': 'Approved',
@@ -136,6 +152,7 @@ export const BOARD_EN = {
   'board.event.merged': 'Merged',
   'board.event.archived': 'Archived',
   'board.event.unarchived': 'Unarchived',
+  'board.event.transferred_from': 'Transferred from another workspace',
   'board.event.comment': 'Comment',
 
   // TaskDetailDrawer routing hints (EN preserves wave3-ui.test.ts expectations)

@@ -8,6 +8,7 @@ import {
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -41,12 +42,21 @@ import {
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
+import type { TaskActions } from './TaskActionsMenu';
 import { TaskCard } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
+import { TransferTaskModal } from './TransferTaskModal';
 
 interface BoardViewProps {
   newTaskModalOpen: boolean;
   setNewTaskModalOpen: (open: boolean) => void;
+}
+
+interface TaskActionDialog {
+  kind: 'delete' | 'transfer';
+  task: Task;
+  trigger: HTMLButtonElement;
 }
 
 const ACTIVE_COLUMNS: Array<{
@@ -114,10 +124,55 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function readDisplayedTask(task: Task): Task | undefined {
+  const state = useAppStore.getState();
+  if (state.activeWorkspaceId !== task.workspaceId || state.activeWorkspace?.id !== task.workspaceId) {
+    return undefined;
+  }
+  return state.tasks.find((item) => item.id === task.id && item.workspaceId === task.workspaceId);
+}
+
+function DeleteTaskDialog({
+  task,
+  onDelete,
+  onClose,
+}: {
+  task: Task;
+  onDelete: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const pending = useRef(false);
+  const [deleting, setDeleting] = useState(false);
+
+  return (
+    <ConfirmDialog
+      open
+      manageFocus
+      title={t('board.drawer.deleteDialog.title')}
+      description={t('board.drawer.deleteDialog.desc', { title: task.title })}
+      confirmLabel={t('board.drawer.deleteDialog.confirm')}
+      busy={deleting}
+      onConfirm={async () => {
+        if (pending.current) return;
+        pending.current = true;
+        setDeleting(true);
+        try {
+          await onDelete();
+        } finally {
+          onClose();
+        }
+      }}
+      onCancel={onClose}
+    />
+  );
+}
+
 export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
   const alerts = useAppStore((s) => s.alerts);
@@ -125,6 +180,8 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
+  const deleteTask = useAppStore((s) => s.deleteTask);
+  const transferTask = useAppStore((s) => s.transferTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
   const ackAlert = useAppStore((s) => s.ackAlert);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
@@ -133,11 +190,15 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const [taskActionDialog, setTaskActionDialog] = useState<TaskActionDialog | null>(null);
   const [quickTitle, setQuickTitle] = useState('');
   const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
   const [quickDragOver, setQuickDragOver] = useState(false);
   const [quickCreating, setQuickCreating] = useState(false);
   const quickWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
+  const visibleTaskActionDialog = taskActionDialog?.task.workspaceId === quickWorkspaceId
+    ? taskActionDialog
+    : null;
   // Each visit owns its callbacks, including a return to the same workspace.
   const quickDraft = useMemo(
     () => ({ workspaceId: quickWorkspaceId, active: false, creating: false }),
@@ -150,6 +211,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     setQuickAttachments([]);
     setQuickDragOver(false);
     setQuickCreating(false);
+    setTaskActionDialog(null);
     return () => {
       quickDraft.active = false;
     };
@@ -171,6 +233,17 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterPopoverRef = useRef<HTMLDivElement>(null);
+  const quickInputRef = useRef<HTMLInputElement>(null);
+  const previousTaskActionDialog = useRef<TaskActionDialog | null>(null);
+
+  useLayoutEffect(() => {
+    const previous = previousTaskActionDialog.current;
+    previousTaskActionDialog.current = visibleTaskActionDialog;
+    if (previous && !visibleTaskActionDialog && previous.task.workspaceId === quickWorkspaceId) {
+      const focusTarget = previous.trigger.isConnected ? previous.trigger : quickInputRef.current;
+      focusTarget?.focus({ preventScroll: true });
+    }
+  }, [visibleTaskActionDialog, quickWorkspaceId]);
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
@@ -179,7 +252,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   // Focus search input when pressing '/' outside editable fields (opening Filter popover)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (newTaskModalOpen || selectedTaskId) return;
+      if (newTaskModalOpen || selectedTaskId || visibleTaskActionDialog) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key !== '/') return;
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
@@ -193,7 +266,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [newTaskModalOpen, selectedTaskId]);
+  }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog]);
 
   // Close filter popover on outside click or Escape
   useEffect(() => {
@@ -226,6 +299,24 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const quickCreateDisabled = quickCreating || activeWorkspace.id !== activeWorkspaceId;
   const ownsQuickDraft = () =>
     quickDraft.active && useAppStore.getState().activeWorkspaceId === quickDraft.workspaceId;
+
+  const transferTargets = workspaces.filter((workspace) => workspace.id !== activeWorkspace.id);
+  const taskActions: TaskActions | undefined = quickWorkspaceId ? {
+    canTransfer: workspaces.length > 1 && transferTargets.length > 0,
+    onAction: (kind, task, trigger) => {
+      const currentTask = readDisplayedTask(task);
+      if (!currentTask) return;
+      if (kind === 'archive') {
+        void updateTask(currentTask.id, { archived: !currentTask.archived });
+        return;
+      }
+      setTaskActionDialog({ kind, task: currentTask, trigger });
+    },
+  } : undefined;
+
+  const closeTaskActionDialog = () => {
+    setTaskActionDialog((current) => current === visibleTaskActionDialog ? null : current);
+  };
 
   const roleQuickPanes = [devPane, reviewPane, advisorPane].filter(
     (p): p is NonNullable<typeof p> => Boolean(p),
@@ -260,7 +351,9 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
     matchesDoneSourceFilter(item.source, doneSourceFilter),
   );
 
-  const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? null;
+  const selectedTask = tasks.find((item) =>
+    item.id === selectedTaskId && item.workspaceId === quickWorkspaceId,
+  );
 
   // Strictly task escalations only — never surface patrol failures or pane alerts on the board
   const unackedEscalations = alerts.filter(
@@ -426,7 +519,11 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
   const isDoneDropTarget = dragOverCol === 'done';
 
   return (
-    <div data-testid="board-view" className="flex min-h-0 flex-1 flex-col bg-[var(--bg-app)]">
+    <div
+      data-testid="board-view"
+      inert={Boolean(visibleTaskActionDialog)}
+      className="flex min-h-0 flex-1 flex-col bg-[var(--bg-app)]"
+    >
       <div
         onDragOver={(e) => {
           if (!isFileDragEvent(e.dataTransfer)) return;
@@ -456,6 +553,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
             />
             <input
               type="text"
+              ref={quickInputRef}
               data-testid="board-quick-create-input"
               value={quickTitle}
               readOnly={quickCreateDisabled}
@@ -687,6 +785,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
           <button
             type="button"
             data-testid="new-task-button"
+            disabled={Boolean(visibleTaskActionDialog)}
             onClick={() => setNewTaskModalOpen(true)}
             title={t('board.newTask')}
             className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -857,6 +956,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                       <TaskCard
                         key={task.id}
                         task={task}
+                        taskActions={taskActions}
                         workspaceId={activeWorkspace.id}
                         defaultBranch={activeWorkspace.defaultBranch}
                         panes={activeWorkspace.panes}
@@ -1063,6 +1163,7 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
                             <TaskCard
                               key={task.id}
                               task={task}
+                              taskActions={taskActions}
                               workspaceId={activeWorkspace.id}
                               defaultBranch={activeWorkspace.defaultBranch}
                               panes={activeWorkspace.panes}
@@ -1096,13 +1197,39 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
       {selectedTask && (
         <TaskDetailDrawer
           task={selectedTask}
+          taskActions={taskActions}
           scrollToMergeGate={scrollToMergeGate}
           onMergeGateScrolled={() => setScrollToMergeGate(false)}
           onClose={() => {
+            if (visibleTaskActionDialog) return;
             setScrollToMergeGate(false);
             setSelectedTaskId(null);
           }}
         />
+      )}
+
+      {visibleTaskActionDialog && createPortal(
+        visibleTaskActionDialog.kind === 'transfer' ? (
+          <TransferTaskModal
+            task={visibleTaskActionDialog.task}
+            targets={transferTargets}
+            onTransfer={async (payload) => {
+              const task = readDisplayedTask(visibleTaskActionDialog.task);
+              if (task) await transferTask(task.id, payload);
+            }}
+            onClose={closeTaskActionDialog}
+          />
+        ) : (
+          <DeleteTaskDialog
+            task={visibleTaskActionDialog.task}
+            onDelete={async () => {
+              const task = readDisplayedTask(visibleTaskActionDialog.task);
+              if (task) await deleteTask(task.id);
+            }}
+            onClose={closeTaskActionDialog}
+          />
+        ),
+        document.body,
       )}
     </div>
   );

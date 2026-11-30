@@ -74,6 +74,8 @@ export const API_ROUTES = {
   tasks: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks`,
   task: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}`,
+  taskTransfer: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/transfer`,
   taskHandoff: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/handoff`,
   taskVerify: (workspaceId: string, taskId: string) =>
@@ -388,6 +390,17 @@ export interface TaskDetailResponse {
   task: Task;
   events: TaskEvent[];
   handoffs: HandoffEvent[];
+}
+
+export interface TransferTaskRequest {
+  targetWorkspaceId: string;
+  dispatchToAdvisor?: boolean;
+}
+
+export interface TransferTaskResponse {
+  task: Task;
+  deletedSourceTaskId: string;
+  handoff?: HandoffEvent;
 }
 
 export interface CreateHandoffRequest {

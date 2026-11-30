@@ -156,6 +156,8 @@ export const COMMON_EN = {
   'toast.task.updateFailed': 'Failed to update task',
   'toast.task.deletedTitle': 'Task deleted',
   'toast.task.deleteFailed': 'Failed to delete task',
+  'toast.task.transferredTitle': 'Task transferred to {workspace}',
+  'toast.task.transferNotDispatched': 'Task saved in the destination inbox. Advisor handoff was unavailable.',
   'toast.task.handoffFailed': 'Handoff failed',
   'toast.review.humanNeeded': 'Human review needed (no Advisor pane)',
   'toast.review.escalated': 'Review escalated to Advisor',

@@ -1246,6 +1246,25 @@ export class DaemonStore {
     return rows.map((row) => this.mapTask(row));
   }
 
+  *attachmentPaths(): IterableIterator<string> {
+    const rows = this.db
+      .prepare(`
+        SELECT attachments_json FROM tasks WHERE attachments_json <> '[]'
+        UNION ALL
+        SELECT attachments_json FROM handoffs
+        WHERE attachments_json <> '[]' AND delivery_status NOT IN ('cancelled', 'failed')
+      `)
+      .iterate();
+    for (const row of rows) {
+      const attachments = parseJson<TaskAttachment[]>(row.attachments_json, []);
+      if (!Array.isArray(attachments)) continue;
+      for (const attachment of attachments) {
+        const path = typeof attachment?.path === 'string' ? attachment.path.trim() : '';
+        if (path) yield path;
+      }
+    }
+  }
+
   getTask(taskId: string): Task | undefined {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Row | undefined;
     return row ? this.mapTask(row) : undefined;
@@ -1292,62 +1311,134 @@ export class DaemonStore {
   }
 
   createTask(workspaceId: string, req: CreateTaskRequest, actor = 'user'): Task | undefined {
-    const ws = this.getWorkspace(workspaceId);
-    if (!ws) return undefined;
+    const workspace = this.getWorkspace(workspaceId);
+    if (!workspace) return undefined;
+    return this.runInTransaction(() => this.insertTask(workspace, req.title.trim(), req, actor));
+  }
+
+  private insertTask(
+    workspace: WorkspaceConfig,
+    title: string,
+    req: Omit<CreateTaskRequest, 'title'>,
+    actor: string,
+  ): Task {
+    const workspaceId = workspace.id;
 
     const id = newId('task');
     const now = new Date().toISOString();
     const status: TaskStatus = req.status && isTaskStatus(req.status) ? req.status : 'inbox';
-    const maxReviewRounds = req.maxReviewRounds ?? ws.maxReviewRounds;
+    const maxReviewRounds = req.maxReviewRounds ?? workspace.maxReviewRounds;
     const conclusion = asTrimmedOptionalString(req.conclusion) ?? null;
 
-    return this.runInTransaction(() => {
-      const maxSeqRow = this.db
-        .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM tasks WHERE workspace_id = ?')
-        .get(workspaceId) as Row | undefined;
-      const seq = Number(maxSeqRow?.max_seq ?? 0) + 1;
+    const seqRow = this.db
+      .prepare(
+        `UPDATE workspaces
+         SET last_task_seq = MAX(
+           last_task_seq,
+           COALESCE((SELECT MAX(seq) FROM tasks WHERE workspace_id = workspaces.id), 0)
+         ) + 1
+         WHERE id = ?
+         RETURNING last_task_seq`,
+      )
+      .get(workspaceId);
+    if (!seqRow) throw new Error(`Workspace ${workspaceId} disappeared during task creation.`);
+    const seq = Number(seqRow.last_task_seq);
 
-      const attachments = normalizeAttachments(req.attachments);
-      this.db
-        .prepare(
-          `INSERT INTO tasks (
-            id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
-            labels_json, attachments_json, archived, assigned_pane_id, branch_name, worktree_path,
-            review_round, max_review_rounds, review_verdicts_json, fingerprint, metadata_json,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?)`,
-        )
-        .run(
-          id,
-          workspaceId,
-          seq,
-          req.title.trim(),
-          req.description ?? '',
-          conclusion,
-          status,
-          req.priority ?? 'medium',
-          req.source ?? 'manual',
-          req.sourceRef ?? null,
-          JSON.stringify(req.labels ?? []),
-          JSON.stringify(attachments),
-          req.assignedPaneId ?? null,
-          req.branchName ?? null,
-          maxReviewRounds,
-          req.fingerprint ?? null,
-          req.metadata ? JSON.stringify(req.metadata) : null,
-          now,
-          now,
-        );
-
-      this.addTaskEvent({
-        taskId: id,
+    const attachments = normalizeAttachments(req.attachments);
+    this.db
+      .prepare(
+        `INSERT INTO tasks (
+          id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
+          labels_json, attachments_json, archived, assigned_pane_id, branch_name, worktree_path,
+          review_round, max_review_rounds, review_verdicts_json, fingerprint, metadata_json,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
         workspaceId,
-        type: 'created',
-        actor,
-        summary: `Task created in ${status}`,
-      });
+        seq,
+        title,
+        req.description ?? '',
+        conclusion,
+        status,
+        req.priority ?? 'medium',
+        req.source ?? 'manual',
+        req.sourceRef ?? null,
+        JSON.stringify(req.labels ?? []),
+        JSON.stringify(attachments),
+        req.assignedPaneId ?? null,
+        req.branchName ?? null,
+        maxReviewRounds,
+        req.fingerprint ?? null,
+        req.metadata ? JSON.stringify(req.metadata) : null,
+        now,
+        now,
+      );
 
-      return this.getTask(id)!;
+    this.addTaskEvent({
+      taskId: id,
+      workspaceId,
+      type: 'created',
+      actor,
+      summary: `Task created in ${status}`,
+    });
+
+    return this.getTask(id)!;
+  }
+
+  transferTask(
+    sourceWorkspace: WorkspaceConfig,
+    checkedSource: Task,
+    targetWorkspaceId: string,
+  ): { source: Task; task: Task } | 'source_missing' | 'source_changed' | 'target_missing' {
+    return this.runInTransaction(() => {
+      // The async Git and PTY checks apply only to this exact row and checkout association.
+      const source = this.getTask(checkedSource.id);
+      if (!source || source.workspaceId !== sourceWorkspace.id) return 'source_missing';
+      const currentWorkspace = this.getWorkspace(source.workspaceId);
+      if (!currentWorkspace) return 'source_missing';
+      if (
+        source.branchName !== checkedSource.branchName ||
+        source.worktreePath !== checkedSource.worktreePath ||
+        currentWorkspace.repoPath !== sourceWorkspace.repoPath ||
+        currentWorkspace.defaultBranch !== sourceWorkspace.defaultBranch ||
+        currentWorkspace.worktreeBaseDir !== sourceWorkspace.worktreeBaseDir
+      ) {
+        return 'source_changed';
+      }
+
+      const destination = this.getWorkspace(targetWorkspaceId);
+      if (!destination) return 'target_missing';
+      const task = this.insertTask(
+        destination,
+        source.title,
+        {
+          description: source.description,
+          priority: source.priority,
+          source: source.source,
+          sourceRef: source.sourceRef,
+          labels: source.labels,
+          attachments: source.attachments,
+        },
+        'user',
+      );
+      this.addTaskEvent({
+        taskId: task.id,
+        workspaceId: destination.id,
+        type: 'transferred_from',
+        actor: 'user',
+        summary: `Transferred from ${currentWorkspace.name} (${source.seq === undefined ? source.id : `#${source.seq}`})`,
+        payload: {
+          sourceWorkspaceId: source.workspaceId,
+          sourceTaskId: source.id,
+          sourceTaskSeq: source.seq,
+        },
+      });
+      if (!this.deleteTaskById(source.workspaceId, source.id)) {
+        throw new Error(`Could not delete source task ${source.id} during transfer.`);
+      }
+      return { source, task };
     });
   }
 
@@ -1488,10 +1579,13 @@ export class DaemonStore {
 
   deleteTask(workspaceId: string, taskRef: string): boolean {
     const existing = this.resolveTask(workspaceId, taskRef);
-    if (!existing) return false;
+    return existing ? this.deleteTaskById(workspaceId, existing.id) : false;
+  }
+
+  private deleteTaskById(workspaceId: string, taskId: string): boolean {
     const res = this.db
       .prepare('DELETE FROM tasks WHERE workspace_id = ? AND id = ?')
-      .run(workspaceId, existing.id);
+      .run(workspaceId, taskId);
     return Number(res.changes ?? 0) > 0;
   }
 

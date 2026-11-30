@@ -18,7 +18,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    4. Single-workspace fallback when only one workspace is configured
 4. **Respect the Human-Typing Draft Shield**: Do not pass `--force` to `send` / `handoff` / `escalate` unless a human explicitly asks to interrupt typing. Use `--if-idle` when waiting for a pane to finish, and `--queue` when a target pane may be stopped.
 5. **Bind reviews & merges to exact Git HEAD SHA**: Always read `headSha` from `24h tasks merge-preview #N --json` (or `git rev-parse HEAD`) and pass `--sha <headSha>` to `24h tasks review` and `24h tasks merge`.
-6. **Guard destructive commands**: `workspaces delete` and `patrols delete` require `--yes` (local Git files are never deleted).
+6. **Guard destructive commands.** `workspaces delete` and `patrols delete` require `--yes` and preserve local Git files. `tasks delete` requires `--yes` to confirm permanent deletion of the task record.
 
 ## Role Playbooks
 
@@ -98,7 +98,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
 | `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
 | `24h read <pane> [--lines 80] [--ansi]` | Read clean ANSI-stripped (or `--ansi` raw) scrollback |
-| `24h send <pane> <msg...> [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text/local attachments to a pane (respects Draft Shield; `--attach` repeatable) |
+| `24h send <pane> <msg...> [--task <id\|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text or local attachments to a pane with Draft Shield. An explicit `--task` must resolve in the target workspace before the message can be queued. |
 | `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--attach <path>] [--if-idle] [--queue]` | Tracked task/pane handoff with review-round enforcement & local file path injection |
 | `24h escalate <reason...> [--task #N] [--queue]` | Escalate to Advisor (or human review if no Advisor pane) |
 | `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`; alias `24h task`) |
@@ -107,6 +107,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Update task fields & attachments |
 | `24h tasks move <id\|#N> <status>` | Move task to Kanban column |
 | `24h tasks archive <id\|#N> [--unarchive]` | Archive or restore a task |
+| `24h tasks delete <id\|#N> --yes [--workspace <id\|name>] [--json]` | Permanently delete a task record |
 | `24h tasks conclude <id\|#N> <summary...>` | Set 1-line conclusion surfaced on cards & handoffs |
 | `24h tasks diff <id\|#N> [--file <path>] [--max-lines <n>]` | Inspect bounded unified diff for task branch/worktree |
 | `24h tasks verify <id\|#N>` | Run workspace verification commands in task worktree |
@@ -121,6 +122,15 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h alerts ack <alertId\|all>` | Acknowledge one alert or `all` |
 | `24h --skill` / `24h skill [show\|path\|install]` | Print, locate, or install this Agent Skill (`--target`, `--copy`, `--force`, `--dry-run`) |
 | `24h install-bin [--dir <dir>] [--force] [--dry-run]` | Symlink `24h` CLI into `~/.local/bin/24h` |
+
+### Delete a task
+
+Pass `--yes` to confirm irreversible deletion of the task record. Quote a `#N` reference so the shell passes it to `24h`.
+
+```bash
+24h tasks delete '#12' --yes
+24h tasks delete task-123 --yes --workspace my-repo --json
+```
 
 ## Global Options
 

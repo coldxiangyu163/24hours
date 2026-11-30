@@ -156,6 +156,8 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.task.updateFailed': '更新任务失败',
   'toast.task.deletedTitle': '任务已删除',
   'toast.task.deleteFailed': '删除任务失败',
+  'toast.task.transferredTitle': '任务已转派到 {workspace}',
+  'toast.task.transferNotDispatched': '任务已保存在目标工作区的收件箱。未能交接给 Advisor。',
   'toast.task.handoffFailed': '任务交接失败',
   'toast.review.humanNeeded': '需要人工介入（未配置 Advisor 窗格）',
   'toast.review.escalated': '评审已升级至 Advisor',

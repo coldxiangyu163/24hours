@@ -11,7 +11,7 @@ import {
   type WorkspaceConfig,
   type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
-import { apiClient } from '../src/api/client';
+import { apiClient, ApiClientError } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { saveWorkspaceTabOrder } from '../src/components/panes/splitLayout';
 import { resolveGlobalAppShortcut } from '../src/App';
@@ -1036,6 +1036,42 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
       queueIfStopped: true,
       deliveryMode: 'queue_if_stopped',
     });
+  });
+
+  it('uses the displayed source for a transfer, keeps blocked tasks, and refreshes both workspace counts after success', async () => {
+    const source = makeWorkspace([]);
+    const target = { ...makeWorkspace([]), id: 'ws-2', name: 'Destination' };
+    const original: Task = {
+      id: 'task-source', workspaceId: source.id, title: 'A task to move', description: '',
+      status: 'active', priority: 'medium', source: 'manual', labels: [], archived: false,
+      reviewRound: 0, maxReviewRounds: 2, createdAt: source.createdAt, updatedAt: source.updatedAt,
+    };
+    const unrelated = { ...original, id: 'task-other' };
+    const moved = { ...original, id: 'task-destination', workspaceId: target.id, status: 'inbox' as const };
+    const conflict = new ApiClientError(409, 'TASK_TRANSFER_HAS_CODE_CHANGES', 'The worktree has changes.');
+    const transfer = vi.spyOn(apiClient, 'transferTask').mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce({ task: moved, deletedSourceTaskId: original.id });
+    const summaries = {
+      [source.id]: { runningPaneCount: 0, openTaskCount: 1, enabledPatrolCount: 0 },
+      [target.id]: { runningPaneCount: 0, openTaskCount: 1, enabledPatrolCount: 0 },
+    };
+    const list = vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [source, target], summaries });
+    useAppStore.setState({
+      locale: 'en', activeWorkspace: source, activeWorkspaceId: target.id, loadingSnapshot: true,
+      workspaces: [source, target], tasks: [original, unrelated], selectedTaskId: original.id,
+    });
+    const payload = { targetWorkspaceId: target.id };
+
+    await expect(useAppStore.getState().transferTask(original.id, payload)).rejects.toBe(conflict);
+    expect(useAppStore.getState().tasks).toEqual([original, unrelated]);
+    expect(list).not.toHaveBeenCalled();
+
+    await useAppStore.getState().transferTask(original.id, payload);
+    expect(transfer.mock.calls).toEqual([[source.id, original.id, payload], [source.id, original.id, payload]]);
+    expect(useAppStore.getState()).toMatchObject({ tasks: [unrelated], selectedTaskId: null, workspaceSummaries: summaries });
+    expect(useAppStore.getState().toasts).toContainEqual(expect.objectContaining({
+      title: 'Task transferred to Destination', tone: 'success',
+    }));
   });
 
   it('keeps workspace and configured pane order while adding runtime-only panes', () => {

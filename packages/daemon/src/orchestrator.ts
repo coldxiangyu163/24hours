@@ -17,9 +17,11 @@ import {
   type Task,
   type TaskAttachment,
   type TaskStatus,
+  type TransferTaskRequest,
+  type TransferTaskResponse,
   type WorkspaceConfig,
 } from '@24hours/shared';
-import { DaemonHttpError } from './errors.js';
+import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import type { GitManager } from './gitManager.js';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 import type { PtyManager } from './ptyManager.js';
@@ -38,6 +40,15 @@ export interface OrchestratorCallbacks {
 interface ReviewHead {
   git: boolean;
   sha?: string;
+}
+
+interface SendToPaneContext {
+  fromRole?: HandoffEvent['fromRole'];
+  round?: number;
+  synthesisKey?: string;
+  maxRounds?: number;
+  escalatedToAdvisor?: boolean;
+  skipTaskContextPrefix?: boolean;
 }
 
 function matchesReviewHead(head: ReviewHead, sha: string | undefined): boolean {
@@ -112,6 +123,8 @@ export class Orchestrator {
   private readonly ptyManager: PtyManager;
   private readonly gitManager: GitManager;
   private readonly callbacks: OrchestratorCallbacks;
+  private readonly taskOperations = new Map<string, number>();
+  private readonly transferringTasks = new Set<string>();
 
   constructor(options: {
     store: DaemonStore;
@@ -134,14 +147,21 @@ export class Orchestrator {
     workspaceId: string,
     paneId: string,
     req: SendPaneMessageRequest,
-    extra: {
-      fromRole?: HandoffEvent['fromRole'];
-      round?: number;
-      synthesisKey?: string;
-      maxRounds?: number;
-      escalatedToAdvisor?: boolean;
-      skipTaskContextPrefix?: boolean;
-    } = {},
+    extra: SendToPaneContext = {},
+  ): Promise<HandoffEvent> {
+    const taskRef = req.taskId?.trim();
+    if (!taskRef) return this.deliverToPane(workspaceId, paneId, req, extra);
+    return this.runTaskOperation(workspaceId, taskRef, (task) =>
+      this.deliverToPane(workspaceId, paneId, req, extra, task),
+    );
+  }
+
+  private async deliverToPane(
+    workspaceId: string,
+    paneId: string,
+    req: SendPaneMessageRequest,
+    extra: SendToPaneContext,
+    task?: Task,
   ): Promise<HandoffEvent> {
     const workspace = this.store.getWorkspace(workspaceId);
     if (!workspace) {
@@ -162,11 +182,8 @@ export class Orchestrator {
       : undefined;
 
     let effectiveText = req.text;
-    let task: Task | undefined;
-
-    if (req.taskId) {
-      task = this.store.getTaskInWorkspace(workspaceId, req.taskId);
-      if (task && !isCompletedApprovalNotice(task, req.kind)) {
+    if (task) {
+      if (!isCompletedApprovalNotice(task, req.kind)) {
         // Ensure task worktree exists when dispatching to Dev in a worktree-enabled workspace.
         // Never eagerly create a worktree when handing off to Advisor (unified intake) or Review.
         if (
@@ -195,16 +212,14 @@ export class Orchestrator {
           this.ptyManager.alignPaneWorktree(toPane.id, task.worktreePath, task.branchName);
         }
       }
-      if (task) {
-        if (!extra.skipTaskContextPrefix && req.kind !== 'patrol_wake') {
-          effectiveText = attachTaskContext(req.text, task, {
-            toRole: isCompletedApprovalNotice(task, req.kind) ? undefined : toPane.role,
-            repoPath: workspace.repoPath,
-            extraAttachments: req.attachments,
-          });
-        } else if (req.attachments && req.attachments.length > 0) {
-          effectiveText = appendMissingAttachments(effectiveText, req.attachments);
-        }
+      if (!extra.skipTaskContextPrefix && req.kind !== 'patrol_wake') {
+        effectiveText = attachTaskContext(req.text, task, {
+          toRole: isCompletedApprovalNotice(task, req.kind) ? undefined : toPane.role,
+          repoPath: workspace.repoPath,
+          extraAttachments: req.attachments,
+        });
+      } else if (req.attachments && req.attachments.length > 0) {
+        effectiveText = appendMissingAttachments(effectiveText, req.attachments);
       }
     } else if (req.attachments && req.attachments.length > 0) {
       effectiveText = appendMissingAttachments(effectiveText, req.attachments);
@@ -217,7 +232,7 @@ export class Orchestrator {
 
     const handoff = this.store.createHandoff({
       workspaceId,
-      taskId: task?.id ?? req.taskId,
+      taskId: task?.id,
       fromPaneId: fromPane?.id ?? req.fromPaneId,
       fromRole: extra.fromRole ?? fromPane?.role ?? 'human',
       toPaneId: toPane.id,
@@ -239,6 +254,7 @@ export class Orchestrator {
       workspaceId,
       paneId: toPane.id,
       handoffId: handoff.id,
+      taskId: handoff.taskId,
       text: effectiveText,
       submit: req.submit ?? true,
       respectDraftShield: req.respectDraftShield ?? true,
@@ -272,9 +288,47 @@ export class Orchestrator {
   }
 
   private requireTask(workspaceId: string, taskId: string): Task {
-    const task = this.store.getTaskInWorkspace(workspaceId, taskId);
+    const task = this.store.resolveTask(workspaceId, taskId);
     if (!task) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found in workspace ${workspaceId}.`);
     return task;
+  }
+
+  private async withTaskOperation<T>(taskId: string, run: () => Promise<T>): Promise<T> {
+    if (this.transferringTasks.has(taskId)) {
+      throw taskTransferConflict('in_use', 'This task is currently being transferred.');
+    }
+    this.taskOperations.set(taskId, (this.taskOperations.get(taskId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const remaining = this.taskOperations.get(taskId)! - 1;
+      if (remaining) this.taskOperations.set(taskId, remaining);
+      else this.taskOperations.delete(taskId);
+    }
+  }
+
+  async runTaskOperation<T>(workspaceId: string, taskRef: string, run: (task: Task) => Promise<T>): Promise<T> {
+    const { id } = this.requireTask(workspaceId, taskRef);
+    return this.withTaskOperation(id, () => run(this.requireTask(workspaceId, id)));
+  }
+
+  private assertTaskIdle(taskId: string): void {
+    if (this.taskOperations.has(taskId) || this.transferringTasks.has(taskId)) {
+      throw taskTransferConflict('in_use', 'An operation is in progress for this task. Try again when it finishes.');
+    }
+  }
+
+  private publishTaskDeletion(task: Task, reason: string): void {
+    this.ptyManager.clearActiveTaskForTaskId(task.workspaceId, task.id);
+    this.ptyManager.cancelDeliveriesForTask(task.workspaceId, task.id, reason);
+    this.callbacks.onBoardUpdated?.(task.workspaceId, 'task_deleted', task);
+  }
+
+  deleteTask(task: Task): boolean {
+    this.assertTaskIdle(task.id);
+    if (!this.store.deleteTask(task.workspaceId, task.id)) return false;
+    this.publishTaskDeletion(task, 'The task was deleted.');
+    return true;
   }
 
   private countedFeedbackRound(task: Task, fromPane?: PaneConfig): number | undefined {
@@ -355,6 +409,128 @@ export class Orchestrator {
     return this.store.updateTask(workspace.id, taskId, { status, ...approvalBinding }, fromPane?.name ?? 'daemon') ?? task;
   }
 
+  async transferTask(
+    workspaceId: string,
+    taskId: string,
+    request: TransferTaskRequest,
+  ): Promise<TransferTaskResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    const source = this.requireTask(workspaceId, taskId);
+    this.assertTaskIdle(source.id);
+    this.transferringTasks.add(source.id);
+    try {
+      return await this.performTaskTransfer(workspace, source, request);
+    } finally {
+      this.transferringTasks.delete(source.id);
+    }
+  }
+
+  private async performTaskTransfer(
+    workspace: WorkspaceConfig,
+    source: Task,
+    request: TransferTaskRequest,
+  ): Promise<TransferTaskResponse> {
+    const { id: taskId, workspaceId } = source;
+    const { targetWorkspaceId, dispatchToAdvisor } = request;
+    if (targetWorkspaceId === workspaceId) {
+      throw new DaemonHttpError(400, 'VALIDATION_ERROR', 'Choose a different destination workspace.');
+    }
+    if (!this.store.getWorkspace(targetWorkspaceId)) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${targetWorkspaceId} not found.`);
+    }
+
+    const transferStartSeq = this.ptyManager.getPaneStartSeq();
+    const gitCheck = await this.gitManager.checkTaskTransfer(workspace, source).catch((err: unknown) => {
+      if (!this.store.getTask(taskId)) {
+        throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+      }
+      throw err;
+    });
+    let rechecked = gitCheck;
+    if (gitCheck.checkedHeadSha) {
+      const paths = gitCheck.cleanupGitDir
+        ? [...gitCheck.worktreePaths, gitCheck.cleanupGitDir]
+        : gitCheck.worktreePaths;
+      for (;;) {
+        const startSeqBefore = this.ptyManager.getPaneStartSeq();
+        const occupied = await this.ptyManager.findOccupiedWorktree(paths, transferStartSeq);
+        if (occupied) {
+          throw taskTransferConflict(
+            'in_use',
+            `A running terminal session may still be using the task worktree at ${occupied}.`,
+          );
+        }
+
+        // Refresh Git after sampling PTYs, and repeat if a pane launched during either check.
+        rechecked = await this.gitManager.checkTaskTransfer(workspace, source);
+        if (
+          rechecked.checkedHeadSha !== gitCheck.checkedHeadSha ||
+          rechecked.defaultSha !== gitCheck.defaultSha ||
+          rechecked.cleanupPath !== gitCheck.cleanupPath ||
+          rechecked.cleanupGitDir !== gitCheck.cleanupGitDir ||
+          rechecked.cleanupIdentity !== gitCheck.cleanupIdentity ||
+          rechecked.worktreePaths.length !== gitCheck.worktreePaths.length ||
+          rechecked.worktreePaths.some((path, index) => path !== gitCheck.worktreePaths[index])
+        ) {
+          throw taskTransferConflict('unverifiable', 'The task’s Git state changed during transfer. Try again.');
+        }
+        if (paths.length === 0 || this.ptyManager.getPaneStartSeq() === startSeqBefore) break;
+      }
+    }
+
+    const moved = this.store.transferTask(workspace, source, targetWorkspaceId);
+    if (moved === 'source_missing') {
+      throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+    }
+    if (moved === 'target_missing') {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${targetWorkspaceId} not found.`);
+    }
+    if (moved === 'source_changed') {
+      throw taskTransferConflict(
+        'unverifiable',
+        'The task checkout or workspace Git settings changed during transfer. Try again.',
+      );
+    }
+
+    this.publishTaskDeletion(moved.source, 'The task was transferred to another workspace.');
+    this.callbacks.onBoardUpdated?.(targetWorkspaceId, 'task_created', moved.task);
+    const result: TransferTaskResponse = { task: moved.task, deletedSourceTaskId: taskId };
+
+    if (rechecked.cleanupPath) {
+      try {
+        await this.gitManager.removeTransferredWorktree(
+          workspace,
+          moved.source,
+          rechecked,
+          this.ptyManager,
+        );
+      } catch (err) {
+        console.warn(`[24hours-daemon] Worktree cleanup after transferring ${taskId} failed:`, err);
+      }
+    }
+
+    if (dispatchToAdvisor) {
+      try {
+        const advisor = this.store.findPaneByRole(targetWorkspaceId, 'advisor');
+        if (advisor) {
+          const { task, handoff } = await this.handoffTask(targetWorkspaceId, moved.task.id, {
+            kind: 'assign',
+            toPaneId: advisor.id,
+            message: `Transferred task from ${workspace.name}: ${moved.task.title}\n\n${moved.task.description}`,
+            attachments: moved.task.attachments,
+          });
+          return { ...result, task, handoff };
+        }
+      } catch (err) {
+        console.warn(`[24hours-daemon] Advisor dispatch after transferring ${taskId} failed:`, err);
+      }
+    }
+    return result;
+  }
+
   /**
    * Task handoff between panes with:
    * - Lazy worktree provisioning + Dev cwd & `activeTaskId` alignment
@@ -372,7 +548,15 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
 
-    let task = this.requireTask(workspaceId, taskId);
+    return this.runTaskOperation(workspaceId, taskId, (task) => this.performHandoff(workspace, task, req));
+  }
+
+  private async performHandoff(
+    workspace: WorkspaceConfig,
+    task: Task,
+    req: CreateHandoffRequest,
+  ): Promise<CreateHandoffResponse> {
+    const workspaceId = workspace.id;
 
     const requestedTarget = this.store.getPaneInWorkspace(workspaceId, req.toPaneId);
     if (!requestedTarget) {
@@ -724,7 +908,15 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
 
-    let task = this.requireTask(workspaceId, taskId);
+    return this.runTaskOperation(workspaceId, taskId, (task) => this.applyReview(workspace, task, req));
+  }
+
+  private async applyReview(
+    workspace: WorkspaceConfig,
+    task: Task,
+    req: RecordReviewRequest,
+  ): Promise<RecordReviewResponse> {
+    const workspaceId = workspace.id;
     const isApproval = req.decision === 'approved';
     let resolvedHeadSha = req.headSha?.trim() || undefined;
     let staleApproval = false;

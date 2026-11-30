@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 7 as const;
+export const LATEST_SCHEMA_VERSION = 8 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
   verify_commands_json TEXT NOT NULL DEFAULT '[]',
   auto_start_panes INTEGER NOT NULL DEFAULT 0,
+  last_task_seq INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -382,6 +383,22 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     version: 7,
     name: 'review_synthesis_vote_set',
     up: migrateSynthesisKeys,
+  },
+  {
+    version: 8,
+    name: 'workspace_task_sequence_watermark',
+    up: (db) => {
+      if (!hasTable(db, 'workspaces')) return;
+
+      addColumnIfMissing(db, 'workspaces', 'last_task_seq', 'INTEGER NOT NULL DEFAULT 0');
+      if (hasColumn(db, 'tasks', 'seq')) {
+        db.exec(`UPDATE workspaces
+          SET last_task_seq = MAX(
+            last_task_seq,
+            COALESCE((SELECT MAX(seq) FROM tasks WHERE workspace_id = workspaces.id), 0)
+          )`);
+      }
+    },
   },
 ];
 

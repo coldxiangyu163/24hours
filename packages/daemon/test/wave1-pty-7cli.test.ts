@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -25,7 +27,12 @@ import {
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
-import { computePromptSubmitDelayMs } from '../src/ptyManager.js';
+import * as execUtil from '../src/execUtil.js';
+import {
+  computePromptSubmitDelayMs,
+  type AutomatedSendOptions,
+  type AutomatedSendUpdate,
+} from '../src/ptyManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -514,6 +521,334 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
       expect(daemon.store.getHandoff(queued.id)?.deliveryStatus).toBe('cancelled');
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+function createPtyManagerFixture() {
+  const dataDir = makeTempDir('24h-pty-manager-');
+  const db = openDaemonDatabase(':memory:');
+  const store = new DaemonStore(db);
+  const ptyManager = new PtyManager({
+    store,
+    scanner: new CliScanner(),
+    dataDir,
+    daemonUrl: 'http://127.0.0.1:24042',
+  });
+
+  function createWorkspace(name: string, ...paneNames: string[]) {
+    return store.createWorkspace({
+      name,
+      repoPath: join(dataDir, name),
+      draftWaitMs: 1_000,
+      worktreeEnabled: false,
+      panes: paneNames.map((paneName, order): Omit<PaneConfig, 'id' | 'workspaceId'> => ({
+        name: paneName,
+        role: 'dev',
+        adapterId: 'omp',
+        permissionScope: 'workspace-write',
+        autoRestart: false,
+        persistent: false,
+        order,
+      })),
+    });
+  }
+
+  function attachPty(pane: PaneConfig) {
+    ptyManager.getPaneState(pane);
+    const session = ptyManager['sessions'].get(pane.id)!;
+    const write = vi.fn<(input: string) => void>();
+    const proc: Pick<NonNullable<typeof session.ptyProcess>, 'pid' | 'write' | 'kill'> = {
+      pid: process.pid,
+      write,
+      kill: vi.fn(),
+    };
+    session.ptyProcess = proc as NonNullable<typeof session.ptyProcess>;
+    session.state.pid = proc.pid;
+    ptyManager.reportStatus(pane.workspaceId, pane.id, 'working', 'hook');
+    return { session, write };
+  }
+
+  function send(
+    pane: PaneConfig,
+    text: string,
+    options: Omit<AutomatedSendOptions, 'workspaceId' | 'paneId' | 'handoffId' | 'text'>,
+  ) {
+    return ptyManager.sendAutomatedMessage({
+      workspaceId: pane.workspaceId,
+      paneId: pane.id,
+      handoffId: text,
+      text,
+      submit: false,
+      ...options,
+    });
+  }
+
+  return {
+    ptyManager,
+    store,
+    createWorkspace,
+    attachPty,
+    send,
+    close() {
+      ptyManager.stopAll();
+      db.close();
+    },
+  };
+}
+
+describe('PTY task delivery cancellation', () => {
+  const taskId = 'transferred-task';
+  const reason = 'Task transferred';
+  const cancelled = { deliveryStatus: 'cancelled', error: reason, deliveryError: reason };
+
+  it('detaches draft and idle waiters from every matching session before notifying callbacks', () => {
+    vi.useFakeTimers();
+    const { ptyManager, createWorkspace, attachPty, send, close } = createPtyManagerFixture();
+    try {
+      const source = createWorkspace('source', 'One', 'Two');
+      const [first, second] = source.panes;
+      const [other] = createWorkspace('other', 'Other').panes;
+      const { write: firstWrite } = attachPty(first);
+      const { write: secondWrite } = attachPty(second);
+      const { write: otherWrite } = attachPty(other);
+      const firstIdleUpdate = vi.fn(({ deliveryStatus }: AutomatedSendUpdate) => {
+        if (deliveryStatus === 'cancelled') ptyManager.reportStatus(source.id, second.id, 'idle', 'hook');
+      });
+      const draftUpdate = vi.fn();
+      const secondIdleUpdate = vi.fn();
+      const idleOptions = { waitForIdle: true, respectDraftShield: false };
+
+      ptyManager.writeInput(first.id, 'human draft');
+      expect(send(first, 'cancel idle', { ...idleOptions, taskId, onUpdate: firstIdleUpdate }).deliveryStatus)
+        .toBe('waiting_idle');
+      expect(send(first, 'cancel draft', { taskId, onUpdate: draftUpdate }).deliveryStatus)
+        .toBe('waiting_draft_shield');
+      expect(send(second, 'cancel second', { ...idleOptions, taskId, onUpdate: secondIdleUpdate }).deliveryStatus)
+        .toBe('waiting_idle');
+      send(first, 'keep other task', { ...idleOptions, taskId: 'other-task', onUpdate: vi.fn() });
+      send(other, 'keep other workspace', { ...idleOptions, taskId, onUpdate: vi.fn() });
+
+      const timerCount = vi.getTimerCount();
+      ptyManager.cancelDeliveriesForTask(source.id, taskId, reason);
+      expect(vi.getTimerCount()).toBe(timerCount - 3);
+      for (const onUpdate of [firstIdleUpdate, draftUpdate, secondIdleUpdate]) {
+        expect(onUpdate).toHaveBeenCalledTimes(2);
+        expect(onUpdate).toHaveBeenLastCalledWith(cancelled);
+      }
+
+      ptyManager.reportStatus(source.id, first.id, 'idle', 'hook');
+      ptyManager.reportStatus(other.workspaceId, other.id, 'idle', 'hook');
+      vi.advanceTimersByTime(1_100);
+      expect(firstWrite.mock.calls).toEqual([['human draft'], ['keep other task']]);
+      expect(secondWrite).not.toHaveBeenCalled();
+      expect(otherWrite.mock.calls).toEqual([['keep other workspace']]);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['during submit', 'from a waiting callback'] as const)(
+    'preserves the in-flight submit and the order of other sends when cancelling %s',
+    (when) => {
+      vi.useFakeTimers();
+      const { ptyManager, createWorkspace, attachPty, send, close } = createPtyManagerFixture();
+      try {
+        const workspace = createWorkspace('source', 'Dev');
+        const [pane] = workspace.panes;
+        const { write } = attachPty(pane);
+        const firstUpdate = vi.fn();
+        const waitUpdate = vi.fn(({ deliveryStatus }: AutomatedSendUpdate) => {
+          if (when === 'from a waiting callback' && deliveryStatus === 'waiting_idle') {
+            ptyManager.cancelDeliveriesForTask(workspace.id, taskId, reason);
+          }
+        });
+        expect(send(pane, 'first', { taskId, submit: true, onUpdate: firstUpdate }).deliveryStatus)
+          .toBe('delivered');
+        expect(send(pane, 'keep first', { onUpdate: vi.fn() }).deliveryStatus).toBe('queued');
+        expect(send(pane, 'cancel head', { taskId, waitForIdle: true, onUpdate: waitUpdate }).deliveryStatus)
+          .toBe('queued');
+        expect(send(pane, 'keep last', { onUpdate: vi.fn() }).deliveryStatus).toBe('queued');
+
+        if (when === 'during submit') ptyManager.cancelDeliveriesForTask(workspace.id, taskId, reason);
+        expect(write.mock.calls).toEqual([['first']]);
+        vi.advanceTimersByTime(500);
+
+        expect(firstUpdate.mock.calls).toEqual([[expect.objectContaining({ deliveryStatus: 'delivered' })]]);
+        expect(waitUpdate.mock.calls.map(([update]) => update.deliveryStatus)).toEqual(
+          when === 'during submit' ? ['queued', 'cancelled'] : ['queued', 'waiting_idle', 'cancelled'],
+        );
+        expect(waitUpdate).toHaveBeenLastCalledWith(cancelled);
+        expect(write.mock.calls).toEqual([['first'], ['\r'], ['keep first'], ['keep last']]);
+      } finally {
+        close();
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+describe('PTY worktree occupancy', () => {
+  it('treats a live PTY with a cached cwd elsewhere as in use when inspection is unsupported', async () => {
+    const { ptyManager, createWorkspace, attachPty, close } = createPtyManagerFixture();
+    try {
+      const workspace = createWorkspace('source', 'Dev');
+      const { session } = attachPty(workspace.panes[0]);
+      const worktree = join(workspace.repoPath, 'task-worktree');
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        await expect(ptyManager.findOccupiedWorktree([worktree])).resolves.toBe(worktree);
+        await expect(ptyManager.findOccupiedWorktree([])).resolves.toBeUndefined();
+        session.ptyProcess = undefined;
+        session.state.status = 'exited';
+        session.state.cwd = worktree;
+        await expect(ptyManager.findOccupiedWorktree([worktree])).resolves.toBeUndefined();
+      } finally {
+        Object.defineProperty(process, 'platform', originalPlatform);
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
+    'blocks failed process enumeration and permits a subprocess that exited before its cwd was read',
+    async () => {
+      const { ptyManager, createWorkspace, attachPty, close } = createPtyManagerFixture();
+      const failedProbe = { exitCode: 1, stdout: '', stderr: '' };
+      const probe = vi.spyOn(execUtil, 'execFileCapture').mockResolvedValue(failedProbe);
+      try {
+        const workspace = createWorkspace('source', 'Dev');
+        attachPty(workspace.panes[0]);
+        const worktree = join(workspace.repoPath, 'task-worktree');
+        await expect(ptyManager.findOccupiedWorktree([worktree])).resolves.toBe(worktree);
+
+        const exitedPid = 2_147_483_647;
+        probe.mockImplementation(async (file, args) => {
+          if (file === 'ps' && args[0] === '-ax') {
+            return { exitCode: 0, stdout: `${process.pid} ${process.ppid}\n${exitedPid} ${process.pid}\n`, stderr: '' };
+          }
+          if (file === 'lsof' && args[2] === String(process.pid)) {
+            return { exitCode: 0, stdout: `n${process.cwd()}\n`, stderr: '' };
+          }
+          return failedProbe;
+        });
+        await expect(ptyManager.findOccupiedWorktree([worktree])).resolves.toBeUndefined();
+      } finally {
+        probe.mockRestore();
+        close();
+      }
+    },
+  );
+
+  it('defers removal when a pane starts during occupancy or the final Git recheck', async () => {
+    const { ptyManager, store, createWorkspace, close } = createPtyManagerFixture();
+    try {
+      const worktree = makeTempDir('24h-pty-occupancy-lock-');
+      const ws = createWorkspace('occupancy-lock', 'Shell');
+      const pane = store.updatePane(ws.id, ws.panes[0].id, { adapterId: 'shell', cwd: worktree })!;
+      let verified = false;
+      const verify = async () => {
+        await Promise.resolve();
+        verified = true;
+        return true;
+      };
+      const remove = vi.fn(async (beginRemoval: () => boolean) => {
+        await Promise.resolve();
+        ptyManager.startPane(ws.id, pane.id);
+        expect(beginRemoval()).toBe(false);
+      });
+      const probe = vi.spyOn(ptyManager, 'findOccupiedWorktree').mockImplementationOnce(async () => {
+        expect(verified).toBe(true);
+        ptyManager.startPane(ws.id, pane.id);
+        return undefined;
+      });
+
+      const startSeq = ptyManager.getPaneStartSeq();
+      await ptyManager.withWorktreeRemovalLock([worktree], verify, remove);
+      expect(probe).toHaveBeenCalledOnce();
+      expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 1);
+      expect(remove).not.toHaveBeenCalled();
+
+      const processProbe = vi.spyOn(execUtil, 'execFileCapture');
+      try {
+        await expect(ptyManager.findOccupiedWorktree([ws.repoPath, worktree], startSeq))
+          .resolves.toBe(realpathSync.native(worktree));
+        expect(processProbe).not.toHaveBeenCalled();
+      } finally {
+        processProbe.mockRestore();
+      }
+
+      ptyManager.stopPane(ws.id, pane.id);
+      await ptyManager.withWorktreeRemovalLock([worktree], verify, remove);
+      expect(remove).toHaveBeenCalledOnce();
+      expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 2);
+    } finally {
+      close();
+    }
+  });
+
+  it('fences overlapping launches during removal and releases the fence after failure', async () => {
+    const { ptyManager, store, createWorkspace, close } = createPtyManagerFixture();
+    try {
+      const root = makeTempDir('24h-pty-removal-lock-');
+      const worktree = join(root, 'checkout');
+      const nested = join(worktree, 'src');
+      const unrelated = join(root, 'checkout-other');
+      const alias = join(root, 'checkout-alias');
+      mkdirSync(nested, { recursive: true });
+      mkdirSync(unrelated);
+      symlinkSync(worktree, alias, 'junction');
+      const ws = createWorkspace('removal-lock', 'Inside', 'Outside');
+      const inside = store.updatePane(ws.id, ws.panes[0].id, { adapterId: 'shell', cwd: nested })!;
+      const outside = store.updatePane(ws.id, ws.panes[1].id, { adapterId: 'shell', cwd: unrelated })!;
+      const conflict = expect.objectContaining({
+        statusCode: 409,
+        code: 'WORKTREE_REMOVAL_IN_PROGRESS',
+        message: expect.stringContaining('Retry after cleanup completes'),
+      });
+      const nestedVerify = vi.fn(async () => true);
+      const nestedRemove = vi.fn(async () => {});
+      const failure = new Error('Worktree removal failed');
+      const startSeq = ptyManager.getPaneStartSeq();
+
+      await expect(ptyManager.withWorktreeRemovalLock([alias], async () => {
+        await ptyManager.withWorktreeRemovalLock([nested], nestedVerify, nestedRemove);
+        expect(nestedVerify).not.toHaveBeenCalled();
+        expect(nestedRemove).not.toHaveBeenCalled();
+        return true;
+      }, async (beginRemoval) => {
+        expect(beginRemoval()).toBe(true);
+        await Promise.resolve();
+        expect(() => ptyManager.startPane(ws.id, inside.id)).toThrow(conflict);
+        expect(ptyManager.getPaneStartSeq()).toBe(startSeq);
+        expect(ptyManager.startPane(ws.id, outside.id).cwd).toBe(unrelated);
+        store.updatePane(ws.id, outside.id, { cwd: root });
+        const running = ptyManager.restartPane(ws.id, outside.id);
+        expect(running.cwd).toBe(root);
+        expect(ptyManager.alignPaneWorktree(outside.id, nested)).toBe(false);
+        const updated = store.updatePane(ws.id, outside.id, { cwd: join(alias, 'src') })!;
+        expect(() => ptyManager.restartPane(ws.id, outside.id)).toThrow(conflict);
+        expect(ptyManager.getPaneState(updated)).toMatchObject({
+          pid: running.pid,
+          cwd: root,
+          restartCount: running.restartCount,
+          worktreePath: null,
+        });
+        expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 2);
+        throw failure;
+      })).rejects.toBe(failure);
+
+      expect(ptyManager.restartPane(ws.id, outside.id)).toMatchObject({
+        cwd: join(alias, 'src'),
+        pid: expect.any(Number),
+        restartCount: 2,
+      });
+      expect(ptyManager.getPaneStartSeq()).toBe(startSeq + 3);
+    } finally {
+      close();
     }
   });
 });

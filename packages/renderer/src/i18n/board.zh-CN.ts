@@ -59,6 +59,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.col.empty': '暂无任务',
 
   // TaskCard
+  'board.card.actionsAria': '{title}的操作',
   'board.card.roleShort.custom': '辅助',
   'board.card.priorityTitle': '优先级：{priority}',
   'board.card.mergedAtTitle': '已合并 @ {sha}',
@@ -97,6 +98,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.newTaskModal.titleAria': '任务标题',
   'board.newTaskModal.descPlaceholder': '填写任务说明、复现步骤或验收标准…',
   'board.newTaskModal.descAria': '任务描述',
+  'board.newTaskModal.targetWorkspace': '目标工作区',
+  'board.newTaskModal.targetUnavailable': '工作区已不可用',
   'board.newTaskModal.emptyContent': '请填写任务标题或正文。',
   'board.newTaskModal.createFailed': '创建失败，已保留填写内容，请重试。',
   'board.newTaskModal.closeHint': '关闭',
@@ -115,6 +118,19 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.newTaskModal.dispatchDev': '{name}（直派开发）',
   'board.newTaskModal.creating': '创建中…',
   'board.newTaskModal.create': '创建任务',
+
+  // TransferTaskModal
+  'board.transferTask.action': '转移到工作区…',
+  'board.transferTask.title': '转移任务',
+  'board.transferTask.targetWorkspace': '目标工作区',
+  'board.transferTask.dispatchAdvisor': '立即派发给 Advisor',
+  'board.transferTask.noAdvisor': '所选工作区未配置 Advisor 窗格。',
+  'board.transferTask.submitting': '正在转移…',
+  'board.transferTask.error.generic': '转移任务失败，请重试。',
+  'board.transferTask.error.dirty': '此任务的 Worktree 有未提交的修改，请处理后再转移。',
+  'board.transferTask.error.ahead': '此任务的分支有尚未合入默认分支的提交。',
+  'board.transferTask.error.in_use': '此任务有操作正在进行，或终端仍可能占用其 Worktree。请等待操作结束或关闭终端后重试。',
+  'board.transferTask.error.unverifiable': '无法确认此任务的 Git 状态，请检查分支和 Worktree 后重试。',
 
   // Review verdict decisions
   'board.verdict.decision.approved': '通过',
@@ -137,6 +153,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.event.merged': '已合并',
   'board.event.archived': '已归档',
   'board.event.unarchived': '取消归档',
+  'board.event.transferred_from': '从其他工作区转入',
   'board.event.comment': '备注',
 
   // TaskDetailDrawer routing hints

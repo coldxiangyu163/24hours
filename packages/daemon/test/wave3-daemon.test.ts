@@ -524,6 +524,87 @@ describe('Wave 3: SQLite v4 migration, seq backfill, conclusion, dual-review tem
   });
 });
 
+describe('Workspace task sequence watermark', () => {
+  it('backfills v7 workspaces from their highest task sequence, including archived tasks', () => {
+    const dir = makeTempDir('24h-v8-mig-');
+    const dbPath = join(dir, 'legacy-v7.db');
+    const legacy = openDaemonDatabase(dbPath);
+    try {
+      const store = new DaemonStore(legacy);
+      const source = store.createWorkspace({ name: 'Source', repoPath: dir, panes: [] });
+      const target = store.createWorkspace({ name: 'Target', repoPath: dir, panes: [] });
+      store.createWorkspace({ name: 'Empty', repoPath: dir, panes: [] });
+      store.createTask(source.id, { title: 'Active task' });
+      const archivedTask = store.createTask(source.id, { title: 'Archived task' })!;
+      const otherTask = store.createTask(target.id, { title: 'Other task' })!;
+
+      legacy.db.exec(`
+        ALTER TABLE workspaces DROP COLUMN last_task_seq;
+        DELETE FROM schema_migrations WHERE version = 8;
+        UPDATE meta SET value = '7' WHERE key = 'schema_version';
+      `);
+      const updateTask = legacy.db.prepare('UPDATE tasks SET seq = ?, archived = ? WHERE id = ?');
+      updateTask.run(9, 1, archivedTask.id);
+      updateTask.run(4, 0, otherTask.id);
+    } finally {
+      legacy.close();
+    }
+
+    const migrated = openDaemonDatabase(dbPath);
+    try {
+      expect(listSchemaMigrations(migrated.db).map((migration) => migration.version)).toContain(8);
+      expect(migrated.db.prepare('SELECT name, last_task_seq FROM workspaces ORDER BY name').all())
+        .toEqual([
+          { name: 'Empty', last_task_seq: 0 },
+          { name: 'Source', last_task_seq: 9 },
+          { name: 'Target', last_task_seq: 4 },
+        ]);
+    } finally {
+      migrated.close();
+    }
+  });
+
+  it('keeps deleted and transferred task numbers reserved after reopening the database', () => {
+    const dir = makeTempDir('24h-task-seq-');
+    const dbPath = join(dir, 'tasks.db');
+    const database = openDaemonDatabase(dbPath);
+    let deletedFrom: WorkspaceConfig;
+    let movedFrom: WorkspaceConfig;
+    let movedTo: WorkspaceConfig;
+    try {
+      const store = new DaemonStore(database);
+      deletedFrom = store.createWorkspace({ name: 'Deleted from', repoPath: dir, panes: [] });
+      movedFrom = store.createWorkspace({ name: 'Moved from', repoPath: dir, panes: [] });
+      movedTo = store.createWorkspace({ name: 'Moved to', repoPath: dir, panes: [] });
+
+      store.createTask(deletedFrom.id, { title: 'Task to delete' });
+      expect(store.deleteTask(deletedFrom.id, '#1')).toBe(true);
+      const source = store.createTask(movedFrom.id, { title: 'Task to transfer' })!;
+      expect(source.seq).toBe(1);
+      const existing = store.createTask(movedTo.id, { title: 'Existing destination task' })!;
+      database.db.prepare('UPDATE tasks SET seq = 9 WHERE id = ?').run(existing.id);
+      expect(store.transferTask(movedFrom, source, movedTo.id)).toMatchObject({
+        source: { id: source.id, seq: 1 },
+        task: { workspaceId: movedTo.id, seq: 10 },
+      });
+    } finally {
+      database.close();
+    }
+
+    const reopened = openDaemonDatabase(dbPath);
+    try {
+      const store = new DaemonStore(reopened);
+      expect(store.createTask(deletedFrom.id, { title: 'New task after deletion' })?.seq).toBe(2);
+      expect(store.resolveTask(deletedFrom.id, '#1')).toBeUndefined();
+      expect(store.createTask(movedFrom.id, { title: 'New task after transfer' })?.seq).toBe(2);
+      expect(store.resolveTask(movedFrom.id, '#1')).toBeUndefined();
+      expect(store.createTask(movedTo.id, { title: 'Next destination task' })?.seq).toBe(11);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
 describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)', () => {
   it('enforces dual_consensus approval gating and avoids double round-counting on same SHA', async () => {
     const repoDir = initTempGitRepo('main');
@@ -1719,9 +1800,10 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       }
 
       db.exec(`ALTER TABLE handoffs DROP COLUMN synthesis_key;
-        DELETE FROM schema_migrations WHERE version = 7;
+        ALTER TABLE workspaces DROP COLUMN last_task_seq;
+        DELETE FROM schema_migrations WHERE version IN (7, 8);
         UPDATE meta SET value = '6' WHERE key = 'schema_version'`);
-      expect(runMigrations(db)).toBe(7);
+      expect(runMigrations(db)).toBe(LATEST_SCHEMA_VERSION);
       const receiptKey = db.prepare('SELECT synthesis_key FROM handoffs WHERE id = ?');
       const oldKey = receiptKey.get(first.handoff!.id)?.synthesis_key;
       if (scenario === 'ambiguous texts' || scenario === 'unmatched text') {

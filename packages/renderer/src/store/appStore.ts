@@ -21,6 +21,8 @@ import {
   type SendPaneMessageRequest,
   type SquadTemplate,
   type Task,
+  type TransferTaskRequest,
+  type TransferTaskResponse,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
@@ -399,6 +401,7 @@ export interface AppState {
   createTask: (payload: CreateTaskRequest, workspaceId?: string) => Promise<Task | null>;
   updateTask: (taskId: string, payload: UpdateTaskRequest) => Promise<Task | null>;
   deleteTask: (taskId: string) => Promise<void>;
+  transferTask: (taskId: string, payload: TransferTaskRequest) => Promise<TransferTaskResponse>;
   handoffTask: (taskId: string, payload: CreateHandoffRequest, workspaceId?: string) => Promise<boolean>;
   recordReview: (taskId: string, payload: RecordReviewRequest) => Promise<boolean>;
 
@@ -1808,7 +1811,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createTask: async (payload, workspaceId) => {
-    const wid = workspaceId ?? displayedWorkspaceId(get());
+    const openingWorkspaceId = displayedWorkspaceId(get());
+    const wid = workspaceId ?? openingWorkspaceId;
     if (!wid) return null;
     try {
       const { task } = await apiClient.createTask(wid, payload);
@@ -1817,10 +1821,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         set((state) => ({
           tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
         }));
-      } else if (!workspaceId) {
-        // Implicit callers may chain a handoff onto the currently displayed workspace.
-        return null;
       }
+      if (!displayed || openingWorkspaceId !== wid) void get().refreshWorkspaceSummaries();
+      // Implicit callers may chain a handoff onto the currently displayed workspace.
+      if (!displayed && !workspaceId) return null;
       get().pushToast({
         title: translate(get().locale, 'toast.task.createdTitle'),
         description: task.title,
@@ -1878,6 +1882,47 @@ export const useAppStore = create<AppState>((set, get) => ({
         tone: 'error',
       });
     }
+  },
+
+  transferTask: async (taskId, payload) => {
+    const sourceWorkspaceId = displayedWorkspaceId(get());
+    if (!sourceWorkspaceId) throw new ApiClientError(404, 'WORKSPACE_NOT_FOUND', 'No workspace is selected.');
+
+    const result = await apiClient.transferTask(sourceWorkspaceId, taskId, payload);
+    const { task, deletedSourceTaskId, handoff } = result;
+    set((state) => {
+      if (isDisplayedWorkspace(state, sourceWorkspaceId)) {
+        return {
+          tasks: state.tasks.filter((item) => item.id !== deletedSourceTaskId),
+          selectedTaskId: state.selectedTaskId === deletedSourceTaskId ? null : state.selectedTaskId,
+        };
+      }
+      if (isDisplayedWorkspace(state, task.workspaceId)) {
+        return {
+          tasks: [task, ...state.tasks.filter((item) => item.id !== task.id)],
+          handoffs: handoff
+            ? [handoff, ...state.handoffs.filter((item) => item.id !== handoff.id)].slice(0, 120)
+            : state.handoffs,
+        };
+      }
+      return state;
+    });
+    void get().refreshWorkspaceSummaries();
+
+    const { locale, workspaces } = get();
+    const workspace = workspaces.find((item) => item.id === task.workspaceId)?.name ?? task.workspaceId;
+    get().pushToast({
+      title: translate(locale, 'toast.task.transferredTitle', { workspace }),
+      description: task.title,
+      tone: 'success',
+      dedupKey: `task-transfer:${task.id}`,
+    });
+    if (handoff && handoff.deliveryStatus !== 'delivered') {
+      get().pushToast(buildHandoffDeliveryToast(locale, handoff, task.title, { isTaskHandoff: true }));
+    } else if (payload.dispatchToAdvisor && !handoff) {
+      get().pushToast({ title: translate(locale, 'toast.task.transferNotDispatched'), tone: 'warning' });
+    }
+    return result;
   },
 
   handoffTask: async (taskId, payload, workspaceId) => {

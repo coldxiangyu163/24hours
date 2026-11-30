@@ -7,6 +7,7 @@ import {
   type ApiErrorResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
+  type DeleteResponse,
   type ListPanesResponse,
   type ListWorkspacesResponse,
   type MergePreviewResponse,
@@ -297,6 +298,10 @@ export class DaemonClient {
   async listPanes(workspaceId: string): Promise<PaneRuntimeState[]> {
     const data = await this.request<ListPanesResponse>('GET', API_ROUTES.panes(workspaceId));
     return data.panes ?? [];
+  }
+
+  async deleteTask(workspaceId: string, taskRef: string): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>('DELETE', API_ROUTES.task(workspaceId, taskRef));
   }
 
   async handoffTask(

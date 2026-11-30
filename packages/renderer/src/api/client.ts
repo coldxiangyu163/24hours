@@ -35,6 +35,8 @@ import {
   type TaskDetailResponse,
   type TaskDiffResponse,
   type TaskResponse,
+  type TransferTaskRequest,
+  type TransferTaskResponse,
   type TrustRepoConfigRequest,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
@@ -336,6 +338,13 @@ export class DaemonApiClient {
   deleteTask(workspaceId: string, taskId: string): Promise<DeleteResponse> {
     return this.request<DeleteResponse>(API_ROUTES.task(workspaceId, taskId), {
       method: 'DELETE',
+    });
+  }
+
+  transferTask(workspaceId: string, taskId: string, payload: TransferTaskRequest): Promise<TransferTaskResponse> {
+    return this.request<TransferTaskResponse>(API_ROUTES.taskTransfer(workspaceId, taskId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 

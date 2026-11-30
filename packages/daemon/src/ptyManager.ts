@@ -40,7 +40,9 @@ import {
   type PaneRuntimeState,
   type PaneStatus,
   type StatusSignalSource,
+  type Task,
 } from '@24hours/shared';
+import { DaemonHttpError } from './errors.js';
 import { execFileCapture, randomToken } from './execUtil.js';
 import type { WorktreeCleanupCheckResult } from './gitManager.js';
 import type { CliScanner } from './scanner.js';
@@ -592,6 +594,7 @@ interface PendingDelivery {
   handoffId: string;
   paneId: string;
   workspaceId: string;
+  taskId?: string;
   text: string;
   submit: boolean;
   respectDraftShield: boolean;
@@ -619,6 +622,7 @@ interface PaneSession {
   manualStop: boolean;
   removing?: boolean;
   hasLaunchedBefore: boolean;
+  lastLaunch?: { seq: number; cwd: string };
   worktreePath: string | null;
   activeBranchName?: string;
   lastExplicitStatusAtMs: number;
@@ -699,6 +703,7 @@ export interface AutomatedSendOptions {
   workspaceId: string;
   paneId: string;
   handoffId: string;
+  taskId?: string;
   text: string;
   submit?: boolean;
   respectDraftShield?: boolean;
@@ -1215,6 +1220,10 @@ export function ensureCliShim(
   };
 }
 
+function supportsLiveProcessTreeProbe(platform: NodeJS.Platform): boolean {
+  return platform === 'linux' || platform === 'darwin';
+}
+
 async function readProcessCwd(pid: number): Promise<string | undefined> {
   if (process.platform === 'linux') {
     try {
@@ -1232,6 +1241,58 @@ async function readProcessCwd(pid: number): Promise<string | undefined> {
   return undefined;
 }
 
+async function readProcessChildren(): Promise<Map<number, number[]> | undefined> {
+  const result = await execFileCapture('ps', ['-ax', '-o', 'pid=', '-o', 'ppid='], {
+    timeoutMs: 1000,
+  });
+  if (result.exitCode !== 0) return undefined;
+  const children = new Map<number, number[]>();
+  for (const line of result.stdout.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const parent = Number(match[2]);
+    if (pid === parent) continue;
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(pid);
+    else children.set(parent, [pid]);
+  }
+  return children.size > 0 ? children : undefined;
+}
+
+async function processMayHaveCwd(pid: number): Promise<boolean> {
+  // A process may have exited since the process tree was listed. Zombies have released their cwd.
+  const { exitCode, stdout } = await execFileCapture('ps', ['-p', String(pid), '-o', 'stat='], {
+    timeoutMs: 1000,
+  });
+  if (exitCode === 0 && stdout.trimStart().startsWith('Z')) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+interface ProcessTreeCwds {
+  cwds: string[];
+  incomplete: boolean;
+}
+
+async function readProcessTreeCwds(pid: number, children: Map<number, number[]>): Promise<ProcessTreeCwds> {
+  const pids = [pid];
+  for (let i = 0; i < pids.length; i += 1) {
+    const childPids = children.get(pids[i]);
+    if (childPids) pids.push(...childPids);
+  }
+  const probes = await Promise.all(pids.map(async (pid) => {
+    const cwd = await readProcessCwd(pid);
+    if (cwd !== undefined) return cwd;
+    return (await processMayHaveCwd(pid)) ? null : undefined;
+  }));
+  return { cwds: probes.filter((cwd) => typeof cwd === 'string'), incomplete: probes.includes(null) };
+}
+
 function realpathOrResolve(path: string): string {
   try {
     return realpathSync.native(path);
@@ -1240,17 +1301,16 @@ function realpathOrResolve(path: string): string {
   }
 }
 
-function isPathInsideOrEqual(candidate: string, normBase: string): boolean {
-  const normCandidate = realpathOrResolve(candidate);
+function isCanonicalPathInsideOrEqual(candidate: string, base: string): boolean {
   if (process.platform === 'win32') {
-    const c = normCandidate.toLowerCase();
-    const b = normBase.toLowerCase();
-    return c === b || c.startsWith(b.endsWith(sep) ? b : `${b}${sep}`);
+    candidate = candidate.toLowerCase();
+    base = base.toLowerCase();
   }
-  return (
-    normCandidate === normBase ||
-    normCandidate.startsWith(normBase.endsWith(sep) ? normBase : `${normBase}${sep}`)
-  );
+  return candidate === base || candidate.startsWith(base.endsWith(sep) ? base : `${base}${sep}`);
+}
+
+function isPathInsideOrEqual(candidate: string, canonicalBase: string): boolean {
+  return isCanonicalPathInsideOrEqual(realpathOrResolve(candidate), canonicalBase);
 }
 
 export class PtyManager {
@@ -1266,6 +1326,8 @@ export class PtyManager {
   private readonly restartBackoffBaseMs: number;
   private readonly callbacks: PtyManagerCallbacks;
   private readonly sessions = new Map<string, PaneSession>();
+  private readonly worktreeRemovalLocks = new Set<{ paths: readonly string[]; removing: boolean }>();
+  private paneStartSeq = 0;
   private readonly stallWatchdogTimer: NodeJS.Timeout;
   private stopped = false;
 
@@ -1315,6 +1377,10 @@ export class PtyManager {
       }
     }
     return count;
+  }
+
+  getPaneStartSeq(): number {
+    return this.paneStartSeq;
   }
 
   getPaneHookToken(paneId: string): string | undefined {
@@ -1517,13 +1583,15 @@ export class PtyManager {
    * - Always tracks `session.worktreePath` & `session.state.worktreePath` & `session.activeBranchName`.
    * - If stopped, updates `session.state.cwd` so next `startPane` launches directly inside `worktreePath`.
    * - If running a `shell` pane in another cwd (and human is not actively typing), cleanly relocates via `cd`.
+   * - Returns false while the destination is reserved for removal.
    */
   alignPaneWorktree(paneId: string, worktreePath: string, branchName?: string): boolean {
     const pane = this.store.getPane(paneId);
     if (!pane) return false;
+    const resolvedWt = resolve(worktreePath);
+    if (this.findReservedWorktree(resolvedWt) !== undefined) return false;
     const session = this.getOrCreateSession(pane);
 
-    const resolvedWt = resolve(worktreePath);
     const wtChanged =
       session.worktreePath !== resolvedWt || session.state.worktreePath !== resolvedWt;
     session.worktreePath = resolvedWt;
@@ -1573,6 +1641,103 @@ export class PtyManager {
 
     if (wtChanged) this.emitStatus(session);
     return false;
+  }
+
+  /** Finds a worktree that a live PTY or its subprocess could be occupying, across all workspaces. */
+  async findOccupiedWorktree(worktreePaths: readonly string[], startedAfter?: number): Promise<string | undefined> {
+    if (worktreePaths.length === 0) return undefined;
+    const paths = worktreePaths.map(realpathOrResolve);
+    let canProbe = supportsLiveProcessTreeProbe(process.platform);
+    const sampled = new Map<NodePty.IPty, ProcessTreeCwds>();
+    for (;;) {
+      const pending = new Map<NodePty.IPty, number>();
+      for (const { ptyProcess, state, lastLaunch } of this.sessions.values()) {
+        if (!ptyProcess) continue;
+        // node-pty can return before the child has changed to its launch cwd.
+        if (startedAfter !== undefined && lastLaunch && lastLaunch.seq > startedAfter) {
+          const launchCwd = realpathOrResolve(lastLaunch.cwd);
+          const occupied = paths.find((path) => isCanonicalPathInsideOrEqual(launchCwd, path));
+          if (occupied !== undefined) return occupied;
+        }
+        if (!canProbe) return paths[0];
+        const sample = sampled.get(ptyProcess);
+        if (!sample) {
+          const { pid } = state;
+          if (!pid || pid < 0 || !Number.isSafeInteger(pid)) return paths[0];
+          pending.set(ptyProcess, pid);
+          continue;
+        }
+        const occupied = paths.find((path) => sample.cwds.some((cwd) => isPathInsideOrEqual(cwd, path)));
+        if (occupied) return occupied;
+        if (sample.incomplete) return paths[0];
+      }
+      if (pending.size === 0) return undefined;
+
+      // Revisit the live sessions after sampling in case a PTY started or restarted meanwhile.
+      const children = await readProcessChildren();
+      if (!children) {
+        canProbe = false;
+        continue;
+      }
+      await Promise.all(Array.from(pending, async ([ptyProcess, pid]) => {
+        sampled.set(ptyProcess, await readProcessTreeCwds(pid, children));
+      }));
+    }
+  }
+
+  /** Reserves paths until cleanup ends. Call `beginRemoval` immediately before invoking the removal subprocess. */
+  async withWorktreeRemovalLock(
+    paths: readonly string[],
+    verify: () => Promise<boolean>,
+    remove: (beginRemoval: () => boolean) => Promise<void>,
+  ): Promise<void> {
+    if (paths.length === 0) return;
+    const lock = { paths: paths.map(realpathOrResolve), removing: false };
+    for (const reserved of this.worktreeRemovalLocks) {
+      const overlaps = lock.paths.some((candidate) =>
+        reserved.paths.some((path) =>
+          isCanonicalPathInsideOrEqual(candidate, path) || isCanonicalPathInsideOrEqual(path, candidate),
+        ),
+      );
+      if (overlaps) return;
+    }
+
+    this.worktreeRemovalLocks.add(lock);
+    const startSeq = this.paneStartSeq;
+    try {
+      if (!(await verify()) || this.paneStartSeq !== startSeq) return;
+      const occupied = await this.findOccupiedWorktree(lock.paths);
+      if (occupied !== undefined || this.paneStartSeq !== startSeq) return;
+      await remove(() => {
+        if (this.paneStartSeq !== startSeq || !this.worktreeRemovalLocks.has(lock)) return false;
+        lock.removing = true;
+        return true;
+      });
+    } finally {
+      this.worktreeRemovalLocks.delete(lock);
+    }
+  }
+
+  private findReservedWorktree(cwd: string, removingOnly = false): string | undefined {
+    if (this.worktreeRemovalLocks.size === 0) return undefined;
+    const canonicalCwd = realpathOrResolve(cwd);
+    for (const lock of this.worktreeRemovalLocks) {
+      if (removingOnly && !lock.removing) continue;
+      const path = lock.paths.find((path) => isCanonicalPathInsideOrEqual(canonicalCwd, path));
+      if (path !== undefined) return path;
+    }
+    return undefined;
+  }
+
+  private assertStartCwdAvailable(cwd: string): void {
+    const path = this.findReservedWorktree(cwd, true);
+    if (path !== undefined) {
+      throw new DaemonHttpError(
+        409,
+        'WORKTREE_REMOVAL_IN_PROGRESS',
+        `The worktree at ${path} is being removed. Retry after cleanup completes or choose another working directory.`,
+      );
+    }
   }
 
   /**
@@ -1949,52 +2114,54 @@ export class PtyManager {
     };
   }
 
-  private resolveEffectiveStartCwd(pane: PaneConfig, session: PaneSession): string {
+  private resolveEffectiveStartCwd(
+    pane: PaneConfig,
+    session: PaneSession,
+    purpose: 'start' | 'restartCheck' | 'environment' = 'environment',
+  ): string {
     const ws = this.store.getWorkspace(pane.workspaceId);
 
     // 1. Explicit pane cwd override
-    if (pane.cwd && pane.cwd.trim().length > 0 && existsSync(pane.cwd.trim())) {
-      return resolve(pane.cwd.trim());
-    }
+    const override = pane.cwd?.trim();
+    let cwd = override && existsSync(override) ? override : undefined;
+    let task: Task | undefined;
 
     // 2. Explicit worktree attached to session
-    if (session.worktreePath && existsSync(session.worktreePath)) {
-      return resolve(session.worktreePath);
+    if (!cwd && session.worktreePath && existsSync(session.worktreePath)) {
+      cwd = session.worktreePath;
     }
 
     // 3. Active task worktree for Dev panes (or any pane with an activeTaskId)
-    if (session.state.activeTaskId) {
+    if (!cwd && session.state.activeTaskId) {
       const activeTask = this.store.getTaskInWorkspace(pane.workspaceId, session.state.activeTaskId);
       if (activeTask?.worktreePath && existsSync(activeTask.worktreePath)) {
-        session.worktreePath = resolve(activeTask.worktreePath);
-        session.state.worktreePath = session.worktreePath;
-        session.activeBranchName = activeTask.branchName;
-        return session.worktreePath;
+        task = activeTask;
+        cwd = activeTask.worktreePath;
       }
     }
 
-    if (pane.role === 'dev' && ws?.worktreeEnabled) {
+    if (!cwd && pane.role === 'dev' && ws?.worktreeEnabled) {
       const tasks = this.store.listTasks(pane.workspaceId);
-      const assignedWithWt = tasks.find(
-        (t) => t.assignedPaneId === pane.id && t.worktreePath && existsSync(t.worktreePath),
-      );
-      const activeWithWt =
-        assignedWithWt ??
-        tasks.find(
-          (t) => t.status === 'active' && t.worktreePath && existsSync(t.worktreePath),
-        );
-      if (activeWithWt?.worktreePath) {
-        session.state.activeTaskId = activeWithWt.id;
-        session.worktreePath = resolve(activeWithWt.worktreePath);
-        session.state.worktreePath = session.worktreePath;
-        session.activeBranchName = activeWithWt.branchName;
-        return session.worktreePath;
-      }
+      task = tasks.find((t) => t.assignedPaneId === pane.id && t.worktreePath && existsSync(t.worktreePath)) ??
+        tasks.find((t) => t.status === 'active' && t.worktreePath && existsSync(t.worktreePath));
+      cwd = task?.worktreePath;
     }
 
     // 4. Workspace repoPath fallback
-    const fallback = ws?.repoPath || process.cwd();
-    return existsSync(fallback) ? resolve(fallback) : process.cwd();
+    if (!cwd) {
+      const fallback = ws?.repoPath || process.cwd();
+      cwd = existsSync(fallback) ? fallback : process.cwd();
+    }
+
+    const resolvedCwd = resolve(cwd);
+    if (purpose !== 'environment') this.assertStartCwdAvailable(resolvedCwd);
+    if (task && purpose !== 'restartCheck') {
+      session.state.activeTaskId = task.id;
+      session.worktreePath = resolvedCwd;
+      session.state.worktreePath = resolvedCwd;
+      session.activeBranchName = task.branchName;
+    }
+    return resolvedCwd;
   }
 
   buildPaneEnvForTest(pane: PaneConfig, cwd?: string): Record<string, string> {
@@ -2184,13 +2351,14 @@ export class PtyManager {
       return { ...session.state };
     }
 
+    const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
+
     if (session.restartTimer) {
       clearTimeout(session.restartTimer);
       session.restartTimer = undefined;
     }
     this.clearSessionCaptureTimer(session);
 
-    const cwd = this.resolveEffectiveStartCwd(pane, session);
     const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(pane, cwd);
     const hasPersisted = this.hasPersistedPaneSession(pane);
     const shouldResume = options.resume ?? (session.hasLaunchedBefore || hasPersisted);
@@ -2227,6 +2395,7 @@ export class PtyManager {
     session.lastPromptSubmitAtMs = 0;
     session.lastResizeAtMs = 0;
 
+    const launchSeq = ++this.paneStartSeq;
     const proc = pty.spawn(spawnTarget.file, spawnTarget.args, {
       name: 'xterm-256color',
       cols: session.state.cols || DEFAULT_PTY_COLS,
@@ -2236,6 +2405,7 @@ export class PtyManager {
     });
 
     session.hasLaunchedBefore = true;
+    session.lastLaunch = { seq: launchSeq, cwd };
 
     const now = new Date().toISOString();
     session.ptyProcess = proc;
@@ -2574,6 +2744,11 @@ export class PtyManager {
 
   restartPane(workspaceId: string, paneId: string): PaneRuntimeState {
     const pane = this.store.getPaneInWorkspace(workspaceId, paneId);
+    if (pane && this.worktreeRemovalLocks.size > 0) {
+      // Keep the current process if its next launch would be blocked.
+      const session = this.getOrCreateSession(pane);
+      this.resolveEffectiveStartCwd(pane, session, 'restartCheck');
+    }
     const hadLaunched = Boolean(this.sessions.get(paneId)?.hasLaunchedBefore);
     this.stopPane(workspaceId, paneId);
     const refreshedPane = this.store.getPaneInWorkspace(workspaceId, paneId) ?? pane;
@@ -2857,6 +3032,7 @@ export class PtyManager {
       handoffId: opts.handoffId,
       paneId: opts.paneId,
       workspaceId: opts.workspaceId,
+      taskId: opts.taskId,
       text: opts.text,
       submit: opts.submit ?? true,
       respectDraftShield: opts.respectDraftShield ?? true,
@@ -2920,6 +3096,40 @@ export class PtyManager {
     });
   }
 
+  cancelDeliveriesForTask(workspaceId: string, taskId: string, reason: string): void {
+    const cancelled: PendingDelivery[] = [];
+    const affectedSessions: PaneSession[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.workspaceId !== workspaceId) continue;
+      const previousCount = cancelled.length;
+      let retained = 0;
+      for (const pending of session.stoppedQueue) {
+        if (pending.taskId === taskId) cancelled.push(pending);
+        else session.stoppedQueue[retained++] = pending;
+      }
+      session.stoppedQueue.length = retained;
+
+      for (const deliveries of [session.pendingDeliveries, session.submitQueue]) {
+        for (const pending of deliveries) {
+          if (pending.taskId !== taskId) continue;
+          deliveries.delete(pending);
+          cancelled.push(pending);
+        }
+      }
+
+      if (cancelled.length === previousCount) continue;
+      if (session.stoppedQueue.length === 0 && session.stoppedQueueFlushTimer) {
+        clearTimeout(session.stoppedQueueFlushTimer);
+        session.stoppedQueueFlushTimer = undefined;
+      }
+      affectedSessions.push(session);
+    }
+
+    // A callback can trigger a drain on any pane. Detach every matching entry before publishing.
+    this.cancelDeliveries(cancelled, reason);
+    for (const session of affectedSessions) this.drainPendingDeliveries(session);
+  }
+
   private drainPendingDeliveries(session: PaneSession): void {
     const proc = session.ptyProcess;
     if (!proc || session.drainingDeliveries === proc) return;
@@ -2961,6 +3171,7 @@ export class PtyManager {
         this.publishDeliveryUpdate(pending, update);
         if (
           deliveries === queued &&
+          queued.has(pending) &&
           update.deliveryStatus === 'waiting_idle' &&
           session.state.status !== 'idle' &&
           session.state.status !== 'done'
@@ -3149,9 +3360,12 @@ export class PtyManager {
     this.cancelDeliveries(queued, reason);
   }
 
-  private cancelDeliveries(deliveries: Iterable<PendingDelivery>, reason: string): void {
+  private cancelDeliveries(
+    deliveries: ReadonlySet<PendingDelivery> | readonly PendingDelivery[],
+    reason: string,
+  ): void {
+    for (const pending of deliveries) this.clearPendingDeliveryTimers(pending);
     for (const pending of deliveries) {
-      this.clearPendingDeliveryTimers(pending);
       this.publishDeliveryUpdate(pending, {
         deliveryStatus: 'cancelled',
         error: reason,

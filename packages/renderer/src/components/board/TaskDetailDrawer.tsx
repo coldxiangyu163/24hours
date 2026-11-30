@@ -1,22 +1,17 @@
-import { useState, useEffect, useCallback, useRef, type ClipboardEvent } from 'react';
+import { useState, useEffect, useCallback, type ClipboardEvent } from 'react';
 import {
   AlertTriangle,
-  Archive,
-  ArchiveRestore,
   ArrowRight,
   ArrowUpRight,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
-  Copy,
   FolderGit2,
   GitBranch,
   GitMerge,
   Maximize2,
   Minimize2,
-  MoreHorizontal,
   Paperclip,
   Plus,
   Save,
@@ -24,7 +19,6 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
-  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -69,12 +63,13 @@ import {
 } from '../../utils/nativeAttachments';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
-import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
+import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { resolveTaskTargetPane } from './TaskCard';
 
 interface TaskDetailDrawerProps {
   task: Task;
+  taskActions?: TaskActions;
   scrollToMergeGate?: boolean;
   onMergeGateScrolled?: () => void;
   onClose: () => void;
@@ -103,6 +98,7 @@ const TASK_EVENT_TYPE_KEYS: Record<TaskEventType, TranslationKey> = {
   merged: 'board.event.merged',
   archived: 'board.event.archived',
   unarchived: 'board.event.unarchived',
+  transferred_from: 'board.event.transferred_from',
   comment: 'board.event.comment',
 };
 
@@ -272,6 +268,7 @@ export function extractReviewVerdictFromLines(lines: readonly string[]): PulledR
 
 export function TaskDetailDrawer({
   task,
+  taskActions,
   scrollToMergeGate = false,
   onMergeGateScrolled,
   onClose,
@@ -279,7 +276,6 @@ export function TaskDetailDrawer({
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateTask = useAppStore((s) => s.updateTask);
-  const deleteTask = useAppStore((s) => s.deleteTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
   const recordReview = useAppStore((s) => s.recordReview);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
@@ -289,7 +285,6 @@ export function TaskDetailDrawer({
     scrollToMergeGate || task.status === 'ready' ? 'changes' : 'overview',
   );
   const [wideOverride, setWideOverride] = useState<boolean | null>(null);
-  const [overflowOpen, setOverflowOpen] = useState(false);
   const [mergeSummary, setMergeSummary] = useState<MergePreviewSummary | null>(null);
 
   const [title, setTitle] = useState(task.title);
@@ -301,9 +296,6 @@ export function TaskDetailDrawer({
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [newLabelInput, setNewLabelInput] = useState('');
   const [saving, setSaving] = useState(false);
-
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [taskHandoffs, setTaskHandoffs] = useState<HandoffEvent[]>([]);
@@ -326,7 +318,6 @@ export function TaskDetailDrawer({
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
   const [advisorPrompt, setAdvisorPrompt] = useState('');
 
-  const overflowMenuRef = useRef<HTMLDivElement>(null);
   const { copied: copiedTaskId, copy: copyTaskId } = useCopyFeedback(2000);
 
   const panes = activeWorkspace?.panes ?? [];
@@ -348,9 +339,7 @@ export function TaskDetailDrawer({
   useEffect(() => {
     setActiveTab(scrollToMergeGate || task.status === 'ready' ? 'changes' : 'overview');
     setWideOverride(null);
-    setOverflowOpen(false);
     setMergeSummary(null);
-    setConfirmDeleteOpen(false);
     setNewLabelInput('');
     setExpandedVerifySteps({});
     setReviewFormOpen(false);
@@ -388,18 +377,6 @@ export function TaskDetailDrawer({
     }
   }, [reviewerPaneId, reviewPane, advisorPane, panes]);
 
-  // Close overflow menu on outside click
-  useEffect(() => {
-    if (!overflowOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target as Node)) {
-        setOverflowOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [overflowOpen]);
-
   const loadDetail = useCallback(async () => {
     if (!activeWorkspace) return;
     try {
@@ -417,19 +394,11 @@ export function TaskDetailDrawer({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (overflowOpen) {
-          setOverflowOpen(false);
-          return;
-        }
-        if (!confirmDeleteOpen) {
-          onClose();
-        }
-      }
+      if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, confirmDeleteOpen, overflowOpen]);
+  }, [onClose]);
 
   if (!activeWorkspace) return null;
 
@@ -516,16 +485,6 @@ export function TaskDetailDrawer({
   const handleRemoveLabel = async (labelToRemove: string) => {
     const nextLabels = task.labels.filter((l) => l !== labelToRemove);
     await updateTask(task.id, { labels: nextLabels });
-  };
-
-  const handleConfirmDelete = async () => {
-    setDeleting(true);
-    try {
-      await deleteTask(task.id);
-      setConfirmDeleteOpen(false);
-    } finally {
-      setDeleting(false);
-    }
   };
 
   const handleDispatchDev = async () => {
@@ -737,7 +696,7 @@ export function TaskDetailDrawer({
       data-testid="task-detail-drawer"
       className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[1px]"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !confirmDeleteOpen) onClose();
+        if (e.target === e.currentTarget) onClose();
       }}
     >
       <aside
@@ -859,85 +818,16 @@ export function TaskDetailDrawer({
               )}
             </button>
 
-            {/* Overflow Menu (Archive, Copy ID, Delete) */}
-            <div ref={overflowMenuRef} className="relative">
-              <button
-                type="button"
-                data-testid="drawer-overflow-menu"
-                aria-haspopup="menu"
-                aria-expanded={overflowOpen}
-                aria-label={t('board.drawer.moreActionsAria')}
-                title={t('board.drawer.moreActions')}
-                onClick={() => setOverflowOpen((v) => !v)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </button>
-
-              {overflowOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 top-full z-30 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-xl"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="task-archive-button"
-                    onClick={() => {
-                      setOverflowOpen(false);
-                      void updateTask(task.id, { archived: !task.archived });
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    {task.archived ? (
-                      <ArchiveRestore className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    ) : (
-                      <Archive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    )}
-                    <span>
-                      {task.archived
-                        ? t('board.drawer.restoreTask')
-                        : t('board.drawer.archiveTask')}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      void copyTaskId(task.id);
-                      setOverflowOpen(false);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    {copiedTaskId ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    )}
-                    <span>
-                      {copiedTaskId ? t('board.drawer.copiedId') : t('board.drawer.copyTaskId')}
-                    </span>
-                  </button>
-
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="task-delete-button"
-                    onClick={() => {
-                      setOverflowOpen(false);
-                      setConfirmDeleteOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-500/[0.08] dark:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>{t('board.drawer.deleteTask')}</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            {taskActions && (
+              <TaskActionsMenu
+                key={task.id}
+                task={task}
+                location="drawer"
+                copiedId={copiedTaskId}
+                onCopyId={() => void copyTaskId(task.id)}
+                {...taskActions}
+              />
+            )}
 
             <button
               type="button"
@@ -1829,16 +1719,6 @@ export function TaskDetailDrawer({
           </div>
         )}
       </aside>
-
-      <ConfirmDialog
-        open={confirmDeleteOpen}
-        title={t('board.drawer.deleteDialog.title')}
-        description={t('board.drawer.deleteDialog.desc', { title: task.title })}
-        confirmLabel={t('board.drawer.deleteDialog.confirm')}
-        busy={deleting}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setConfirmDeleteOpen(false)}
-      />
     </div>
   );
 }

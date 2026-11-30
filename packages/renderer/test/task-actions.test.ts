@@ -1,0 +1,347 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import { ApiClientError, apiClient } from '../src/api/client';
+import { BoardView } from '../src/components/board/BoardView';
+import { translate } from '../src/i18n';
+import { useAppStore } from '../src/store/appStore';
+
+const timestamp = '2026-11-27T00:00:00.000Z';
+const initialState = useAppStore.getState();
+
+function makeWorkspace(id: string, hasAdvisor = false): WorkspaceConfig {
+  return {
+    id,
+    name: `Workspace ${id}`,
+    repoPath: `/tmp/${id}`,
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15000,
+    stallTimeoutMs: 600000,
+    verifyCommands: [],
+    autoStartPanes: false,
+    patrols: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    panes: hasAdvisor ? [{
+      id: `${id}-advisor`,
+      workspaceId: id,
+      role: 'advisor',
+      name: 'Advisor',
+      order: 0,
+      adapterId: 'claude',
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: true,
+    }] : [],
+  };
+}
+
+const source = makeWorkspace('source');
+const advisorTarget = makeWorkspace('advisor', true);
+const queueTarget = makeWorkspace('queue');
+
+function makeTask(id: string, workspaceId = source.id, status: Task['status'] = 'inbox'): Task {
+  return {
+    id,
+    workspaceId,
+    title: `Task ${id}`,
+    description: '',
+    status,
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+const inboxTask = makeTask('inbox');
+const doneTask = makeTask('done', source.id, 'done');
+let container: HTMLDivElement;
+let root: Root;
+
+function getTask(workspaceId: string, taskId: string): Task {
+  const task = useAppStore.getState().tasks.find((item) => item.workspaceId === workspaceId && item.id === taskId);
+  if (!task) throw new Error(`Unexpected task request ${workspaceId}/${taskId}`);
+  return task;
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
+  vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async (workspaceId, taskId) => ({
+    task: getTask(workspaceId, taskId), events: [], handoffs: [],
+  }));
+  vi.spyOn(apiClient, 'updateTask').mockImplementation(async (workspaceId, taskId, payload) => {
+    const task = getTask(workspaceId, taskId);
+    return { task: { ...task, archived: payload.archived ?? task.archived } };
+  });
+  vi.spyOn(apiClient, 'deleteTask').mockResolvedValue({ deleted: true });
+  vi.spyOn(apiClient, 'transferTask').mockImplementation(async (workspaceId, taskId, payload) => ({
+    task: { ...getTask(workspaceId, taskId), id: `transferred-${taskId}`, workspaceId: payload.targetWorkspaceId },
+    deletedSourceTaskId: taskId,
+  }));
+  useAppStore.setState({
+    locale: 'en',
+    activeWorkspaceId: source.id,
+    activeWorkspace: source,
+    workspaces: [source, advisorTarget, queueTarget],
+    tasks: [inboxTask, doneTask],
+    selectedTaskId: null,
+    pushToast: vi.fn(),
+    refreshWorkspaceSummaries: vi.fn().mockResolvedValue(undefined),
+  });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(() => root.render(createElement(BoardView, { newTaskModalOpen: false, setNewTaskModalOpen: vi.fn() })));
+});
+
+afterEach(async () => {
+  await act(() => root.unmount());
+  container.remove();
+  useAppStore.setState(initialState, true);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function query<T extends HTMLElement = HTMLElement>(id: string): T | null {
+  return document.querySelector<T>(`[data-testid="${id}"]`);
+}
+
+function byId<T extends HTMLElement = HTMLElement>(id: string): T {
+  const node = query<T>(id);
+  if (!node) throw new Error(`Missing control ${id}`);
+  return node;
+}
+
+function click(id: string) {
+  return act(() => byId(id).click());
+}
+
+function press(element: Element, key: string, shiftKey = false) {
+  return act(() => {
+    element.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }));
+  });
+}
+
+const card = (task: Task) => `task-card-${task.id}`;
+const cardMenu = (task: Task) => `task-card-menu-${task.id}`;
+const selector = () => byId<HTMLSelectElement>('transfer-task-workspace-select');
+const dispatchAdvisor = () => byId<HTMLInputElement>('transfer-task-dispatch-advisor');
+const submitTransfer = () => byId<HTMLButtonElement>('transfer-task-submit');
+
+async function openActions(origin: 'card' | 'drawer') {
+  if (origin === 'drawer' && !query('task-detail-drawer')) await click(card(inboxTask));
+  const triggerId = origin === 'card' ? cardMenu(inboxTask) : 'drawer-overflow-menu';
+  await click(triggerId);
+  return byId<HTMLButtonElement>(triggerId);
+}
+
+describe('task actions', () => {
+  it.each([inboxTask, doneTask])('keeps the $id card body and anchored menu independently operable', async (task) => {
+    if (task.status === 'done') await click('toggle-done-column');
+    const trigger = byId<HTMLButtonElement>(cardMenu(task));
+    expect(trigger.parentElement?.closest('button, [role="button"]')).toBeNull();
+    expect(trigger.getAttribute('aria-label')).toBe(`Actions for ${task.title}`);
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 40, 24, 24));
+
+    await act(() => trigger.focus());
+    await press(trigger, 'ArrowDown');
+    const menu = document.getElementById(trigger.getAttribute('aria-controls')!);
+    expect(menu?.parentElement).toBe(document.body);
+    expect(menu?.style.top).toBe('68px');
+    expect(document.activeElement).toBe(byId('task-transfer-button'));
+    await press(byId('task-transfer-button'), 'ArrowDown');
+    expect(document.activeElement).toBe(byId('task-archive-button'));
+    await press(byId('task-archive-button'), 'End');
+    expect(document.activeElement).toBe(byId('task-delete-button'));
+    expect(query('task-detail-drawer')).toBeNull();
+    await press(byId('task-delete-button'), 'Escape');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+
+    const titleButton = byId(card(task)).querySelector('h4 button');
+    expect(titleButton?.textContent).toBe(task.title);
+    await act(() => titleButton!.click());
+    expect(query('task-detail-drawer')).not.toBeNull();
+    expect(useAppStore.getState().selectedTaskId).toBe(task.id);
+  });
+
+  it('omits transfer without another workspace and restores drawer menu focus on Escape', async () => {
+    await act(() => useAppStore.setState({ workspaces: [source] }));
+    await openActions('card');
+    expect(query('task-transfer-button')).toBeNull();
+    expect(query('task-delete-button')).not.toBeNull();
+    await press(byId('task-archive-button'), 'Escape');
+
+    const drawerTrigger = await openActions('drawer');
+    expect(query('task-transfer-button')).toBeNull();
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain('Copy task ID');
+    await press(byId('task-archive-button'), 'Escape');
+    expect(document.activeElement).toBe(drawerTrigger);
+    expect(query('task-detail-drawer')).not.toBeNull();
+    await press(drawerTrigger, 'Escape');
+    expect(query('task-detail-drawer')).toBeNull();
+  });
+
+  it('archives from the active card and restores from the compact card', async () => {
+    await openActions('card');
+    await click('task-archive-button');
+    expect(apiClient.updateTask).toHaveBeenCalledWith(source.id, inboxTask.id, { archived: true });
+    expect(query(card(inboxTask))).toBeNull();
+    await click('toggle-done-column');
+    await click(cardMenu(inboxTask));
+    expect(byId('task-archive-button').textContent).toBe('Restore task');
+    await click('task-archive-button');
+    expect(apiClient.updateTask).toHaveBeenLastCalledWith(source.id, inboxTask.id, { archived: false });
+    expect(query(card(inboxTask))).not.toBeNull();
+    expect(query('task-detail-drawer')).toBeNull();
+  });
+
+  it.each(['card', 'drawer'] as const)('confirms deletion from the %s and returns focus on cancel', async (origin) => {
+    const trigger = await openActions(origin);
+    await click('task-delete-button');
+    const confirmation = byId('confirm-dialog');
+    expect(confirmation.parentElement).toBe(document.body);
+    expect(byId<HTMLButtonElement>('new-task-button').disabled).toBe(true);
+    expect(confirmation.textContent).toContain(inboxTask.title);
+    expect(apiClient.deleteTask).not.toHaveBeenCalled();
+    const cancel = byId('confirm-dialog-cancel');
+    const confirm = byId('confirm-dialog-confirm');
+    expect(document.activeElement).toBe(cancel);
+    await act(() => confirm.focus());
+    await press(confirm, 'Tab');
+    expect(document.activeElement).toBe(confirmation.querySelector('button'));
+
+    if (origin === 'card') await click('confirm-dialog-cancel');
+    else await press(cancel, 'Escape');
+    expect(query('confirm-dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(query(card(inboxTask))).not.toBeNull();
+    expect(apiClient.deleteTask).not.toHaveBeenCalled();
+
+    await openActions(origin);
+    await click('task-delete-button');
+    await click('confirm-dialog-confirm');
+    expect(apiClient.deleteTask).toHaveBeenCalledExactlyOnceWith(source.id, inboxTask.id);
+    expect(query(card(inboxTask))).toBeNull();
+    expect(query('confirm-dialog')).toBeNull();
+    expect(query('task-detail-drawer')).toBeNull();
+    expect(document.activeElement).toBe(byId('board-quick-create-input'));
+  });
+});
+
+describe('task transfer', () => {
+  it.each(['card', 'drawer'] as const)('uses the same focus-managed dialog and routes the %s transfer', async (origin) => {
+    const trigger = await openActions(origin);
+    await click('task-transfer-button');
+    const modal = byId<HTMLDialogElement>('transfer-task-modal');
+    expect(modal.open).toBe(true);
+    expect(modal.getAttribute('aria-modal')).toBe('true');
+    expect(modal.parentElement).toBe(document.body);
+    expect(byId<HTMLButtonElement>('new-task-button').disabled).toBe(true);
+    expect(Array.from(selector().options, (option) => option.value)).toEqual([advisorTarget.id, queueTarget.id]);
+    expect(selector().labels?.[0]?.textContent).toBe('Target workspace');
+    expect(dispatchAdvisor().checked).toBe(true);
+    expect(dispatchAdvisor().disabled).toBe(false);
+    expect(document.activeElement).toBe(selector());
+    await press(selector(), 'Tab', true);
+    expect(document.activeElement).toBe(submitTransfer());
+    await press(submitTransfer(), 'Tab');
+    expect(document.activeElement).toBe(selector());
+    await press(selector(), 'Escape');
+    expect(query('transfer-task-modal')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(apiClient.transferTask).not.toHaveBeenCalled();
+
+    await openActions(origin);
+    await click('task-transfer-button');
+    const target = origin === 'card' ? advisorTarget : queueTarget;
+    if (origin === 'drawer') {
+      await act(() => {
+        const select = selector();
+        select.value = target.id;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(dispatchAdvisor().checked).toBe(false);
+      expect(dispatchAdvisor().disabled).toBe(true);
+      const hint = document.getElementById(dispatchAdvisor().getAttribute('aria-describedby')!);
+      expect(hint?.textContent).toBe('The selected workspace has no Advisor pane.');
+    }
+    await click('transfer-task-submit');
+    expect(apiClient.transferTask).toHaveBeenCalledExactlyOnceWith(source.id, inboxTask.id, {
+      targetWorkspaceId: target.id,
+      dispatchToAdvisor: origin === 'card',
+    });
+    expect(query(card(inboxTask))).toBeNull();
+    expect(query('transfer-task-modal')).toBeNull();
+    expect(useAppStore.getState().activeWorkspaceId).toBe(source.id);
+  });
+
+  it.each(['dirty', 'ahead', 'in_use', 'unverifiable'] as const)('localizes a %s conflict and preserves the source task', async (reason) => {
+    await act(() => useAppStore.setState({ locale: 'zh-CN' }));
+    const request = Promise.withResolvers<TransferTaskResponse>();
+    vi.mocked(apiClient.transferTask).mockReturnValueOnce(request.promise);
+    await openActions('card');
+    await click('task-transfer-button');
+    await click('transfer-task-submit');
+    expect(submitTransfer().disabled).toBe(true);
+    expect(dispatchAdvisor().disabled).toBe(true);
+    expect(selector().disabled).toBe(true);
+    const form = submitTransfer().form!;
+    await press(form, 'Escape');
+    expect(query('transfer-task-modal')).not.toBeNull();
+    await act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(apiClient.transferTask).toHaveBeenCalledTimes(1);
+
+    await act(() => request.reject(new ApiClientError(409, 'TASK_TRANSFER_HAS_CODE_CHANGES', 'Backend conflict', { reason })));
+    expect(byId('transfer-task-modal').querySelector('[role="alert"]')?.textContent)
+      .toBe(translate('zh-CN', `board.transferTask.error.${reason}`));
+    expect(selector().value).toBe(advisorTarget.id);
+    expect(dispatchAdvisor().checked).toBe(true);
+    expect(submitTransfer().disabled).toBe(false);
+    expect(document.activeElement).toBe(submitTransfer());
+    expect(query(card(inboxTask))).not.toBeNull();
+  });
+
+  it('keeps a new workspace’s transfer dialog open when the previous workspace’s request completes', async () => {
+    const pending = Promise.withResolvers<TransferTaskResponse>();
+    vi.mocked(apiClient.transferTask).mockReturnValueOnce(pending.promise);
+    await openActions('card');
+    await click('task-transfer-button');
+    await click('transfer-task-submit');
+
+    await act(() => useAppStore.setState({ activeWorkspaceId: advisorTarget.id, loadingSnapshot: true }));
+    expect(query('transfer-task-modal')).toBeNull();
+    expect(query(cardMenu(inboxTask))).toBeNull();
+    const nextTask = makeTask('next-task', advisorTarget.id);
+    await act(() => useAppStore.setState({ activeWorkspace: advisorTarget, tasks: [nextTask], loadingSnapshot: false }));
+    await click(cardMenu(nextTask));
+    await click('task-transfer-button');
+    expect(selector().value).toBe(source.id);
+
+    await act(() => pending.resolve({
+      task: makeTask('transferred-inbox', advisorTarget.id),
+      deletedSourceTaskId: inboxTask.id,
+    }));
+    expect(byId('transfer-task-modal').textContent).toContain(nextTask.title);
+    expect(selector().value).toBe(source.id);
+    await click('transfer-task-submit');
+    expect(apiClient.transferTask).toHaveBeenNthCalledWith(1, source.id, inboxTask.id, {
+      targetWorkspaceId: advisorTarget.id, dispatchToAdvisor: true,
+    });
+    expect(apiClient.transferTask).toHaveBeenNthCalledWith(2, advisorTarget.id, nextTask.id, {
+      targetWorkspaceId: source.id, dispatchToAdvisor: false,
+    });
+  });
+});

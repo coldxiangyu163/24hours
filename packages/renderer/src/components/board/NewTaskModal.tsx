@@ -48,13 +48,21 @@ interface NewTaskModalProps {
 export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const workspaces = useAppStore((s) => s.workspaces);
   const createTask = useAppStore((s) => s.createTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
 
-  const advisorPane = activeWorkspace?.panes.find((p) => p.role === 'advisor');
-  const devPane = activeWorkspace?.panes.find((p) => p.role === 'dev');
-  const workspaceId = activeWorkspace?.id;
-  const defaultDispatchTarget: DispatchTarget = advisorPane ? 'advisor' : 'none';
+  const openingWorkspaceId = activeWorkspace?.id;
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
+  const targetWorkspaceId = selectedWorkspaceId ?? openingWorkspaceId;
+  const selectedWorkspace = targetWorkspaceId === openingWorkspaceId
+    ? activeWorkspace
+    : workspaces.find((workspace) => workspace.id === targetWorkspaceId);
+  const advisorPane = selectedWorkspace?.panes.find((pane) => pane.role === 'advisor');
+  const devPane = selectedWorkspace?.panes.find((pane) => pane.role === 'dev');
+  const defaultDispatchTarget: DispatchTarget = advisorPane
+    ? 'advisor'
+    : devPane && targetWorkspaceId !== openingWorkspaceId ? 'dev' : 'none';
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -64,7 +72,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [branchName, setBranchName] = useState('');
   const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
-  const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget>(defaultDispatchTarget);
+  const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<'empty' | 'create' | null>(null);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -74,16 +82,16 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   useLayoutEffect(() => {
     submitInFlight.current = false;
     setSubmitting(false);
+    setSelectedWorkspaceId(null);
+    setDispatchTarget(null);
     return () => {
       // Invalidate callbacks even when React unmounts and later recreates this workspace's modal.
       modalSessionRef.current += 1;
     };
-  }, [open, workspaceId]);
+  }, [open, openingWorkspaceId]);
 
   useEffect(() => {
-    if (!open || !workspaceId) return;
-    const workspace = useAppStore.getState().activeWorkspace;
-    setDispatchTarget(workspace?.panes.some((p) => p.role === 'advisor') ? 'advisor' : 'none');
+    if (!open || !openingWorkspaceId) return;
     setError(null);
     setDragOver(false);
     const opener = document.activeElement;
@@ -92,7 +100,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       window.cancelAnimationFrame(frame);
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-  }, [open, workspaceId]);
+  }, [open, openingWorkspaceId]);
 
   useEffect(() => {
     if (!open) return;
@@ -108,14 +116,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
 
   if (!open || !activeWorkspace) return null;
 
+  const preferredDispatchTarget = dispatchTarget ?? defaultDispatchTarget;
   const effectiveDispatchTarget: DispatchTarget =
-    dispatchTarget === 'advisor' && !advisorPane
-      ? devPane
-        ? 'dev'
-        : 'none'
-      : dispatchTarget === 'dev' && !devPane
-        ? 'none'
-        : dispatchTarget;
+    preferredDispatchTarget === 'advisor' && !advisorPane
+      ? devPane ? 'dev' : 'none'
+      : preferredDispatchTarget === 'dev' && !devPane
+        ? targetWorkspaceId === openingWorkspaceId ? 'none' : defaultDispatchTarget
+        : preferredDispatchTarget;
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const submitShortcut = isMac ? '⌘↵' : 'Ctrl↵';
@@ -144,9 +151,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const missingContent = error === 'empty' && !hasContent;
 
   const submitTask = async () => {
-    const submitWorkspaceId = activeWorkspace.id;
     const submitSession = modalSessionRef.current;
-    if (submitInFlight.current || useAppStore.getState().activeWorkspaceId !== submitWorkspaceId) return;
+    if (!selectedWorkspace || submitInFlight.current ||
+        useAppStore.getState().activeWorkspaceId !== openingWorkspaceId) return;
+    const submitWorkspaceId = selectedWorkspace.id;
     if (!hasContent) {
       setError('empty');
       titleInput.current?.focus();
@@ -178,7 +186,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
 
     if (
       modalSessionRef.current === submitSession &&
-      useAppStore.getState().activeWorkspaceId === submitWorkspaceId
+      useAppStore.getState().activeWorkspaceId === openingWorkspaceId
     ) {
       submitInFlight.current = false;
       setSubmitting(false);
@@ -197,7 +205,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     }
 
     // The handoff belongs to the saved task, even after its originating dialog has closed.
-    if (!created || !target) return;
+    if (!created || created.workspaceId !== submitWorkspaceId || !target) return;
     const message = effectiveDispatchTarget === 'advisor'
       ? `New incoming task [${created.title}]: ${created.description || 'Please inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
       : `Task [${created.title}]: ${created.description || 'Please inspect and implement according to repo conventions.'}`;
@@ -297,9 +305,31 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-2.5">
           <div className="flex min-w-0 items-center gap-2 text-sm text-[var(--text-muted)]">
-            <span className="truncate text-[var(--text-secondary)]" title={activeWorkspace.name}>
-              {activeWorkspace.name}
-            </span>
+            {workspaces.length >= 2 || !selectedWorkspace ? (
+              <select
+                data-testid="new-task-workspace-select"
+                aria-label={t('board.newTaskModal.targetWorkspace')}
+                title={selectedWorkspace?.name}
+                value={targetWorkspaceId}
+                disabled={submitting}
+                onChange={(event) => setSelectedWorkspaceId(event.target.value)}
+                className="h-8 min-w-0 max-w-64 truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] pointer-coarse:h-11"
+              >
+                {!selectedWorkspace && (
+                  <option value={targetWorkspaceId} disabled>{t('board.newTaskModal.targetUnavailable')}</option>
+                )}
+                {!workspaces.some((workspace) => workspace.id === openingWorkspaceId) && (
+                  <option value={openingWorkspaceId}>{activeWorkspace.name}</option>
+                )}
+                {workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
+                ))}
+              </select>
+            ) : (
+              <span className="truncate text-[var(--text-secondary)]" title={selectedWorkspace.name}>
+                {selectedWorkspace.name}
+              </span>
+            )}
             <span aria-hidden="true" className="text-[var(--text-faint)]">
               /
             </span>
@@ -371,7 +401,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             <NativeAttachmentStrip
               attachments={attachments}
               onChange={setAttachments}
-              defaultPath={activeWorkspace.repoPath}
+              defaultPath={selectedWorkspace?.repoPath}
               showEmptyPicker
               testIdPrefix="new-task-attachments"
             />
@@ -491,7 +521,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               <button
                 type="submit"
                 data-testid="create-task-submit"
-                disabled={submitting}
+                disabled={submitting || !selectedWorkspace}
                 className="inline-flex h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md bg-[var(--accent-fg)] px-3.5 text-xs font-semibold text-[var(--bg-surface)] transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-wait disabled:opacity-60 dark:bg-[var(--accent)]"
               >
                 <span>

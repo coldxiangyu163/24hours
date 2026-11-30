@@ -1,7 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import {
@@ -10,7 +19,16 @@ import {
   type MergeTaskResponse,
   type VerifyTaskResponse,
 } from '@24hours/shared';
-import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+import { execFileCapture } from '../src/execUtil.js';
+import { GitManager } from '../src/gitManager.js';
+import type { PtyManager } from '../src/ptyManager.js';
+import {
+  DaemonStore,
+  openDaemonDatabase,
+  startDaemonServer,
+  type DaemonDatabase,
+  type DaemonServerHandle,
+} from '../src/index.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -208,6 +226,278 @@ describe('Cross-platform GitManager worktree, verify, and SHA-bound human merge 
     expect(result.passed).toBe(false);
     expect(result.steps[0].timedOut).toBe(true);
     expect(result.steps[0].durationMs).toBeLessThan(3_000);
+  });
+});
+
+describe('Git task transfer safety', () => {
+  let database: DaemonDatabase | undefined;
+
+  afterEach(() => {
+    database?.close();
+    database = undefined;
+  });
+
+  async function taskCheckout(repoPath = initTempGitRepo()) {
+    database = openDaemonDatabase(':memory:');
+    const store = new DaemonStore(database);
+    const gitManager = new GitManager(store);
+    const workspace = store.createWorkspace({ name: 'Source', repoPath });
+    const task = store.createTask(workspace.id, { title: 'Transfer this task' })!;
+    const checkout = await gitManager.ensureTaskWorktree(workspace, task);
+    return { store, gitManager, workspace, ...checkout };
+  }
+
+  function removalGuard(onScan?: () => void): Pick<PtyManager, 'withWorktreeRemovalLock'> {
+    return {
+      async withWorktreeRemovalLock(_paths, verify, remove) {
+        if (!await verify()) return;
+        onScan?.();
+        await remove(() => true);
+      },
+    };
+  }
+
+  function gitlinkRepo() {
+    const repoDir = initTempGitRepo();
+    const gitlinkPath = process.platform === 'win32' ? 'deps/local project' : 'deps/local\tproject\nµ';
+    const commit = git(repoDir, ['rev-parse', 'HEAD']);
+    git(repoDir, ['update-index', '--add', '--cacheinfo', '160000', commit, gitlinkPath]);
+    git(repoDir, ['commit', '-m', 'Track a submodule path']);
+    return { repoDir, gitlinkPath };
+  }
+
+  it.each(['assume-unchanged', 'skip-worktree'])('rejects a file hidden by %s', async (flag) => {
+    const repoDir = initTempGitRepo();
+    const filename = process.platform === 'win32' ? 'tracked.txt' : 'tracked\ns entry.txt';
+    writeFileSync(join(repoDir, filename), 'committed\n');
+    git(repoDir, ['add', '--', filename]);
+    git(repoDir, ['commit', '-m', 'Add a tracked file']);
+    const { gitManager, workspace, task, worktreePath } = await taskCheckout(repoDir);
+    await expect(gitManager.checkTaskTransfer(workspace, task)).resolves.toMatchObject({
+      checkedHeadSha: git(repoDir, ['rev-parse', 'HEAD']),
+    });
+
+    git(worktreePath, ['update-index', `--${flag}`, '--', filename]);
+    writeFileSync(join(worktreePath, filename), 'hidden changes\n');
+    expect(git(worktreePath, ['status', '--porcelain'])).toBe('');
+    await expect(gitManager.checkTaskTransfer(workspace, task)).rejects.toMatchObject({
+      code: 'TASK_TRANSFER_HAS_CODE_CHANGES',
+      details: { reason: 'unverifiable' },
+    });
+  });
+
+  it('checks the actual checkout root for a workspace in a Git subdirectory', async () => {
+    const repoDir = initTempGitRepo();
+    const subdir = join(repoDir, 'src');
+    mkdirSync(subdir);
+    writeFileSync(join(subdir, 'app.txt'), 'tracked\n');
+    git(repoDir, ['add', 'src']);
+    git(repoDir, ['commit', '-m', 'Add a workspace subdirectory']);
+    const { gitManager, workspace, task, worktreePath, branchName } = await taskCheckout(subdir);
+    const headSha = git(repoDir, ['rev-parse', 'HEAD']);
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+    expect(check).toMatchObject({
+      worktreePaths: [realpathSync.native(worktreePath)],
+      cleanupPath: realpathSync.native(worktreePath),
+      cleanupGitDir: realpathSync.native(git(worktreePath, ['rev-parse', '--absolute-git-dir'])),
+      checkedHeadSha: headSha,
+      defaultSha: headSha,
+    });
+    await expect(gitManager.checkTaskTransfer(workspace, { ...task, worktreePath: join(worktreePath, 'src') }))
+      .rejects.toMatchObject({ details: { reason: 'unverifiable' } });
+
+    await gitManager.removeTransferredWorktree(workspace, task, check, removalGuard());
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(git(repoDir, ['rev-parse', `refs/heads/${branchName}`])).toBe(headSha);
+  });
+
+  it('retains a checkout containing an attachment on an archived task in another workspace', async () => {
+    const { store, gitManager, workspace, task, worktreePath } = await taskCheckout();
+    const other = store.createWorkspace({ name: 'Archive', repoPath: initTempGitRepo() });
+    const path = join(worktreePath, 'README.md');
+    const archived = store.createTask(other.id, {
+      title: 'Archived reference',
+      attachments: [{ id: 'archive-attachment', path, name: 'README.md', kind: 'file' }],
+    })!;
+    store.updateTask(other.id, archived.id, { archived: true });
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+
+    await gitManager.removeTransferredWorktree(workspace, task, check, removalGuard());
+    expect(readFileSync(path, 'utf8')).toBe('# Demo Repo\n');
+  });
+
+  it.skipIf(process.platform === 'win32').each(['attachment', 'workspace'])(
+    'retains a checkout which an external %s path traverses through symlinks',
+    async (reference) => {
+      const repoDir = initTempGitRepo();
+      const outside = makeTempDir('24h-git-outside-');
+      const child = join(outside, 'child');
+      mkdirSync(child);
+      writeFileSync(join(outside, 'notes.txt'), 'outside the worktree\n');
+      symlinkSync(child, join(repoDir, 'external'), 'dir');
+      git(repoDir, ['add', 'external']);
+      git(repoDir, ['commit', '-m', 'Add a tracked directory symlink']);
+      const { store, gitManager, workspace, task, worktreePath } = await taskCheckout(repoDir);
+      const aliases = makeTempDir('24h-git-aliases-');
+      const alias = join(aliases, 'alias');
+      symlinkSync(`${relative(aliases, worktreePath)}/external/..`, alias, 'dir');
+      const path = join(alias, 'notes.txt');
+      expect(realpathSync.native(path)).toBe(realpathSync.native(join(outside, 'notes.txt')));
+      let referenceId: string;
+      if (reference === 'attachment') {
+        referenceId = store.createTask(workspace.id, {
+          title: 'Linked notes',
+          attachments: [{ id: 'linked-attachment', path, name: 'notes.txt', kind: 'file' }],
+        })!.id;
+      } else {
+        referenceId = store.createWorkspace({ name: 'Alias workspace', repoPath: alias }).id;
+      }
+      const check = await gitManager.checkTaskTransfer(workspace, task);
+
+      await gitManager.removeTransferredWorktree(workspace, task, check, removalGuard());
+      expect(readFileSync(path, 'utf8')).toBe('outside the worktree\n');
+
+      if (reference === 'attachment') store.deleteTask(workspace.id, referenceId);
+      else store.deleteWorkspace(referenceId);
+      await gitManager.removeTransferredWorktree(workspace, task, check, removalGuard());
+      expect(existsSync(worktreePath)).toBe(false);
+    },
+  );
+
+  it('cleans up when unrelated attachment paths are missing or cyclic', async () => {
+    const { store, gitManager, workspace, task, worktreePath } = await taskCheckout();
+    const outside = makeTempDir('24h-git-unrelated-');
+    const loop = join(outside, 'loop');
+    if (process.platform !== 'win32') symlinkSync('loop', loop);
+    store.createTask(workspace.id, {
+      title: 'Unrelated references',
+      attachments: [
+        { id: 'missing-attachment', path: join(outside, 'missing', 'file.txt'), name: 'missing.txt', kind: 'file' },
+        { id: 'loop-attachment', path: join(loop, 'file.txt'), name: 'loop.txt', kind: 'file' },
+      ],
+    });
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+
+    await gitManager.removeTransferredWorktree(workspace, task, check, removalGuard());
+    expect(existsSync(worktreePath)).toBe(false);
+  });
+
+  it('retains a checkout when it gains a commit during the cleanup occupancy check', async () => {
+    const { gitManager, workspace, task, worktreePath, branchName } = await taskCheckout();
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+
+    await expect(gitManager.removeTransferredWorktree(workspace, task, check, removalGuard(() => {
+      git(worktreePath, ['commit', '--allow-empty', '-m', 'Just committed']);
+      git(workspace.repoPath, ['merge', '--ff-only', branchName]);
+    }))).rejects.toThrow('changed before cleanup');
+    expect(git(worktreePath, ['log', '-1', '--format=%s'])).toBe('Just committed');
+  });
+
+  it.each(['dirty', 'unverifiable'])('rechecks a %s worktree after the cleanup occupancy check', async (reason) => {
+    const { gitManager, workspace, task, worktreePath } = await taskCheckout();
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+    const file = join(worktreePath, 'README.md');
+
+    await expect(gitManager.removeTransferredWorktree(workspace, task, check, removalGuard(() => {
+      if (reason === 'unverifiable') git(worktreePath, ['update-index', '--skip-worktree', 'README.md']);
+      writeFileSync(file, 'late edit\n');
+    }))).rejects.toMatchObject({ details: { reason } });
+    expect(readFileSync(file, 'utf8')).toBe('late edit\n');
+  });
+
+  it.each(['Git recheck', 'final process scan'])('retains ignored files created during the %s', async (phase) => {
+    const { gitManager, workspace, task, worktreePath } = await taskCheckout();
+    git(workspace.repoPath, ['config', 'core.excludesFile', join(workspace.repoPath, '.git', 'extra-excludes')]);
+    writeFileSync(join(workspace.repoPath, '.git', 'extra-excludes'), 'notes.local\n');
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+    const note = join(worktreePath, 'notes.local');
+    const writeNote = () => writeFileSync(note, 'local note\n');
+    if (phase === 'Git recheck') {
+      gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+        const result = await execFileCapture('git', args, { cwd, timeoutMs });
+        if (cwd === check.cleanupPath && args[0] === 'status') writeNote();
+        return result;
+      });
+    }
+
+    await gitManager.removeTransferredWorktree(
+      workspace, task, check, removalGuard(phase === 'final process scan' ? writeNote : undefined),
+    );
+    expect(readFileSync(note, 'utf8')).toBe('local note\n');
+  });
+
+  it('preserves a gitlink that gains local files during the final ignored-file scan', async () => {
+    const { repoDir, gitlinkPath } = gitlinkRepo();
+    const { gitManager, workspace, task, worktreePath } = await taskCheckout(repoDir);
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+    const note = join(worktreePath, gitlinkPath, 'local note.txt');
+    let occupancyChecked = false;
+    gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+      const result = await execFileCapture('git', args, { cwd, timeoutMs });
+      if (occupancyChecked && cwd === check.cleanupPath && args[0] === 'ls-files' && args.includes('--ignored')) {
+        writeFileSync(note, 'local work\n');
+      }
+      return result;
+    });
+
+    const guard = removalGuard(() => { occupancyChecked = true; });
+    await expect(gitManager.removeTransferredWorktree(workspace, task, check, guard))
+      .rejects.toMatchObject({ details: { reason: 'dirty' } });
+    expect(git(worktreePath, ['status', '--porcelain', '--ignore-submodules=none'])).toBe('');
+    expect(readFileSync(note, 'utf8')).toBe('local work\n');
+
+    gitManager.setGitRunner();
+    rmSync(note);
+    await gitManager.removeTransferredWorktree(workspace, task, check, removalGuard());
+    expect(existsSync(worktreePath)).toBe(false);
+  });
+
+  it('fails closed when a gitlink directory is replaced with a file', async () => {
+    const { repoDir, gitlinkPath } = gitlinkRepo();
+    const { gitManager, workspace, task, worktreePath } = await taskCheckout(repoDir);
+    const path = join(worktreePath, gitlinkPath);
+    rmSync(path, { recursive: true });
+    writeFileSync(path, 'local data\n');
+
+    await expect(gitManager.checkTaskTransfer(workspace, task))
+      .rejects.toMatchObject({ details: { reason: 'unverifiable' } });
+    expect(readFileSync(path, 'utf8')).toBe('local data\n');
+  });
+
+  it('preserves a Git metadata attachment added during the final cleanup check', async () => {
+    const { store, gitManager, workspace, task, worktreePath } = await taskCheckout();
+    const check = await gitManager.checkTaskTransfer(workspace, task);
+    const path = join(check.cleanupGitDir!, 'HEAD');
+    const pane = workspace.panes[0];
+    const handoff = {
+      workspaceId: workspace.id,
+      toPaneId: pane.id,
+      toRole: pane.role,
+      kind: 'assign' as const,
+      message: 'Inspect the checkout',
+      attachments: [{ id: 'gitdir-attachment', path, name: 'HEAD', kind: 'file' as const }],
+    };
+    let occupancyChecked = false;
+    let handoffId: string | undefined;
+    gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+      const result = await execFileCapture('git', args, { cwd, timeoutMs });
+      if (occupancyChecked && cwd === check.cleanupPath && args[0] === 'ls-files' && args.includes('--ignored')) {
+        handoffId = store.createHandoff(handoff).id;
+      }
+      return result;
+    });
+
+    const guard = removalGuard(() => { occupancyChecked = true; });
+    await gitManager.removeTransferredWorktree(workspace, task, check, guard);
+    expect(handoffId).toBeDefined();
+    expect(existsSync(path)).toBe(true);
+
+    gitManager.setGitRunner();
+    store.updateHandoff(handoffId!, { deliveryStatus: 'cancelled' });
+    store.createHandoff({ ...handoff, deliveryStatus: 'failed' });
+    await gitManager.removeTransferredWorktree(workspace, task, check, removalGuard());
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(path)).toBe(false);
   });
 });
 
