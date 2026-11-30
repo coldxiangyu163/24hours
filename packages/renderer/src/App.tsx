@@ -37,7 +37,9 @@ export const HIDDEN_PTY_PAUSE_DELAY_MS = 5_000;
 const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
 function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
-  for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')) {
+  for (const dialog of document.querySelectorAll<HTMLElement>(
+    '[role="dialog"][aria-modal="true"], [data-testid="task-detail-drawer"]',
+  )) {
     if (
       !excludedContainer?.contains(dialog) &&
       dialog.checkVisibility?.({ visibilityProperty: true }) !== false
@@ -122,9 +124,11 @@ export function App() {
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
   const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | null>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const commandPaletteRef = useRef<HTMLDivElement>(null);
   const mobileNavOpen = navigationDialog === 'drawer';
   const commandPaletteOpen = navigationDialog === 'palette';
   const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
+  const canOpenCommandPalette = useCallback(() => !hasVisibleModal(sidebarRef.current), []);
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
   const workspaceInert = taskDialogVisible || commandPaletteOpen;
@@ -223,7 +227,7 @@ export function App() {
 
       e.preventDefault();
       if (action === 'toggle-palette') {
-        if (!commandPaletteOpen && hasVisibleModal(sidebarRef.current)) return;
+        if (!commandPaletteOpen && !canOpenCommandPalette()) return;
         setNavigationDialog((open) => open === 'palette' ? null : 'palette');
         return;
       }
@@ -319,7 +323,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setActiveView, closeNavigationDialog, mobileNavOpen, commandPaletteOpen]);
+  }, [setActiveView, closeNavigationDialog, mobileNavOpen, commandPaletteOpen, canOpenCommandPalette]);
 
   // Initial data bootstrap & WebSocket connection
   useEffect(() => {
@@ -414,7 +418,9 @@ export function App() {
           onQuickNewTask={() => {
             if (!hasVisibleModal()) setNewTaskModalOpen(true);
           }}
-          onOpenCommandPalette={() => setNavigationDialog('palette')}
+          onOpenCommandPalette={() => {
+            if (canOpenCommandPalette()) setNavigationDialog('palette');
+          }}
           onOpenMobileNav={() => setNavigationDialog('drawer')}
         />
         <UntrustedRepoConfigBanner />
@@ -453,12 +459,16 @@ export function App() {
       </div>
 
       {/* Global Modals & Overlays */}
-      <CommandPalette
-        open={commandPaletteOpen}
-        onClose={closeNavigationDialog}
-        onNewTask={() => setNewTaskModalOpen(true)}
-        onNewPatrol={() => setNewPatrolModalOpen(true)}
-      />
+      <div ref={commandPaletteRef} className="contents">
+        <CommandPalette
+          open={commandPaletteOpen}
+          onClose={closeNavigationDialog}
+          onNewTask={() => {
+            if (!hasVisibleModal(commandPaletteRef.current)) setNewTaskModalOpen(true);
+          }}
+          onNewPatrol={() => setNewPatrolModalOpen(true)}
+        />
+      </div>
       <NewWorkspaceModal />
       <ShortcutsAboutModal />
       {hasTaskWorkspace && (
