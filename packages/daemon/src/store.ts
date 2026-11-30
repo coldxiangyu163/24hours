@@ -93,6 +93,11 @@ function resolveNullableString(
   return value.length > 0 ? value : undefined;
 }
 
+function nextWorkspaceUpdatedAt(previous: unknown): string {
+  const previousMs = typeof previous === 'string' ? Date.parse(previous) : NaN;
+  return new Date(Math.max(Date.now(), Number.isNaN(previousMs) ? -Infinity : previousMs + 1)).toISOString();
+}
+
 function normalizeAttachments(items?: readonly TaskAttachment[]): TaskAttachment[] {
   if (!Array.isArray(items) || items.length === 0) return [];
   const seen = new Set<string>();
@@ -417,6 +422,20 @@ export class DaemonStore {
       }
       throw err;
     }
+  }
+
+  private writeWorkspaceChild<T extends PaneConfig | PatrolConfig | boolean>(workspaceId: string, write: () => T): T {
+    return this.runInTransaction(() => {
+      const result = write();
+      if (result !== false) {
+        const workspace = this.db.prepare('SELECT updated_at FROM workspaces WHERE id = ?').get(workspaceId);
+        if (workspace) {
+          this.db.prepare('UPDATE workspaces SET updated_at = ? WHERE id = ?')
+            .run(nextWorkspaceUpdatedAt(workspace.updated_at), workspaceId);
+        }
+      }
+      return result;
+    });
   }
 
   // --- Optional `.24hours/workspace.json` load / sync ---
@@ -877,7 +896,7 @@ export class DaemonStore {
 
     const inspection = inspectRepoWorkspaceConfig(existing.repoPath);
     const repoCfg = inspection.raw;
-    const now = new Date().toISOString();
+    const now = nextWorkspaceUpdatedAt(existing.updatedAt);
     const appliedPatrols: PatrolConfig[] = [];
 
     const updated = this.runInTransaction(() => {
@@ -1007,7 +1026,7 @@ export class DaemonStore {
     const existing = this.getWorkspace(id);
     if (!existing) return undefined;
 
-    const now = new Date().toISOString();
+    const now = nextWorkspaceUpdatedAt(existing.updatedAt);
     const name = req.name !== undefined ? req.name.trim() : existing.name;
     const defaultBranch =
       req.defaultBranch !== undefined ? req.defaultBranch.trim() : existing.defaultBranch;
@@ -1133,7 +1152,7 @@ export class DaemonStore {
   createPane(workspaceId: string, req: CreatePaneRequest): PaneConfig | undefined {
     const ws = this.getWorkspace(workspaceId);
     if (!ws) return undefined;
-    const pane = this.insertPaneRow(workspaceId, req);
+    const pane = this.writeWorkspaceChild(workspaceId, () => this.insertPaneRow(workspaceId, req));
     const updatedWs = this.getWorkspace(workspaceId);
     if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
     return pane;
@@ -1159,33 +1178,32 @@ export class DaemonStore {
     const order = req.order ?? existing.order;
     const adapterChanged = adapterId !== existing.adapterId;
 
-    this.db
-      .prepare(
-        `UPDATE panes SET
-          name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
-          env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_restart = ?,
-          persistent = ?, session_id = ?, sort_order = ?, updated_at = ?
-         WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(
-        name,
-        adapterId,
-        command ?? null,
-        args ? JSON.stringify(args) : null,
-        model ?? null,
-        cwd ?? null,
-        env ? JSON.stringify(env) : null,
-        systemPrompt ?? null,
-        tab ?? null,
-        permissionScope,
-        autoRestart ? 1 : 0,
-        persistent ? 1 : 0,
-        adapterChanged ? null : (existing.sessionId ?? null),
-        order,
-        now,
-        workspaceId,
-        paneId,
-      );
+    const update = this.db.prepare(
+      `UPDATE panes SET
+        name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
+        env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_restart = ?,
+        persistent = ?, session_id = ?, sort_order = ?, updated_at = ?
+       WHERE workspace_id = ? AND id = ?`,
+    );
+    this.writeWorkspaceChild(workspaceId, () => Number(update.run(
+      name,
+      adapterId,
+      command ?? null,
+      args ? JSON.stringify(args) : null,
+      model ?? null,
+      cwd ?? null,
+      env ? JSON.stringify(env) : null,
+      systemPrompt ?? null,
+      tab ?? null,
+      permissionScope,
+      autoRestart ? 1 : 0,
+      persistent ? 1 : 0,
+      adapterChanged ? null : (existing.sessionId ?? null),
+      order,
+      now,
+      workspaceId,
+      paneId,
+    ).changes) > 0);
 
     const updated = this.getPane(paneId)!;
     const updatedWs = this.getWorkspace(workspaceId);
@@ -1225,10 +1243,8 @@ export class DaemonStore {
   }
 
   deletePane(workspaceId: string, paneId: string): boolean {
-    const res = this.db
-      .prepare('DELETE FROM panes WHERE workspace_id = ? AND id = ?')
-      .run(workspaceId, paneId);
-    const deleted = Number(res.changes ?? 0) > 0;
+    const remove = this.db.prepare('DELETE FROM panes WHERE workspace_id = ? AND id = ?');
+    const deleted = this.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, paneId).changes) > 0);
     if (deleted) {
       const updatedWs = this.getWorkspace(workspaceId);
       if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
@@ -1878,7 +1894,7 @@ export class DaemonStore {
 
   createPatrol(workspaceId: string, req: CreatePatrolRequest): PatrolConfig | undefined {
     if (!this.getWorkspace(workspaceId)) return undefined;
-    return this.insertPatrolRow(workspaceId, req);
+    return this.writeWorkspaceChild(workspaceId, () => this.insertPatrolRow(workspaceId, req));
   }
 
   updatePatrol(
@@ -1904,30 +1920,29 @@ export class DaemonStore {
     const dedupWindowSeconds = req.dedupWindowSeconds ?? existing.dedupWindowSeconds;
     const timeoutMs = req.timeoutMs === undefined ? existing.timeoutMs : (req.timeoutMs ?? undefined);
 
-    this.db
-      .prepare(
-        `UPDATE patrols SET
-          name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
-          target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
-          prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, updated_at = ?
-         WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(
-        name,
-        enabled ? 1 : 0,
-        intervalSeconds,
-        command ?? null,
-        url ?? null,
-        targetPaneId ?? null,
-        createTaskOnTrigger ? 1 : 0,
-        wakePaneOnTrigger ? 1 : 0,
-        promptTemplate ?? null,
-        dedupWindowSeconds,
-        timeoutMs ?? null,
-        now,
-        workspaceId,
-        patrolId,
-      );
+    const update = this.db.prepare(
+      `UPDATE patrols SET
+        name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
+        target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
+        prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, updated_at = ?
+       WHERE workspace_id = ? AND id = ?`,
+    );
+    this.writeWorkspaceChild(workspaceId, () => Number(update.run(
+      name,
+      enabled ? 1 : 0,
+      intervalSeconds,
+      command ?? null,
+      url ?? null,
+      targetPaneId ?? null,
+      createTaskOnTrigger ? 1 : 0,
+      wakePaneOnTrigger ? 1 : 0,
+      promptTemplate ?? null,
+      dedupWindowSeconds,
+      timeoutMs ?? null,
+      now,
+      workspaceId,
+      patrolId,
+    ).changes) > 0);
 
     return this.getPatrol(patrolId)!;
   }
@@ -1959,10 +1974,8 @@ export class DaemonStore {
   }
 
   deletePatrol(workspaceId: string, patrolId: string): boolean {
-    const res = this.db
-      .prepare('DELETE FROM patrols WHERE workspace_id = ? AND id = ?')
-      .run(workspaceId, patrolId);
-    return Number(res.changes ?? 0) > 0;
+    const remove = this.db.prepare('DELETE FROM patrols WHERE workspace_id = ? AND id = ?');
+    return this.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, patrolId).changes) > 0);
   }
 
   addPatrolRun(run: Omit<PatrolRun, 'id'>): PatrolRun {

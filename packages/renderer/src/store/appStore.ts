@@ -507,9 +507,11 @@ function buildHandoffDeliveryToast(
 // List requests supersede one another. Live mutations only supersede affected records.
 let workspaceListRequestSeq = 0;
 let workspaceListSync: 'startup' | 'reconnect' | undefined;
+// Request starts and live events share a clock for ordering equal server timestamps.
 let workspaceEventSeq = 0;
 let workspaceTargetSeq = 0;
 const workspaceMutationSeq = new Map<string, number>();
+const workspaceConfigCommitStartSeq = new Map<string, number>();
 const workspaceDeletedSeq = new Map<string, number>();
 const paneStatusMutationSeq = new Map<string, number>();
 let pendingLocalCreateCount = 0;
@@ -543,16 +545,21 @@ export function resetWorkspaceSync(): void {
   workspaceListRequestSeq++;
   workspaceListSync = undefined;
   workspaceMutationSeq.clear();
+  workspaceConfigCommitStartSeq.clear();
   workspaceDeletedSeq.clear();
   paneStatusMutationSeq.clear();
   pendingLocalCreateCount = 0;
   beginWorkspaceSelection();
 }
 
-function recordWorkspaceMutation(workspaceId: string): number {
-  const seq = ++workspaceEventSeq;
-  workspaceMutationSeq.set(workspaceId, seq);
-  return seq;
+function recordWorkspaceMutation(workspaceId: string): void {
+  workspaceMutationSeq.set(workspaceId, ++workspaceEventSeq);
+}
+
+function recordWorkspaceDeletion(workspaceId: string): void {
+  workspaceDeletedSeq.set(workspaceId, ++workspaceEventSeq);
+  workspaceMutationSeq.delete(workspaceId);
+  workspaceConfigCommitStartSeq.delete(workspaceId);
 }
 
 function workspaceDeletedAfter(workspaceId: string, seq: number): boolean {
@@ -561,6 +568,37 @@ function workspaceDeletedAfter(workspaceId: string, seq: number): boolean {
 
 function workspaceMutatedAfter(workspaceId: string, seq: number): boolean {
   return (workspaceMutationSeq.get(workspaceId) ?? 0) > seq;
+}
+
+function workspaceConfigTimestamp(workspace: WorkspaceConfig): number {
+  const updated = Date.parse(workspace.updatedAt);
+  let latest = Number.isNaN(updated) ? -Infinity : updated;
+  for (const configs of [workspace.panes, workspace.patrols]) {
+    for (const config of configs) {
+      if (!('updatedAt' in config) || typeof config.updatedAt !== 'string') continue;
+      const timestamp = Date.parse(config.updatedAt);
+      if (timestamp > latest) latest = timestamp;
+    }
+  }
+  return latest === -Infinity ? 0 : latest;
+}
+
+function chooseWorkspaceConfig(
+  current: WorkspaceConfig | undefined,
+  incoming: WorkspaceConfig,
+  startSeq: number,
+): WorkspaceConfig {
+  const { id } = incoming;
+  if (current) {
+    const incomingTs = workspaceConfigTimestamp(incoming);
+    const currentTs = workspaceConfigTimestamp(current);
+    if (incomingTs < currentTs || (incomingTs === currentTs &&
+        ((workspaceConfigCommitStartSeq.get(id) ?? 0) > startSeq || workspaceMutatedAfter(id, startSeq)))) {
+      return current;
+    }
+  }
+  workspaceConfigCommitStartSeq.set(id, startSeq);
+  return incoming;
 }
 
 function displayedWorkspaceId(state: AppState): string | null {
@@ -666,11 +704,12 @@ function applyWorkspaceConfig(state: AppState, workspace: WorkspaceConfig, updat
 
 function commitWorkspaceEdit(workspace: WorkspaceConfig, seqBefore: number): boolean {
   const state = useAppStore.getState();
-  if (seqBefore < workspaceTargetSeq || workspaceDeletedAfter(workspace.id, seqBefore) ||
-      !state.workspaces.some((item) => item.id === workspace.id)) return false;
-  if (!workspaceMutatedAfter(workspace.id, seqBefore)) {
+  const current = state.workspaces.find((item) => item.id === workspace.id);
+  if (!current || seqBefore < workspaceTargetSeq || workspaceDeletedAfter(workspace.id, seqBefore)) return false;
+  const chosen = chooseWorkspaceConfig(current, workspace, seqBefore);
+  if (chosen !== current) {
     recordWorkspaceMutation(workspace.id);
-    useAppStore.setState(applyWorkspaceConfig(state, workspace, true));
+    useAppStore.setState(applyWorkspaceConfig(state, chosen, true));
   }
   return true;
 }
@@ -705,31 +744,33 @@ function applyWorkspaceList(
     const current = localById.get(id);
     localById.delete(id);
     if (workspaceDeletedAfter(id, seqBefore)) continue;
-    if (current && workspaceMutatedAfter(id, seqBefore)) {
-      workspaces.push(current);
-      if (state.workspaceSummaries[id]) workspaceSummaries[id] = state.workspaceSummaries[id];
-      continue;
-    }
+    const chosen = chooseWorkspaceConfig(current, workspace, seqBefore);
+    workspaces.push(chosen);
 
-    workspaces.push(workspace);
     const summary = summaries[id];
-    const panes = mergeLivePaneStatuses(state, workspace, summary?.panes, seqBefore);
-    if (panes && panes !== summary?.panes) {
-      const existing = summary ?? state.workspaceSummaries[id];
-      workspaceSummaries[id] = {
-        ...existing,
-        openTaskCount: existing?.openTaskCount ?? 0,
-        enabledPatrolCount: existing?.enabledPatrolCount ?? workspace.patrols.filter((patrol) => patrol.enabled).length,
-        panes,
-        runningPaneCount: panes.filter((pane) => pane.status !== 'exited').length,
-      };
-    } else if (summary) {
-      workspaceSummaries[id] = summary;
-    }
+    const existing = state.workspaceSummaries[id];
+    if (!summary && !existing) continue;
+    const runtimePanes = mergeLivePaneStatuses(state, chosen, summary?.panes ?? existing?.panes, seqBefore);
+    const panes = runtimePanes && mergeWorkspacePanes(
+      chosen, new Map(runtimePanes.map((pane) => [pane.paneId, pane])),
+    );
+    const readyTaskCount = summary?.readyTaskCount ?? existing?.readyTaskCount;
+    workspaceSummaries[id] = {
+      openTaskCount: summary?.openTaskCount ?? existing?.openTaskCount ?? 0,
+      ...(readyTaskCount === undefined ? {} : { readyTaskCount }),
+      enabledPatrolCount: chosen.patrols.filter((patrol) => patrol.enabled).length,
+      ...(panes ? { panes } : {}),
+      runningPaneCount: panes
+        ? panes.filter((pane) => pane.status !== 'exited').length
+        : summary?.runningPaneCount ?? existing?.runningPaneCount ?? 0,
+    };
   }
   // Keep local arrivals missing from the captured list, in their existing order.
   for (const [id, workspace] of localById) {
-    if (!workspaceMutatedAfter(id, seqBefore) || workspaceDeletedAfter(id, seqBefore)) continue;
+    if (!workspaceMutatedAfter(id, seqBefore) || workspaceDeletedAfter(id, seqBefore)) {
+      recordWorkspaceDeletion(id);
+      continue;
+    }
     workspaces.push(workspace);
     if (state.workspaceSummaries[id]) workspaceSummaries[id] = state.workspaceSummaries[id];
   }
@@ -752,7 +793,7 @@ async function loadWorkspaceList(sync?: 'startup' | 'reconnect'): Promise<void> 
   // The winning GET also completes any startup or reconnect sync that it superseded.
   if (sync === 'startup' || !workspaceListSync) workspaceListSync = sync;
   if (sync === 'startup') useAppStore.setState({ loadingWorkspaces: true });
-  const seqBefore = workspaceEventSeq;
+  const seqBefore = ++workspaceEventSeq;
   const response = await apiClient.listWorkspaces().catch(() => undefined);
   if (reqListSeq !== workspaceListRequestSeq) return;
 
@@ -856,15 +897,13 @@ function selectWorkspaceIfEmpty(workspaceId?: string): Promise<void> | undefined
 }
 
 interface WorkspaceSnapshotVersion {
-  eventSeq: number;
-  mutationSeq: number;
+  startSeq: number;
   listed: boolean;
 }
 
 function workspaceSnapshotVersion(state: AppState, workspaceId: string): WorkspaceSnapshotVersion {
   return {
-    eventSeq: workspaceEventSeq,
-    mutationSeq: workspaceMutationSeq.get(workspaceId) ?? 0,
+    startSeq: ++workspaceEventSeq,
     listed: state.workspaces.some((workspace) => workspace.id === workspaceId),
   };
 }
@@ -875,20 +914,20 @@ function applyWorkspaceSnapshot(
   sel: number,
   reqSeq: number,
   snap: WorkspaceSnapshotResponse,
-  { eventSeq, mutationSeq, listed }: WorkspaceSnapshotVersion,
+  { startSeq, listed }: WorkspaceSnapshotVersion,
 ): Partial<AppState> {
   if (sel !== selectionSeq || reqSeq < committedSeqForSelection || state.activeWorkspaceId !== workspaceId ||
-      workspaceDeletedAfter(workspaceId, eventSeq)) return state;
+      workspaceDeletedAfter(workspaceId, startSeq)) return state;
   const currentConfig = state.workspaces.find((item) => item.id === workspaceId);
   if (listed && !currentConfig) return state;
   const isWorkspaceSwitch = state.activeWorkspace?.id !== workspaceId;
-  const newerConfig = workspaceMutatedAfter(workspaceId, mutationSeq) ? currentConfig : undefined;
-  const workspace = newerConfig ?? snap.workspace;
-  const runtimePanes = mergeLivePaneStatuses(state, workspace, snap.panes, eventSeq) ?? snap.panes;
-  const panes = newerConfig
+  const workspace = chooseWorkspaceConfig(currentConfig, snap.workspace, startSeq);
+  const keepCurrentConfig = workspace !== snap.workspace;
+  const runtimePanes = mergeLivePaneStatuses(state, workspace, snap.panes, startSeq) ?? snap.panes;
+  const panes = keepCurrentConfig
     ? mergeWorkspacePanes(workspace, new Map(runtimePanes.map((pane) => [pane.paneId, pane])))
     : runtimePanes;
-  const patrols = newerConfig?.patrols ?? snap.patrols;
+  const patrols = keepCurrentConfig ? workspace.patrols : snap.patrols;
 
   const now = Date.now();
   const paneStatusSince = { ...state.paneStatusSince };
@@ -1493,18 +1532,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!('workspaceId' in event) || event.type === 'pty:data') return;
     if (event.type === 'workspace:updated') {
       const { workspaceId, action, workspace } = event;
-      const seq = recordWorkspaceMutation(workspaceId);
       if (action === 'deleted') {
-        workspaceDeletedSeq.set(workspaceId, seq);
+        recordWorkspaceDeletion(workspaceId);
         void removeWorkspace(workspaceId);
         return;
       }
+      const seq = ++workspaceEventSeq;
       if (action === 'created') workspaceDeletedSeq.delete(workspaceId);
       if (workspaceDeletedSeq.has(workspaceId)) return;
       if (workspace) {
-        set((state) => applyWorkspaceConfig(state, workspace));
+        const state = get();
+        const current = state.workspaces.find((item) => item.id === workspaceId);
+        const chosen = chooseWorkspaceConfig(current, workspace, seq);
+        if (chosen !== current) {
+          workspaceMutationSeq.set(workspaceId, seq);
+          set(applyWorkspaceConfig(state, chosen));
+        }
         if (action === 'created') void selectWorkspaceIfEmpty(workspaceId);
       } else {
+        workspaceMutationSeq.set(workspaceId, seq);
         void get().refreshWorkspaceSummaries().then(() => {
           if (action === 'created') void selectWorkspaceIfEmpty(workspaceId);
         });
@@ -1769,13 +1815,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   trustRepoConfig: async (workspaceId, trust) => {
-    const seqBefore = workspaceEventSeq;
+    const seqBefore = ++workspaceEventSeq;
     try {
       const workspace = await apiClient.trustRepoConfig(workspaceId, trust);
-      if (!commitWorkspaceEdit(workspace, seqBefore)) return null;
+      if (!commitWorkspaceEdit(workspace, seqBefore) || seqBefore < workspaceTargetSeq) return null;
       if (canRefreshWorkspace(get(), workspaceId)) {
         await get().refreshActiveWorkspace();
       }
+      if (seqBefore < workspaceTargetSeq) return null;
       const locale = get().locale;
       get().pushToast(
         trust
@@ -1792,6 +1839,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return workspace;
     } catch (err) {
+      if (seqBefore < workspaceTargetSeq) return null;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.trustFailed'),
         description: getErrorMessage(err),
@@ -1802,7 +1850,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createWorkspace: async (payload) => {
-    const createStartSeq = workspaceEventSeq;
+    const createStartSeq = ++workspaceEventSeq;
     pendingLocalCreateCount++;
     try {
       const workspace = await apiClient.createWorkspace(payload);
@@ -1814,13 +1862,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const state = get();
       const current = state.workspaces.find((item) => item.id === workspace.id);
-      const keepCurrent = current && workspaceMutatedAfter(workspace.id, createStartSeq);
-      if (!keepCurrent) {
+      const chosen = chooseWorkspaceConfig(current, workspace, createStartSeq);
+      if (chosen !== current) {
         workspaceDeletedSeq.delete(workspace.id);
         recordWorkspaceMutation(workspace.id);
       }
       set({
-        ...(keepCurrent ? {} : applyWorkspaceConfig(state, workspace)),
+        ...(chosen === current ? {} : applyWorkspaceConfig(state, chosen)),
         newWorkspaceModalOpen: false,
       });
       if (get().activeWorkspaceId !== workspace.id) await get().selectWorkspace(workspace.id);
@@ -1849,15 +1897,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateWorkspace: async (payload) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
-    const seqBefore = workspaceEventSeq;
+    const seqBefore = ++workspaceEventSeq;
     try {
       const { workspace } = await apiClient.updateWorkspace(wid, payload);
-      if (!commitWorkspaceEdit(workspace, seqBefore)) return;
+      if (!commitWorkspaceEdit(workspace, seqBefore) || seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.savedTitle'),
         tone: 'success',
       });
     } catch (err) {
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.updateFailed'),
         description: getErrorMessage(err),
@@ -1870,15 +1919,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   renameWorkspace: async (workspaceId, name) => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const seqBefore = workspaceEventSeq;
+    const seqBefore = ++workspaceEventSeq;
     try {
       const { workspace } = await apiClient.updateWorkspace(workspaceId, { name: trimmed });
-      if (!commitWorkspaceEdit(workspace, seqBefore)) return;
+      if (!commitWorkspaceEdit(workspace, seqBefore) || seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.renamedTitle', { name: workspace.name }),
         tone: 'success',
       });
     } catch (err) {
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.renameFailed'),
         description: getErrorMessage(err),
@@ -1889,17 +1939,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   deleteWorkspace: async (workspaceId) => {
-    const seqBefore = workspaceEventSeq;
+    const seqBefore = ++workspaceEventSeq;
     try {
       await apiClient.deleteWorkspace(workspaceId);
       if (seqBefore < workspaceTargetSeq) return;
-      workspaceDeletedSeq.set(workspaceId, recordWorkspaceMutation(workspaceId));
+      recordWorkspaceDeletion(workspaceId);
       await removeWorkspace(workspaceId);
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.deletedTitle'),
         tone: 'info',
       });
     } catch (err) {
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.deleteFailed'),
         description: getErrorMessage(err),
@@ -1944,14 +1996,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   updatePane: async (paneId, payload) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
+    const seqBefore = workspaceEventSeq;
     try {
       await apiClient.updatePane(wid, paneId, payload);
+      if (seqBefore < workspaceTargetSeq) return;
       if (canRefreshWorkspace(get(), wid)) await get().refreshActiveWorkspace();
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.pane.savedTitle'),
         tone: 'success',
       });
     } catch (err) {
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.pane.updateFailed'),
         description: getErrorMessage(err),
@@ -1964,18 +2020,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   batchUpdatePaneTabs: async (updates, toastTitle) => {
     const wid = displayedWorkspaceId(get());
     if (!wid || updates.length === 0) return;
+    const seqBefore = workspaceEventSeq;
     try {
       await Promise.all(
         updates.map((u) => apiClient.updatePane(wid, u.paneId, { tab: u.tab ?? '' })),
       );
+      if (seqBefore < workspaceTargetSeq) return;
       if (canRefreshWorkspace(get(), wid)) {
         await get().refreshActiveWorkspace();
+        if (seqBefore < workspaceTargetSeq) return;
         if (canRefreshWorkspace(get(), wid)) set({ splitComparePaneId: null, maximizedPaneId: null });
       }
       if (toastTitle) {
         get().pushToast({ title: toastTitle, tone: 'success' });
       }
     } catch (err) {
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.pane.updateFailed'),
         description: getErrorMessage(err),
@@ -1988,15 +2048,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   deletePane: async (paneId) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
+    const seqBefore = workspaceEventSeq;
     try {
       await apiClient.deletePane(wid, paneId);
+      if (seqBefore < workspaceTargetSeq) return;
       wsClient.clearPaneCache(paneId);
       if (canRefreshWorkspace(get(), wid)) await get().refreshActiveWorkspace();
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.pane.removedTitle'),
         tone: 'info',
       });
     } catch (err) {
+      if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({
         title: translate(get().locale, 'toast.pane.removeFailed'),
         description: getErrorMessage(err),
