@@ -1,7 +1,7 @@
 import { constants, type BigIntStats, type Dirent } from 'node:fs';
 import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { platform } from 'node:os';
-import { join, posix, sep, toNamespacedPath } from 'node:path';
+import { posix, sep } from 'node:path';
 import type { WorkspaceFileContentResponse, WorkspaceFileEntry, WorkspaceFilesResponse } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
 
@@ -13,6 +13,7 @@ const BINARY_SAMPLE_BYTES = 8_192;
 const METADATA_BATCH_SIZE = 32;
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
 const SEPARATOR_BYTE = sep.charCodeAt(0);
+const PATH_SEPARATOR = Buffer.from(sep);
 const DOT_GIT = Buffer.from('.git');
 const compareNames = new Intl.Collator('en', { sensitivity: 'accent' }).compare;
 const pathDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -24,9 +25,8 @@ interface WorkspaceFileScope {
 }
 
 interface WorkspaceTarget {
-  rootPath: string;
   rootBytes: Buffer;
-  targetPath: string;
+  targetBytes: Buffer;
   stats: BigIntStats;
 }
 
@@ -76,28 +76,31 @@ function assertContained(root: Buffer, path: Buffer): void {
   }
 }
 
-function canonicalPath(path: string | Buffer): Promise<Buffer> {
+function withTrailingSeparator(directory: Buffer): Buffer {
+  return directory[directory.length - 1] === SEPARATOR_BYTE ? directory : Buffer.concat([directory, PATH_SEPARATOR]);
+}
+
+function canonicalPath(path: Buffer): Promise<Buffer> {
   return realpath(path, { encoding: 'buffer' });
 }
 
 async function resolveTarget(root: string, path: string): Promise<WorkspaceTarget> {
-  let rootPath: string;
   let rootBytes: Buffer;
   let rootStats: BigIntStats;
   try {
-    rootBytes = await canonicalPath(root);
-    rootPath = pathDecoder.decode(rootBytes);
-    rootStats = await stat(rootPath, { bigint: true });
+    rootBytes = await canonicalPath(Buffer.from(root));
+    rootStats = await stat(rootBytes, { bigint: true });
     if (!rootStats.isDirectory()) throw missingPath(true);
   } catch (error) {
     throw filesystemError(error, true);
   }
 
-  const targetBytes = path ? await canonicalPath(join(rootPath, path)) : rootBytes;
+  const targetBytes = path
+    ? await canonicalPath(Buffer.concat([withTrailingSeparator(rootBytes), Buffer.from(path.replaceAll('/', sep))]))
+    : rootBytes;
   assertContained(rootBytes, targetBytes);
-  const targetPath = pathDecoder.decode(targetBytes);
-  const stats = targetPath === rootPath ? rootStats : await stat(targetPath, { bigint: true });
-  return { rootPath, rootBytes, targetPath, stats };
+  const stats = targetBytes.equals(rootBytes) ? rootStats : await stat(targetBytes, { bigint: true });
+  return { rootBytes, targetBytes, stats };
 }
 
 function requireDirectory(stats: BigIntStats): void {
@@ -114,21 +117,19 @@ function unverifiedPath(): DaemonHttpError {
 }
 
 function assertSameFile(expected: BigIntStats, actual: BigIntStats): void {
-  if (expected.ino === 0n || actual.ino === 0n) throw unverifiedPath();
-  if (expected.dev !== actual.dev || expected.ino !== actual.ino) throw missingPath();
+  if (expected.ino === 0n || expected.dev !== actual.dev || expected.ino !== actual.ino) throw unverifiedPath();
 }
 
-async function verifyNamedTarget(root: Buffer, path: string | Buffer, expected: BigIntStats): Promise<void> {
+async function verifyNamedTarget(root: Buffer, path: Buffer, expected: BigIntStats): Promise<void> {
   assertContained(root, await canonicalPath(path));
   assertSameFile(expected, await lstat(path, { bigint: true }));
 }
 
-function procFdPath(handle: FileHandle): string | undefined {
-  return platform() === 'linux' ? `/proc/self/fd/${handle.fd}` : undefined;
+function procFdPath(handle: FileHandle): Buffer {
+  return Buffer.from(`/proc/self/fd/${handle.fd}`);
 }
 
-async function verifyProcTarget(root: Buffer, fdPath: string): Promise<void> {
-  // A Linux descriptor must be verified through procfs, even if procfs is unavailable.
+async function verifyProcTarget(root: Buffer, fdPath: Buffer): Promise<void> {
   const openedPath = await readlink(fdPath, { encoding: 'buffer' }).catch(() => { throw unverifiedPath(); });
   assertContained(root, openedPath);
 }
@@ -139,6 +140,7 @@ interface DirectoryCandidate {
   rawName: Buffer;
   name: string;
   kind: EntryKind;
+  stats?: BigIntStats;
 }
 
 function entryKind(info: Dirent<Buffer> | BigIntStats): EntryKind | undefined {
@@ -156,36 +158,71 @@ function queryName(rawName: Buffer): string | undefined {
   }
 }
 
+function unavailableEntry(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'ENOENT' || code === 'EACCES' || code === 'EPERM';
+}
+
+async function statEntry(prefix: Buffer, rawName: Buffer): Promise<BigIntStats | undefined> {
+  try {
+    return await lstat(Buffer.concat([prefix, rawName]), { bigint: true });
+  } catch (error) {
+    if (!unavailableEntry(error)) throw error;
+  }
+}
+
+async function collectEntries<Input, Output>(
+  candidates: Input[],
+  limit: number,
+  readEntry: (candidate: Input) => Promise<Output | undefined>,
+): Promise<Output[]> {
+  const entries: Output[] = [];
+  for (let offset = 0; offset < candidates.length && entries.length < limit;) {
+    const end = offset + Math.min(METADATA_BATCH_SIZE, limit - entries.length);
+    // The caller keeps the descriptor open until every lookup in the batch has settled.
+    const results = await Promise.allSettled(candidates.slice(offset, end).map(readEntry));
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+      if (result.value !== undefined) entries.push(result.value);
+    }
+    offset = end;
+  }
+  return entries;
+}
+
+async function directoryCandidates(fdPath: Buffer, prefix: Buffer): Promise<DirectoryCandidate[]> {
+  let dirents: Dirent<Buffer>[];
+  try {
+    dirents = await readdir(fdPath, { withFileTypes: true, encoding: 'buffer' });
+  } catch (error) {
+    // Node may lstat entries with unknown types itself. Read names from the same FD
+    // when one of those lookups fails so each child can be checked independently.
+    if ((error as NodeJS.ErrnoException)?.syscall !== 'lstat' || !unavailableEntry(error)) throw error;
+    const names = (await readdir(fdPath, { encoding: 'buffer' })).filter((name) => !name.equals(DOT_GIT));
+    return collectEntries(names, names.length, async (rawName) => {
+      const stats = await statEntry(prefix, rawName);
+      const kind = stats && entryKind(stats);
+      if (kind) return { rawName, name: rawName.toString('utf8'), kind, stats };
+    });
+  }
+
+  const candidates: DirectoryCandidate[] = [];
+  for (const dirent of dirents) {
+    const kind = entryKind(dirent);
+    if (kind && !dirent.name.equals(DOT_GIT)) {
+      candidates.push({ rawName: dirent.name, name: dirent.name.toString('utf8'), kind });
+    }
+  }
+  return candidates;
+}
+
 async function directoryEntry(
   prefix: Buffer,
   path: string,
-  { rawName, name, kind }: DirectoryCandidate,
-  namedDirectory?: WorkspaceTarget,
-): Promise<WorkspaceFileEntry> {
-  const entryPath = Buffer.concat([prefix, rawName]);
-  if (namedDirectory) await verifyNamedTarget(namedDirectory.rootBytes, namedDirectory.targetPath, namedDirectory.stats);
-  const info = await lstat(entryPath, { bigint: true });
-  if (entryKind(info) !== kind) throw missingPath();
-
-  if (namedDirectory) {
-    const { rootBytes, targetPath, stats } = namedDirectory;
-    if (kind === 'file') {
-      const handle = await open(entryPath, READ_FLAGS);
-      try {
-        const opened = await handle.stat({ bigint: true });
-        if (!opened.isFile()) throw missingPath();
-        assertSameFile(info, opened);
-        await verifyNamedTarget(rootBytes, entryPath, opened);
-        await verifyNamedTarget(rootBytes, targetPath, stats);
-      } finally {
-        await handle.close();
-      }
-    } else {
-      // lstat checks the leaf itself, including dangling symlinks, under the verified parent.
-      assertSameFile(info, await lstat(entryPath, { bigint: true }));
-      await verifyNamedTarget(rootBytes, targetPath, stats);
-    }
-  }
+  { rawName, name, kind, stats }: DirectoryCandidate,
+): Promise<WorkspaceFileEntry | undefined> {
+  const info = stats ?? await statEntry(prefix, rawName);
+  if (!info || entryKind(info) !== kind) return undefined;
 
   const nameForQuery = queryName(rawName);
   return {
@@ -199,38 +236,15 @@ async function directoryEntry(
   };
 }
 
-async function enumerateDirectory(
-  directory: string,
-  path: string,
-  limit: number,
-  namedDirectory?: WorkspaceTarget,
-): Promise<DirectoryListing> {
-  const candidates: DirectoryCandidate[] = [];
-  for (const dirent of await readdir(directory, { withFileTypes: true, encoding: 'buffer' })) {
-    const kind = entryKind(dirent);
-    if (kind && !dirent.name.equals(DOT_GIT)) {
-      candidates.push({ rawName: dirent.name, name: dirent.name.toString('utf8'), kind });
-    }
-  }
+async function enumerateDirectory(fdPath: Buffer, path: string, limit: number): Promise<DirectoryListing> {
+  const prefix = withTrailingSeparator(fdPath);
+  const candidates = await directoryCandidates(fdPath, prefix);
   candidates.sort((left, right) =>
     Number(right.kind === 'directory') - Number(left.kind === 'directory') ||
     compareNames(left.name, right.name) || Buffer.compare(left.rawName, right.rawName),
   );
 
-  const nativeDirectory = toNamespacedPath(directory);
-  const prefix = Buffer.from(nativeDirectory.endsWith(sep) ? nativeDirectory : `${nativeDirectory}${sep}`);
-  // Verify the extra entry before using it to report truncation.
-  const count = Math.min(limit + 1, candidates.length);
-  const entries: WorkspaceFileEntry[] = [];
-  for (let offset = 0; offset < count; offset += METADATA_BATCH_SIZE) {
-    const batch = candidates.slice(offset, Math.min(count, offset + METADATA_BATCH_SIZE));
-    // Keep the directory descriptor alive until every lookup in the batch has settled.
-    const results = await Promise.allSettled(batch.map((entry) => directoryEntry(prefix, path, entry, namedDirectory)));
-    for (const result of results) {
-      if (result.status === 'rejected') throw result.reason;
-      entries.push(result.value);
-    }
-  }
+  const entries = await collectEntries(candidates, limit + 1, (entry) => directoryEntry(prefix, path, entry));
   const truncated = entries.length > limit;
   if (truncated) entries.pop();
   return { entries, truncated };
@@ -242,29 +256,24 @@ export async function listWorkspaceFiles(
   maxEntries?: number,
 ): Promise<WorkspaceFilesResponse> {
   const path = relativePath(input);
+  if (platform() !== 'linux' || !constants.O_DIRECTORY || !constants.O_NOFOLLOW) throw unverifiedPath();
   const limit = boundedLimit(maxEntries, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES);
   try {
     const target = await resolveTarget(scope.rootPath, path);
     requireDirectory(target.stats);
-    const handle = await open(target.targetPath, READ_FLAGS | (constants.O_DIRECTORY ?? 0));
+    const handle = await open(target.targetBytes, READ_FLAGS | constants.O_DIRECTORY);
     try {
-      const stats = await handle.stat({ bigint: true });
       const fdPath = procFdPath(handle);
-      if (fdPath) await verifyProcTarget(target.rootBytes, fdPath);
-      assertSameFile(target.stats, stats);
+      await verifyProcTarget(target.rootBytes, fdPath);
+      assertSameFile(target.stats, await handle.stat({ bigint: true }));
 
       let listing: DirectoryListing;
-      if (fdPath) {
+      try {
         listing = await enumerateDirectory(fdPath, path, limit);
+      } finally {
         await verifyProcTarget(target.rootBytes, fdPath);
-      } else {
-        await verifyNamedTarget(target.rootBytes, target.targetPath, stats);
-        listing = await enumerateDirectory(target.targetPath, path, limit, target);
-        await verifyNamedTarget(target.rootBytes, target.targetPath, stats);
-        const current = await handle.stat({ bigint: true });
-        if (stats.ctimeNs !== current.ctimeNs || stats.mtimeNs !== current.mtimeNs) throw missingPath();
       }
-      return { ...scope, rootPath: target.rootPath, path, ...listing, generatedAt: new Date().toISOString() };
+      return { ...scope, rootPath: target.rootBytes.toString('utf8'), path, ...listing, generatedAt: new Date().toISOString() };
     } finally {
       await handle.close();
     }
@@ -314,12 +323,12 @@ export async function readWorkspaceFileContent(
   try {
     const target = await resolveTarget(scope.rootPath, path);
     requireRegularFile(target.stats);
-    const handle = await open(target.targetPath, READ_FLAGS);
+    const handle = await open(target.targetBytes, READ_FLAGS);
     try {
       const stats = await handle.stat({ bigint: true });
-      const fdPath = procFdPath(handle);
+      const fdPath = platform() === 'linux' ? procFdPath(handle) : undefined;
       if (fdPath) await verifyProcTarget(target.rootBytes, fdPath);
-      else await verifyNamedTarget(target.rootBytes, target.targetPath, stats);
+      else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats);
       requireRegularFile(stats);
       assertSameFile(target.stats, stats);
 
@@ -337,11 +346,11 @@ export async function readWorkspaceFileContent(
       // A full lookahead buffer alone does not tell us whether the file ended there.
       if (!reachedEof) reachedEof = (await handle.read(new Uint8Array(1), 0, 1, length)).bytesRead === 0;
       if (fdPath) await verifyProcTarget(target.rootBytes, fdPath);
-      else await verifyNamedTarget(target.rootBytes, target.targetPath, stats);
+      else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats);
       const content = decodePreview(buffer, length, limit, reachedEof);
       return {
         ...scope,
-        rootPath: target.rootPath,
+        rootPath: target.rootBytes.toString('utf8'),
         path,
         name: posix.basename(path),
         sizeBytes: Number(stats.size),

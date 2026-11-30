@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -15,6 +15,7 @@ import {
 import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
 
 const AUTH_TOKEN = 'workspace-files-test-token';
+const canListDirectories = process.platform === 'linux';
 const daemons: DaemonServerHandle[] = [];
 const fixtures: string[] = [];
 const shellPane: CreatePaneRequest = {
@@ -95,7 +96,7 @@ async function patchCwd(daemon: DaemonServerHandle, workspaceId: string, paneId:
 }
 
 describe('workspace file HTTP routes', () => {
-  it('lists one directory at a time with stable directory-first ordering, dotfiles and metadata', async () => {
+  it.skipIf(!canListDirectories)('lists one directory at a time with stable directory-first ordering, dotfiles and metadata', async () => {
     const { daemon, workspace, repoPath } = await setup();
     for (const name of ['.git', 'Z-dir', 'a-dir', '.github']) mkdirSync(join(repoPath, name));
     writeFileSync(join(repoPath, '.git', 'hidden.txt'), 'git internal');
@@ -171,10 +172,11 @@ describe('workspace file HTTP routes', () => {
     expect(worktreeFile).toMatchObject({
       rootPath: realpathSync.native(worktreePath), paneId: pane.id, content: 'worktree',
     });
-    const worktreeFiles = await list(daemon, workspace.id, { paneId: pane.id });
-    expect(worktreeFiles).toMatchObject({
-      rootPath: realpathSync.native(worktreePath), paneId: pane.id, entries: [{ name: 'context.txt' }],
-    });
+    if (canListDirectories) {
+      expect(await list(daemon, workspace.id, { paneId: pane.id })).toMatchObject({
+        rootPath: realpathSync.native(worktreePath), paneId: pane.id, entries: [{ name: 'context.txt' }],
+      });
+    }
   });
 
   it('refreshes the cached cwd of an unstarted pane when PATCH changes and clears it', async () => {
@@ -192,9 +194,11 @@ describe('workspace file HTTP routes', () => {
     async function expectContext(cwd: string, branch: string) {
       const rootPath = realpathSync.native(cwd);
       const content = `file from ${branch}`;
-      expect(await list(daemon, workspace.id, query)).toMatchObject({
-        rootPath, entries: [{ name: 'context.txt', sizeBytes: Buffer.byteLength(content) }],
-      });
+      if (canListDirectories) {
+        expect(await list(daemon, workspace.id, query)).toMatchObject({
+          rootPath, entries: [{ name: 'context.txt', sizeBytes: Buffer.byteLength(content) }],
+        });
+      }
       expect(await read(daemon, workspace.id, { ...query, path: 'context.txt' })).toMatchObject({ rootPath, content });
       const panesResponse = await get(daemon, API_ROUTES.panes(workspace.id));
       expect(panesResponse.status).toBe(200);
@@ -216,21 +220,24 @@ describe('workspace file HTTP routes', () => {
     const { daemon, workspace, repoPath } = await setup();
     const name = 'a:agenda.md';
     writeFileSync(join(repoPath, name), 'Monday agenda');
-    writeFileSync(join(repoPath, 'line\nfeed'), 'one');
-    writeFileSync(join(repoPath, 'back\\slash'), 'two');
-
-    const { entries } = await list(daemon, workspace.id);
-    const agenda = entries.find((entry) => entry.name === name)!;
-    expect(agenda.path).toBe(name);
-    expect(await read(daemon, workspace.id, { path: agenda.path! })).toMatchObject({ name, content: 'Monday agenda' });
-    for (const name of ['line\nfeed', 'back\\slash']) {
-      const entry = entries.find((entry) => entry.name === name)!;
-      expect(entry).toMatchObject({ nameBytes: Buffer.from(name).toString('hex'), sizeBytes: 3 });
-      expect(entry).not.toHaveProperty('path');
+    let path = name;
+    if (canListDirectories) {
+      const disallowed = ['line\nfeed', 'back\\slash'];
+      for (const name of disallowed) writeFileSync(join(repoPath, name), 'one');
+      const { entries } = await list(daemon, workspace.id);
+      const agenda = entries.find((entry) => entry.name === name)!;
+      expect(agenda.path).toBe(name);
+      path = agenda.path!;
+      for (const name of disallowed) {
+        const entry = entries.find((entry) => entry.name === name)!;
+        expect(entry).toMatchObject({ nameBytes: Buffer.from(name).toString('hex'), sizeBytes: 3 });
+        expect(entry).not.toHaveProperty('path');
+      }
     }
+    expect(await read(daemon, workspace.id, { path })).toMatchObject({ name, content: 'Monday agenda' });
   });
 
-  it.skipIf(process.platform !== 'linux')('returns distinct metadata and no openable paths for lossy names', async () => {
+  it.skipIf(!canListDirectories)('returns distinct metadata and no openable paths for lossy names', async () => {
     const { daemon, workspace, repoPath } = await setup();
     const names = [Buffer.from('caf\xe9.txt', 'latin1'), Buffer.from('caf\xff.txt', 'latin1')] as const;
     writeFileSync(Buffer.concat([Buffer.from(`${repoPath}/`), names[0]]), 'first');
@@ -266,13 +273,15 @@ describe('workspace file HTTP routes', () => {
       for (const paneId of ['', 'missing', foreignPane.id, ` ${localPane.id}`]) {
         await expectError(get(daemon, route(workspace.id), { ...query, paneId }), 404, 'PANE_NOT_FOUND');
       }
+      const unsupported = route === API_ROUTES.workspaceFiles && !canListDirectories;
+      const status = unsupported ? 403 : 404;
+      const code = unsupported ? 'PATH_UNVERIFIED' : 'WORKSPACE_ROOT_NOT_FOUND';
       for (const root of [missing, fileRoot]) {
-        await expectError(get(daemon, route(root.id), query), 404, 'WORKSPACE_ROOT_NOT_FOUND');
+        await expectError(get(daemon, route(root.id), query), status, code);
       }
       await expectError(
         get(daemon, route(workspace.id), { ...query, paneId: missingPaneCwd.id }),
-        404,
-        'WORKSPACE_ROOT_NOT_FOUND',
+        status, code,
       );
     }
   });
@@ -302,12 +311,13 @@ describe('workspace file HTTP routes', () => {
     if (process.platform === 'win32') invalidPaths.push('C:/Windows', 'C:relative', 'dir/d:drive', 'file.txt:stream');
     for (const route of [listRoute, contentRoute]) {
       for (const path of invalidPaths) await expectError(get(daemon, route, { path }), 400, 'INVALID_PATH');
-      await expectError(get(daemon, route, { path: 'missing' }), 404, 'FILE_NOT_FOUND');
+      const unsupported = route === listRoute && !canListDirectories;
+      await expectError(get(daemon, route, { path: 'missing' }), unsupported ? 403 : 404, unsupported ? 'PATH_UNVERIFIED' : 'FILE_NOT_FOUND');
     }
     await expectError(get(daemon, contentRoute), 400, 'INVALID_PATH');
     await expectError(get(daemon, contentRoute, { path: '' }), 400, 'INVALID_PATH');
     await expectError(get(daemon, contentRoute, { path: 'dir' }), 400, 'PATH_IS_DIRECTORY');
-    await expectError(get(daemon, listRoute, { path: 'file.txt' }), 400, 'NOT_A_DIRECTORY');
+    await expectError(get(daemon, listRoute, { path: 'file.txt' }), canListDirectories ? 400 : 403, canListDirectories ? 'NOT_A_DIRECTORY' : 'PATH_UNVERIFIED');
   });
 
   it.skipIf(process.platform === 'win32')('follows internal links and rejects outside and dangling links', async () => {
@@ -326,25 +336,98 @@ describe('workspace file HTTP routes', () => {
     const listRoute = API_ROUTES.workspaceFiles(workspace.id);
     const contentRoute = API_ROUTES.workspaceFileContent(workspace.id);
 
-    const files = await list(daemon, workspace.id);
-    const symlinks = files.entries.filter((entry) => entry.kind === 'symlink');
-    expect(symlinks).toEqual(['dangling', 'inside-dir', 'inside-file', 'outside-dir', 'outside-file'].map((name) => ({
-      name, path: name, kind: 'symlink', isSymlink: true,
-    })));
-    expect(await list(daemon, workspace.id, { path: 'inside-dir' })).toMatchObject({
-      path: 'inside-dir', entries: [{ name: 'inside.txt', path: 'inside-dir/inside.txt' }],
-    });
+    if (canListDirectories) {
+      const files = await list(daemon, workspace.id);
+      const symlinks = files.entries.filter((entry) => entry.kind === 'symlink');
+      expect(symlinks).toEqual(['dangling', 'inside-dir', 'inside-file', 'outside-dir', 'outside-file'].map((name) => ({
+        name, path: name, kind: 'symlink', isSymlink: true,
+      })));
+      expect(await list(daemon, workspace.id, { path: 'inside-dir' })).toMatchObject({
+        path: 'inside-dir', entries: [{ name: 'inside.txt', path: 'inside-dir/inside.txt' }],
+      });
+    }
     expect(await read(daemon, workspace.id, { path: 'inside-file' })).toMatchObject({
       name: 'inside-file', path: 'inside-file', sizeBytes: 6, content: 'inside',
     });
     expect(await read(daemon, workspace.id, { path: 'inside-dir/inside.txt' })).toMatchObject({ content: 'inside' });
 
-    for (const route of [listRoute, contentRoute]) {
+    for (const route of canListDirectories ? [listRoute, contentRoute] : [contentRoute]) {
       for (const path of ['outside-file', 'outside-dir', 'outside-dir/secret.txt']) {
         const body = await expectError(get(daemon, route, { path }), 403, 'PATH_OUTSIDE_WORKSPACE');
         expect(JSON.stringify(body)).not.toContain(sibling);
       }
       await expectError(get(daemon, route, { path: 'dangling' }), 404, 'FILE_NOT_FOUND');
+    }
+  });
+
+  it.skipIf(!canListDirectories)('follows queryable links to raw byte paths while confining them to the raw root', async () => {
+    const { daemon, fixture, workspace, repoPath } = await setup();
+    const rootPath = realpathSync.native(repoPath);
+    const rawFileName = Buffer.from('caf\xe9.txt', 'latin1');
+    const rawDirectoryName = Buffer.from('doc\xff', 'latin1');
+    const rawDirectory = Buffer.concat([Buffer.from(`${rootPath}/`), rawDirectoryName]);
+    const outside = Buffer.concat([Buffer.from(`${fixture}/`), rawFileName]);
+    writeFileSync(Buffer.concat([Buffer.from(`${rootPath}/`), rawFileName]), 'raw filename content');
+    mkdirSync(rawDirectory);
+    writeFileSync(Buffer.concat([rawDirectory, Buffer.from('/chapter.txt')]), 'raw directory content');
+    writeFileSync(outside, 'outside fixture');
+    symlinkSync(rawFileName, join(repoPath, 'readable-alias.txt'));
+    symlinkSync(rawDirectoryName, join(repoPath, 'documents'));
+    symlinkSync(outside, join(repoPath, 'outside-alias.txt'));
+
+    const { entries } = await list(daemon, workspace.id);
+    const fileAlias = entries.find(({ name }) => name === 'readable-alias.txt')!;
+    const directoryAlias = entries.find(({ name }) => name === 'documents')!;
+    expect(fileAlias).toMatchObject({ path: 'readable-alias.txt', kind: 'symlink' });
+    expect(directoryAlias).toMatchObject({ path: 'documents', kind: 'symlink' });
+    expect(await read(daemon, workspace.id, { path: fileAlias.path! })).toMatchObject({
+      rootPath, path: 'readable-alias.txt', content: 'raw filename content',
+    });
+    const documents = await list(daemon, workspace.id, { path: directoryAlias.path! });
+    expect(documents).toMatchObject({
+      rootPath, path: 'documents', entries: [{ name: 'chapter.txt', path: 'documents/chapter.txt' }],
+    });
+    expect(await read(daemon, workspace.id, { path: documents.entries[0]!.path! })).toMatchObject({
+      content: 'raw directory content',
+    });
+    for (const route of [API_ROUTES.workspaceFiles, API_ROUTES.workspaceFileContent]) {
+      const body = await expectError(get(daemon, route(workspace.id), { path: 'outside-alias.txt' }), 403, 'PATH_OUTSIDE_WORKSPACE');
+      expect(JSON.stringify(body)).not.toContain('outside fixture');
+    }
+
+    const pane = daemon.store.createPane(workspace.id, { ...shellPane, cwd: join(rootPath, 'documents') })!;
+    const paneId = pane.id;
+    const displayedRoot = rawDirectory.toString('utf8');
+    expect(await list(daemon, workspace.id, { paneId })).toMatchObject({
+      rootPath: displayedRoot, entries: [{ path: 'chapter.txt' }],
+    });
+    expect(await read(daemon, workspace.id, { paneId, path: 'chapter.txt' })).toMatchObject({
+      rootPath: displayedRoot, path: 'chapter.txt', content: 'raw directory content',
+    });
+  });
+
+  it.skipIf(!canListDirectories || process.getuid?.() === 0)('lists chmod 000 metadata without reading the file', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const blocked = '00-restricted.txt';
+    const readable = '01-readable.txt';
+    const restrictedPath = join(repoPath, blocked);
+    writeFileSync(restrictedPath, 'restricted fixture');
+    writeFileSync(join(repoPath, readable), 'readable fixture');
+    chmodSync(restrictedPath, 0o000);
+
+    try {
+      const { entries, truncated } = await list(daemon, workspace.id);
+      expect(truncated).toBe(false);
+      expect(entries).toMatchObject([
+        { path: blocked, sizeBytes: 18, modifiedAt: expect.any(String) }, { path: readable, sizeBytes: 16 },
+      ]);
+      expect(await list(daemon, workspace.id, { maxEntries: '1' })).toMatchObject({
+        entries: [entries[0]], truncated: true,
+      });
+      expect(await read(daemon, workspace.id, { path: readable })).toMatchObject({ content: 'readable fixture' });
+      await expectError(get(daemon, API_ROUTES.workspaceFileContent(workspace.id), { path: blocked }), 403, 'PERMISSION_DENIED');
+    } finally {
+      chmodSync(restrictedPath, 0o600);
     }
   });
 
@@ -433,15 +516,17 @@ describe('workspace file HTTP routes', () => {
 
   it('enforces default and hard caps for directory entries and preview bytes', async () => {
     const { daemon, workspace, repoPath } = await setup();
-    mkdirSync(join(repoPath, 'many'));
-    for (let i = 0; i <= 2_000; i++) writeFileSync(join(repoPath, 'many', String(i).padStart(4, '0')), '');
-    const defaultFiles = await list(daemon, workspace.id, { path: 'many' });
-    expect(defaultFiles.truncated).toBe(true);
-    expect(defaultFiles.entries).toHaveLength(500);
-    const capped = await list(daemon, workspace.id, { path: 'many', maxEntries: '4000' });
-    expect(capped.truncated).toBe(true);
-    expect(capped.entries).toHaveLength(2_000);
-    expect(capped.entries.at(-1)?.name).toBe('1999');
+    if (canListDirectories) {
+      mkdirSync(join(repoPath, 'many'));
+      for (let i = 0; i <= 2_000; i++) writeFileSync(join(repoPath, 'many', String(i).padStart(4, '0')), '');
+      const defaultFiles = await list(daemon, workspace.id, { path: 'many' });
+      expect(defaultFiles.truncated).toBe(true);
+      expect(defaultFiles.entries).toHaveLength(500);
+      const capped = await list(daemon, workspace.id, { path: 'many', maxEntries: '4000' });
+      expect(capped.truncated).toBe(true);
+      expect(capped.entries).toHaveLength(2_000);
+      expect(capped.entries.at(-1)?.name).toBe('1999');
+    }
 
     const hardCap = 1024 * 1024;
     writeFileSync(join(repoPath, 'large.txt'), Buffer.alloc(hardCap + 13, 'a'));
@@ -461,6 +546,6 @@ describe('workspace file HTTP routes', () => {
       400,
       'NOT_A_REGULAR_FILE',
     );
-    expect((await list(daemon, workspace.id)).entries).toEqual([]);
+    if (canListDirectories) expect((await list(daemon, workspace.id)).entries).toEqual([]);
   });
 });
