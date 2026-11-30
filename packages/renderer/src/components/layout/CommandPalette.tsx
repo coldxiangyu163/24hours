@@ -7,7 +7,6 @@ import {
   Keyboard,
   Languages,
   Maximize2,
-  MessageSquare,
   Moon,
   PanelLeft,
   Play,
@@ -226,7 +225,6 @@ export function CommandPalette({
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const maximizedPaneId = useAppStore((s) => s.maximizedPaneId);
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
-  const handoffDockOpen = useAppStore((s) => s.handoffDockOpen);
 
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
@@ -240,7 +238,6 @@ export function CommandPalette({
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
   const toggleChangesDrawer = useAppStore((s) => s.toggleChangesDrawer);
   const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
-  const setHandoffDockOpen = useAppStore((s) => s.setHandoffDockOpen);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
   const toggleMaximizePane = useAppStore((s) => s.toggleMaximizePane);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
@@ -358,19 +355,6 @@ export function CommandPalette({
           } else {
             toggleChangesDrawer();
           }
-        },
-      });
-      result.push({
-        id: 'layout-toggle-handoff-dock',
-        category: layoutCategory,
-        title: t('palette.toggleCommandDock'),
-        subtitle: t('palette.toggleCommandDockSubtitle'),
-        keywords: 'command dock handoff send message composer 指令坞 底部 消息',
-        shortcut: `${shiftModKey}J`,
-        icon: MessageSquare,
-        run: () => {
-          setActiveView('panes');
-          setHandoffDockOpen(!handoffDockOpen);
         },
       });
       result.push({
@@ -599,7 +583,6 @@ export function CommandPalette({
     focusedPaneId,
     maximizedPaneId,
     splitComparePaneId,
-    handoffDockOpen,
     t,
     setLocale,
     setActiveView,
@@ -614,7 +597,6 @@ export function CommandPalette({
     toggleRailCollapsed,
     toggleChangesDrawer,
     setChangesDrawerOpen,
-    setHandoffDockOpen,
     setSplitComparePaneId,
     toggleMaximizePane,
     adjustTerminalFontSize,

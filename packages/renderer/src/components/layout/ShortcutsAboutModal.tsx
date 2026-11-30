@@ -44,10 +44,6 @@ export function buildShortcutSections(options: {
       title: translate(locale, 'shortcuts.sectionTerminal'),
       rows: [
         {
-          label: translate(locale, 'shortcuts.toggleHandoffDock'),
-          keys: [isMac ? '⇧⌘J' : 'Ctrl+Shift+J'],
-        },
-        {
           label: translate(locale, 'shortcuts.togglePaneZoom'),
           keys: [isMac ? '⇧⌘Z' : 'Ctrl+Shift+Z'],
         },

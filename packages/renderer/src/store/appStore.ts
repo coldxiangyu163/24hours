@@ -95,7 +95,6 @@ const STORAGE_KEYS = {
   paneLayout: '24hours:paneLayout',
   railCollapsed: '24hours:railCollapsed',
   terminalFontSize: '24hours:terminalFontSize',
-  handoffDockPinned: '24hours:handoffDockPinned',
 } as const;
 
 export const DEFAULT_TERMINAL_FONT_SIZE = 13;
@@ -294,8 +293,6 @@ export interface AppState {
   activeWorkspaceTabId: string | null;
   splitComparePaneId: string | null;
   workspaceTabOrder: Record<string, string[]>;
-  handoffDockOpen: boolean;
-  handoffDockPinned: boolean;
   changesDrawerOpen: boolean;
   terminalFontSize: number;
   focusedPaneId: string | null;
@@ -304,7 +301,6 @@ export interface AppState {
   newWorkspaceModalOpen: boolean;
   alertsPopoverOpen: boolean;
   shortcutsModalOpen: boolean;
-  quickSendTargetPaneId: string | null;
   toasts: ToastItem[];
 
   // Connection & Catalog
@@ -347,8 +343,6 @@ export interface AppState {
   selectWorkspaceTab: (tabId: string) => void;
   setSplitComparePaneId: (paneId: string | null) => void;
   reorderWorkspaceTabs: (fromTabId: string, toTabId: string) => void;
-  setHandoffDockOpen: (open: boolean) => void;
-  toggleHandoffDockPinned: () => void;
   setChangesDrawerOpen: (open: boolean) => void;
   toggleChangesDrawer: () => void;
   setTerminalFontSize: (size: number) => void;
@@ -363,7 +357,6 @@ export interface AppState {
   setNewWorkspaceModalOpen: (open: boolean) => void;
   setAlertsPopoverOpen: (open: boolean) => void;
   setShortcutsModalOpen: (open: boolean) => void;
-  setQuickSendTargetPaneId: (paneId: string | null) => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
   handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
@@ -642,8 +635,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeWorkspaceTabId: null,
   splitComparePaneId: null,
   workspaceTabOrder: {},
-  handoffDockPinned: readStorage(STORAGE_KEYS.handoffDockPinned) === '1',
-  handoffDockOpen: readStorage(STORAGE_KEYS.handoffDockPinned) === '1',
   changesDrawerOpen: false,
   terminalFontSize: resolveInitialTerminalFontSize(),
   focusedPaneId: null,
@@ -652,7 +643,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   newWorkspaceModalOpen: false,
   alertsPopoverOpen: false,
   shortcutsModalOpen: false,
-  quickSendTargetPaneId: null,
   toasts: [],
 
   daemonUrl: initialDaemonUrl,
@@ -810,27 +800,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setHandoffDockOpen: (open) => {
-    set((state) => ({
-      handoffDockOpen: open,
-      handoffDockPinned: open ? state.handoffDockPinned : false,
-    }));
-    if (!open) {
-      writeStorage(STORAGE_KEYS.handoffDockPinned, '0');
-    }
-  },
-
-  toggleHandoffDockPinned: () => {
-    set((state) => {
-      const nextPinned = !state.handoffDockPinned;
-      writeStorage(STORAGE_KEYS.handoffDockPinned, nextPinned ? '1' : '0');
-      return {
-        handoffDockPinned: nextPinned,
-        handoffDockOpen: nextPinned ? true : state.handoffDockOpen,
-      };
-    });
-  },
-
   setChangesDrawerOpen: (open) => {
     const wid = displayedWorkspaceId(get());
     if (wid) {
@@ -937,11 +906,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
   setAlertsPopoverOpen: (alertsPopoverOpen) => set({ alertsPopoverOpen }),
   setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
-  setQuickSendTargetPaneId: (quickSendTargetPaneId) =>
-    set((state) => ({
-      quickSendTargetPaneId,
-      handoffDockOpen: quickSendTargetPaneId ? true : state.handoffDockOpen,
-    })),
 
   pushToast: (toast) => {
     const now = Date.now();
