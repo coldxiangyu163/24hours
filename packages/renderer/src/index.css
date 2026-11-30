@@ -198,6 +198,31 @@ body,
     outline: 1px solid ButtonText;
     outline-offset: -1px;
   }
+
+  .workspace-status-indicator {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+    border: 1px solid CanvasText;
+    outline-color: Canvas;
+  }
+
+  .workspace-status-indicator.status-pulse-working {
+    animation: none;
+  }
+
+  .workspace-status-indicator[data-workspace-status='blocked'],
+  .workspace-status-indicator[data-workspace-status='ready'] {
+    background-color: Highlight;
+  }
+
+  .workspace-status-indicator[data-workspace-status='waiting_input'] {
+    background-color: Canvas;
+    border-width: 2px;
+  }
+
+  .workspace-status-indicator::before {
+    display: none;
+  }
 }
 
 .model-picker-option[aria-selected='true'] {

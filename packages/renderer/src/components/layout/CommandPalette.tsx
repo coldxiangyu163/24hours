@@ -681,6 +681,16 @@ export function CommandPalette({
       aria-modal="true"
       aria-label={t('palette.title')}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
+      onKeyDown={(e) => {
+        if (e.key !== 'Tab') return;
+        const first = inputRef.current;
+        const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled');
+        const last = buttons[buttons.length - 1] ?? first;
+        if (e.target === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
+      }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

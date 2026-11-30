@@ -10,7 +10,7 @@ Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench
 - **Quiet-by-Default Patrols**: Background triggers record `quiet` vs `triggered` runs with output-hash deduplication so zero LLM tokens are spent when nothing changed.
 - **Worktree Isolation & SHA-Bound Merge Gate**: Automated coding stays isolated in Git worktrees with optional verify commands and explicit human SHA-bound merge approval. `24hours` never auto-pushes.
 
-The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A collapsed workspace shows its most urgent agent status. In the 48px rail, the status appears on the workspace avatar.
+The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail.
 
 ## Appearance
 

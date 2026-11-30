@@ -37,11 +37,31 @@ interface WorkspaceAgent {
 
 type WorkspaceAggregateStatus = 'blocked' | 'waiting_input' | 'working';
 
-const WORKSPACE_STATUS_DOTS: Record<WorkspaceAggregateStatus, string> = {
-  blocked: 'bg-rose-600 dark:bg-rose-500',
-  waiting_input: 'bg-amber-700 dark:bg-amber-500 animate-pulse',
-  working: 'bg-emerald-700 dark:bg-emerald-500 status-pulse-working',
+type WorkspaceStatus = WorkspaceAggregateStatus | 'ready';
+
+const WORKSPACE_STATUS_CLASSES: Record<WorkspaceStatus, string> = {
+  blocked: 'rotate-45 rounded-[1px] bg-rose-600 dark:bg-rose-500',
+  waiting_input: 'rounded-full border-2 border-amber-700 dark:border-amber-500 before:absolute before:inset-0 before:rounded-full before:bg-amber-500/20 motion-safe:before:animate-pulse',
+  working: 'rounded-full bg-emerald-700 dark:bg-emerald-500 status-pulse-working',
+  ready: 'rounded-[2px] bg-emerald-700 dark:bg-emerald-500',
 };
+
+function WorkspaceStatusIndicator({ status, label, avatar = false }: {
+  status: WorkspaceStatus;
+  label: string;
+  avatar?: boolean;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      title={label}
+      data-workspace-status={status}
+      className={`workspace-status-indicator size-[9px] shrink-0 ${WORKSPACE_STATUS_CLASSES[status]} ${
+        avatar ? 'absolute -right-1 -top-1 outline-1 outline-[var(--bg-rail)]' : 'relative'
+      }`}
+    />
+  );
+}
 
 const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
 
@@ -196,6 +216,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expandedWorkspaces, setExpandedWorkspaces] = useState(loadWorkspaceExpansion);
+  const lastSavedExpansion = useRef(expandedWorkspaces);
   const drawerRef = useRef<HTMLElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
 
@@ -226,6 +247,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   );
 
   const displayedWorkspaceId = activeWorkspace?.id ?? null;
+  const selectedWorkspaceId = displayedWorkspaceId ?? activeWorkspaceId;
   const workspaceGroups = useMemo(
     () => buildWorkspaceAgentGroups({
       workspaces: effectiveWorkspaces,
@@ -237,15 +259,22 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     [effectiveWorkspaces, displayedWorkspaceId, panes, workspaceSummaries, paneStatusSince],
   );
 
-  const setWorkspaceExpanded = (workspaceId: string, expanded: boolean) => {
-    const next = { ...expandedWorkspaces, [workspaceId]: expanded };
-    setExpandedWorkspaces(next);
+  const toggleWorkspaceExpanded = (workspaceId: string) => {
+    setExpandedWorkspaces((previous) => ({
+      ...previous,
+      [workspaceId]: !isWorkspaceExpanded(workspaceId, selectedWorkspaceId, previous),
+    }));
+  };
+
+  useEffect(() => {
+    if (lastSavedExpansion.current === expandedWorkspaces) return;
+    lastSavedExpansion.current = expandedWorkspaces;
     try {
-      window.localStorage.setItem(EXPANDED_WORKSPACES_KEY, JSON.stringify(next));
+      window.localStorage.setItem(EXPANDED_WORKSPACES_KEY, JSON.stringify(expandedWorkspaces));
     } catch {
       // The drawer can still honor the override for this session.
     }
-  };
+  }, [expandedWorkspaces]);
 
   const unackedAlertCount = alerts.filter((a) => !a.acknowledged).length;
   const activeReadyCount = tasks.filter((item) => !item.archived && item.status === 'ready').length;
@@ -388,25 +417,22 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain">
             {workspaceGroups.map(({ workspace: ws, agents }, idx) => {
               const isSelected = ws.id === displayedWorkspaceId;
-              const isExpanded = isWorkspaceExpanded(
-                ws.id,
-                displayedWorkspaceId ?? activeWorkspaceId,
-                expandedWorkspaces,
-              );
+              const isExpanded = isWorkspaceExpanded(ws.id, selectedWorkspaceId, expandedWorkspaces);
               const summary = workspaceSummaries[ws.id];
               const readyCount = isSelected ? activeReadyCount : (summary?.readyTaskCount ?? 0);
               const runningPanes = !isSelected && summary && !summary.panes
                 ? summary.runningPaneCount
                 : agents.filter((agent) => agent.status !== 'exited').length;
               const aggregateStatus = getWorkspaceAggregateStatus(agents);
-              const aggregateLabel = aggregateStatus && t('shell.workspaceAgentStatus', {
-                status: getPaneStatusLabel(aggregateStatus, locale),
-              });
+              const aggregate = aggregateStatus && {
+                status: aggregateStatus,
+                label: t('shell.workspaceAgentStatus', { status: getPaneStatusLabel(aggregateStatus, locale) }),
+              };
               const runningLabel = t('shell.workspaceRunningRatio', { running: runningPanes, total: agents.length });
               const readyLabel = t('shell.readyToMergeCount', { count: readyCount });
               const shortcutHint = idx < 9 ? ` (Alt+${idx + 1})` : '';
               const workspaceLabel = `${ws.name}${shortcutHint} · ${runningLabel} · ${readyLabel}${
-                aggregateLabel ? ` · ${aggregateLabel}` : ''
+                aggregate ? ` · ${aggregate.label}` : ''
               }`;
               const tooltip = `${workspaceLabel}\n${ws.defaultBranch}${
                 ws.worktreeEnabled ? ' · worktree' : ''
@@ -417,7 +443,6 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 isExpanded ? 'shell.collapseWorkspaceAgents' : 'shell.expandWorkspaceAgents',
                 workspaceParams,
               );
-              const dotClass = aggregateStatus && WORKSPACE_STATUS_DOTS[aggregateStatus];
 
               return (
                 <div key={ws.id}>
@@ -430,7 +455,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                         aria-controls={agentsId}
                         aria-label={toggleLabel}
                         title={toggleLabel}
-                        onClick={() => setWorkspaceExpanded(ws.id, !isExpanded)}
+                        onClick={() => toggleWorkspaceExpanded(ws.id)}
                         className="flex w-11 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-6 pointer-coarse:min-w-11"
                       >
                         <ChevronRight
@@ -482,11 +507,11 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           }`}
                         >
                           {getWorkspaceInitial(ws.name)}
-                          {effectiveCollapsed && (dotClass || readyCount > 0) && (
-                            <span
-                              aria-hidden="true"
-                              title={aggregateLabel || readyLabel}
-                              className={`absolute -right-1 -top-1 size-[11px] rounded-full border-2 border-[var(--bg-rail)] ${dotClass || 'bg-emerald-500'}`}
+                          {effectiveCollapsed && (aggregate || readyCount > 0) && (
+                            <WorkspaceStatusIndicator
+                              status={aggregate?.status ?? 'ready'}
+                              label={aggregate?.label ?? readyLabel}
+                              avatar
                             />
                           )}
                         </span>
@@ -505,13 +530,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
                       {!effectiveCollapsed && (
                         <span className="flex shrink-0 items-center gap-1.5">
-                          {dotClass && (
-                            <span
-                              aria-hidden="true"
-                              title={aggregateLabel ?? undefined}
-                              className={`size-[7px] rounded-full ${dotClass}`}
-                            />
-                          )}
+                          {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
                           {agents.length > 0 && (
                             <span title={runningLabel} className="font-mono-code tabular-nums text-[10px] text-[var(--text-muted)]">
                               {runningPanes}/{agents.length}

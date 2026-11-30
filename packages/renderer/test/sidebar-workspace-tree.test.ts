@@ -134,6 +134,18 @@ describe('sidebar workspace tree', () => {
     expect(expanded('gamma')).toBe('false');
   });
 
+  it('persists batched toggles across workspaces and applies repeated toggles in order', () => {
+    render();
+    act(() => {
+      item('workspace-toggle-alpha').click();
+      item('workspace-toggle-beta').click();
+      item('workspace-toggle-beta').click();
+    });
+    expect(expanded('alpha')).toBe('false');
+    expect(expanded('beta')).toBe('false');
+    expect(JSON.parse(localStorage.getItem(expansionKey)!)).toEqual({ alpha: false, beta: false });
+  });
+
   it('expands background agents without switching or dismissing, then jumps to the clicked pane', () => {
     render(true);
     click('workspace-toggle-beta');
@@ -150,6 +162,31 @@ describe('sidebar workspace tree', () => {
     expect(jumpToWorkspacePane).toHaveBeenCalledWith('beta', 'beta-dev');
   });
 
+  it.each([false, true])('distinguishes aggregate status shapes with railCollapsed=%s', (railCollapsed) => {
+    useAppStore.setState(({ workspaceSummaries }) => ({
+      railCollapsed,
+      panes: [{ ...betaRuntime, paneId: 'alpha-dev', workspaceId: 'alpha', status: 'working' }],
+      workspaceSummaries: {
+        ...workspaceSummaries,
+        gamma: {
+          ...workspaceSummaries.gamma!,
+          panes: [{ ...betaRuntime, paneId: 'gamma-dev', workspaceId: 'gamma', status: 'waiting_input' }],
+        },
+      },
+    }));
+    render();
+
+    const blocked = item('workspace-option-beta').querySelector('[title="Agent status: Blocked"]')!;
+    const waiting = item('workspace-option-gamma').querySelector('[title="Agent status: Waiting Input"]')!;
+    const working = item('workspace-option-alpha').querySelector('[title="Agent status: Working"]')!;
+    expect(blocked.classList.contains('rotate-45')).toBe(true);
+    expect(waiting.classList.contains('rounded-full')).toBe(true);
+    expect(waiting.classList.contains('border-2')).toBe(true);
+    expect(working.classList.contains('rounded-full')).toBe(true);
+    expect(working.classList.contains('border-2')).toBe(false);
+    expect(working.classList.contains('status-pulse-working')).toBe(true);
+  });
+
   it('puts aggregate or ready status on workspace avatars in the narrow rail', () => {
     useAppStore.setState({ railCollapsed: true });
     render();
@@ -161,6 +198,8 @@ describe('sidebar workspace tree', () => {
     expect(status?.parentElement?.textContent).toBe('B');
     const ready = item('workspace-option-gamma').querySelector('[title="1 ready to merge"]');
     expect(ready?.parentElement?.textContent).toBe('G');
+    expect(ready?.classList.contains('bg-emerald-700')).toBe(true);
+    expect(ready?.classList.contains('dark:bg-emerald-500')).toBe(true);
     expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
     expect(host.querySelector('[data-testid^="live-agent-"]')).toBeNull();
     expect(host.querySelector('[data-testid="sidebar-live-agents"]')).toBeNull();
