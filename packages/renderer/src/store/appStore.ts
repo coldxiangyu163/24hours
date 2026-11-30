@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import {
   ADAPTER_MODELS_TTL_MS,
   DEFAULT_DAEMON_URL,
+  DEFAULT_PTY_COLS,
+  DEFAULT_PTY_ROWS,
   SQUAD_TEMPLATES,
   type AdapterId,
   type Alert,
@@ -14,6 +16,7 @@ import {
   type GetAdapterModelsResponse,
   type HandoffEvent,
   type InspectRepoResponse,
+  type ListWorkspacesResponse,
   type PaneRuntimeState,
   type PatrolConfig,
   type PatrolRun,
@@ -501,6 +504,9 @@ function buildHandoffDeliveryToast(
   }
 }
 
+let workspaceListSeq = 0;
+let loadingWorkspaceListSeq = 0;
+let pendingLocalCreateCount = 0;
 let selectionSeq = 0;
 let snapshotRequestSeq = 0;
 // Only a successful snapshot can supersede an earlier request for the same selection.
@@ -569,47 +575,206 @@ function workspacePaneSelection(state: AppState, workspace: WorkspaceConfig | nu
   };
 }
 
+function mergeWorkspacePanes(workspace: WorkspaceConfig, runtimePanes: ReadonlyMap<string, PaneRuntimeState>): PaneRuntimeState[] {
+  return workspace.panes.map((pane) => {
+    const runtime = runtimePanes.get(pane.id) ?? {
+      paneId: pane.id,
+      workspaceId: workspace.id,
+      status: 'exited' as const,
+      statusSource: 'manual' as const,
+      cwd: pane.cwd || workspace.repoPath,
+      worktreePath: null,
+      sessionId: pane.sessionId,
+      cols: DEFAULT_PTY_COLS,
+      rows: DEFAULT_PTY_ROWS,
+      restartCount: 0,
+      stalled: false,
+    };
+    return { ...runtime, name: pane.name, role: pane.role, adapterId: pane.adapterId };
+  });
+}
+
+function applyWorkspaceConfig(state: AppState, workspace: WorkspaceConfig, updateDisplayed = false): Partial<AppState> {
+  const { id } = workspace;
+  const existing = state.workspaceSummaries[id];
+  const displayed = state.activeWorkspace?.id === id;
+  const runtimeById = new Map(existing?.panes?.map((pane) => [pane.paneId, pane]));
+  if (displayed) for (const pane of state.panes) runtimeById.set(pane.paneId, pane);
+  const panes = mergeWorkspacePanes(workspace, runtimeById);
+  const paneIds = new Set(panes.map((pane) => pane.paneId));
+  const paneStatusSince = { ...state.paneStatusSince };
+  for (const paneId of runtimeById.keys()) {
+    if (!paneIds.has(paneId)) delete paneStatusSince[paneId];
+  }
+  const now = Date.now();
+  for (const paneId of paneIds) paneStatusSince[paneId] ??= now;
+  const workspaces = state.workspaces.some((item) => item.id === id)
+    ? state.workspaces.map((item) => item.id === id ? workspace : item)
+    : [...state.workspaces, workspace];
+  return {
+    workspaces,
+    paneStatusSince,
+    workspaceSummaries: {
+      ...state.workspaceSummaries,
+      [id]: {
+        ...existing,
+        openTaskCount: existing?.openTaskCount ?? 0,
+        readyTaskCount: existing?.readyTaskCount ?? 0,
+        panes,
+        runningPaneCount: panes.filter((pane) => pane.status !== 'exited').length,
+        enabledPatrolCount: workspace.patrols.filter((patrol) => patrol.enabled).length,
+      },
+    },
+    ...(displayed && (updateDisplayed || state.activeWorkspaceId === id) ? {
+      activeWorkspace: workspace,
+      panes,
+      ...workspacePaneSelection(state, workspace, false),
+    } : {}),
+  };
+}
+
+function applyWorkspaceEdit(state: AppState, workspace: WorkspaceConfig, previous: WorkspaceConfig | undefined): Partial<AppState> {
+  const current = state.workspaces.find((item) => item.id === workspace.id);
+  if (!current || (current !== previous && current.updatedAt >= workspace.updatedAt)) return state;
+  return applyWorkspaceConfig(state, workspace, true);
+}
+
+function applyWorkspaceList(
+  state: AppState,
+  { workspaces = [], summaries = {} }: ListWorkspacesResponse,
+): Partial<AppState> {
+  const paneStatusSince: Record<string, number> = {};
+  const now = Date.now();
+  for (const workspace of workspaces) {
+    for (const pane of workspace.panes) {
+      paneStatusSince[pane.id] = state.paneStatusSince[pane.id] ?? now;
+    }
+  }
+  const activeWorkspace = state.activeWorkspace?.id === state.activeWorkspaceId
+    ? workspaces.find((item) => item.id === state.activeWorkspaceId) ?? state.activeWorkspace
+    : state.activeWorkspace;
+  return { workspaces, workspaceSummaries: summaries, paneStatusSince, activeWorkspace };
+}
+
+async function loadWorkspaceList(reqSeq: number): Promise<boolean> {
+  try {
+    const response = await apiClient.listWorkspaces();
+    if (reqSeq !== workspaceListSeq) return false;
+    useAppStore.setState((state) => applyWorkspaceList(state, response));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearWorkspaceView(state: AppState): Partial<AppState> {
+  return {
+    activeWorkspaceId: null,
+    loadingSnapshot: false,
+    activeWorkspace: null,
+    panes: [],
+    tasks: [],
+    handoffs: [],
+    patrols: [],
+    recentPatrolRuns: [],
+    alerts: [],
+    selectedTaskId: null,
+    focusedPaneId: null,
+    maximizedPaneId: null,
+    activePaneTab: null,
+    activeWorkspaceTabId: null,
+    splitComparePaneId: null,
+    changesDrawerOpen: false,
+    settingsTab: state.settingsTab === 'squad' || state.settingsTab === 'policy' ? 'general' : state.settingsTab,
+  };
+}
+
+function removeWorkspace(workspaceId: string): Promise<void> | undefined {
+  const state = useAppStore.getState();
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  const summary = state.workspaceSummaries[workspaceId];
+  const deletingTarget = state.activeWorkspaceId === workspaceId;
+  const deletingDisplayed = state.activeWorkspace?.id === workspaceId;
+  if (!workspace && !summary && !deletingTarget && !deletingDisplayed) return;
+  const sel = selectionSeq;
+
+  const workspaces = state.workspaces.filter((item) => item.id !== workspaceId);
+  const workspaceSummaries = { ...state.workspaceSummaries };
+  delete workspaceSummaries[workspaceId];
+  const paneStatusSince = { ...state.paneStatusSince };
+  for (const pane of workspace?.panes ?? []) delete paneStatusSince[pane.id];
+  for (const pane of summary?.panes ?? []) delete paneStatusSince[pane.paneId];
+  if (deletingDisplayed) {
+    for (const pane of state.activeWorkspace!.panes) delete paneStatusSince[pane.id];
+    for (const pane of state.panes) delete paneStatusSince[pane.paneId];
+  }
+  useAppStore.setState({
+    ...(deletingDisplayed ? clearWorkspaceView(state) : {}),
+    workspaces,
+    workspaceSummaries,
+    paneStatusSince,
+  });
+  if (sel !== selectionSeq || (!deletingTarget && !deletingDisplayed)) return;
+  const displayed = workspaces.find((item) => item.id === state.activeWorkspace?.id);
+  return useAppStore.getState().selectWorkspace(displayed?.id ?? workspaces[0]?.id ?? null);
+}
+
+function selectWorkspaceIfEmpty(workspaceId: string): void {
+  const state = useAppStore.getState();
+  if (state.activeWorkspaceId || state.loadingWorkspaces || state.loadingSnapshot || pendingLocalCreateCount) return;
+  if (state.workspaces.some((workspace) => workspace.id === workspaceId)) void state.selectWorkspace(workspaceId);
+}
+
 function applyWorkspaceSnapshot(
   state: AppState,
   workspaceId: string,
   sel: number,
   reqSeq: number,
   snap: WorkspaceSnapshotResponse,
+  configAtRequest: WorkspaceConfig | undefined,
 ): Partial<AppState> {
   if (sel !== selectionSeq || reqSeq < committedSeqForSelection || state.activeWorkspaceId !== workspaceId) return state;
   const isWorkspaceSwitch = state.activeWorkspace?.id !== workspaceId;
+  const currentConfig = state.workspaces.find((item) => item.id === workspaceId);
+  if (configAtRequest && !currentConfig) return state;
+  const newerConfig = currentConfig !== configAtRequest ? currentConfig : undefined;
+  const workspace = newerConfig ?? snap.workspace;
+  const panes = newerConfig
+    ? mergeWorkspacePanes(workspace, new Map(snap.panes.map((pane) => [pane.paneId, pane])))
+    : snap.panes;
+  const patrols = newerConfig?.patrols ?? snap.patrols;
 
   const now = Date.now();
   const paneStatusSince = { ...state.paneStatusSince };
   const previousStatuses = new Map(state.panes.map((p) => [p.paneId, p.status]));
-  for (const pane of snap.panes) {
+  for (const pane of panes) {
     const previous = previousStatuses.get(pane.paneId);
     if (paneStatusSince[pane.paneId] === undefined || (previous !== undefined && previous !== pane.status)) {
       paneStatusSince[pane.paneId] = now;
     }
   }
 
-  const paneSelection = workspacePaneSelection(state, snap.workspace, isWorkspaceSwitch);
+  const paneSelection = workspacePaneSelection(state, workspace, isWorkspaceSwitch);
   const snapshot: Partial<AppState> = {
-    activeWorkspace: snap.workspace,
+    activeWorkspace: workspace,
     workspaces: state.loadingSnapshot && !state.workspaces.some((w) => w.id === workspaceId)
-      ? [...state.workspaces, snap.workspace]
-      : state.workspaces.map((w) => (w.id === workspaceId ? snap.workspace : w)),
+      ? [...state.workspaces, workspace]
+      : state.workspaces.map((w) => (w.id === workspaceId ? workspace : w)),
     workspaceSummaries: {
       ...state.workspaceSummaries,
       [workspaceId]: {
-        runningPaneCount: snap.panes.filter((p) => p.status !== 'exited').length,
+        runningPaneCount: panes.filter((p) => p.status !== 'exited').length,
         openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
         readyTaskCount: snap.tasks.filter((t) => !t.archived && t.status === 'ready').length,
-        enabledPatrolCount: snap.patrols.filter((p) => p.enabled).length,
-        panes: snap.panes,
+        enabledPatrolCount: patrols.filter((p) => p.enabled).length,
+        panes,
       },
     },
     paneStatusSince,
-    panes: snap.panes,
+    panes,
     tasks: snap.tasks,
     handoffs: snap.handoffs,
-    patrols: snap.patrols,
+    patrols,
     recentPatrolRuns: snap.recentPatrolRuns,
     alerts: snap.alerts,
     ...paneSelection,
@@ -958,6 +1123,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const daemonUrl = rawUrl.trim().replace(/\/+$/, '');
     const authToken = rawToken.trim();
     if (!daemonUrl) return;
+    workspaceListSeq++;
 
     writeStorage(STORAGE_KEYS.daemonUrl, daemonUrl);
     writeStorage(STORAGE_KEYS.authToken, authToken);
@@ -995,7 +1161,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   setWsStatus: (wsStatus) => {
     const prevStatus = get().wsStatus;
     const prevNeedsResync = get()._wsNeedsResync;
-    const hasWorkspace = Boolean(get().activeWorkspaceId);
 
     if (wsStatus === 'reconnecting') {
       set({ wsStatus, _wsNeedsResync: true });
@@ -1015,7 +1180,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // wsStatus === 'connected'
     const shouldRefresh =
-      hasWorkspace &&
       prevStatus !== 'connected' &&
       (prevStatus === 'reconnecting' ||
         prevStatus === 'disconnected' ||
@@ -1024,7 +1188,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ wsStatus, _wsNeedsResync: false });
 
     if (shouldRefresh) {
-      void get().refreshActiveWorkspace();
+      const reqSeq = ++workspaceListSeq;
+      void loadWorkspaceList(reqSeq).then((applied) => {
+        const state = get();
+        if (!applied || reqSeq !== workspaceListSeq || state.wsStatus !== 'connected') return;
+        const { activeWorkspaceId, workspaces } = state;
+        if (activeWorkspaceId && workspaces.some((workspace) => workspace.id === activeWorkspaceId)) {
+          void state.refreshActiveWorkspace();
+        } else if (activeWorkspaceId || state.activeWorkspace || (workspaces.length && !pendingLocalCreateCount)) {
+          void state.selectWorkspace(workspaces[0]?.id ?? null);
+        }
+      });
     }
   },
 
@@ -1100,54 +1274,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   fetchWorkspaces: async () => {
+    const reqSeq = ++workspaceListSeq;
+    const sel = selectionSeq;
+    loadingWorkspaceListSeq = reqSeq;
     set({ loadingWorkspaces: true });
-    try {
-      const res = await apiClient.listWorkspaces();
-      const workspaces = res.workspaces ?? [];
-      const workspaceSummaries = res.summaries ?? {};
-      const currentId = get().activeWorkspaceId;
-      const validCurrent = workspaces.find((w) => w.id === currentId);
-      const nextId = validCurrent ? validCurrent.id : (workspaces[0]?.id ?? null);
-
-      const now = Date.now();
-      set((state) => {
-        const nextSince = { ...state.paneStatusSince };
-        for (const summary of Object.values(workspaceSummaries)) {
-          for (const p of summary.panes ?? []) {
-            if (nextSince[p.paneId] === undefined) {
-              nextSince[p.paneId] = now;
-            }
-          }
-        }
-        return {
-          workspaces,
-          workspaceSummaries,
-          paneStatusSince: nextSince,
-          loadingWorkspaces: false,
-        };
-      });
-
-      await get().selectWorkspace(nextId);
-    } catch {
-      set({ loadingWorkspaces: false });
+    const applied = await loadWorkspaceList(reqSeq);
+    if (loadingWorkspaceListSeq !== reqSeq) return;
+    loadingWorkspaceListSeq = 0;
+    set({ loadingWorkspaces: false });
+    const state = get();
+    if (applied && reqSeq === workspaceListSeq && sel === selectionSeq && !pendingLocalCreateCount) {
+      const current = state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId);
+      await state.selectWorkspace(current?.id ?? state.workspaces[0]?.id ?? null);
+    } else if (state.workspaces[0]) {
+      selectWorkspaceIfEmpty(state.workspaces[0].id);
     }
   },
 
   refreshWorkspaceSummaries: async () => {
-    try {
-      const res = await apiClient.listWorkspaces();
-      const workspaces = res.workspaces ?? [];
-      const summaries = res.summaries ?? {};
-      set((state) => ({
-        workspaces,
-        workspaceSummaries: summaries,
-        activeWorkspace: state.activeWorkspaceId && state.activeWorkspace?.id === state.activeWorkspaceId
-          ? (workspaces.find((w) => w.id === state.activeWorkspaceId) ?? state.activeWorkspace)
-          : state.activeWorkspace,
-      }));
-    } catch {
-      // silent background summary refresh
-    }
+    await loadWorkspaceList(++workspaceListSeq);
   },
 
   selectWorkspace: async (workspaceId) => {
@@ -1155,54 +1300,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     const reqSeq = ++snapshotRequestSeq;
     setWorkspaceTarget(workspaceId);
     if (!workspaceId) {
-      set((state) => ({
-        activeWorkspaceId: null,
-        loadingSnapshot: false,
-        activeWorkspace: null,
-        panes: [],
-        tasks: [],
-        handoffs: [],
-        patrols: [],
-        recentPatrolRuns: [],
-        alerts: [],
-        selectedTaskId: null,
-        focusedPaneId: null,
-        maximizedPaneId: null,
-        activePaneTab: null,
-        activeWorkspaceTabId: null,
-        splitComparePaneId: null,
-        changesDrawerOpen: false,
-        settingsTab:
-          state.settingsTab === 'squad' || state.settingsTab === 'policy'
-            ? 'general'
-            : state.settingsTab,
-      }));
+      set(clearWorkspaceView);
       return;
     }
 
     // Keep the displayed workspace's navigation until a complete snapshot replaces it.
     set({ activeWorkspaceId: workspaceId, loadingSnapshot: true });
 
+    const configAtRequest = get().workspaces.find((workspace) => workspace.id === workspaceId);
     try {
       const snap = await apiClient.getWorkspaceSnapshot(workspaceId);
-      set((state) => applyWorkspaceSnapshot(state, workspaceId, sel, reqSeq, snap));
+      if (sel === selectionSeq && configAtRequest && !get().workspaces.some((workspace) => workspace.id === workspaceId)) {
+        await removeWorkspace(workspaceId);
+        return;
+      }
+      set((state) => applyWorkspaceSnapshot(state, workspaceId, sel, reqSeq, snap, configAtRequest));
     } catch (err) {
       const state = get();
       if (sel !== selectionSeq || committedSeqForSelection !== 0 || state.activeWorkspaceId !== workspaceId) return;
-      const fallbackId = state.activeWorkspace?.id ?? null;
+      const displayed = state.workspaces.find((workspace) => workspace.id === state.activeWorkspace?.id);
+      const fallbackId = displayed?.id ?? state.workspaces.find((workspace) => workspace.id !== workspaceId)?.id ?? null;
       const rolledBack = fallbackId !== workspaceId;
       const settledSel = rolledBack ? beginWorkspaceSelection() : sel;
       if (rolledBack) setWorkspaceTarget(fallbackId);
       set({
+        ...(displayed ? workspacePaneSelection(state, state.activeWorkspace, false) : clearWorkspaceView(state)),
         activeWorkspaceId: fallbackId,
-        loadingSnapshot: false,
-        ...workspacePaneSelection(state, state.activeWorkspace, false),
-        selectedTaskId: fallbackId ? state.selectedTaskId : null,
+        loadingSnapshot: Boolean(fallbackId && !displayed),
         changesDrawerOpen: rolledBack ? savedChangesDrawerOpen(fallbackId) : state.changesDrawerOpen,
       });
       // A subscriber can start another selection while the failure is being published.
       if (settledSel !== selectionSeq) return;
-      if (rolledBack && fallbackId) void get().refreshActiveWorkspace();
+      if (rolledBack && fallbackId) {
+        void get().refreshActiveWorkspace().then(() => {
+          if (!displayed && settledSel === selectionSeq && get().loadingSnapshot) void get().selectWorkspace(null);
+        });
+      }
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.loadFailed'),
         description: getErrorMessage(err),
@@ -1218,9 +1351,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const sel = selectionSeq;
     const reqSeq = ++snapshotRequestSeq;
     if (!wid) return;
+    const configAtRequest = get().workspaces.find((workspace) => workspace.id === wid);
     try {
       const snap = await apiClient.getWorkspaceSnapshot(wid);
-      set((state) => applyWorkspaceSnapshot(state, wid, sel, reqSeq, snap));
+      set((state) => applyWorkspaceSnapshot(state, wid, sel, reqSeq, snap, configAtRequest));
     } catch {
       // A failed background request leaves any in-flight selection responsible for loading.
     }
@@ -1228,6 +1362,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleWsEvent: (event) => {
     if (!('workspaceId' in event) || event.type === 'pty:data') return;
+    if (event.type === 'workspace:updated') {
+      workspaceListSeq++;
+      if (event.action === 'deleted') {
+        void removeWorkspace(event.workspaceId);
+      } else if (event.workspace) {
+        const workspace = event.workspace;
+        set((state) => applyWorkspaceConfig(state, workspace));
+        if (event.action === 'created') selectWorkspaceIfEmpty(workspace.id);
+      } else {
+        void get().refreshWorkspaceSummaries().then(() => {
+          if (event.action === 'created') selectWorkspaceIfEmpty(event.workspaceId);
+        });
+      }
+      return;
+    }
     const { activeWorkspaceId, activeWorkspace, loadingSnapshot } = get();
     const switching = loadingSnapshot && activeWorkspace?.id !== activeWorkspaceId;
     const isForDisplay = switching
@@ -1240,11 +1389,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     switch (event.type) {
       case 'pty:status': {
-        const prevActivePane = isForDisplay
-          ? get().panes.find((p) => p.paneId === event.paneId)
+        const receivingState = get();
+        const affectsDisplay = isForDisplay && isDisplayedWorkspace(receivingState, event.workspaceId);
+        if (!affectsDisplay && !receivingState.workspaces.some((workspace) => workspace.id === event.workspaceId)) return;
+        const prevActivePane = affectsDisplay
+          ? receivingState.panes.find((p) => p.paneId === event.paneId)
           : undefined;
-        const prevSummaryPane = get()
-          .workspaceSummaries[event.workspaceId]?.panes?.find((p) => p.paneId === event.paneId);
+        const prevSummaryPane = receivingState.workspaceSummaries[event.workspaceId]?.panes?.find((p) => p.paneId === event.paneId);
         const prevStatus = prevActivePane?.status ?? prevSummaryPane?.status;
         const now = Date.now();
 
@@ -1274,7 +1425,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? { ...state.paneStatusSince, [event.paneId]: now }
             : state.paneStatusSince;
 
-          if (!isForDisplay) {
+          if (!affectsDisplay) {
             return {
               workspaceSummaries: nextSummaries,
               paneStatusSince: nextSince,
@@ -1293,7 +1444,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
 
         if (
-          isForDisplay &&
+          affectsDisplay &&
           event.state.status === 'waiting_input' &&
           prevActivePane?.status !== 'waiting_input'
         ) {
@@ -1517,12 +1668,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createWorkspace: async (payload) => {
-    const workspace = await apiClient.createWorkspace(payload);
+    workspaceListSeq++;
+    pendingLocalCreateCount++;
+    let workspace: WorkspaceConfig;
+    try {
+      workspace = await apiClient.createWorkspace(payload);
+    } finally {
+      pendingLocalCreateCount--;
+    }
+    workspaceListSeq++;
     set((state) => ({
-      workspaces: [...state.workspaces.filter((w) => w.id !== workspace.id), workspace],
+      ...(state.workspaces.some((item) => item.id === workspace.id) ? {} : applyWorkspaceConfig(state, workspace)),
       newWorkspaceModalOpen: false,
     }));
-    await get().selectWorkspace(workspace.id);
+    if (get().activeWorkspaceId !== workspace.id) await get().selectWorkspace(workspace.id);
     const locale = get().locale;
     get().pushToast({
       title: translate(locale, 'toast.workspace.createdTitle', { name: workspace.name }),
@@ -1541,12 +1700,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateWorkspace: async (payload) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
+    const previous = get().workspaces.find((workspace) => workspace.id === wid);
+    workspaceListSeq++;
     try {
       const { workspace } = await apiClient.updateWorkspace(wid, payload);
-      set((state) => ({
-        activeWorkspace: isDisplayedWorkspace(state, wid) ? workspace : state.activeWorkspace,
-        workspaces: state.workspaces.map((w) => (w.id === workspace.id ? workspace : w)),
-      }));
+      workspaceListSeq++;
+      set((state) => applyWorkspaceEdit(state, workspace, previous));
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.savedTitle'),
         tone: 'success',
@@ -1564,13 +1723,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   renameWorkspace: async (workspaceId, name) => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    const previous = get().workspaces.find((workspace) => workspace.id === workspaceId);
+    workspaceListSeq++;
     try {
       const { workspace } = await apiClient.updateWorkspace(workspaceId, { name: trimmed });
-      set((state) => ({
-        activeWorkspace:
-          isDisplayedWorkspace(state, workspaceId) ? workspace : state.activeWorkspace,
-        workspaces: state.workspaces.map((w) => (w.id === workspace.id ? workspace : w)),
-      }));
+      workspaceListSeq++;
+      set((state) => applyWorkspaceEdit(state, workspace, previous));
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.renamedTitle', { name: workspace.name }),
         tone: 'success',
@@ -1586,18 +1744,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   deleteWorkspace: async (workspaceId) => {
+    workspaceListSeq++;
     try {
       await apiClient.deleteWorkspace(workspaceId);
-      const wasActive = get().activeWorkspaceId === workspaceId;
-      const remaining = get().workspaces.filter((w) => w.id !== workspaceId);
-      set((state) => {
-        const nextSummaries = { ...state.workspaceSummaries };
-        delete nextSummaries[workspaceId];
-        return { workspaces: remaining, workspaceSummaries: nextSummaries };
-      });
-      if (wasActive || !get().activeWorkspaceId) {
-        await get().selectWorkspace(remaining[0]?.id ?? null);
-      }
+      workspaceListSeq++;
+      await removeWorkspace(workspaceId);
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.deletedTitle'),
         tone: 'info',

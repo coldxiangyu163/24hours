@@ -204,4 +204,36 @@ describe('sidebar workspace tree', () => {
     expect(host.querySelector('[data-testid^="live-agent-"]')).toBeNull();
     expect(host.querySelector('[data-testid="sidebar-live-agents"]')).toBeNull();
   });
+
+  it('reflects live workspace and background pane changes in the mounted sidebar', () => {
+    const external = workspace('delta', 'External workspace');
+    const emit = (action: 'created' | 'updated' | 'deleted', workspace?: WorkspaceConfig) => {
+      act(() => useAppStore.getState().handleWsEvent({
+        type: 'workspace:updated', workspaceId: external.id, action, workspace, ts: external.updatedAt,
+      }));
+    };
+    render();
+    emit('created', external);
+    expect(item('workspace-option-delta').getAttribute('aria-label')).toContain('External workspace');
+    expect(item('workspace-option-alpha').getAttribute('aria-current')).toBe('true');
+    click('workspace-toggle-delta');
+    expect(item('live-agent-delta-dev').textContent).toContain('Dev');
+
+    const renamed = { ...external, name: 'Renamed external', panes: [
+      { ...external.panes[0]!, name: 'Lead agent' },
+      { ...external.panes[0]!, id: 'delta-review', name: 'Second agent', order: 1 },
+    ] };
+    emit('updated', renamed);
+    expect(item('workspace-option-delta').getAttribute('aria-label')).toContain('Renamed external');
+    expect(item('live-agent-delta-dev').textContent).toContain('Lead agent');
+    expect(item('live-agent-delta-review').textContent).toContain('Second agent');
+
+    emit('updated', { ...renamed, panes: [renamed.panes[1]!] });
+    expect(host.querySelector('[data-testid="live-agent-delta-dev"]')).toBeNull();
+    expect(item('live-agent-delta-review').textContent).toContain('Second agent');
+    emit('deleted');
+    expect(host.querySelector('[data-testid="workspace-option-delta"]')).toBeNull();
+    expect(item('workspace-option-alpha').getAttribute('aria-current')).toBe('true');
+    expect(selectWorkspace).not.toHaveBeenCalled();
+  });
 });

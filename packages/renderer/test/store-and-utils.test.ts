@@ -10,6 +10,7 @@ import {
   type Task,
   type WorkspaceConfig,
   type WorkspaceSnapshotResponse,
+  type WorkspaceUpdateAction,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -112,6 +113,7 @@ function resetStore() {
     _wsNeedsResync: false,
     activeWorkspaceId: null,
     activeWorkspace: null,
+    loadingWorkspaces: false,
     loadingSnapshot: false,
     workspaceSummaries: {},
     paneStatusSince: {},
@@ -753,6 +755,244 @@ describe('workspace snapshot request ordering', () => {
       loadingSnapshot: false, toasts: [{ tone: 'error', description: 'Current selection failed' }],
     });
   });
+
+  function workspaceEvent(action: WorkspaceUpdateAction, id: string, workspace?: WorkspaceConfig) {
+    useAppStore.getState().handleWsEvent({
+      type: 'workspace:updated', workspaceId: id, action, workspace, ts: '2026-01-02T00:00:00.000Z',
+    });
+  }
+
+  it('adds a workspace once without taking focus from the displayed workspace', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    selectReviewOnBoard('A');
+    workspaceEvent('created', 'B', b.workspace);
+    workspaceEvent('created', 'B', b.workspace);
+
+    expectSnapshot(a);
+    expect(useAppStore.getState()).toMatchObject({
+      workspaces: [a.workspace, b.workspace], focusedPaneId: 'A-review',
+      workspaceSummaries: { B: {
+        runningPaneCount: 0, openTaskCount: 0, readyTaskCount: 0, enabledPatrolCount: 0,
+        panes: [{ paneId: 'B-dev', status: 'exited' }, { paneId: 'B-review', status: 'exited' }],
+      } },
+    });
+    expect(wsClient.subscribeWorkspace).toHaveBeenCalledExactlyOnceWith('A');
+  });
+
+  it.each([true, false])('selects an external creation from an empty view with payload=%s', async (hasPayload) => {
+    const created = snapshot('B');
+    if (!hasPayload) {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workspaces: [created.workspace] }));
+    }
+    const response = nextResponse();
+    workspaceEvent('created', 'B', hasPayload ? created.workspace : undefined);
+    await vi.waitFor(() => expectRequest('GET', API_ROUTES.workspace('B')), { interval: 5 });
+    response.resolve(Response.json(created));
+    await vi.waitFor(() => expectSnapshot(created), { interval: 5 });
+    expect(wsClient.subscribeWorkspace).toHaveBeenCalledExactlyOnceWith('B');
+  });
+
+  it('applies background pane additions, removals and renames while retaining live summary fields', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    const live = { ...b.panes[0]!, status: 'working' as const, pid: 123, cols: 90 };
+    useAppStore.setState((state) => ({
+      workspaces: [a.workspace, b.workspace],
+      paneStatusSince: { ...state.paneStatusSince, 'B-dev': 41, 'B-review': 42 },
+      workspaceSummaries: { ...state.workspaceSummaries, B: {
+        runningPaneCount: 2, openTaskCount: 6, readyTaskCount: 2, enabledPatrolCount: 0, panes: [live, b.panes[1]!],
+      } },
+    }));
+    const updated: WorkspaceConfig = {
+      ...b.workspace, name: 'Renamed B', patrols: b.patrols,
+      panes: [
+        { ...b.workspace.panes[0]!, name: 'New lead', role: 'advisor', adapterId: 'shell' },
+        makePane({ id: 'B-new', workspaceId: 'B', name: 'New agent', order: 1 }),
+      ],
+    };
+    workspaceEvent('updated', 'B', updated);
+
+    expectSnapshot(a);
+    expect(useAppStore.getState()).toMatchObject({
+      workspaces: [a.workspace, updated], paneStatusSince: { 'B-dev': 41 },
+      workspaceSummaries: { B: {
+        runningPaneCount: 1, openTaskCount: 6, readyTaskCount: 2, enabledPatrolCount: 1,
+        panes: [
+          { ...live, name: 'New lead', role: 'advisor', adapterId: 'shell' },
+          { paneId: 'B-new', name: 'New agent', status: 'exited', cwd: updated.repoPath },
+        ],
+      } },
+    });
+    expect(useAppStore.getState().paneStatusSince['B-review']).toBeUndefined();
+  });
+
+  it('keeps active pane removal and rename when an older workspace snapshot finishes', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    useAppStore.getState().selectWorkspaceTab('group:Reviews');
+    const slow = refresh('A');
+    const updated = { ...a.workspace, panes: [{ ...a.workspace.panes[0]!, name: 'Lead' }] };
+    workspaceEvent('updated', 'A', updated);
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspace: updated, focusedPaneId: 'A-dev' });
+    await slow.deliver(a);
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspace: updated, workspaces: [updated], panes: [{ paneId: 'A-dev', name: 'Lead' }],
+    });
+  });
+
+  it('removes a background workspace and ignores its delayed exited status', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    workspaceEvent('created', 'B', b.workspace);
+    const pane = b.panes[0]!;
+    const status = { type: 'pty:status', workspaceId: 'B', paneId: pane.paneId, ts: b.workspace.updatedAt } as const;
+    useAppStore.getState().handleWsEvent({ ...status, state: pane });
+    expect(useAppStore.getState().paneStatusSince[pane.paneId]).toBeDefined();
+    workspaceEvent('deleted', 'B');
+    const afterDelete = useAppStore.getState();
+    expect(afterDelete.workspaces).toEqual([a.workspace]);
+    expect(afterDelete.workspaceSummaries.B).toBeUndefined();
+    expect(afterDelete.paneStatusSince[pane.paneId]).toBeUndefined();
+    useAppStore.getState().handleWsEvent({ ...status, state: { ...pane, status: 'exited' } });
+    expect(useAppStore.getState()).toBe(afterDelete);
+    expectSnapshot(a);
+  });
+
+  it.each(['A', 'B'])('handles deletion of %s while switching from A to B', async (removed) => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    const c = snapshot('C');
+    await select('A').deliver(a);
+    useAppStore.setState({ workspaces: [c.workspace, a.workspace, b.workspace] });
+    const switching = select('B');
+    const response = nextResponse();
+    const fallback = removed === 'B' ? a : c;
+
+    workspaceEvent('deleted', removed);
+    expectRequest('GET', API_ROUTES.workspace(fallback.workspace.id));
+    await switching.fail('Workspace vanished during the switch');
+    expect(useAppStore.getState().toasts).toEqual([]);
+    response.resolve(Response.json(fallback));
+    await vi.waitFor(() => expectSnapshot(fallback), { interval: 5 });
+    expectTarget(fallback.workspace.id);
+    expect(useAppStore.getState().workspaces.some((workspace) => workspace.id === removed)).toBe(false);
+  });
+
+  it('does not roll back a failed selection to a workspace missing from the list', async () => {
+    const a = snapshot('A');
+    const c = snapshot('C');
+    await select('A').deliver(a);
+    const switching = select('B');
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workspaces: [c.workspace] }));
+    await useAppStore.getState().refreshWorkspaceSummaries();
+    const response = nextResponse();
+    await switching.fail('Could not open B');
+    expectTarget('C');
+    expectRequest('GET', API_ROUTES.workspace('C'));
+    response.resolve(Response.json(c));
+    await vi.waitFor(() => expectSnapshot(c), { interval: 5 });
+  });
+
+  it('clears the display and subscription when the final workspace is deleted', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    workspaceEvent('deleted', 'A');
+    expectTarget(null);
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspace: null, loadingSnapshot: false, workspaces: [], panes: [], tasks: [], toasts: [],
+      workspaceSummaries: {}, paneStatusSince: {},
+    });
+  });
+
+  it.each([true, false])('selects a local creation once with WS first=%s', async (wsFirst) => {
+    const created = snapshot('B');
+    created.panes = created.panes.map((pane, index) => ({ ...pane, name: created.workspace.panes[index]!.name }));
+    created.workspace.patrols = created.patrols;
+    const response = nextResponse();
+    const opening = useAppStore.getState().createWorkspace({ name: created.workspace.name, repoPath: created.workspace.repoPath });
+    const snapshotResponse = nextResponse();
+    if (wsFirst) {
+      workspaceEvent('created', 'B', created.workspace);
+      expect(wsClient.subscribeWorkspace).not.toHaveBeenCalled();
+    }
+    response.resolve(Response.json({ workspace: created.workspace }, { status: 201 }));
+    await vi.waitFor(() => expectRequest('GET', API_ROUTES.workspace('B')), { interval: 5 });
+    if (!wsFirst) workspaceEvent('created', 'B', created.workspace);
+    snapshotResponse.resolve(Response.json(created));
+    await opening;
+
+    expectSnapshot(created);
+    expect(useAppStore.getState().workspaces).toEqual([created.workspace]);
+    expect(wsClient.subscribeWorkspace).toHaveBeenCalledExactlyOnceWith('B');
+  });
+
+  it('does not select the fallback again when the local DELETE response follows WS', async () => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    await select('A').deliver(a);
+    useAppStore.setState({ workspaces: [a.workspace, b.workspace] });
+    const response = nextResponse();
+    const deleting = useAppStore.getState().deleteWorkspace('A');
+    const snapshotResponse = nextResponse();
+    workspaceEvent('deleted', 'A');
+    expectTarget('B');
+    expectRequest('GET', API_ROUTES.workspace('B'));
+    response.resolve(Response.json({ deleted: true }));
+    await deleting;
+    expect(wsClient.subscribeWorkspace).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().toasts).toEqual([expect.objectContaining({ tone: 'info' })]);
+    snapshotResponse.resolve(Response.json(b));
+    await vi.waitFor(() => expectSnapshot(b), { interval: 5 });
+  });
+
+  it.each(['refreshWorkspaceSummaries', 'fetchWorkspaces'] as const)(
+    'discards a stale list response from %s after live changes', async (action) => {
+      const a = snapshot('A');
+      const b = snapshot('B');
+      await select('A').deliver(a);
+      const response = nextResponse();
+      const pending = useAppStore.getState()[action]();
+      const updated = { ...a.workspace, name: 'Live workspace name' };
+      workspaceEvent('created', 'B', b.workspace);
+      workspaceEvent('updated', 'A', updated);
+      response.resolve(Response.json({ workspaces: [a.workspace], summaries: {} }));
+      await pending;
+
+      expect(useAppStore.getState()).toMatchObject({ loadingWorkspaces: false, activeWorkspace: updated, workspaces: [updated, b.workspace] });
+      expect(useAppStore.getState().workspaceSummaries.B?.panes?.map((pane) => pane.paneId)).toEqual(['B-dev', 'B-review']);
+      expect(wsClient.subscribeWorkspace).toHaveBeenCalledExactlyOnceWith('A');
+    },
+  );
+
+  it.each([false, true])('resyncs on reconnect when the former workspace was deleted=%s', async (hadWorkspace) => {
+    const a = snapshot('A');
+    const b = snapshot('B');
+    if (hadWorkspace) await select('A').deliver(a);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workspaces: [b.workspace] }));
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(b));
+    const store = useAppStore.getState();
+    store.setWsStatus('reconnecting');
+    store.setWsStatus('connected');
+
+    await vi.waitFor(() => expectSnapshot(b), { interval: 5 });
+    expectTarget('B');
+    expect(useAppStore.getState().workspaces).toEqual([b.workspace]);
+    expect(useAppStore.getState().toasts).toEqual([]);
+  });
+
+  it('clears a workspace deleted during a disconnect when the reconnect list is empty', async () => {
+    await select('A').deliver(snapshot('A'));
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workspaces: [] }));
+    const store = useAppStore.getState();
+    store.setWsStatus('reconnecting');
+    store.setWsStatus('connected');
+    await vi.waitFor(() => expectTarget(null), { interval: 5 });
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspace: null, workspaces: [], panes: [], toasts: [] });
+  });
 });
 
 describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font size', () => {
@@ -776,34 +1016,33 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
       alerts: [],
     };
     const spy = vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValue(snapshot);
+    const list = vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [ws] });
 
     // 1. Initial boot (disconnected -> connecting -> connected) does NOT redundantly refresh
     useAppStore.setState({ activeWorkspaceId: ws.id, activeWorkspace: ws, wsStatus: 'disconnected', _wsNeedsResync: false });
     useAppStore.getState().setWsStatus('connecting');
     useAppStore.getState().setWsStatus('connected');
     expect(spy).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
 
     // 2. Reconnecting -> connected triggers refreshActiveWorkspace
     useAppStore.getState().setWsStatus('reconnecting');
     useAppStore.getState().setWsStatus('connected');
-    expect(spy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1), { interval: 5 });
     expect(spy).toHaveBeenCalledWith(ws.id);
 
     // 3. Connected -> disconnected -> connecting -> connected triggers refreshActiveWorkspace
     useAppStore.getState().setWsStatus('disconnected');
     useAppStore.getState().setWsStatus('connecting');
     useAppStore.getState().setWsStatus('connected');
-    expect(spy).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(2), { interval: 5 });
 
     // 4. Direct disconnected -> connected triggers refreshActiveWorkspace
     useAppStore.setState({ wsStatus: 'disconnected', _wsNeedsResync: false });
     useAppStore.getState().setWsStatus('connected');
-    expect(spy).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3), { interval: 5 });
 
-    // 5. No refresh when activeWorkspaceId is null
-    useAppStore.setState({ activeWorkspaceId: null, wsStatus: 'reconnecting' });
-    useAppStore.getState().setWsStatus('connected');
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledTimes(3);
   });
 
   it('handles patrol:updated (created/updated/deleted) and alert:updated WS events in place', () => {
