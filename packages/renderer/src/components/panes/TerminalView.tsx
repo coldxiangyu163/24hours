@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -56,6 +56,7 @@ export function TerminalView({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchFocusFrameRef = useRef<number | null>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
+  const resetFitRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
 
   const { t } = useI18n();
@@ -69,18 +70,30 @@ export function TerminalView({
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
-  effectivelyVisibleRef.current = effectivelyVisible;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Update at commit and on the visibility event itself, before a socket can replay a hidden pane's size.
     if (typeof document === 'undefined') return;
     const onVisibilityChange = () => {
-      setIsDocumentVisible(!document.hidden);
+      const documentVisible = readDocumentVisible();
+      const visible = isPaneVisible && documentVisible;
+      if (effectivelyVisibleRef.current !== visible) {
+        effectivelyVisibleRef.current = visible;
+        if (visible) {
+          scheduleFitRef.current?.(true);
+        } else {
+          wsClient.clearDesiredResize(paneId);
+          resetFitRef.current?.();
+        }
+      }
+      setIsDocumentVisible(documentVisible);
     };
+    onVisibilityChange();
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [isPaneVisible, paneId]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -198,7 +211,7 @@ export function TerminalView({
     let refreshMetrics = false;
     let resizePending = false;
     const doFit = () => {
-      if (cancelled || !container.offsetWidth || !container.offsetHeight) return;
+      if (cancelled || !effectivelyVisibleRef.current || !container.offsetWidth || !container.offsetHeight) return;
       try {
         if (refreshMetrics) {
           // FitAddon reads xterm's cached cell dimensions. Clearing the atlas alone leaves them stale.
@@ -229,6 +242,7 @@ export function TerminalView({
     };
 
     let pendingRaf: number | null = null;
+    let resizeTimer: number | null = null;
     let waitForLayout = false;
     const fitFrame = () => {
       pendingRaf = null;
@@ -240,11 +254,21 @@ export function TerminalView({
       doFit();
     };
     const scheduleFit = (settleLayout = false) => {
-      if (cancelled) return;
+      if (cancelled || !effectivelyVisibleRef.current) return;
       waitForLayout ||= settleLayout;
       pendingRaf ??= window.requestAnimationFrame(fitFrame);
     };
+    const resetFit = () => {
+      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      pendingRaf = null;
+      resizeTimer = null;
+      waitForLayout = false;
+      resizePending = false;
+      lastSizeRef.current = { cols: 0, rows: 0 };
+    };
     scheduleFitRef.current = scheduleFit;
+    resetFitRef.current = resetFit;
     scheduleFit();
 
     const fitWithFreshMetrics = () => {
@@ -379,9 +403,8 @@ export function TerminalView({
       syncScrollState();
     });
 
-    let resizeTimer: number | null = null;
     const observer = new ResizeObserver(() => {
-      if (cancelled) return;
+      if (cancelled || !effectivelyVisibleRef.current) return;
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         resizeTimer = null;
@@ -413,8 +436,7 @@ export function TerminalView({
 
     return () => {
       cancelled = true;
-      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
-      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resetFit();
       if (searchFocusFrameRef.current !== null) {
         window.cancelAnimationFrame(searchFocusFrameRef.current);
         searchFocusFrameRef.current = null;
@@ -423,6 +445,7 @@ export function TerminalView({
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
       scheduleFitRef.current = null;
+      resetFitRef.current = null;
       observer.disconnect();
       searchResultsDisposable.dispose();
       scrollDisposable.dispose();
@@ -444,7 +467,6 @@ export function TerminalView({
       term.dispose();
       termRef.current = null;
       searchAddonRef.current = null;
-      lastSizeRef.current = { cols: 0, rows: 0 };
     };
   }, [paneId, openSearch]);
 

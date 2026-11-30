@@ -236,7 +236,7 @@ export class DaemonWsClient {
       current.delete(listener);
       if (current.size === 0) {
         this.ptyListeners.delete(paneId);
-        this.desiredSizeByPane.delete(paneId);
+        this.clearDesiredResize(paneId);
         this.paneCache.delete(paneId);
         this.lastSeqByPane.delete(paneId);
         if (!this.ptyStreamingPaused && this.ws?.readyState === WebSocket.OPEN) {
@@ -249,6 +249,10 @@ export class DaemonWsClient {
   clearPaneCache(paneId: string): void {
     this.paneCache.delete(paneId);
     this.lastSeqByPane.delete(paneId);
+  }
+
+  clearDesiredResize(paneId: string): void {
+    this.desiredSizeByPane.delete(paneId);
   }
 
   sendInput(paneId: string, data: string, fromHuman = true): void {

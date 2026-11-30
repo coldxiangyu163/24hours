@@ -96,6 +96,7 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
   const clearAtlas = vi.spyOn(Terminal.prototype, 'clearTextureAtlas').mockImplementation(() => {});
   const refresh = vi.spyOn(Terminal.prototype, 'refresh').mockImplementation(() => {});
   const sendResize = vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+  const clearDesiredResize = vi.spyOn(wsClient, 'clearDesiredResize');
   let receive!: Parameters<typeof wsClient.subscribePane>[1];
   const unsubscribe = vi.fn();
   vi.spyOn(wsClient, 'subscribePane').mockImplementation((_paneId, listener) => {
@@ -125,6 +126,7 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}) {
 
   return {
     fit, clearAtlas, refresh, sendResize, frame, frames, render, unmount, fonts, resolveFonts, queries, unsubscribe,
+    clearDesiredResize,
     setGrid: (cols: number, rows: number) => { grid = { cols, rows }; },
     setBox: (width: number, height: number) => { box = { width, height }; },
     resizeWindow: () => window.dispatchEvent(new Event('resize')),
@@ -227,6 +229,51 @@ it('ignores zero-size boxes and waits for a second frame after visibility or lay
   view.setGrid(81, 29);
   view.frame();
   expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 81, 29);
+});
+
+it.each(['pane', 'document'] as const)('clears the size while the %s is hidden and refits on return', async (source) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const view = mountTerminal();
+  const setVisible = (visible: boolean) => {
+    if (source === 'pane') view.render({ isPaneVisible: visible });
+    else view.setDocumentHidden(!visible);
+  };
+  view.setGrid(119, 28);
+  view.frame();
+  view.frame();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28]]);
+
+  view.resizeWindow();
+  view.resizeContainer();
+  setVisible(false);
+  expect(view.clearDesiredResize).toHaveBeenCalledExactlyOnceWith(paneId);
+  expect(view.frames.size).toBe(0);
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+
+  // A hidden surface can still have a box, for example when the whole document is hidden.
+  view.setGrid(149, 35);
+  view.resolveFonts();
+  await view.fonts.ready;
+  view.fonts.dispatchEvent(new Event('loadingdone'));
+  view.queries[0]!.dispatchEvent(new Event('change'));
+  view.receive('', 0, true);
+  view.resizeWindow();
+  view.resizeContainer();
+  vi.advanceTimersByTime(45);
+  view.frame();
+  view.frame();
+  expect(view.fit).toHaveBeenCalledTimes(1);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  setVisible(true);
+  view.frame();
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+  // Both a newly measured grid and the same grid as before hiding must be sent.
+  const grid = source === 'pane' ? [124, 30] as const : [119, 28] as const;
+  view.setGrid(...grid);
+  view.frame();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28], [paneId, ...grid]]);
+  expect(view.clearAtlas).toHaveBeenCalledTimes(1);
 });
 
 it('fits on window resize and rebinds the DPR listener after each change', () => {
