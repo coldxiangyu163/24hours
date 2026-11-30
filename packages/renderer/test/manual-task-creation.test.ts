@@ -149,6 +149,25 @@ function expectAccentAction(button: HTMLButtonElement) {
   expect(classes).not.toContain('text-[var(--bg-surface)]');
 }
 
+function expectPendingQuickAction(button: HTMLButtonElement, label: string) {
+  expect(button.disabled).toBe(true);
+  expect(button.getAttribute('aria-busy')).toBe('true');
+  expect(get('span[aria-hidden="false"]', button).textContent).toBe(label);
+  expect(button.querySelector('svg.lucide-loader-circle[aria-hidden="true"]')?.classList.contains('motion-reduce:animate-none')).toBe(true);
+  expect(button.classList.contains('cursor-wait')).toBe(true);
+  expect(button.classList.contains('disabled:opacity-50')).toBe(false);
+}
+
+function expectLockedQuickAction(button: HTMLButtonElement, label: string) {
+  expect(button.disabled).toBe(true);
+  expect(button.getAttribute('aria-busy')).toBe('false');
+  expect(get('span[aria-hidden="false"]', button).textContent).toBe(label);
+  expect(button.querySelector('svg.lucide-loader-circle')).toBeNull();
+  expect([...button.classList]).toEqual(expect.arrayContaining([
+    'cursor-not-allowed', 'bg-[var(--bg-elevated)]', 'text-[var(--text-secondary)]',
+  ]));
+}
+
 function click(control: HTMLElement) {
   return act(() => control.click());
 }
@@ -503,13 +522,25 @@ describe('NewTaskModal', () => {
 });
 
 describe('BoardView quick create', () => {
-  it.each(['click', 'Enter'])('queues in Inbox without handing off via %s', async (method) => {
+  it.each(['click', 'Enter'])('shows busy feedback on queue only and saves without a handoff via %s', async (method) => {
+    const create = Promise.withResolvers<TaskResponse>();
+    vi.mocked(apiClient.createTask).mockReturnValueOnce(create.promise);
     await fill(quick(), '  Quick task  ');
-    if (method === 'click') await click(byId('board-quick-create-submit'));
+    const queueButton = byId<HTMLButtonElement>('board-quick-create-submit');
+    const dispatchButton = byId<HTMLButtonElement>('board-quick-create-dispatch');
+    if (method === 'click') await click(queueButton);
     else await enter(quick());
+
+    expectPendingQuickAction(queueButton, translate('en', 'board.newTaskModal.creating'));
+    expect([...queueButton.classList]).toEqual(expect.arrayContaining(['bg-[var(--bg-surface)]', 'text-[var(--text-primary)]']));
+    expectLockedQuickAction(dispatchButton, translate('en', 'board.quickCreate.dispatchTo', { name: 'advisor' }));
+    expect(dispatchButton.querySelector('svg.lucide-send')).not.toBeNull();
+    await click(queueButton);
+    await click(dispatchButton);
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
       title: 'Quick task', source: 'manual', status: 'inbox',
     }));
+    await act(() => create.resolve({ task: makeTask(workspace.id, { title: 'Quick task' }) }));
     expect(handoffTask).not.toHaveBeenCalled();
     expect(quick().value).toBe('');
   });
@@ -553,16 +584,14 @@ describe('BoardView quick create', () => {
     handoffTask.mockRejectedValueOnce(new Error('Dispatch failed'));
     await fill(quick(), '  Preserve this  ');
     await click(byId('board-quick-create-attach'));
-    await enter(quick(), { ctrlKey: true });
-    await click(byId('board-quick-create-submit'));
-    expect(apiClient.createTask).toHaveBeenCalledTimes(1);
     const pending = byId<HTMLButtonElement>('board-quick-create-dispatch');
-    expect(pending.disabled).toBe(true);
-    expect(pending.getAttribute('aria-busy')).toBe('true');
+    const queueButton = byId<HTMLButtonElement>('board-quick-create-submit');
+    await click(pending);
+    expectPendingQuickAction(pending, translate(locale, 'board.newTaskModal.creating'));
     expectAccentAction(pending);
-    expect(get('span[aria-hidden="false"]', pending).textContent).toBe(translate(locale, 'board.newTaskModal.creating'));
-    expect(pending.querySelector('svg.lucide-loader-circle[aria-hidden="true"]')?.classList.contains('motion-reduce:animate-none')).toBe(true);
     expect(pending.querySelector('svg.lucide-send')).toBeNull();
+    expectLockedQuickAction(queueButton, translate(locale, 'board.quickCreate.add'));
+    await click(queueButton);
     await click(pending);
     expect(apiClient.createTask).toHaveBeenCalledTimes(1);
     await act(() => create.reject(new Error('Create failed')));
@@ -610,8 +639,11 @@ describe('BoardView quick create', () => {
     }), workspace.id);
     expect(quick().value).toBe('Draft on B');
     expect(quick().readOnly).toBe(true);
+    expect(byId('board-quick-create-submit').getAttribute('aria-busy')).toBe('true');
+    expect(byId('board-quick-create-dispatch').getAttribute('aria-busy')).toBe('false');
     await act(() => current.reject(new Error('Keep draft B')));
     expect(quick().readOnly).toBe(false);
+    expect(byId('board-quick-create-submit').getAttribute('aria-busy')).toBe('false');
     expect(quick().value).toBe('Draft on B');
   });
 
