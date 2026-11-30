@@ -19,22 +19,23 @@ export function isHeadlessSession({
 }: HeadlessSessionInput = {}): boolean {
   if (commandLine?.hasSwitch?.('headless')) return true;
 
-  let ozonePlatform: string | undefined;
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index].trim().toLowerCase();
-    if (arg === '--') break;
-    if (arg === '--headless' || arg.startsWith('--headless=')) return true;
-    if (arg === OZONE_PLATFORM_SWITCH) {
-      ozonePlatform = argv[index + 1]?.trim().toLowerCase() ?? '';
-    } else if (arg.startsWith(OZONE_PLATFORM_PREFIX)) {
-      ozonePlatform = arg.slice(OZONE_PLATFORM_PREFIX.length).trim();
+  // Electron reports Chromium's effective platform switch.
+  let ozonePlatform = commandLine?.getSwitchValue?.('ozone-platform')?.trim();
+  if (!ozonePlatform) {
+    for (let index = 0; index < argv.length; index += 1) {
+      const arg = argv[index];
+      if (arg === '--') break;
+      if (arg === '--headless' || arg.startsWith('--headless=')) return true;
+      if (arg === OZONE_PLATFORM_SWITCH) {
+        ozonePlatform = argv[index + 1];
+      } else if (arg.startsWith(OZONE_PLATFORM_PREFIX)) {
+        ozonePlatform = arg.slice(OZONE_PLATFORM_PREFIX.length);
+      }
     }
+    ozonePlatform = ozonePlatform?.trim();
   }
-
-  // Raw argv preserves space-separated values and the order of mixed-case switches.
-  ozonePlatform ??= commandLine?.getSwitchValue?.('ozone-platform')?.trim().toLowerCase();
   return (
-    ozonePlatform === 'headless' ||
+    ozonePlatform?.toLowerCase() === 'headless' ||
     (platform === 'linux' && !env.DISPLAY?.trim() && !env.WAYLAND_DISPLAY?.trim())
   );
 }

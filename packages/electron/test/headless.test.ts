@@ -11,7 +11,10 @@ const desktop = {
 describe('isHeadlessSession', () => {
   it.each([
     [['--ozone-platform=headless'], true],
-    [['--OZONE-PLATFORM=  Headless  '], true],
+    [['--ozone-platform=  Headless  '], true],
+    [['--OZONE-PLATFORM=headless'], false],
+    [['--ozone-platform=headless', '--OZONE-PLATFORM=x11'], true],
+    [['--ozone-platform=x11', '--OZONE-PLATFORM=headless'], false],
     [['--ozone-platform', '  HEADLESS  '], true],
     [['--ozone-platform=x11', '--ozone-platform', 'headless'], true],
     [['--ozone-platform=headless', '--ozone-platform=wayland'], false],
@@ -19,6 +22,9 @@ describe('isHeadlessSession', () => {
     [['--ozone-platform=headless', '--ozone-platform='], false],
     [['--ozone-platform-hint=headless'], false],
     [['--headless'], true],
+    [['--headless=new'], true],
+    [['--HEADLESS', '--HEADLESS=new'], false],
+    [['--', '--headless=new'], false],
     [['--ozone-platform=wayland', '--', '--headless', '--ozone-platform=headless'], false],
     [['--ozone-platform=headless', '--', '--ozone-platform=x11'], true],
   ] as const)('interprets argv %j as headless=%s', (argv, expected) => {
@@ -37,12 +43,25 @@ describe('isHeadlessSession', () => {
     expect(isHeadlessSession({ ...desktop, commandLine: {} })).toBe(false);
   });
 
-  it('keeps raw ozone switch order when Electron exposes a different spelling', () => {
+  it.each([
+    ['headless', ['--ozone-platform=headless', '--OZONE-PLATFORM=x11'], true],
+    ['x11', ['--ozone-platform=x11', '--OZONE-PLATFORM=headless'], false],
+    [' Headless ', ['--ozone-platform=x11'], true],
+    ['x11', ['--ozone-platform=headless'], false],
+  ] as const)('uses native ozone platform %s with argv %j', (nativeOzone, argv, expected) => {
     expect(isHeadlessSession({
       ...desktop,
-      argv: ['--ozone-platform=headless', '--OZONE-PLATFORM', 'x11'],
-      commandLine: { getSwitchValue: () => 'headless' },
-    })).toBe(false);
+      argv,
+      commandLine: { getSwitchValue: () => nativeOzone },
+    })).toBe(expected);
+  });
+
+  it.each(['', ' \t '])('falls back to argv when the native ozone value is %j', (nativeOzone) => {
+    expect(isHeadlessSession({
+      ...desktop,
+      argv: ['--ozone-platform', ' HEADLESS '],
+      commandLine: { getSwitchValue: () => nativeOzone },
+    })).toBe(true);
   });
 
   it.each([
