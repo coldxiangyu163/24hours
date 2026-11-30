@@ -556,6 +556,21 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           return;
         }
 
+        if (method === 'DELETE' && subAction === '') {
+          if (!matchedTask) {
+            sendJson(404, {
+              error: {
+                code: 'TASK_NOT_FOUND',
+                message: `Task ${decodeURIComponent(rawTaskSegment)} not found`,
+              },
+            });
+            return;
+          }
+          mockTasks.splice(mockTasks.indexOf(matchedTask), 1);
+          sendJson(200, { deleted: true });
+          return;
+        }
+
         if (method === 'PATCH' && subAction === '') {
           if (!matchedTask) {
             sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
@@ -956,6 +971,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(helpRes.code).toBe(0);
     expect(helpRes.stdout).toContain('24h handoff');
     expect(helpRes.stdout).toContain('24h hook');
+    expect(helpRes.stdout).toContain('24h tasks delete <id|#N> --yes');
     expect(helpRes.stdout).toContain('--ansi');
     expect(helpRes.stdout).toContain('--queue');
 
@@ -1142,6 +1158,56 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       decision: 'approved',
       summary: 'Looks clean and tested',
     });
+  });
+
+  it.each([
+    { label: 'no --yes', args: ['#1'] },
+    { label: '--force alone', args: ['#1', '--force'] },
+    { label: '--yes=false', args: ['#1', '--yes=false'] },
+    { label: '--yes false', args: ['#1', '--yes', 'false'] },
+    { label: 'no task reference', args: ['--yes'] },
+  ])('rejects task deletion with $label before making requests', async ({ args }) => {
+    const result = await execCli(['tasks', 'delete', ...args], { TWENTYFOUR_API_URL: baseUrl });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('--yes');
+    expect(requests).toHaveLength(0);
+  });
+
+  it('deletes a short task reference in the selected workspace after confirmation', async () => {
+    const result = await execCli(['tasks', 'delete', '#1', '--yes', '--workspace', 'ws-1'], {
+      TWENTYFOUR_API_URL: baseUrl,
+    });
+
+    expect(result).toEqual({ code: 0, stdout: 'Deleted task #1.', stderr: '' });
+    expect(requests).toMatchObject([
+      { method: 'DELETE', url: '/api/workspaces/ws-1/tasks/%231', body: undefined },
+    ]);
+  });
+
+  it('deletes a full task ID in a workspace selected by name and prints the JSON response', async () => {
+    const result = await execCli(
+      ['tasks', 'delete', 'task-1', '--yes', '--workspace', '24hours', '--json'],
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-other' },
+    );
+
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ deleted: true });
+    expect(requests).toMatchObject([
+      { method: 'GET', url: '/api/workspaces' },
+      { method: 'DELETE', url: '/api/workspaces/ws-1/tasks/task-1', body: undefined },
+    ]);
+  });
+
+  it('reports a task deletion 404 as a daemon error', async () => {
+    const result = await execCli(['tasks', 'delete', 'task-missing', '--yes'], {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    });
+
+    expect(result).toEqual({ code: 1, stdout: '', stderr: '[24h] Task task-missing not found' });
+    expect(requests).toMatchObject([
+      { method: 'DELETE', url: '/api/workspaces/ws-1/tasks/task-missing', body: undefined },
+    ]);
   });
 
   it('exits 0 silently with ZERO network calls when hook runs outside 24hours env', async () => {

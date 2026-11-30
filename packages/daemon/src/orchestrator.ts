@@ -17,9 +17,11 @@ import {
   type Task,
   type TaskAttachment,
   type TaskStatus,
+  type TransferTaskRequest,
+  type TransferTaskResponse,
   type WorkspaceConfig,
 } from '@24hours/shared';
-import { DaemonHttpError } from './errors.js';
+import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import type { GitManager } from './gitManager.js';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 import type { PtyManager } from './ptyManager.js';
@@ -353,6 +355,92 @@ export class Orchestrator {
     const status = approved ? 'ready' : 'review';
     if (task.status === status && !approvalBinding) return task;
     return this.store.updateTask(workspace.id, taskId, { status, ...approvalBinding }, fromPane?.name ?? 'daemon') ?? task;
+  }
+
+  async transferTask(
+    workspaceId: string,
+    taskId: string,
+    request: TransferTaskRequest,
+  ): Promise<TransferTaskResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    const source = this.store.getTask(taskId);
+    if (!source || source.workspaceId !== workspaceId) {
+      throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+    }
+    const { targetWorkspaceId, dispatchToAdvisor } = request;
+    if (targetWorkspaceId === workspaceId) {
+      throw new DaemonHttpError(400, 'VALIDATION_ERROR', 'Choose a different destination workspace.');
+    }
+    if (!this.store.getWorkspace(targetWorkspaceId)) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${targetWorkspaceId} not found.`);
+    }
+
+    const gitCheck = await this.gitManager.checkTaskTransfer(workspace, source).catch((err: unknown) => {
+      if (!this.store.getTask(taskId)) {
+        throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+      }
+      throw err;
+    });
+    const occupied = await this.ptyManager.findOccupiedWorktree(gitCheck.worktreePaths);
+    if (occupied) {
+      throw taskTransferConflict(
+        'in_use',
+        `A running terminal session is using the task worktree at ${occupied}.`,
+      );
+    }
+
+    const moved = this.store.transferTask(workspace, source, targetWorkspaceId);
+    if (moved === 'source_missing') {
+      throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+    }
+    if (moved === 'target_missing') {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${targetWorkspaceId} not found.`);
+    }
+    if (moved === 'source_changed') {
+      throw taskTransferConflict(
+        'unverifiable',
+        'The task checkout or workspace Git settings changed during transfer. Try again.',
+      );
+    }
+
+    this.ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);
+    this.callbacks.onBoardUpdated?.(workspaceId, 'task_deleted', moved.source);
+    this.callbacks.onBoardUpdated?.(targetWorkspaceId, 'task_created', moved.task);
+    const result: TransferTaskResponse = { task: moved.task, deletedSourceTaskId: taskId };
+
+    if (gitCheck.cleanupPath) {
+      try {
+        await this.gitManager.removeTransferredWorktree(
+          workspace,
+          moved.source,
+          gitCheck.cleanupPath,
+          (paths) => this.ptyManager.findOccupiedWorktree(paths),
+        );
+      } catch (err) {
+        console.warn(`[24hours-daemon] Worktree cleanup after transferring ${taskId} failed:`, err);
+      }
+    }
+
+    if (dispatchToAdvisor) {
+      try {
+        const advisor = this.store.findPaneByRole(targetWorkspaceId, 'advisor');
+        if (advisor) {
+          const { task, handoff } = await this.handoffTask(targetWorkspaceId, moved.task.id, {
+            kind: 'assign',
+            toPaneId: advisor.id,
+            message: `Transferred task from ${workspace.name}: ${moved.task.title}\n\n${moved.task.description}`,
+            attachments: moved.task.attachments,
+          });
+          return { ...result, task, handoff };
+        }
+      } catch (err) {
+        console.warn(`[24hours-daemon] Advisor dispatch after transferring ${taskId} failed:`, err);
+      }
+    }
+    return result;
   }
 
   /**

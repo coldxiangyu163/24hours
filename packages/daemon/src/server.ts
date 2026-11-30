@@ -22,6 +22,7 @@ import {
   validateMergeRequest,
   validateRecordReviewRequest,
   validateSendPaneMessageRequest,
+  validateTransferTaskRequest,
   validateTrustRepoConfigRequest,
   validateUpdatePaneRequest,
   validateUpdatePatrolRequest,
@@ -566,6 +567,11 @@ export async function startDaemonServer(
       onAlertCreated: (workspaceId, alert) => broadcastAlert(workspaceId, alert),
     },
   });
+
+  const publishTaskDeleted = (task: Task): void => {
+    ptyManager.clearActiveTaskForTaskId(task.workspaceId, task.id);
+    broadcastBoardUpdated(task.workspaceId, 'task_deleted', task);
+  };
 
   const patrolEngine = new PatrolEngine({
     store,
@@ -1242,16 +1248,35 @@ export async function startDaemonServer(
             return;
           }
           if (method === 'DELETE') {
-            ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);
-            const deleted = store.deleteTask(workspaceId, taskId);
-            broadcastBoardUpdated(workspaceId, 'task_deleted', task);
-            sendJson(res, 200, { deleted }, corsHeaders);
+            if (!store.deleteTask(workspaceId, taskId)) {
+              sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskRef} not found.`, undefined, corsHeaders);
+              return;
+            }
+            publishTaskDeleted(task);
+            sendJson(res, 200, { deleted: true }, corsHeaders);
             return;
           }
         }
 
         if (parts.length === 6) {
           const action = parts[5];
+          if (action === 'transfer' && method === 'POST') {
+            const validated = validateTransferTaskRequest(await readJsonBody(req));
+            if (!validated.ok) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
+              return;
+            }
+            const result = await orchestrator.transferTask(workspaceId, taskId, validated.data);
+            sendJson(res, 200, result, corsHeaders);
+            return;
+          }
           if (action === 'handoff' && method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateCreateHandoffRequest(raw);

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
@@ -9,6 +9,7 @@ export interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  manageFocus?: boolean;
   busy?: boolean;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
@@ -21,11 +22,21 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   destructive = true,
+  manageFocus = false,
   busy = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    if (open && manageFocus) {
+      const target = busy ? dialogRef.current : cancelRef.current;
+      target?.focus({ preventScroll: true });
+    }
+  }, [open, manageFocus, busy]);
 
   useEffect(() => {
     if (!open) return;
@@ -47,10 +58,25 @@ export function ConfirmDialog({
 
   return (
     <div
+      ref={dialogRef}
       data-testid="confirm-dialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
+      aria-describedby={manageFocus ? 'confirm-dialog-description' : undefined}
+      aria-busy={manageFocus && busy ? true : undefined}
+      tabIndex={manageFocus ? -1 : undefined}
+      onKeyDown={manageFocus ? (event) => {
+        event.stopPropagation();
+        if (event.key !== 'Tab') return;
+        const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (!first || document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      } : undefined}
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
@@ -82,13 +108,14 @@ export function ConfirmDialog({
           </button>
         </div>
 
-        <p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+        <p id={manageFocus ? 'confirm-dialog-description' : undefined} className="mt-3 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">
           {description}
         </p>
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <button
             type="button"
+            ref={cancelRef}
             data-testid="confirm-dialog-cancel"
             disabled={busy}
             onClick={onCancel}

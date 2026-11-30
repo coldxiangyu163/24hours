@@ -11,3 +11,10 @@ export class DaemonHttpError extends Error {
     this.details = details;
   }
 }
+
+export function taskTransferConflict(
+  reason: 'dirty' | 'ahead' | 'in_use' | 'unverifiable',
+  message: string,
+): DaemonHttpError {
+  return new DaemonHttpError(409, 'TASK_TRANSFER_HAS_CODE_CHANGES', message, { reason });
+}

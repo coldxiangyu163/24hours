@@ -301,6 +301,7 @@ export interface Task {
 
 export type TaskEventType =
   | 'created'
+  | 'transferred_from'
   | 'status_changed'
   | 'assigned'
   | 'handoff'

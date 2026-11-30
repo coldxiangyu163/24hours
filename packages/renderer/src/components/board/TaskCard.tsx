@@ -28,9 +28,11 @@ import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { isTaskEscalated } from '../../utils/briefing';
 import { formatRelativeTime, getPriorityLabel, shortSha } from '../../utils/format';
+import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 
 interface TaskCardProps {
   task: Task;
+  taskActions?: TaskActions;
   workspaceId?: string;
   defaultBranch?: string;
   panes: PaneConfig[];
@@ -223,6 +225,7 @@ function summarizeLatestRoundVerdicts(
 
 export function TaskCard({
   task,
+  taskActions,
   workspaceId,
   defaultBranch = 'main',
   panes,
@@ -242,6 +245,7 @@ export function TaskCard({
 }: TaskCardProps) {
   const { locale, t } = useI18n();
   const [mergePhase, setMergePhase] = useState<InlineMergePhase>({ kind: 'idle' });
+  const actionsMenu = taskActions && <TaskActionsMenu task={task} {...taskActions} />;
 
   const targetPane = resolveTaskTargetPane(task, panes);
   const escalated = isTaskEscalated(task);
@@ -265,18 +269,10 @@ export function TaskCard({
   if (isDone) {
     return (
       <div
-        role="button"
-        tabIndex={0}
         draggable
         data-testid={`task-card-${task.id}`}
         data-task-status={task.status}
         onClick={onClick}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onClick();
-          }
-        }}
         onDragStart={handleDragStart}
         onDragEnd={() => onDragEnd?.()}
         className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-md border px-2.5 py-1.5 text-left transition select-none active:cursor-grabbing ${
@@ -319,13 +315,18 @@ export function TaskCard({
               />
             )}
           </div>
-          <span className="tabular-nums shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
-            {formatRelativeTime(task.updatedAt, locale)}
-          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <span className="tabular-nums whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+              {formatRelativeTime(task.updatedAt, locale)}
+            </span>
+            {actionsMenu}
+          </div>
         </div>
 
-        <h4 className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[12px] font-medium leading-[1.35] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
-          {task.title}
+        <h4 className="text-[12px] font-medium leading-[1.35] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+          <button type="button" className="line-clamp-2 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]">
+            {task.title}
+          </button>
         </h4>
       </div>
     );
@@ -406,18 +407,10 @@ export function TaskCard({
 
   return (
     <div
-      role="button"
-      tabIndex={0}
       draggable
       data-testid={`task-card-${task.id}`}
       data-task-status={task.status}
       onClick={onClick}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onClick();
-        }
-      }}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
       className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-1.5 overflow-hidden rounded-lg border p-2.5 text-left transition select-none active:cursor-grabbing ${
@@ -444,14 +437,19 @@ export function TaskCard({
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
         </div>
 
-        <span className="tabular-nums shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
-          {formatRelativeTime(task.updatedAt, locale)}
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="tabular-nums whitespace-nowrap text-[10.5px] text-[var(--text-muted)]">
+            {formatRelativeTime(task.updatedAt, locale)}
+          </span>
+          {actionsMenu}
+        </div>
       </div>
 
       {/* Row 2: Title (Hero element) */}
-      <h4 className="break-words [overflow-wrap:anywhere] text-[13px] font-medium leading-[1.35] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
-        {task.title}
+      <h4 className="text-[13px] font-medium leading-[1.35] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
+        <button type="button" className="block w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]">
+          {task.title}
+        </button>
       </h4>
 
       {/* Row 3: Smart Summary — ONE slot only */}

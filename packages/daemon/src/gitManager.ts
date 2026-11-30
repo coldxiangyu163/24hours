@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import {
@@ -26,7 +26,7 @@ import {
   type WorkspaceGitChangeFile,
   type WorkspaceGitChangesResponse,
 } from '@24hours/shared';
-import { DaemonHttpError } from './errors.js';
+import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import {
   execFileCapture,
   newId,
@@ -150,6 +150,42 @@ export interface WorktreeCleanupCheckResult {
   safeToRemove: boolean;
   relocatedPaneIds?: string[];
   warning?: string;
+}
+
+const FULL_GIT_OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+interface RegisteredWorktree {
+  path: string;
+  branchRef?: string;
+  headSha?: string;
+}
+
+interface TaskTransferGitCheck {
+  worktreePaths: string[];
+  cleanupPath?: string;
+}
+
+function taskWorktreeRoot(workspace: WorkspaceConfig): string {
+  return workspace.worktreeBaseDir
+    ? resolve(workspace.repoPath, workspace.worktreeBaseDir)
+    : resolve(workspace.repoPath, '.24hours', 'worktrees');
+}
+
+function taskWorktreeDirectoryName(taskId: string, branchName: string): string {
+  return slugify(`${taskId}-${branchName.replace(/^24h\//, '')}`, 48);
+}
+
+function realpathOrResolve(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function isInsideDirectory(path: string, directory: string): boolean {
+  const rel = relative(directory, path);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 export interface GitManagerCallbacks {
@@ -729,11 +765,7 @@ export class GitManager {
     const baseBranch = await this.resolveBaseBranch(workspace);
     const branchName = task.branchName || `24h/${slugify(task.title)}-${task.id.slice(-6)}`;
 
-    const worktreeRoot = workspace.worktreeBaseDir
-      ? isAbsolute(workspace.worktreeBaseDir)
-        ? resolve(workspace.worktreeBaseDir)
-        : resolve(repoPath, workspace.worktreeBaseDir)
-      : join(repoPath, '.24hours', 'worktrees');
+    const worktreeRoot = taskWorktreeRoot(workspace);
 
     // If worktreeRoot is inside repoPath, exclude its relative POSIX path in .git/info/exclude
     const relWorktreeRoot = relative(repoPath, worktreeRoot);
@@ -752,7 +784,7 @@ export class GitManager {
 
     mkdirSync(worktreeRoot, { recursive: true });
 
-    const dirName = slugify(`${task.id}-${branchName.replace(/^24h\//, '')}`, 48);
+    const dirName = taskWorktreeDirectoryName(task.id, branchName);
     const worktreePath = join(worktreeRoot, dirName);
 
     const branchExists = await this.git(repoPath, [
@@ -786,6 +818,161 @@ export class GitManager {
 
     this.callbacks.onBoardUpdated?.(workspace.id, 'task_updated', updated);
     return { task: updated, worktreePath, branchName };
+  }
+
+  private async listRegisteredWorktrees(repoPath: string): Promise<RegisteredWorktree[]> {
+    const list = await this.git(repoPath, ['worktree', 'list', '--porcelain', '-z']);
+    if (list.exitCode !== 0 || !list.stdout.endsWith('\0\0')) {
+      throw new Error('Git could not list the repository worktrees.');
+    }
+    return list.stdout.slice(0, -2).split('\0\0').map((record) => {
+      const [pathField, ...fields] = record.split('\0');
+      const path = pathField.slice('worktree '.length);
+      if (!pathField.startsWith('worktree ') || !isAbsolute(path)) {
+        throw new Error('Git reported an invalid worktree path.');
+      }
+      return {
+        path: realpathOrResolve(path),
+        branchRef: fields.find((field) => field.startsWith('branch '))?.slice('branch '.length),
+        headSha: fields.find((field) => field.startsWith('HEAD '))?.slice('HEAD '.length),
+      };
+    });
+  }
+
+  private async worktreeCommonDir(path: string): Promise<string> {
+    const result = await this.git(path, [
+      'rev-parse',
+      '--path-format=absolute',
+      '--show-toplevel',
+      '--git-common-dir',
+    ]);
+    const [root, commonDir] = result.stdout.trimEnd().split(/\r?\n/);
+    if (result.exitCode !== 0 || !commonDir || realpathSync.native(root) !== path) {
+      throw new Error(`Git could not verify the checkout at ${path}.`);
+    }
+    return realpathSync.native(commonDir);
+  }
+
+  private async resolveLocalBranchSha(repoPath: string, branchRef: string): Promise<string> {
+    const result = await this.git(repoPath, ['show-ref', '--verify', '--hash', branchRef]);
+    const sha = result.stdout.trim();
+    if (result.exitCode !== 0 || !FULL_GIT_OID.test(sha)) {
+      throw new Error(`Git could not resolve local branch ${branchRef.slice('refs/heads/'.length)}.`);
+    }
+    return sha;
+  }
+
+  async checkTaskTransfer(workspace: WorkspaceConfig, task: Task): Promise<TaskTransferGitCheck> {
+    if (!task.branchName && !task.worktreePath) return { worktreePaths: [] };
+
+    try {
+      const repoPath = realpathSync.native(workspace.repoPath);
+      const [worktrees, commonDir, defaultSha] = await Promise.all([
+        this.listRegisteredWorktrees(repoPath),
+        this.worktreeCommonDir(repoPath),
+        this.resolveLocalBranchSha(repoPath, `refs/heads/${workspace.defaultBranch}`),
+      ]);
+
+      const taskBranchRef = task.branchName ? `refs/heads/${task.branchName}` : undefined;
+      if (task.worktreePath && !isAbsolute(task.worktreePath)) {
+        throw new Error('The task worktree path must be absolute.');
+      }
+      const explicitPath = task.worktreePath ? realpathSync.native(task.worktreePath) : undefined;
+      const explicitWorktree = worktrees.find((worktree) => worktree.path === explicitPath);
+      if (explicitPath && (
+        !explicitWorktree || (taskBranchRef && taskBranchRef !== explicitWorktree.branchRef)
+      )) {
+        throw new Error('The task worktree does not match a registered checkout of its branch.');
+      }
+
+      const branchRef = taskBranchRef ?? explicitWorktree?.branchRef;
+      const checkouts = branchRef
+        ? worktrees.filter((worktree) => worktree.branchRef === branchRef)
+        : explicitWorktree ? [explicitWorktree] : [];
+      const worktreePaths = checkouts.map((worktree) => worktree.path);
+      for (const path of worktreePaths) {
+        if (path !== repoPath && (await this.worktreeCommonDir(path)) !== commonDir) {
+          throw new Error(`The task checkout at ${path} belongs to a different repository.`);
+        }
+        const status = await this.git(path, [
+          'status',
+          '--porcelain=v1',
+          '--untracked-files=normal',
+          '--ignore-submodules=none',
+        ]);
+        if (status.exitCode !== 0) throw new Error(`Git could not inspect changes at ${path}.`);
+        if (status.stdout.length > 0) {
+          throw taskTransferConflict('dirty', `The task worktree at ${path} has uncommitted or untracked changes.`);
+        }
+      }
+
+      const taskSha = branchRef
+        ? await this.resolveLocalBranchSha(repoPath, branchRef)
+        : explicitWorktree?.headSha;
+      if (!taskSha || !FULL_GIT_OID.test(taskSha)) {
+        throw new Error('Git could not resolve the task checkout HEAD.');
+      }
+      const unmerged = await this.git(repoPath, ['rev-list', '--max-count=1', `${defaultSha}..${taskSha}`]);
+      if (unmerged.exitCode !== 0) {
+        throw new Error(`Git could not compare the task to the default branch ${workspace.defaultBranch}.`);
+      }
+      if (unmerged.stdout.length > 0) {
+        throw taskTransferConflict('ahead', `The task has commits outside the default branch ${workspace.defaultBranch}.`);
+      }
+
+      // Only delete a linked checkout with the daemon's task-specific path and matching branch.
+      const ownedWorktree = explicitWorktree && explicitWorktree !== worktrees[0] &&
+        explicitPath !== repoPath && task.branchName &&
+        explicitPath === join(
+          realpathOrResolve(taskWorktreeRoot(workspace)),
+          taskWorktreeDirectoryName(task.id, task.branchName),
+        );
+      return { worktreePaths, cleanupPath: ownedWorktree ? explicitPath : undefined };
+    } catch (err) {
+      if (err instanceof DaemonHttpError) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      throw taskTransferConflict('unverifiable', `Could not verify the task's Git state. ${message}`);
+    }
+  }
+
+  async removeTransferredWorktree(
+    workspace: WorkspaceConfig,
+    source: Task,
+    path: string,
+    findOccupant: (paths: readonly string[]) => Promise<string | undefined>,
+  ): Promise<void> {
+    const sourcePath = resolve(source.worktreePath ?? path);
+    if (source.attachments?.some(({ path: attachmentPath }) =>
+      isInsideDirectory(resolve(attachmentPath), sourcePath) ||
+      isInsideDirectory(resolve(attachmentPath), path) ||
+      isInsideDirectory(realpathOrResolve(attachmentPath), path)
+    )) {
+      return;
+    }
+
+    const repoPath = realpathSync.native(workspace.repoPath);
+    const worktrees = await this.listRegisteredWorktrees(repoPath);
+    const linked = worktrees.find((worktree, index) => index > 0 && worktree.path === path);
+    if (linked?.branchRef !== `refs/heads/${source.branchName}` || realpathSync.native(path) !== path) {
+      throw new Error(`The registered worktree at ${path} changed before cleanup.`);
+    }
+    // Git's non-force removal can still delete ignored files such as local notes and configuration.
+    const ignored = await this.git(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory']);
+    if (ignored.exitCode !== 0 || ignored.stdout.length > 0) return;
+    if (await findOccupant([path])) {
+      throw new Error(`The worktree at ${path} became occupied before cleanup.`);
+    }
+    if (this.store.listWorkspaces().some((other) =>
+      isInsideDirectory(resolve(other.repoPath), sourcePath) ||
+      isInsideDirectory(realpathOrResolve(other.repoPath), path)
+    )) {
+      return;
+    }
+
+    const result = await this.git(repoPath, ['worktree', 'remove', '--', path]);
+    if (result.exitCode !== 0) {
+      throw new Error(`Git could not remove the worktree at ${path}. ${result.stderr.trim()}`);
+    }
   }
 
   /**

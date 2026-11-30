@@ -27,6 +27,7 @@ import type {
   MergeTaskRequest,
   RecordReviewRequest,
   SendPaneMessageRequest,
+  TransferTaskRequest,
   TrustRepoConfigRequest,
   UpdatePaneRequest,
   UpdatePatrolRequest,
@@ -726,6 +727,20 @@ export function validateUpdateTaskRequest(input: unknown): ValidationResult<Upda
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as UpdateTaskRequest };
+}
+
+export function validateTransferTaskRequest(input: unknown): ValidationResult<TransferTaskRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const { targetWorkspaceId, dispatchToAdvisor } = input;
+  if (!isNonEmptyString(targetWorkspaceId)) {
+    return { ok: false, errors: ['targetWorkspaceId must be a non-empty string.'] };
+  }
+  if (dispatchToAdvisor !== undefined && typeof dispatchToAdvisor !== 'boolean') {
+    return { ok: false, errors: ['dispatchToAdvisor must be a boolean.'] };
+  }
+  return { ok: true, data: { targetWorkspaceId: targetWorkspaceId.trim(), dispatchToAdvisor } };
 }
 
 export function validateCreateHandoffRequest(

@@ -1,0 +1,554 @@
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket, { type RawData } from 'ws';
+import {
+  API_ROUTES,
+  type PaneConfig,
+  type ReviewVerdict,
+  type TaskAttachment,
+  type TaskDetailResponse,
+  type TransferTaskResponse,
+  type WsBoardUpdatedEvent,
+  type WsServerEvent,
+} from '@24hours/shared';
+import { execFileCapture } from '../src/execUtil.js';
+import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+
+const handles: DaemonServerHandle[] = [];
+const tempDirs: string[] = [];
+const terminal: Omit<PaneConfig, 'id' | 'workspaceId'> = {
+  name: 'Dev',
+  role: 'dev',
+  adapterId: 'shell',
+  permissionScope: 'workspace-write',
+  autoRestart: false,
+  persistent: false,
+  order: 0,
+};
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function initRepo(repo: string): string {
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  git(repo, ['init', '-b', 'main']);
+  git(repo, ['config', 'user.email', 'test@24hours.local']);
+  git(repo, ['config', 'user.name', '24hours Test']);
+  writeFileSync(join(repo, 'README.md'), 'original\n');
+  writeFileSync(join(repo, 'src', 'file.txt'), 'attachment contents\n');
+  git(repo, ['add', '.']);
+  git(repo, ['commit', '-m', 'Initial commit']);
+  return repo;
+}
+
+async function fixture(withAdvisor = true) {
+  const root = mkdtempSync(join(tmpdir(), '24h-transfer-'));
+  tempDirs.push(root);
+  const daemon = await startDaemonServer({
+    port: 0,
+    dataDir: join(root, 'data'),
+    dbPath: ':memory:',
+    enablePatrolScheduler: false,
+    enableAutoStartPanes: false,
+  });
+  handles.push(daemon);
+  const source = daemon.store.createWorkspace({
+    name: 'Source',
+    repoPath: initRepo(join(root, 'source')),
+    worktreeBaseDir: '.task-checkouts',
+    panes: [terminal],
+    maxReviewRounds: 2,
+  });
+  const target = daemon.store.createWorkspace({
+    name: 'Destination',
+    repoPath: initRepo(join(root, 'destination')),
+    panes: withAdvisor ? [{
+      ...terminal,
+      name: 'Advisor',
+      role: 'advisor',
+      command: process.execPath,
+      args: ['-e', 'process.stdin.resume()'],
+    }] : [],
+    maxReviewRounds: 5,
+  });
+  return { root, daemon, source, target };
+}
+
+function move(daemon: DaemonServerHandle, workspaceId: string, taskRef: string, payload: unknown) {
+  return fetch(`${daemon.url}${API_ROUTES.taskTransfer(workspaceId, taskRef)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+async function expectConflict(response: Response, reason: string): Promise<void> {
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    error: {
+      code: 'TASK_TRANSFER_HAS_CODE_CHANGES',
+      message: expect.any(String),
+      details: { reason },
+    },
+  });
+}
+
+async function subscribeToBoard(daemon: DaemonServerHandle, ...workspaceIds: string[]) {
+  const ws = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}${API_ROUTES.WS}`);
+  const updates: WsBoardUpdatedEvent[] = [];
+  ws.on('message', (raw) => {
+    const event = JSON.parse(raw.toString()) as WsServerEvent;
+    if (event.type === 'board:updated') updates.push(event);
+  });
+  await once(ws, 'open');
+  for (const workspaceId of workspaceIds) {
+    ws.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId }));
+  }
+  const flush = () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const onMessage = (raw: RawData) => {
+      const event = JSON.parse(raw.toString()) as WsServerEvent;
+      if (event.type !== 'pong') return;
+      ws.off('message', onMessage);
+      resolve();
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+    return promise;
+  };
+  await flush();
+  return { updates, flush };
+}
+
+function pauseGitGuard(daemon: DaemonServerHandle) {
+  let reached = 0;
+  const { promise: pause, resolve: resume } = Promise.withResolvers<void>();
+  daemon.gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+    if (args[0] === 'rev-list' && args[1] === '--max-count=1') {
+      reached += 1;
+      await pause;
+    }
+    return execFileCapture('git', args, { cwd, timeoutMs });
+  });
+  return {
+    resume,
+    waitFor: (count: number) => vi.waitFor(() => expect(reached).toBe(count)),
+  };
+}
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    await handles.pop()!.stop();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+  vi.restoreAllMocks();
+});
+
+describe('task transfer API', () => {
+  it('moves a clean managed task by #N, resets workflow state and broadcasts the durable board changes', async () => {
+    const { root, daemon, source, target } = await fixture();
+    daemon.store.createTask(target.id, { title: 'Existing destination task' });
+    const attachment: TaskAttachment = {
+      id: 'att_log', path: join(root, 'log.txt'), name: 'log.txt', kind: 'file',
+      mimeType: 'text/plain', sizeBytes: 3, source: 'local',
+    };
+    writeFileSync(attachment.path, 'log');
+    const pane = source.panes[0];
+    const task = daemon.store.createTask(source.id, {
+      title: 'Fix delivery callback',
+      description: 'Preserve the original\nmultiline context.',
+      conclusion: 'Prior work finished',
+      status: 'done',
+      priority: 'urgent',
+      source: 'webhook',
+      sourceRef: 'external/42',
+      labels: ['transport', 'regression'],
+      attachments: [attachment],
+      assignedPaneId: pane.id,
+      maxReviewRounds: 3,
+      fingerprint: 'original-fingerprint',
+      metadata: { needsHumanReview: true },
+    })!;
+    const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    const headSha = git(worktreePath, ['rev-parse', 'HEAD']);
+    const now = new Date().toISOString();
+    const verdict: ReviewVerdict = {
+      round: 2, decision: 'approved', reviewerPaneId: pane.id, headSha, summary: 'Approved', createdAt: now,
+    };
+    daemon.store.updateTask(source.id, task.id, {
+      archived: true,
+      reviewRound: 2,
+      verifiedSha: headSha,
+      reviewedSha: headSha,
+      mergedSha: headSha,
+      lastReviewVerdict: verdict,
+      reviewVerdicts: [verdict],
+      lastVerifyResult: { id: 'verify_old', taskId: task.id, headSha, passed: true, steps: [], startedAt: now, finishedAt: now },
+    });
+    daemon.ptyManager.setActiveTask(pane.id, task.id, { worktreePath, branchName });
+    const board = await subscribeToBoard(daemon, source.id, target.id);
+
+    const response = await move(daemon, source.id, `#${task.seq}`, { targetWorkspaceId: target.id });
+    expect(response.status).toBe(200);
+    const moved = (await response.json()) as TransferTaskResponse;
+    expect(moved.deletedSourceTaskId).toBe(task.id);
+    expect(moved.handoff).toBeUndefined();
+    expect(moved.task).toMatchObject({
+      workspaceId: target.id,
+      seq: 2,
+      title: task.title,
+      description: task.description,
+      priority: task.priority,
+      source: task.source,
+      sourceRef: task.sourceRef,
+      labels: task.labels,
+      attachments: [attachment],
+      conclusion: null,
+      status: 'inbox',
+      archived: false,
+      reviewRound: 0,
+      maxReviewRounds: target.maxReviewRounds,
+    });
+    expect(moved.task.id).not.toBe(task.id);
+    for (const field of [
+      'assignedPaneId', 'branchName', 'worktreePath', 'verifiedSha', 'reviewedSha', 'mergedSha',
+      'lastVerifyResult', 'lastReviewVerdict', 'reviewVerdicts', 'fingerprint', 'metadata',
+    ] as const) {
+      expect(moved.task[field]).toBeUndefined();
+    }
+    expect(daemon.ptyManager.getPaneState(pane).activeTaskId).toBeUndefined();
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(git(source.repoPath, ['show-ref', '--verify', '--hash', `refs/heads/${branchName}`])).toBe(headSha);
+    expect((await fetch(`${daemon.url}${API_ROUTES.task(source.id, task.id)}`)).status).toBe(404);
+
+    const detail = await fetch(`${daemon.url}${API_ROUTES.task(target.id, '#2')}`);
+    expect(detail.status).toBe(200);
+    const { events, handoffs } = (await detail.json()) as TaskDetailResponse;
+    expect(handoffs).toEqual([]);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'created' }),
+      expect.objectContaining({
+        type: 'transferred_from',
+        workspaceId: target.id,
+        taskId: moved.task.id,
+        payload: { sourceWorkspaceId: source.id, sourceTaskId: task.id, sourceTaskSeq: task.seq },
+      }),
+    ]));
+    await board.flush();
+    expect(board.updates).toMatchObject([
+      { workspaceId: source.id, reason: 'task_deleted', taskId: task.id, task: { id: task.id, workspaceId: source.id } },
+      { workspaceId: target.id, reason: 'task_created', taskId: moved.task.id, task: moved.task },
+    ]);
+  });
+
+  it('validates both transfer fields and rejects missing or identical destination workspaces', async () => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Validate transfer' })!;
+    for (const payload of [
+      [], {}, { targetWorkspaceId: ' ' }, { targetWorkspaceId: 5 },
+      { targetWorkspaceId: target.id, dispatchToAdvisor: 'true' },
+      { targetWorkspaceId: target.id, dispatchToAdvisor: null },
+      { targetWorkspaceId: source.id },
+    ]) {
+      const response = await move(daemon, source.id, task.id, payload);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    }
+    const missing = await move(daemon, source.id, task.id, { targetWorkspaceId: 'missing_workspace' });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toMatchObject({ error: { code: 'WORKSPACE_NOT_FOUND' } });
+    expect(daemon.store.getTask(task.id)).toBeDefined();
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+  });
+
+  it.each(['running', 'stopped', 'missing', 'throws'] as const)('moves durably when Advisor dispatch is %s', async (state) => {
+    const { root, daemon, source, target } = await fixture(state !== 'missing');
+    const advisor = target.panes[0];
+    if (state === 'running') daemon.ptyManager.startPane(target.id, advisor.id);
+    if (state === 'throws') {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(daemon.orchestrator, 'handoffTask').mockRejectedValue(new Error('Dispatch threw'));
+    }
+    const attachment: TaskAttachment = {
+      id: 'att_repro', path: join(root, 'repro.txt'), name: 'repro.txt', kind: 'file',
+    };
+    writeFileSync(attachment.path, 'repro');
+    const task = daemon.store.createTask(source.id, {
+      title: 'Advisor intake', description: 'Investigate failure', attachments: [attachment],
+    })!;
+
+    const response = await move(daemon, source.id, task.id, { targetWorkspaceId: target.id, dispatchToAdvisor: true });
+    expect(response.status).toBe(200);
+    const moved = (await response.json()) as TransferTaskResponse;
+    expect(daemon.store.getTask(task.id)).toBeUndefined();
+    expect(moved.task).toMatchObject({ status: 'inbox', attachments: [attachment] });
+    expect(moved.task.sourceRef).toBeUndefined();
+    if (state === 'missing' || state === 'throws') {
+      expect(moved.handoff).toBeUndefined();
+      expect(moved.task.assignedPaneId).toBeUndefined();
+      return;
+    }
+    expect(moved.task.assignedPaneId).toBe(advisor.id);
+    expect(moved.handoff).toMatchObject({
+      taskId: moved.task.id, workspaceId: target.id, kind: 'assign', toPaneId: advisor.id, toRole: 'advisor',
+      respectDraftShield: true, attachments: [attachment], message: expect.stringContaining(attachment.path),
+    });
+    if (state === 'stopped') {
+      expect(moved.handoff).toMatchObject({ deliveryStatus: 'failed', deliveryError: expect.stringContaining('stopped') });
+    } else {
+      await vi.waitFor(() => expect(daemon.store.getHandoff(moved.handoff!.id)?.deliveryStatus).toBe('delivered'));
+    }
+  });
+
+  it.each(['README.md', 'untracked.txt'])('blocks transfer when %s contains uncommitted work', async (filename) => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Dirty worktree' })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    git(source.repoPath, ['config', 'status.showUntrackedFiles', 'no']);
+    writeFileSync(join(worktreePath, filename), 'uncommitted work\n');
+
+    await expectConflict(await move(daemon, source.id, task.id, { targetWorkspaceId: target.id }), 'dirty');
+    expect(daemon.store.getTask(task.id)?.worktreePath).toBe(worktreePath);
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    expect(readFileSync(join(worktreePath, filename), 'utf8')).toBe('uncommitted work\n');
+  });
+
+  it.each(['linked worktree', 'branch only'])('blocks ahead commits on a %s', async (association) => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Local commits' })!;
+    const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    git(worktreePath, ['commit', '--allow-empty', '-m', 'Unmerged work']);
+    const headSha = git(worktreePath, ['rev-parse', 'HEAD']);
+    if (association === 'branch only') {
+      git(source.repoPath, ['worktree', 'remove', worktreePath]);
+      daemon.store.updateTask(source.id, task.id, { worktreePath: null });
+    }
+
+    await expectConflict(await move(daemon, source.id, task.id, { targetWorkspaceId: target.id }), 'ahead');
+    expect(daemon.store.getTask(task.id)?.branchName).toBe(branchName);
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    expect(git(source.repoPath, ['show-ref', '--verify', '--hash', `refs/heads/${branchName}`])).toBe(headSha);
+  });
+
+  it('fails closed for a missing default branch, a missing task branch and a foreign checkout', async () => {
+    const { daemon, source, target } = await fixture();
+    git(source.repoPath, ['branch', 'topic']);
+    const task = daemon.store.createTask(source.id, { title: 'Unverifiable branch', branchName: 'topic' })!;
+    const transfer = () => move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    daemon.store.updateWorkspace(source.id, { defaultBranch: 'gone' });
+    await expectConflict(await transfer(), 'unverifiable');
+    daemon.store.updateWorkspace(source.id, { defaultBranch: 'main' });
+    daemon.store.updateTask(source.id, task.id, { branchName: 'gone' });
+    await expectConflict(await transfer(), 'unverifiable');
+    daemon.store.updateTask(source.id, task.id, { branchName: null, worktreePath: target.repoPath });
+    await expectConflict(await transfer(), 'unverifiable');
+    expect(daemon.store.getTask(task.id)).toBeDefined();
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    expect(existsSync(join(target.repoPath, 'README.md'))).toBe(true);
+  });
+
+  it('blocks a running PTY in a nested checkout directory even from a different workspace', async () => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Occupied checkout' })!;
+    const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    const pane = daemon.store.createPane(target.id, { ...terminal, cwd: join(worktreePath, 'src') })!;
+    expect(daemon.ptyManager.startPane(target.id, pane.id).pid).toBeGreaterThan(0);
+
+    // A branch-only association still has to guard any checkout of the task branch.
+    daemon.store.updateTask(source.id, task.id, { worktreePath: null });
+    await expectConflict(await move(daemon, source.id, task.id, { targetWorkspaceId: target.id }), 'in_use');
+    expect(daemon.ptyManager.getPaneState(pane).pid).toBeGreaterThan(0);
+    expect(daemon.store.getTask(task.id)?.branchName).toBe(branchName);
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    expect(existsSync(worktreePath)).toBe(true);
+  });
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')('blocks a PTY child process inside the worktree when its parent is elsewhere', async () => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Child process in checkout' })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    const child = 'process.stdout.write("CHILD_READY"); process.stdin.resume();';
+    const parent = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], {
+      cwd: process.argv[1], stdio: ['pipe', 'inherit', 'inherit'],
+    }); process.stdin.resume();`;
+    const pane = daemon.store.createPane(target.id, {
+      ...terminal,
+      command: process.execPath,
+      args: ['-e', parent, join(worktreePath, 'src')],
+      cwd: target.repoPath,
+    })!;
+    expect(daemon.ptyManager.startPane(target.id, pane.id).pid).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(daemon.ptyManager.getPaneRawScrollback(pane.id)).toContain('CHILD_READY'));
+
+    await expectConflict(await move(daemon, source.id, task.id, { targetWorkspaceId: target.id }), 'in_use');
+    expect(daemon.store.getTask(task.id)).toBeDefined();
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    expect(existsSync(worktreePath)).toBe(true);
+  });
+
+  it('retains a clean checkout that contains a preserved attachment reached through an alias', async () => {
+    const { root, daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Worktree attachment' })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    const alias = join(root, 'checkout-alias');
+    symlinkSync(worktreePath, alias, 'junction');
+    const attachment: TaskAttachment = { id: 'att_src', path: join(alias, 'src', 'file.txt'), name: 'file.txt', kind: 'file' };
+    daemon.store.updateTask(source.id, task.id, { attachments: [attachment] });
+
+    const response = await move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ task: { attachments: [attachment] } });
+    expect(readFileSync(attachment.path, 'utf8')).toBe('attachment contents\n');
+    expect(daemon.store.getTask(task.id)).toBeUndefined();
+  });
+
+  it('transfers a clean task while retaining ignored files in its checkout', async () => {
+    const { daemon, source, target } = await fixture();
+    writeFileSync(join(source.repoPath, '.git', 'info', 'exclude'), 'notes.local\n');
+    const task = daemon.store.createTask(source.id, { title: 'Keep local notes' })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    const note = join(worktreePath, 'notes.local');
+    writeFileSync(note, 'local work\n');
+
+    const response = await move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ task: { title: task.title, workspaceId: target.id } });
+    expect(readFileSync(note, 'utf8')).toBe('local work\n');
+    expect(daemon.store.getTask(task.id)).toBeUndefined();
+  });
+
+  it('retains a registered checkout that is not owned by the task', async () => {
+    const { root, daemon, source, target } = await fixture();
+    const customCheckout = join(root, 'existing-checkout');
+    git(source.repoPath, ['worktree', 'add', '-b', 'manual-checkout', customCheckout, 'main']);
+    const task = daemon.store.createTask(source.id, { title: 'Use existing checkout', branchName: 'manual-checkout' })!;
+    daemon.store.updateTask(source.id, task.id, { worktreePath: customCheckout });
+
+    const response = await move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    expect(response.status).toBe(200);
+    expect(existsSync(customCheckout)).toBe(true);
+    expect(existsSync(join(source.repoPath, 'README.md'))).toBe(true);
+  });
+
+  it('retains a locked worktree and its branch when non-force cleanup fails after the move', async () => {
+    const { daemon, source, target } = await fixture();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const task = daemon.store.createTask(source.id, { title: 'Locked worktree' })!;
+    const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    git(source.repoPath, ['worktree', 'lock', worktreePath]);
+
+    const response = await move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    expect(response.status).toBe(200);
+    expect(daemon.store.getTask(task.id)).toBeUndefined();
+    expect(daemon.store.listTasks(target.id)).toHaveLength(1);
+    expect(existsSync(worktreePath)).toBe(true);
+    expect(git(source.repoPath, ['branch', '--list', branchName])).toContain(branchName);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('Worktree cleanup'), expect.any(Error));
+  });
+
+  it('rolls back destination creation and its audit when source deletion fails', async () => {
+    const { daemon, source, target } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Rollback transfer' })!;
+    const { worktreePath } = await daemon.gitManager.ensureTaskWorktree(source, task);
+    daemon.database.db.exec(`CREATE TRIGGER reject_task_delete BEFORE DELETE ON tasks
+      BEGIN SELECT RAISE(ABORT, 'cannot delete source'); END`);
+    const board = await subscribeToBoard(daemon, source.id, target.id);
+
+    const response = await move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ error: { message: 'cannot delete source' } });
+    expect(daemon.store.getTask(task.id)?.worktreePath).toBe(worktreePath);
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+    expect(daemon.database.db.prepare('SELECT * FROM task_events WHERE workspace_id = ?').all(target.id)).toEqual([]);
+    expect(existsSync(worktreePath)).toBe(true);
+    await board.flush();
+    expect(board.updates).toEqual([]);
+  });
+
+  it('moves only once across concurrent requests and uses source fields edited during the Git guard', async () => {
+    const { daemon, source, target } = await fixture();
+    git(source.repoPath, ['branch', 'feature']);
+    const task = daemon.store.createTask(source.id, { title: 'Initial title', branchName: 'feature' })!;
+    const gitGuard = pauseGitGuard(daemon);
+    const first = move(daemon, source.id, `#${task.seq}`, { targetWorkspaceId: target.id });
+    const second = move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    try {
+      await gitGuard.waitFor(2);
+      daemon.store.updateTask(source.id, task.id, { title: 'Latest title', description: 'Latest description' });
+    } finally {
+      gitGuard.resume();
+    }
+    const responses = await Promise.all([first, second]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 404]);
+    expect(await responses.find((response) => response.status === 404)!.json()).toMatchObject({ error: { code: 'TASK_NOT_FOUND' } });
+    expect(daemon.store.listTasks(target.id)).toMatchObject([{ title: 'Latest title', description: 'Latest description' }]);
+    expect(daemon.store.getTask(task.id)).toBeUndefined();
+  });
+
+  it('aborts when the task checkout association changes during the guard', async () => {
+    const { daemon, source, target } = await fixture();
+    git(source.repoPath, ['branch', 'feature']);
+    const task = daemon.store.createTask(source.id, { title: 'Changing branch', branchName: 'feature' })!;
+    const gitGuard = pauseGitGuard(daemon);
+    const inFlight = move(daemon, source.id, task.id, { targetWorkspaceId: target.id });
+    try {
+      await gitGuard.waitFor(1);
+      daemon.store.updateTask(source.id, task.id, { branchName: 'main' });
+    } finally {
+      gitGuard.resume();
+    }
+    await expectConflict(await inFlight, 'unverifiable');
+    expect(daemon.store.getTask(task.id)?.branchName).toBe('main');
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+  });
+
+  it('does not transfer a different row when the original #N is deleted during the guard', async () => {
+    const { daemon, source, target } = await fixture();
+    git(source.repoPath, ['branch', 'feature']);
+    const task = daemon.store.createTask(source.id, { title: 'Original task', branchName: 'feature' })!;
+    const gitGuard = pauseGitGuard(daemon);
+    const inFlight = move(daemon, source.id, `#${task.seq}`, { targetWorkspaceId: target.id });
+    try {
+      await gitGuard.waitFor(1);
+      expect(daemon.store.deleteTask(source.id, task.id)).toBe(true);
+      const replacement = daemon.store.createTask(source.id, { title: 'Replacement task' })!;
+      expect(replacement.seq).toBe(task.seq);
+    } finally {
+      gitGuard.resume();
+    }
+    const response = await inFlight;
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: { code: 'TASK_NOT_FOUND' } });
+    expect(daemon.store.listTasks(source.id)).toMatchObject([{ title: 'Replacement task' }]);
+    expect(daemon.store.listTasks(target.id)).toEqual([]);
+  });
+
+  it('deletes by #N, broadcasts the resolved ID once, and returns 404 for a missing task', async () => {
+    const { daemon, source } = await fixture();
+    const task = daemon.store.createTask(source.id, { title: 'Delete by number' })!;
+    const pane = source.panes[0];
+    daemon.ptyManager.setActiveTask(pane.id, task.id);
+    const board = await subscribeToBoard(daemon, source.id);
+    const url = `${daemon.url}${API_ROUTES.task(source.id, `#${task.seq}`)}`;
+
+    const response = await fetch(url, { method: 'DELETE' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ deleted: true });
+    expect(daemon.ptyManager.getPaneState(pane).activeTaskId).toBeUndefined();
+    const absent = await fetch(url, { method: 'DELETE' });
+    expect(absent.status).toBe(404);
+    expect(await absent.json()).toMatchObject({ error: { code: 'TASK_NOT_FOUND' } });
+    await board.flush();
+    expect(board.updates).toMatchObject([
+      { workspaceId: source.id, reason: 'task_deleted', taskId: task.id, task: { id: task.id, seq: task.seq } },
+    ]);
+    expect(daemon.store.getTask(task.id)).toBeUndefined();
+  });
+});

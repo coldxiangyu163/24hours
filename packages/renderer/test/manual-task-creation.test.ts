@@ -131,6 +131,7 @@ const description = () => byId<HTMLTextAreaElement>('task-desc-input');
 const column = () => byId<HTMLSelectElement>('task-status-select');
 const priority = () => byId<HTMLSelectElement>('task-priority-select');
 const submit = () => byId<HTMLButtonElement>('create-task-submit');
+const destination = () => byId<HTMLSelectElement>('new-task-workspace-select');
 const quick = () => byId<HTMLInputElement>('board-quick-create-input');
 const route = (name: 'none' | 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
 const namedInput = (key: TranslationKey) => get<HTMLInputElement>(`input[aria-label="${translate('en', key)}"]`);
@@ -170,6 +171,8 @@ describe('NewTaskModal', () => {
     expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     const dialog = get('[role="dialog"]');
     const header = get('header', dialog);
+    expect(header.textContent).toContain(workspace.name);
+    expect(header.querySelector('[data-testid="new-task-workspace-select"]')).toBeNull();
     const footer = get('footer', dialog);
     const form = get<HTMLFormElement>('form', dialog);
     const overlay = header.closest<HTMLElement>('.fixed');
@@ -254,6 +257,65 @@ describe('NewTaskModal', () => {
       }), workspace.id);
     }
     expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('uses the selected workspace’s current roles and creates and dispatches only there', async () => {
+    const west = makeWorkspace('workspace-west', ['advisor']);
+    west.panes[0]!.name = 'West Intake';
+    const east = makeWorkspace('workspace-east', ['dev']);
+    east.panes[0]!.name = 'East Dev';
+    const empty = makeWorkspace('workspace-empty', []);
+    const workspaces = [workspace, west, east, empty];
+    const summaries = { [west.id]: { runningPaneCount: 0, openTaskCount: 1, enabledPatrolCount: 0 } };
+    const refresh = vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces, summaries });
+    await act(() => useAppStore.setState({ workspaces }));
+    await openModal();
+    expect(destination().value).toBe(workspace.id);
+    expect(destination().getAttribute('aria-label')).toBe('Target workspace');
+
+    await fill(destination(), east.id);
+    expect(route('dev').checked).toBe(true);
+    expect(route('dev').closest('label')?.textContent).toContain('East Dev');
+    expect(container.querySelector('[data-testid="new-task-route-advisor"]')).toBeNull();
+    await fill(destination(), empty.id);
+    expect(column().disabled).toBe(false);
+    await fill(destination(), west.id);
+    expect(route('advisor').checked).toBe(true);
+    expect(route('advisor').closest('label')?.textContent).toContain('West Intake');
+    expect(container.querySelector('[data-testid="new-task-route-dev"]')).toBeNull();
+    await fill(title(), 'Create in West');
+    await click(submit());
+
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(west.id, expect.objectContaining({
+      title: 'Create in West', status: 'inbox',
+    }));
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+      toPaneId: west.panes[0]!.id, kind: 'assign',
+    }), west.id);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(useAppStore.getState().activeWorkspaceId).toBe(workspace.id);
+    expect(useAppStore.getState().tasks).toEqual([]);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().workspaceSummaries[west.id]?.openTaskCount).toBe(1);
+  });
+
+  it('requires a new selection if the chosen workspace disappears and preserves queue-only intent', async () => {
+    const other = makeWorkspace('workspace-other');
+    await act(() => useAppStore.setState({ workspaces: [workspace, other] }));
+    await openModal();
+    await click(route('none'));
+    await fill(destination(), other.id);
+    expect(route('none').checked).toBe(true);
+    await fill(title(), 'Keep my draft');
+    await act(() => useAppStore.setState({ workspaces: [workspace] }));
+    expect(destination().selectedOptions[0]?.textContent).toBe('Workspace no longer available');
+    expect(submit().disabled).toBe(true);
+    await enter(title(), { ctrlKey: true });
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    expect(title().value).toBe('Keep my draft');
+    await fill(destination(), workspace.id);
+    expect(submit().disabled).toBe(false);
+    expect(route('none').checked).toBe(true);
   });
 
   it.each([
@@ -348,10 +410,12 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it.each(['switch workspace', 'close and reopen'] as const)(
+  it.each(['switch workspace', 'close and reopen', 'switch after selecting a destination'] as const)(
     'keeps a newer draft and submission lock when an older creation finishes after %s', async (transition) => {
       const original = Promise.withResolvers<TaskResponse>();
       const current = Promise.withResolvers<TaskResponse>();
+      const crossWorkspace = transition === 'switch after selecting a destination';
+      const submitWorkspace = crossWorkspace ? makeWorkspace('workspace-destination') : workspace;
       vi.mocked(apiClient.createTask).mockReturnValueOnce(original.promise).mockReturnValueOnce(current.promise);
       const onClose = vi.fn();
       const show = (ws: WorkspaceConfig, open: boolean) => act(() => {
@@ -360,19 +424,24 @@ describe('NewTaskModal', () => {
       });
 
       await show(workspace, true);
+      if (crossWorkspace) {
+        vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [workspace, submitWorkspace] });
+        await act(() => useAppStore.setState({ workspaces: [workspace, submitWorkspace] }));
+        await fill(destination(), submitWorkspace.id);
+      }
       await fill(title(), 'Original submission');
       await click(submit());
-      await show(transition === 'switch workspace' ? makeWorkspace('workspace-b') : workspace, false);
+      await show(transition === 'close and reopen' ? workspace : makeWorkspace('workspace-b'), false);
       await show(workspace, true);
       expect(submit().disabled).toBe(false);
       await fill(title(), 'New draft');
       await click(route('none'));
       await click(submit());
 
-      await act(() => original.resolve({ task: makeTask(workspace.id, { title: 'Original submission' }, 'first') }));
+      await act(() => original.resolve({ task: makeTask(submitWorkspace.id, { title: 'Original submission' }, 'first') }));
       expect(handoffTask).toHaveBeenCalledExactlyOnceWith('first', expect.objectContaining({
-        toPaneId: `${workspace.id}-advisor`,
-      }), workspace.id);
+        toPaneId: `${submitWorkspace.id}-advisor`,
+      }), submitWorkspace.id);
       expect(onClose).not.toHaveBeenCalled();
       expect(title().value).toBe('New draft');
       expect(submit().disabled).toBe(true);

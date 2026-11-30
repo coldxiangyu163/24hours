@@ -1232,6 +1232,41 @@ async function readProcessCwd(pid: number): Promise<string | undefined> {
   return undefined;
 }
 
+async function readProcessChildren(): Promise<Map<number, number[]>> {
+  const children = new Map<number, number[]>();
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return children;
+  const result = await execFileCapture('ps', ['-ax', '-o', 'pid=', '-o', 'ppid='], {
+    timeoutMs: 1000,
+  });
+  if (result.exitCode !== 0) return children;
+  for (const line of result.stdout.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const parent = Number(match[2]);
+    if (pid === parent) continue;
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(pid);
+    else children.set(parent, [pid]);
+  }
+  return children;
+}
+
+interface ProcessTreeCwds {
+  cwd: string | undefined;
+  childCwds: string[];
+}
+
+async function readProcessTreeCwds(pid: number, children: Map<number, number[]>): Promise<ProcessTreeCwds> {
+  const pids = [pid];
+  for (let i = 0; i < pids.length; i += 1) {
+    const childPids = children.get(pids[i]);
+    if (childPids) pids.push(...childPids);
+  }
+  const [cwd, ...childCwds] = await Promise.all(pids.map(readProcessCwd));
+  return { cwd, childCwds: childCwds.filter((path) => path !== undefined) };
+}
+
 function realpathOrResolve(path: string): string {
   try {
     return realpathSync.native(path);
@@ -1573,6 +1608,36 @@ export class PtyManager {
 
     if (wtChanged) this.emitStatus(session);
     return false;
+  }
+
+  /** Finds a worktree occupied by a running pane or its subprocess, across all workspaces. */
+  async findOccupiedWorktree(worktreePaths: readonly string[]): Promise<string | undefined> {
+    if (worktreePaths.length === 0) return undefined;
+    const paths = worktreePaths.map(realpathOrResolve);
+    const sampled = new Map<NodePty.IPty, ProcessTreeCwds>();
+    for (;;) {
+      const pending = new Map<NodePty.IPty, number>();
+      for (const { ptyProcess, state } of this.sessions.values()) {
+        if (!ptyProcess) continue;
+        const sample = sampled.get(ptyProcess);
+        if (!sample && state.pid && state.pid > 0 && Number.isSafeInteger(state.pid)) {
+          pending.set(ptyProcess, state.pid);
+          continue;
+        }
+        const occupied = paths.find((path) =>
+          isPathInsideOrEqual(sample?.cwd ?? state.cwd, path) ||
+          sample?.childCwds.some((cwd) => isPathInsideOrEqual(cwd, path))
+        );
+        if (occupied) return occupied;
+      }
+      if (pending.size === 0) return undefined;
+
+      // Revisit the live sessions after sampling in case a PTY started or restarted meanwhile.
+      const children = await readProcessChildren();
+      await Promise.all(Array.from(pending, async ([ptyProcess, pid]) => {
+        sampled.set(ptyProcess, await readProcessTreeCwds(pid, children));
+      }));
+    }
   }
 
   /**

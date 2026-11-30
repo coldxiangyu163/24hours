@@ -12,6 +12,8 @@ Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench
 
 The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail.
 
+Choose a target workspace in the new task dialog. To correct a task’s destination later, open the card or task details menu and select **Transfer to another workspace**. The task and its attachments move to the destination inbox. Unmerged commits, local changes, and a running pane using the task worktree block transfer.
+
 ## Appearance
 
 Choose a preset in **Settings → General** to see its workspace and terminal colors together. The sidebar theme menu and the command palette apply the same preset to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
@@ -76,6 +78,7 @@ Every 24hours-managed PTY pane automatically gets a cross-platform `24h` shim pr
 24h handoff review "Ready for review" --task <id>       # Tracked handoff (auto-escalates to Advisor past maxReviewRounds)
 24h escalate "Deadlock on schema choice" --task <id>    # Escalate directly to the workspace Advisor pane
 24h tasks list                                          # 5-state Kanban CLI: list | show | create | move | verify | review
+24h tasks delete '#42' --yes                            # Permanently delete a task record by number or ID
 24h tasks review <id> approved "All tests pass"         # Record review verdict (approved | changes_requested | escalated)
 24h hook Stop --detail "Finished build"                 # Scoped lifecycle hook (exits 0 silently outside 24hours panes)
 ```

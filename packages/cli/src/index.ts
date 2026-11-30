@@ -186,6 +186,10 @@ export function buildHelpText(baseUrl: string): string {
     '      review:        <decision> is approved | changes_requested | escalated (--reviewer <id> --sha <sha>)',
     '      merge-preview: inspect branch, HEAD SHA, ahead/behind, conflicts, and mergeAuthority',
     '      merge:         --sha <sha> [--strategy merge|squash|ff-only] [--cleanup] [--message <msg>]',
+    '  24h tasks delete <id|#N> --yes [--workspace <id|name>] [--json]',
+    '      Permanently delete the task record. Pass --yes to confirm.',
+    "      24h tasks delete '#12' --yes",
+    '      24h tasks delete task-123 --yes --workspace my-repo --json',
     '  24h patrols [list | create <name> --kind <k> [--pane <p>] [--cmd <c>] [--endpoint <url>] [--interval <s>] [--prompt <t>] | run <id|name> | enable <id|name> | disable <id|name> | delete <id|name> --yes]',
     '      Manage quiet-by-default 0-token background patrols (use --endpoint for HTTP probes; --url is global daemon URL).',
     '  24h alerts [list [--all] | ack <alertId|all>]',
@@ -965,8 +969,30 @@ export async function runCli(
 
     // --- 24h tasks [...] (alias: task) ---
     if (command === 'tasks' || command === 'task') {
-      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const sub = rest[0] ?? 'list';
+
+      if (sub === 'delete') {
+        const taskRef = rest[1];
+        if (!taskRef || rest.length !== 2) {
+          throw new CliUsageError(
+            'Usage: 24h tasks delete <id|#N> --yes [--workspace <id|name>] [--json]',
+          );
+        }
+        if (!getBoolOption(options, 'yes')) {
+          throw new CliUsageError('Pass --yes to confirm permanent deletion of the task record.');
+        }
+
+        const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+        const data = await client.deleteTask(workspaceId, taskRef);
+        printOutput(
+          globals.json,
+          data,
+          data.deleted ? `Deleted task ${taskRef}.` : `Task deletion failed for ${taskRef}.`,
+        );
+        return data.deleted ? 0 : 1;
+      }
+
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
 
       if (sub === 'list') {
         const includeArchived = getBoolOption(options, 'all') || getBoolOption(options, 'archived');
@@ -1330,7 +1356,7 @@ export async function runCli(
       }
 
       throw new CliUsageError(
-        `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | conclude | diff | verify | review | merge-preview | merge`,
+        `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | delete | conclude | diff | verify | review | merge-preview | merge`,
       );
     }
 
