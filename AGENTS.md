@@ -19,7 +19,7 @@ Always run the full 5-package verification gate before committing or handing off
 pnpm typecheck && pnpm test && pnpm build
 ```
 
-- `pnpm typecheck` builds `@24hours/shared` and runs `tsc --noEmit` across all 5 packages.
+- `pnpm typecheck` builds `@24hours/shared` and `@24hours/daemon`, then runs `tsc --noEmit` across all 5 packages.
 - `pnpm test` builds `@24hours/shared` and runs the full Vitest suite across `shared`, `daemon`, `cli`, `renderer`, and `electron`.
 - `pnpm build` compiles all 5 packages (`shared`, `daemon`, `cli`, `renderer`, `electron`).
 

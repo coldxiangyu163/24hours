@@ -2,12 +2,14 @@
   "name": "24hours",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench",
+  "keywords": ["24hours", "multi-agent", "workbench", "terminal", "pty", "electron", "kanban", "git-worktree", "cli"],
   "type": "module",
   "main": "packages/electron/out/main/index.js",
   "engines": {
     "node": ">=24.0.0",
-    "pnpm": ">=10.0.0"
+    "pnpm": ">=10.26.0"
   },
   "scripts": {
     "dev": "pnpm --filter @24hours/shared build && pnpm --parallel --filter @24hours/daemon --filter @24hours/electron dev",
@@ -24,7 +26,7 @@
     "app:status": "bash scripts/24hours.sh status",
     "app:logs": "bash scripts/24hours.sh logs",
     "build": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/daemon build && pnpm --filter @24hours/cli build && pnpm --filter @24hours/renderer build && pnpm --filter @24hours/electron build",
-    "typecheck": "pnpm --filter @24hours/shared build && pnpm -r --if-present typecheck",
+    "typecheck": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/daemon build && pnpm -r --if-present typecheck",
     "test": "pnpm --filter @24hours/shared build && vitest run",
     "smoke:toolchain": "node scripts/verify-toolchain.mjs",
     "install:cli": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && node packages/cli/dist/index.js install-bin",
