@@ -3,10 +3,13 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
-import { BoardView } from '../src/components/board/BoardView';
+import { wsClient } from '../src/api/ws';
 import { translate } from '../src/i18n';
 import { useAppStore } from '../src/store/appStore';
+
+vi.mock('../src/components/panes/PanesView', () => ({ PanesView: () => null }));
 
 const timestamp = '2026-11-27T00:00:00.000Z';
 const initialState = useAppStore.getState();
@@ -76,6 +79,7 @@ function getTask(workspaceId: string, taskId: string): Task {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
+  vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
   vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async (workspaceId, taskId) => ({
     task: getTask(workspaceId, taskId), events: [], handoffs: [],
   }));
@@ -90,6 +94,7 @@ beforeEach(async () => {
   }));
   useAppStore.setState({
     locale: 'en',
+    activeView: 'board',
     activeWorkspaceId: source.id,
     activeWorkspace: source,
     workspaces: [source, advisorTarget, queueTarget],
@@ -97,11 +102,14 @@ beforeEach(async () => {
     selectedTaskId: null,
     pushToast: vi.fn(),
     refreshWorkspaceSummaries: vi.fn().mockResolvedValue(undefined),
+    fetchHealth: vi.fn().mockResolvedValue(undefined),
+    fetchAdapters: vi.fn().mockResolvedValue(undefined),
+    fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
   });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  await act(() => root.render(createElement(BoardView, { newTaskModalOpen: false, setNewTaskModalOpen: vi.fn() })));
+  await act(() => root.render(createElement(App)));
 });
 
 afterEach(async () => {
@@ -146,6 +154,14 @@ async function openActions(origin: 'card' | 'drawer') {
 }
 
 describe('task actions', () => {
+  it('replaces the command palette with the new-task dialog', async () => {
+    await click('command-palette-trigger');
+    expect(query('command-palette')).not.toBeNull();
+    await click('command-item-action-new-task');
+    expect(query('command-palette')).toBeNull();
+    expect(query('new-task-modal')).not.toBeNull();
+  });
+
   it.each([inboxTask, doneTask])('keeps the $id card body and anchored menu independently operable', async (task) => {
     if (task.status === 'done') await click('toggle-done-column');
     const trigger = byId<HTMLButtonElement>(cardMenu(task));
@@ -211,7 +227,8 @@ describe('task actions', () => {
     await click('task-delete-button');
     const confirmation = byId('confirm-dialog');
     expect(confirmation.parentElement).toBe(document.body);
-    expect(byId<HTMLButtonElement>('new-task-button').disabled).toBe(true);
+    await click('topbar-new-task');
+    expect(query('new-task-modal')).toBeNull();
     expect(confirmation.textContent).toContain(inboxTask.title);
     expect(apiClient.deleteTask).not.toHaveBeenCalled();
     const cancel = byId('confirm-dialog-cancel');
@@ -227,6 +244,10 @@ describe('task actions', () => {
     expect(document.activeElement).toBe(trigger);
     expect(query(card(inboxTask))).not.toBeNull();
     expect(apiClient.deleteTask).not.toHaveBeenCalled();
+
+    await click('topbar-new-task');
+    expect(query('new-task-modal')).not.toBeNull();
+    await press(byId('task-title-input'), 'Escape');
 
     await openActions(origin);
     await click('task-delete-button');
@@ -247,7 +268,8 @@ describe('task transfer', () => {
     expect(modal.open).toBe(true);
     expect(modal.getAttribute('aria-modal')).toBe('true');
     expect(modal.parentElement).toBe(document.body);
-    expect(byId<HTMLButtonElement>('new-task-button').disabled).toBe(true);
+    await click('topbar-new-task');
+    expect(query('new-task-modal')).toBeNull();
     expect(Array.from(selector().options, (option) => option.value)).toEqual([advisorTarget.id, queueTarget.id]);
     expect(selector().labels?.[0]?.textContent).toBe('Target workspace');
     expect(dispatchAdvisor().checked).toBe(true);

@@ -36,6 +36,18 @@ export const HIDDEN_PTY_PAUSE_DELAY_MS = 5_000;
 
 const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
+function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
+  for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')) {
+    if (
+      !excludedContainer?.contains(dialog) &&
+      dialog.checkVisibility?.({ visibilityProperty: true }) !== false
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export type GlobalAppShortcutAction =
   | 'toggle-palette'
   | 'toggle-sidebar'
@@ -211,13 +223,7 @@ export function App() {
 
       e.preventDefault();
       if (action === 'toggle-palette') {
-        if (!commandPaletteOpen) {
-          const otherDialogOpen = Array.from(
-            document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
-          ).some((dialog) => !sidebarRef.current?.contains(dialog)
-            && dialog.checkVisibility?.({ visibilityProperty: true }) !== false);
-          if (otherDialogOpen) return;
-        }
+        if (!commandPaletteOpen && hasVisibleModal(sidebarRef.current)) return;
         setNavigationDialog((open) => open === 'palette' ? null : 'palette');
         return;
       }
@@ -405,7 +411,9 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={workspaceInert}>
         <InsecureNetworkBanner />
         <TopBar
-          onQuickNewTask={() => setNewTaskModalOpen(true)}
+          onQuickNewTask={() => {
+            if (!hasVisibleModal()) setNewTaskModalOpen(true);
+          }}
           onOpenCommandPalette={() => setNavigationDialog('palette')}
           onOpenMobileNav={() => setNavigationDialog('drawer')}
         />
@@ -428,10 +436,7 @@ export function App() {
               )}
 
               {activeView === 'board' && (
-                <BoardView
-                  newTaskModalOpen={newTaskModalOpen}
-                  setNewTaskModalOpen={setNewTaskModalOpen}
-                />
+                <BoardView newTaskModalOpen={newTaskModalOpen} />
               )}
 
               {activeView === 'patrols' && (

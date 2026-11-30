@@ -64,6 +64,7 @@ import {
   TaskDetailDrawer,
 } from '../src/components/board/TaskDetailDrawer';
 import { CopyButton } from '../src/components/common/CopyButton';
+import { TopBar } from '../src/components/layout/TopBar';
 import { PanesView } from '../src/components/panes/PanesView';
 import { PatrolModal } from '../src/components/patrols/PatrolModal';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
@@ -681,20 +682,26 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
       ],
     });
 
-    const html = renderToStaticMarkup(
-      createElement(BoardView, { newTaskModalOpen: false, setNewTaskModalOpen: () => {} }),
-    );
+    const html = renderToStaticMarkup(createElement(BoardView, { newTaskModalOpen: false }));
 
     expect(html).toContain('data-testid="board-view"');
     expect(html).toContain('data-testid="board-quick-create-input"');
     expect(html).toContain('输入新任务…');
     expect(html).toContain('data-testid="board-filter-trigger"');
     expect(html).toContain('>筛选<');
-    expect(html).toContain('data-testid="new-task-button"');
-    expect(html).toContain('>详细<');
+    expect(html).not.toContain('data-testid="new-task-button"');
+    expect(html).not.toContain('>详细<');
     expect(html).toContain('data-testid="board-squad-button"');
     expect(html).toContain('>团队<');
     expect(html).toContain('data-testid="board-role-jump-dev"');
+
+    const topbar = renderToStaticMarkup(createElement(TopBar, {
+      onQuickNewTask: () => {},
+      onOpenCommandPalette: () => {},
+      onOpenMobileNav: () => {},
+    }));
+    expect(topbar).toContain('data-testid="topbar-new-task"');
+    expect(topbar).toContain('>任务<');
 
     // 4 main kanban columns + collapsible Done & Archived dropzone in 4th column
     expect(html).toContain('待分配');

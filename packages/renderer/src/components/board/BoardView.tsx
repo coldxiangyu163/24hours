@@ -16,7 +16,6 @@ import {
   ChevronUp,
   Filter,
   Paperclip,
-  Plus,
   Radar,
   Search,
   Send,
@@ -50,7 +49,6 @@ import { TransferTaskModal } from './TransferTaskModal';
 
 interface BoardViewProps {
   newTaskModalOpen: boolean;
-  setNewTaskModalOpen: (open: boolean) => void;
 }
 
 interface TaskActionDialog {
@@ -168,7 +166,7 @@ function DeleteTaskDialog({
   );
 }
 
-export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewProps) {
+export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
@@ -781,18 +779,6 @@ export function BoardView({ newTaskModalOpen, setNewTaskModalOpen }: BoardViewPr
               </div>
             )}
           </div>
-
-          <button
-            type="button"
-            data-testid="new-task-button"
-            disabled={Boolean(visibleTaskActionDialog)}
-            onClick={() => setNewTaskModalOpen(true)}
-            title={t('board.newTask')}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t('board.toolbar.detailedNew')}</span>
-          </button>
 
           <button
             type="button"

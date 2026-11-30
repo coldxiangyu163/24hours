@@ -20,7 +20,6 @@ export const BOARD_EN = {
   'board.quickCreate.dispatchTo': 'To {name}',
   'board.toolbar.filter': 'Filter',
   'board.toolbar.filterTitle': 'Search & filter tasks (/)',
-  'board.toolbar.detailedNew': 'Detailed',
   'board.toolbar.squad': 'Squad',
   'board.toolbar.squadTitle': 'Configure squad panes & runtimes',
   'board.toolbar.jumpRoleTitle': 'Jump to {name} ({status})',

@@ -15,6 +15,7 @@ import type {
 import { apiClient } from '../src/api/client';
 import { BoardView } from '../src/components/board/BoardView';
 import { NewTaskModal } from '../src/components/board/NewTaskModal';
+import { TopBar } from '../src/components/layout/TopBar';
 import { translate, type TranslationKey } from '../src/i18n';
 import { useAppStore } from '../src/store/appStore';
 
@@ -86,7 +87,12 @@ function activate(next: WorkspaceConfig) {
 function BoardScreen() {
   const [open, setOpen] = useState(false);
   return createElement(Fragment, null,
-    createElement(BoardView, { newTaskModalOpen: open, setNewTaskModalOpen: setOpen }),
+    createElement(TopBar, {
+      onQuickNewTask: () => setOpen(true),
+      onOpenCommandPalette: () => {},
+      onOpenMobileNav: () => {},
+    }),
+    createElement(BoardView, { newTaskModalOpen: open }),
     createElement(NewTaskModal, { open, onClose: () => setOpen(false) }),
   );
 }
@@ -157,7 +163,7 @@ function enter(control: HTMLElement, init: KeyboardEventInit = {}) {
 }
 
 function openModal() {
-  return click(byId('new-task-button'));
+  return click(byId('topbar-new-task'));
 }
 
 const composingEnter: KeyboardEventInit[] = [
