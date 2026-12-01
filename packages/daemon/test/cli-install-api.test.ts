@@ -249,7 +249,7 @@ describe('Daemon CLI & Agent Skill status / install API', () => {
     expect(readFileSync(existingBin, 'utf8')).toContain('custom-user-script');
     expect(readFileSync(existingSkillMarker, 'utf8')).toBe('do-not-overwrite-silently');
 
-    // Partial forcePaths only confirms CLI -> still returns 409 for unconfirmed skill and mutates ZERO files
+    // Partial forcePaths only confirms CLI -> still returns 409 with the FULL current conflict set (CLI + skill) and mutates ZERO files
     const partialForceRes = await requestJson<ApiErrorResponse>(
       `${daemon.url}${API_ROUTES.CLI_INSTALL}`,
       {
@@ -263,8 +263,9 @@ describe('Daemon CLI & Agent Skill status / install API', () => {
     const partialDetails = partialForceRes.body.error.details as {
       conflicts: InstallConflictDetail[];
     };
-    expect(partialDetails.conflicts).toHaveLength(1);
-    expect(partialDetails.conflicts[0]?.target).toBe(join(claudeSkills, '24hours'));
+    expect(partialDetails.conflicts.map((c) => c.target).sort()).toEqual(
+      [existingBin, join(claudeSkills, '24hours')].sort(),
+    );
     // Even the confirmed CLI file must remain untouched until all conflicts are confirmed
     expect(readFileSync(existingBin, 'utf8')).toContain('custom-user-script');
     expect(readFileSync(existingSkillMarker, 'utf8')).toBe('do-not-overwrite-silently');
@@ -368,5 +369,83 @@ describe('Daemon CLI & Agent Skill status / install API', () => {
     expect(confirmedRes.status).toBe(200);
     expect(confirmedRes.body.status.cli.status).toBe('installed');
     expect(readFileSync(foreignCmdShim, 'utf8')).toContain(':: 24hours-cli-shim');
+  });
+
+  it('catches explicit copy: false mode-conversion conflict in pre-flight before mutating CLI', async () => {
+    const root = makeTempDir('24h-daemon-mode-conv-');
+    const dataDir = join(root, 'data');
+    const homeDir = join(root, 'home');
+    const binDir = join(homeDir, '.local', 'bin');
+    const claudeSkills = join(homeDir, '.claude', 'skills');
+    const skillSourceDir = join(root, 'repo', 'skills', '24hours');
+    const cliEntry = join(root, 'repo', 'packages', 'cli', 'dist', 'index.js');
+
+    mkdirSync(join(claudeSkills, '24hours'), { recursive: true });
+    mkdirSync(skillSourceDir, { recursive: true });
+    mkdirSync(join(root, 'repo', 'packages', 'cli', 'dist'), { recursive: true });
+    const skillText = '---\nname: 24hours\n---\n# Identical Copy\n';
+    writeFileSync(join(skillSourceDir, 'SKILL.md'), skillText, 'utf8');
+    // Byte-identical copy already exists at ~/.claude/skills/24hours
+    writeFileSync(join(claudeSkills, '24hours', 'SKILL.md'), skillText, 'utf8');
+    writeFileSync(cliEntry, '#!/usr/bin/env node\nconsole.log("ok");\n');
+
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      dataDir,
+      cliEntryPath: cliEntry,
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+      installOptions: {
+        homeDir,
+        binDir,
+        pathEnv: `${binDir}:/usr/bin`,
+        skillSourceDir,
+        env: {},
+        isElectron: false,
+      },
+    });
+    servers.push(daemon);
+
+    // Default GET status recognizes byte-identical copy as installed
+    const statusRes = await requestJson<CliInstallStatusResponse>(
+      `${daemon.url}${API_ROUTES.CLI_INSTALL_STATUS}`,
+    );
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body.skills[0]?.status).toBe('installed');
+    expect(statusRes.body.skills[0]?.installedMode).toBe('copy');
+
+    // POST { target: 'both', copy: false } must fail pre-flight with 409 BEFORE touching CLI
+    const conflictRes = await requestJson<ApiErrorResponse>(
+      `${daemon.url}${API_ROUTES.CLI_INSTALL}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'both', copy: false }),
+      },
+    );
+    expect(conflictRes.status).toBe(409);
+    expect(conflictRes.body.error.code).toBe(INSTALL_CONFLICT_ERROR_CODE);
+    expect(existsSync(join(binDir, '24h'))).toBe(false);
+    expect(lstatSync(join(claudeSkills, '24hours')).isSymbolicLink()).toBe(false);
+
+    // Confirming the skill path converts cleanly to symlink and installs CLI together
+    const confirmedRes = await requestJson<InstallCliAndSkillsResponse>(
+      `${daemon.url}${API_ROUTES.CLI_INSTALL}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target: 'both',
+          copy: false,
+          forcePaths: [join(claudeSkills, '24hours')],
+        }),
+      },
+    );
+    expect(confirmedRes.status).toBe(200);
+    expect(existsSync(join(binDir, '24h'))).toBe(true);
+    expect(lstatSync(join(claudeSkills, '24hours')).isSymbolicLink()).toBe(true);
   });
 });

@@ -333,4 +333,107 @@ describe('CliInstallCard & AdaptersSection CLI/Skill installer UI', () => {
     expect(query('cli-install-conflict-confirm')).toBeNull();
     expect(get('cli-install-refresh-error').textContent).toContain('Daemon offline');
   });
+
+  it('converges cleanly without ping-pong 409 loops when a new conflict appears during overwrite confirmation', async () => {
+    const initialConflict = makeStatus({
+      cli: { ...makeStatus().cli, status: 'conflict', conflictReason: 'Existing CLI file.' },
+    });
+    const expandedConflict = makeStatus({
+      cli: { ...makeStatus().cli, status: 'conflict', conflictReason: 'Existing CLI file.' },
+      skills: [
+        {
+          agent: 'Claude Code',
+          root: '/home/tester/.claude/skills',
+          target: '/home/tester/.claude/skills/24hours',
+          detected: true,
+          status: 'conflict',
+          installedMode: 'copy',
+          recommendedMode: 'copy',
+          conflictReason: 'Existing skill directory.',
+        },
+      ],
+    });
+    const resolved = makeStatus({
+      cli: { ...makeStatus().cli, status: 'installed', onPath: true },
+      skills: [
+        {
+          agent: 'Claude Code',
+          root: '/home/tester/.claude/skills',
+          target: '/home/tester/.claude/skills/24hours',
+          detected: true,
+          status: 'installed',
+          installedMode: 'copy',
+          recommendedMode: 'copy',
+        },
+      ],
+    });
+
+    vi.spyOn(apiClient, 'getCliInstallStatus').mockResolvedValue(initialConflict);
+    const installSpy = vi
+      .spyOn(apiClient, 'installCliAndSkills')
+      .mockRejectedValueOnce(
+        new ApiClientError(409, INSTALL_CONFLICT_ERROR_CODE, 'CLI conflict', {
+          conflicts: [
+            {
+              kind: 'cli',
+              target: '/home/tester/.local/bin/24h',
+              reason: 'Existing CLI file.',
+            },
+          ],
+          status: initialConflict,
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ApiClientError(409, INSTALL_CONFLICT_ERROR_CODE, 'Expanded conflicts', {
+          conflicts: [
+            {
+              kind: 'cli',
+              target: '/home/tester/.local/bin/24h',
+              reason: 'Existing CLI file.',
+            },
+            {
+              kind: 'skill',
+              target: '/home/tester/.claude/skills/24hours',
+              reason: 'Existing skill directory.',
+            },
+          ],
+          status: expandedConflict,
+        }),
+      )
+      .mockResolvedValueOnce({ ok: true, status: resolved });
+
+    useAppStore.setState({ locale: 'en', pushToast: vi.fn() });
+
+    await act(async () => {
+      root.render(createElement(CliInstallCard));
+    });
+
+    // 1. Initial Install All -> 409 listing CLI only
+    await act(async () => {
+      get<HTMLButtonElement>('cli-install-all-btn').click();
+    });
+    expect(installSpy).toHaveBeenNthCalledWith(1, { target: 'both' });
+
+    // 2. Confirm CLI -> new skill conflict appeared -> server returns FULL [CLI, skill] list
+    await act(async () => {
+      get<HTMLButtonElement>('cli-install-conflict-confirm-btn').click();
+    });
+    expect(installSpy).toHaveBeenNthCalledWith(2, {
+      target: 'both',
+      forcePaths: ['/home/tester/.local/bin/24h'],
+    });
+    const bannerText = get('cli-install-conflict-confirm').textContent ?? '';
+    expect(bannerText).toContain('~/.local/bin/24h');
+    expect(bannerText).toContain('~/.claude/skills/24hours');
+
+    // 3. Second confirm sends BOTH paths and completes cleanly
+    await act(async () => {
+      get<HTMLButtonElement>('cli-install-conflict-confirm-btn').click();
+    });
+    expect(installSpy).toHaveBeenNthCalledWith(3, {
+      target: 'both',
+      forcePaths: ['/home/tester/.local/bin/24h', '/home/tester/.claude/skills/24hours'],
+    });
+    expect(query('cli-install-conflict-confirm')).toBeNull();
+  });
 });

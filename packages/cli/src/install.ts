@@ -80,6 +80,9 @@ export interface EnsureCliShimOptions {
   execPath?: string;
   env?: NodeJS.ProcessEnv;
   resourcesPath?: string;
+  force?: boolean;
+  forcePaths?: readonly string[];
+  platform?: NodeJS.Platform;
 }
 
 export interface EnsureCliShimResult {
@@ -472,6 +475,19 @@ function isDurableCliRuntimeUpToDate(
     return false;
   }
 
+  const sourcePkg = join(sourceCliRoot, 'package.json');
+  if (existsSync(sourcePkg) && !filesHaveIdenticalBytes(sourcePkg, join(durableCliRoot, 'package.json'))) {
+    return false;
+  }
+
+  const sourceShared = join(sourceCliRoot, 'node_modules', '@24hours', 'shared');
+  if (safeIsDirectory(sourceShared)) {
+    const destShared = join(durableCliRoot, 'node_modules', '@24hours', 'shared');
+    if (!safeIsDirectory(destShared) || !directoriesHaveIdenticalContent(sourceShared, destShared)) {
+      return false;
+    }
+  }
+
   const sourceSkillMd = existsSync(join(sourceCliRoot, 'skills', '24hours', 'SKILL.md'))
     ? join(sourceCliRoot, 'skills', '24hours', 'SKILL.md')
     : resourcesPath &&
@@ -534,16 +550,16 @@ export function renderCliShimContent(
         '@echo off',
         CLI_SHIM_WINDOWS_MARKER,
         'setlocal',
-        `if exist "${winExec}" (`,
-        '  set "ELECTRON_RUN_AS_NODE=1"',
-        `  "${winExec}" "${winEntry}" %*`,
-        '  exit /b %ERRORLEVEL%',
-        ')',
+        `if exist "${winExec}" goto run_bundled`,
         'where node >nul 2>nul',
-        'if %ERRORLEVEL%==0 (',
-        `  node "${winEntry}" %*`,
-        '  exit /b %ERRORLEVEL%',
-        ')',
+        'if errorlevel 1 goto no_runtime',
+        `node "${winEntry}" %*`,
+        'exit /b %ERRORLEVEL%',
+        ':run_bundled',
+        'set "ELECTRON_RUN_AS_NODE=1"',
+        `"${winExec}" "${winEntry}" %*`,
+        'exit /b %ERRORLEVEL%',
+        ':no_runtime',
         'echo [24h] Unable to locate 24hours runtime or system node on PATH. Launch 24hours or install Node.js ^>= 24. 1>&2',
         'exit /b 127',
         '',
@@ -552,15 +568,15 @@ export function renderCliShimContent(
         '@echo off',
         CLI_SHIM_WINDOWS_MARKER,
         'setlocal',
-        `if exist "${winExec}" (`,
-        `  "${winExec}" "${winEntry}" %*`,
-        '  exit /b %ERRORLEVEL%',
-        ')',
+        `if exist "${winExec}" goto run_bundled`,
         'where node >nul 2>nul',
-        'if %ERRORLEVEL%==0 (',
-        `  node "${winEntry}" %*`,
-        '  exit /b %ERRORLEVEL%',
-        ')',
+        'if errorlevel 1 goto no_runtime',
+        `node "${winEntry}" %*`,
+        'exit /b %ERRORLEVEL%',
+        ':run_bundled',
+        `"${winExec}" "${winEntry}" %*`,
+        'exit /b %ERRORLEVEL%',
+        ':no_runtime',
         'echo [24h] Unable to locate Node.js runtime or system node on PATH. 1>&2',
         'exit /b 127',
         '',
@@ -573,11 +589,35 @@ export function renderCliShimContent(
   };
 }
 
+function canWriteShimPath(
+  filePath: string,
+  options: EnsureCliShimOptions,
+): boolean {
+  const stat = safeLstat(filePath);
+  if (!stat) return true;
+  if (stat.isFile() && !stat.isSymbolicLink()) {
+    try {
+      if (isManagedCliShimContent(readFileSync(filePath, 'utf8'))) {
+        return true;
+      }
+    } catch {
+      // treat unreadable file as unmanaged
+    }
+  }
+  return isPathAllowedToForce(
+    filePath,
+    Boolean(options.force),
+    options.forcePaths,
+    options.platform ?? process.platform,
+  );
+}
+
 /**
  * Creates cross-platform `24h` CLI shims (`24h` POSIX + `24h.cmd` Windows) inside `<dataDir>/bin`
  * so agents inside managed PTYs and optional user-installed global links invoke `24h` through a
  * stable path (with `ELECTRON_RUN_AS_NODE=1` and automatic durable runtime sync + system `node`
- * fallback when packaged/ephemeral).
+ * fallback when packaged/ephemeral). Unmanaged user files/directories are preserved unless
+ * explicitly allowed via `force` / `forcePaths`.
  */
 export function ensureCliShim(
   dataDir: string,
@@ -607,25 +647,29 @@ export function ensureCliShim(
   const rendered = renderCliShimContent(effectiveShimEntry, options);
 
   const posixShimPath = join(binDir, '24h');
-  const posixStat = safeLstat(posixShimPath);
-  if (posixStat && (posixStat.isSymbolicLink() || posixStat.isDirectory())) {
-    rmSync(posixShimPath, { recursive: true, force: true });
-  }
-  writeFileSync(posixShimPath, rendered.posix, 'utf8');
-  if (process.platform !== 'win32') {
-    try {
-      chmodSync(posixShimPath, 0o755);
-    } catch {
-      // ignore chmod errors on restricted filesystems
+  if (canWriteShimPath(posixShimPath, options)) {
+    const posixStat = safeLstat(posixShimPath);
+    if (posixStat && (posixStat.isSymbolicLink() || posixStat.isDirectory())) {
+      rmSync(posixShimPath, { recursive: true, force: true });
+    }
+    writeFileSync(posixShimPath, rendered.posix, 'utf8');
+    if (process.platform !== 'win32') {
+      try {
+        chmodSync(posixShimPath, 0o755);
+      } catch {
+        // ignore chmod errors on restricted filesystems
+      }
     }
   }
 
   const windowsShimPath = join(binDir, '24h.cmd');
-  const winStat = safeLstat(windowsShimPath);
-  if (winStat && (winStat.isSymbolicLink() || winStat.isDirectory())) {
-    rmSync(windowsShimPath, { recursive: true, force: true });
+  if (canWriteShimPath(windowsShimPath, options)) {
+    const winStat = safeLstat(windowsShimPath);
+    if (winStat && (winStat.isSymbolicLink() || winStat.isDirectory())) {
+      rmSync(windowsShimPath, { recursive: true, force: true });
+    }
+    writeFileSync(windowsShimPath, rendered.windows, 'utf8');
   }
-  writeFileSync(windowsShimPath, rendered.windows, 'utf8');
 
   return {
     binDir,
@@ -884,6 +928,7 @@ function inspectSingleSkillTarget(
   sourceDir: string,
   sourceAvailable: boolean,
   recommendedMode: SkillInstallMode,
+  explicitCopy?: boolean,
 ): AgentSkillTargetStatus {
   const dest = join(targetInfo.root, '24hours');
   const stat = safeLstat(dest);
@@ -935,7 +980,11 @@ function inspectSingleSkillTarget(
   }
 
   if (stat.isDirectory()) {
-    if (sourceAvailable && directoriesHaveIdenticalContent(sourceDir, dest)) {
+    if (
+      explicitCopy !== false &&
+      sourceAvailable &&
+      directoriesHaveIdenticalContent(sourceDir, dest)
+    ) {
       return {
         agent: targetInfo.agent,
         root: targetInfo.root,
@@ -956,7 +1005,10 @@ function inspectSingleSkillTarget(
       status,
       installedMode: 'copy',
       recommendedMode,
-      conflictReason: `Refusing to overwrite existing directory at ${dest}. Pass --force to replace it.`,
+      conflictReason:
+        explicitCopy === false
+          ? `Existing copied directory at ${dest} conflicts with symlink mode. Pass --force to replace it.`
+          : `Refusing to overwrite existing directory at ${dest}. Pass --force to replace it.`,
     };
   }
 
@@ -995,7 +1047,7 @@ export function inspectSkillTargetsStatus(options: InspectCliAndSkillsOptions = 
 
   const targets = resolveSkillTargetsForInspection(homeDir, options.skillTargets);
   const skills = targets.map((t) =>
-    inspectSingleSkillTarget(t, resolvedSource, available, defaultMode),
+    inspectSingleSkillTarget(t, resolvedSource, available, defaultMode, options.copy),
   );
 
   return {
@@ -1175,10 +1227,23 @@ function resolveCliPlan(options: InstallCliBinOptions = {}): ResolvedCliPlan {
     ? resolve(options.dataDir)
     : resolveDefaultDataDir(platform, env, homeDir);
 
+  const durableCliEntry = join(dataDir, 'cli', 'dist', 'index.js');
+  const entryIsDurableCopy =
+    normalizePathForCompare(resolvedEntry, platform) ===
+      normalizePathForCompare(durableCliEntry, platform) ||
+    normalizePathForCompare(resolvedEntry, platform) ===
+      normalizePathForCompare(safeRealpath(durableCliEntry), platform);
+
   const useStableShim =
     options.useStableShim !== undefined
       ? options.useStableShim
-      : Boolean(options.shimPath || options.dataDir || packaged || platform === 'win32');
+      : Boolean(
+          options.shimPath ||
+            options.dataDir ||
+            packaged ||
+            entryIsDurableCopy ||
+            platform === 'win32',
+        );
 
   const shimFileName = platform === 'win32' ? '24h.cmd' : '24h';
   const defaultShimPath = join(dataDir, 'bin', shimFileName);
@@ -1644,7 +1709,7 @@ export function installCliBin(options: InstallCliBinOptions = {}): InstallCliBin
     (conflict) => !isPathAllowedToForce(conflict.target, force, forcePaths, plan.platform),
   );
   if (unconfirmed.length > 0) {
-    throw new InstallConflictError(unconfirmed);
+    throw new InstallConflictError(allConflicts);
   }
 
   if (dryRun) {
@@ -1672,6 +1737,9 @@ export function installCliBin(options: InstallCliBinOptions = {}): InstallCliBin
         execPath: plan.execPath,
         env: plan.env,
         resourcesPath: plan.resourcesPath,
+        force,
+        forcePaths,
+        platform: plan.platform,
       });
       finalSource = plan.platform === 'win32' ? shim.windowsShimPath : shim.posixShimPath;
     } else {
@@ -1788,7 +1856,7 @@ function buildInstallCommands(
         )
       : true;
 
-  const cliInvoker =
+  const rawInvoker =
     cli.status === 'installed' && cli.onPath && !shadowed
       ? '24h'
       : cli.shimPath
@@ -1796,6 +1864,9 @@ function buildInstallCommands(
         : cli.status === 'installed'
           ? quoteShellArg(cli.target, platform)
           : '24h';
+
+  const cliInvoker =
+    platform === 'win32' && rawInvoker !== '24h' ? `& ${rawInvoker}` : rawInvoker;
 
   const installCli = `${cliInvoker} install-bin`;
   const installSkill =
@@ -1946,7 +2017,7 @@ export function executeCliAndSkillsInstall(
       !isPathAllowedToForce(conflict.target, Boolean(request.force), request.forcePaths, platform),
   );
   if (unconfirmedConflicts.length > 0) {
-    throw new InstallConflictError(unconfirmedConflicts);
+    throw new InstallConflictError(allConflicts);
   }
 
   let cliResult: CliInstallActionResult | undefined;

@@ -50,6 +50,7 @@ import {
 } from '@24hours/shared';
 import {
   buildWindowsAddToPathCommand,
+  ensureCliShim,
   inspectCliAndSkillsStatus,
   inspectCliBinStatus,
   installCliBin,
@@ -2259,6 +2260,11 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       expect(winCmdContent).toContain('set "ELECTRON_RUN_AS_NODE=1"');
       expect(winCmdContent).toContain('C:\\Program Files\\24hours\\24hours.exe');
       expect(winCmdContent).toContain('where node');
+      // Uses flat goto labels (never reads %ERRORLEVEL% inside parenthesized if-blocks)
+      expect(winCmdContent).toContain('goto run_bundled');
+      expect(winCmdContent).toContain('if errorlevel 1 goto no_runtime');
+      expect(winCmdContent).not.toMatch(/if\s+[^(\r\n]*\([^)]*%ERRORLEVEL%/i);
+      expect(isManagedCliShimContent(winCmdContent)).toBe(true);
 
       const winStatusOffPath = inspectCliAndSkillsStatus({
         homeDir: fakeHome,
@@ -2269,6 +2275,10 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         platform: 'win32',
         pathEnv: 'C:\\Windows\\System32',
       });
+      expect(winStatusOffPath.commands.installCli).toMatch(/^& ".*24h\.cmd" install-bin$/);
+      expect(winStatusOffPath.commands.installSkill).toMatch(
+        /^& ".*24h\.cmd" skill install --copy$/,
+      );
       expect(winStatusOffPath.commands.addToPath).toBeDefined();
       expect(winStatusOffPath.commands.addToPath).not.toMatch(/\bsetx\b/i);
       expect(winStatusOffPath.commands.addToPath).toContain(
@@ -2325,9 +2335,81 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         pathEnv: `${globalBinDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
       });
 
+      // Deleting node_modules/@24hours/shared marks durable runtime outdated and re-install self-heals it
+      const durableSharedDir = join(dataDir, 'cli', 'node_modules', '@24hours', 'shared');
+      expect(existsSync(join(durableSharedDir, 'package.json'))).toBe(true);
+      rmSync(durableSharedDir, { recursive: true, force: true });
+      const missingSharedStatus = inspectCliBinStatus({
+        dir: globalBinDir,
+        homeDir: fakeHome,
+        dataDir,
+        entryPath: mountEntry,
+        execPath: mountElectronExec,
+        isElectron: true,
+        pathEnv: `${globalBinDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      });
+      expect(missingSharedStatus.status).toBe('outdated');
+      installCliBin({
+        dir: globalBinDir,
+        homeDir: fakeHome,
+        dataDir,
+        entryPath: mountEntry,
+        execPath: mountElectronExec,
+        isElectron: true,
+        pathEnv: `${globalBinDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      });
+      expect(existsSync(join(durableSharedDir, 'package.json'))).toBe(true);
+
       // Simulate AppImage exiting and unmounting completely
       rmSync(mountDir, { recursive: true, force: true });
       expect(existsSync(mountDir)).toBe(false);
+
+      // Self-invoking installCliBin from durable <dataDir>/cli/dist/index.js (no explicit dataDir) stays in stable-shim mode
+      const xdgRoot = join(tmpRoot, 'xdg-self');
+      const xdgDataDir = join(xdgRoot, '24hours');
+      const xdgDurableEntry = join(xdgDataDir, 'cli', 'dist', 'index.js');
+      mkdirSync(dirname(xdgDurableEntry), { recursive: true });
+      writeFileSync(xdgDurableEntry, '#!/usr/bin/env node\nconsole.log("durable");\n', 'utf8');
+      const selfBinDir = join(fakeHome, '.local', 'bin-self');
+      const selfRes = installCliBin({
+        dir: selfBinDir,
+        homeDir: fakeHome,
+        entryPath: xdgDurableEntry,
+        platform: 'linux',
+        env: { XDG_DATA_HOME: xdgRoot, PATH: `${selfBinDir}:/usr/bin` },
+      });
+      expect(selfRes.status).toBe('linked');
+      expect(readlinkSync(join(selfBinDir, '24h'))).toBe(
+        realpathSync(join(xdgDataDir, 'bin', '24h')),
+      );
+      const selfAgain = installCliBin({
+        dir: selfBinDir,
+        homeDir: fakeHome,
+        entryPath: xdgDurableEntry,
+        platform: 'linux',
+        env: { XDG_DATA_HOME: xdgRoot, PATH: `${selfBinDir}:/usr/bin` },
+      });
+      expect(selfAgain.status).toBe('up-to-date');
+
+      // ensureCliShim preserves unmanaged user file and directory by default without throwing, and replaces only with force: true
+      const guardedDataDir = join(tmpRoot, 'guarded-ensure-data');
+      mkdirSync(join(guardedDataDir, 'bin', '24h'), { recursive: true });
+      writeFileSync(join(guardedDataDir, 'bin', '24h', 'keep.txt'), 'user-dir', 'utf8');
+      const userCmdFile = join(guardedDataDir, 'bin', '24h.cmd');
+      writeFileSync(userCmdFile, '@echo off\r\necho user-custom-cmd\r\n', 'utf8');
+      const devEntryForGuard = join(repoRoot, 'packages', 'cli', 'dist', 'index.js');
+
+      ensureCliShim(guardedDataDir, devEntryForGuard);
+      expect(lstatSync(join(guardedDataDir, 'bin', '24h')).isDirectory()).toBe(true);
+      expect(readFileSync(join(guardedDataDir, 'bin', '24h', 'keep.txt'), 'utf8')).toBe('user-dir');
+      expect(readFileSync(userCmdFile, 'utf8')).toContain('user-custom-cmd');
+
+      ensureCliShim(guardedDataDir, devEntryForGuard, { force: true });
+      expect(lstatSync(join(guardedDataDir, 'bin', '24h')).isFile()).toBe(true);
+      expect(readFileSync(join(guardedDataDir, 'bin', '24h'), 'utf8')).toContain(
+        '# 24hours-cli-shim',
+      );
+      expect(readFileSync(userCmdFile, 'utf8')).toContain(':: 24hours-cli-shim');
 
       // Global ~/.local/bin/24h falls back to system node + durable <dataDir>/cli/dist/index.js
       const globalBin = join(globalBinDir, '24h');
