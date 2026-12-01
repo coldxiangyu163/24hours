@@ -11,8 +11,69 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
+import {
+  isImeComposingEvent,
+  resolveGlobalAppShortcut,
+  type ShortcutKeyEventLike,
+} from '../../utils/shortcuts';
 
 export const DEFAULT_TERMINAL_SCROLLBACK = 3000;
+
+export type TerminalKeyEventDecision =
+  | 'passthrough'
+  | 'delegate-global'
+  | 'open-search'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'zoom-reset'
+  | 'copy'
+  | 'paste';
+
+/**
+ * Pure decision helper for `xterm.attachCustomKeyEventHandler`.
+ * Returns `'delegate-global'` for every global application shortcut resolved by
+ * `resolveGlobalAppShortcut` (so xterm.js ignores the event without writing control bytes
+ * to the PTY and lets it bubble to `App.tsx`), while preserving IME composition, native
+ * terminal control keys (`Ctrl+C/D/Z/L/R/A/E/U/W`, `Esc`, arrows, `Tab`, `Enter`), and
+ * terminal-local search/zoom/clipboard bindings.
+ */
+export function decideTerminalKeyEvent(
+  event: ShortcutKeyEventLike,
+  isMac: boolean,
+): TerminalKeyEventDecision {
+  if (isImeComposingEvent(event)) {
+    return 'passthrough';
+  }
+
+  if (resolveGlobalAppShortcut(event) !== null) {
+    return 'delegate-global';
+  }
+
+  const key = event.key.toLowerCase();
+
+  // Cmd+F on macOS; Ctrl+F / Cmd+F on Linux & Windows -> open terminal search bar
+  const terminalMod = isMac
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey || event.metaKey;
+  if (terminalMod && !event.altKey && !event.shiftKey && key === 'f') {
+    return 'open-search';
+  }
+
+  // Cmd/Ctrl + (= / + / - / 0) -> terminal font size zoom / reset
+  if (terminalMod && !event.altKey) {
+    if (event.key === '=' || event.key === '+') return 'zoom-in';
+    if (event.key === '-' || event.key === '_') return 'zoom-out';
+    if (event.key === '0' && !event.shiftKey) return 'zoom-reset';
+  }
+
+  // Non-macOS clipboard shortcuts (macOS Cmd+C/V uses native browser/Electron clipboard flow)
+  if (!isMac && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
+    if (key === 'c') return 'copy';
+    if (key === 'v') return 'paste';
+  }
+
+  return 'passthrough';
+}
 
 const TERMINAL_FONT_FAMILY = "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace";
 const FIRST_FIT_STABLE_MS = 150;
@@ -390,62 +451,45 @@ export function TerminalView({
     // Cross-platform terminal keyboard shortcuts
     const isMac = isMacPlatform();
     term.attachCustomKeyEventHandler((event) => {
-      const key = event.key.toLowerCase();
+      const decision = decideTerminalKeyEvent(event, isMac);
+      if (decision === 'passthrough') {
+        return true;
+      }
+      if (decision === 'delegate-global') {
+        return false;
+      }
+
       const isKeyDown = event.type === 'keydown';
-
-      // Let the app handle companion shortcuts without sending them to the PTY.
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && (key === 'd' || key === 'e')) {
-        return false;
-      }
-
-      // Cmd+F on macOS; Ctrl+F / Cmd+F on Linux & Windows -> open terminal search bar
-      const searchMod = isMac
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey || event.metaKey;
-      if (searchMod && !event.altKey && !event.shiftKey && key === 'f') {
-        if (isKeyDown) {
-          event.preventDefault();
-          event.stopPropagation();
-          openSearch();
-        }
-        return false;
-      }
-
-      // Cmd/Ctrl + (= / + / - / 0) -> terminal font size zoom / reset
-      const zoomMod = isMac
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey || event.metaKey;
-      if (zoomMod && !event.altKey) {
-        if (event.key === '=' || event.key === '+') {
+      switch (decision) {
+        case 'open-search':
+          if (isKeyDown) {
+            event.preventDefault();
+            event.stopPropagation();
+            openSearch();
+          }
+          return false;
+        case 'zoom-in':
           if (isKeyDown) {
             event.preventDefault();
             event.stopPropagation();
             useAppStore.getState().adjustTerminalFontSize?.(1);
           }
           return false;
-        }
-        if (event.key === '-' || event.key === '_') {
+        case 'zoom-out':
           if (isKeyDown) {
             event.preventDefault();
             event.stopPropagation();
             useAppStore.getState().adjustTerminalFontSize?.(-1);
           }
           return false;
-        }
-        if (event.key === '0' && !event.shiftKey) {
+        case 'zoom-reset':
           if (isKeyDown) {
             event.preventDefault();
             event.stopPropagation();
             useAppStore.getState().resetTerminalFontSize?.();
           }
           return false;
-        }
-      }
-
-      // Non-macOS clipboard & SIGINT guarantees
-      if (!isMac) {
-        // Ctrl+Shift+C -> copy terminal selection
-        if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && key === 'c') {
+        case 'copy':
           if (isKeyDown) {
             event.preventDefault();
             const selection = term.getSelection();
@@ -454,10 +498,7 @@ export function TerminalView({
             }
           }
           return false;
-        }
-
-        // Ctrl+Shift+V -> paste clipboard text to PTY (respecting bracketed paste via term.paste)
-        if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && key === 'v') {
+        case 'paste':
           if (isKeyDown) {
             event.preventDefault();
             if (navigator.clipboard?.readText) {
@@ -474,18 +515,7 @@ export function TerminalView({
             }
           }
           return false;
-        }
-
-        // Bare Ctrl+C with no selection MUST always pass through to xterm as SIGINT (\x03)
-        if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && key === 'c') {
-          if (!term.hasSelection()) {
-            return true;
-          }
-          return true;
-        }
       }
-
-      return true;
     });
 
     const searchResultsDisposable = searchAddon.onDidChangeResults((ev) => {

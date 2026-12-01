@@ -29,7 +29,14 @@ import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
 import { PatrolsView } from './components/patrols/PatrolsView';
 import { SettingsView } from './components/settings/SettingsView';
+import {
+  isImeComposingEvent,
+  resolveGlobalAppShortcut,
+  type GlobalAppShortcutAction,
+} from './utils/shortcuts';
 import type { NavViewId } from './vite-env';
+
+export { resolveGlobalAppShortcut, type GlobalAppShortcutAction };
 
 export const XTERM_PLUGINS_READY = Boolean(Terminal && FitAddon && WebLinksAddon);
 export const HIDDEN_PTY_PAUSE_DELAY_MS = 5_000;
@@ -48,56 +55,6 @@ function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
     }
   }
   return false;
-}
-
-export type GlobalAppShortcutAction =
-  | 'toggle-palette'
-  | 'toggle-sidebar'
-  | 'toggle-zoom'
-  | 'toggle-changes'
-  | 'toggle-files'
-  | 'prev-tab'
-  | 'next-tab'
-  | { type: 'select-tab'; index: number }
-  | { type: 'select-workspace'; index: number }
-  | NavViewId;
-
-export function resolveGlobalAppShortcut(e: {
-  key: string;
-  metaKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-}): GlobalAppShortcutAction | null {
-  const mod = e.metaKey || e.ctrlKey;
-  const lower = e.key.toLowerCase();
-
-  // Alt+1..9 -> switch workspace; Alt+[ / Alt+] -> previous / next top tab
-  if (e.altKey && !mod && !e.shiftKey) {
-    if (e.key >= '1' && e.key <= '9') {
-      return { type: 'select-workspace', index: Number(e.key) - 1 };
-    }
-    if (e.key === '[') return 'prev-tab';
-    if (e.key === ']') return 'next-tab';
-    return null;
-  }
-
-  // Cmd/Ctrl+Shift+B/Z/D/E -> sidebar, zoom or exit compare, Changes, Files
-  if (mod && e.shiftKey && !e.altKey) {
-    if (lower === 'b') return 'toggle-sidebar';
-    if (lower === 'z') return 'toggle-zoom';
-    if (lower === 'd') return 'toggle-changes';
-    if (lower === 'e') return 'toggle-files';
-    return null;
-  }
-
-  if (!mod || e.altKey || e.shiftKey) return null;
-  if (lower === 'k') return 'toggle-palette';
-  if (e.key === ',') return 'settings';
-  if (e.key >= '1' && e.key <= '9') {
-    return { type: 'select-tab', index: Number(e.key) - 1 };
-  }
-  return null;
 }
 
 export function App() {
@@ -246,6 +203,8 @@ export function App() {
   // Global Cmd/Ctrl+1..4, Cmd/Ctrl+, navigation shortcuts and Cmd/Ctrl+K Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposingEvent(e)) return;
+
       if (e.key === 'Escape' && mobileNavOpen) {
         closeNavigationDialog();
         return;
@@ -260,6 +219,7 @@ export function App() {
         setNavigationDialog((open) => open === 'palette' ? null : 'palette');
         return;
       }
+      if (hasVisibleModal(sidebarRef.current)) return;
       if (action === 'toggle-sidebar') {
         useAppStore.getState().toggleRailCollapsed();
         return;
