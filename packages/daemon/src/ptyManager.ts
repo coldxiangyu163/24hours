@@ -39,6 +39,7 @@ import {
   stripAnsi,
   type HandoffDeliveryStatus,
   type HookEventPayload,
+  type PaneBufferReadMode,
   type PaneBufferResponse,
   type PaneConfig,
   type PaneDeliveryMode,
@@ -65,7 +66,11 @@ import {
 import type { CliScanner } from './scanner.js';
 import { ShortTmpDirManager } from './shortTmpDir.js';
 import type { DaemonStore } from './store.js';
-import { TerminalMirror, type PaneSnapshot } from './terminalMirror.js';
+import {
+  TerminalMirror,
+  type MirrorBufferReadMode,
+  type PaneSnapshot,
+} from './terminalMirror.js';
 
 export {
   applyManagedShellInit,
@@ -1850,6 +1855,51 @@ export class PtyManager {
       paneId,
       lines: tail.cleanLines,
       cleanLines: tail.cleanLines,
+    };
+  }
+
+  /**
+   * Reads pane output using the server-side headless terminal mirror when active (`unwrapped`,
+   * `recent`, or `visible`), falling back smoothly to `ScrollbackBuffer` (`mode: 'raw'`) when
+   * raw output is requested, the pane is stopped, or the mirror is unavailable/timed out.
+   */
+  async readPaneBuffer(
+    paneId: string,
+    lines?: number,
+    options: { mode?: PaneBufferReadMode; raw?: boolean } = {},
+  ): Promise<PaneBufferResponse> {
+    if (options.raw === true || options.mode === 'raw') {
+      return {
+        ...this.getPaneBuffer(paneId, lines, { raw: true }),
+        mode: 'raw',
+      };
+    }
+
+    const requestedMode: MirrorBufferReadMode = options.mode ?? 'unwrapped';
+    const session = this.sessions.get(paneId);
+    const activeMirror =
+      session && session.ptyProcess && session.state.status !== 'exited'
+        ? session.mirror
+        : undefined;
+
+    if (activeMirror && session) {
+      const mirrorLines = await activeMirror.readLines(session.seq, {
+        mode: requestedMode,
+        lines,
+      });
+      if (mirrorLines !== null) {
+        return {
+          paneId,
+          mode: requestedMode,
+          lines: mirrorLines,
+          cleanLines: mirrorLines,
+        };
+      }
+    }
+
+    return {
+      ...this.getPaneBuffer(paneId, lines, { raw: false }),
+      mode: 'raw',
     };
   }
 

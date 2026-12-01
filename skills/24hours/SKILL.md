@@ -104,7 +104,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h status` / `24h panes [list]` | Live pane status. When any pane has a nonblank session ID, `SESSION` shows the first 12 characters of each trimmed ID and `-` for unbound panes. |
 | `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
 | `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
-| `24h read <pane> [--lines 80] [--ansi]` | Read clean ANSI-stripped (or `--ansi` raw) scrollback |
+| `24h read <pane> [--lines 80] [--mode unwrapped\|recent\|visible\|raw] [--ansi]` | Read clean server-mirror output (default `unwrapped` joins soft wraps; `recent` keeps physical rows with history; `visible` reads the current viewport; `raw` / `--ansi` / `--raw` streams raw ANSI scrollback; falls back to `ScrollbackBuffer` when stopped) |
 | `24h send <pane> <msg...> [--task <id\|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text or local attachments to a pane with Draft Shield and `waiting_input`/`blocked` guard (`--force` sets `respectDraftShield: false` and `allowWhenBlocked: true`). An explicit `--task` must resolve in the target workspace before the message can be queued. |
 | `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--attach <path>] [--if-idle] [--force] [--queue]` | Tracked task/pane handoff with review-round enforcement, `waiting_input`/`blocked` guard (`--force` overrides both Draft Shield and blocked guard), & local file path injection |
 | `24h escalate <reason...> [--task #N] [--if-idle] [--force] [--queue]` | Escalate to Advisor (or human review if no Advisor pane; `--force` overrides Draft Shield & blocked guard) |

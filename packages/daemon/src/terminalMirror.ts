@@ -1,5 +1,6 @@
+import type { PaneBufferReadMode } from '@24hours/shared';
 import { SerializeAddon } from '@xterm/addon-serialize';
-import xtermHeadless, { type Terminal } from '@xterm/headless';
+import xtermHeadless, { type IBuffer, type IBufferLine, type Terminal } from '@xterm/headless';
 import { TerminalEscapeTail } from './terminalEscapeTail.js';
 import { TerminalSnapshotState } from './terminalSnapshotState.js';
 
@@ -7,6 +8,13 @@ const MIRROR_SCROLLBACK_LINES = 1_000;
 const SNAPSHOT_WAIT_MS = 1_000;
 const MAX_DEFERRED_OUTPUT_CHARS = 50_000_000;
 const CHARSET_SHIFTS = /[\x0e\x0f]+/g;
+
+export type MirrorBufferReadMode = Exclude<PaneBufferReadMode, 'raw'>;
+
+export interface MirrorReadOptions {
+  mode: MirrorBufferReadMode;
+  lines?: number;
+}
 
 export interface PaneSnapshot {
   data: string;
@@ -18,7 +26,74 @@ export interface PaneSnapshot {
 type MirrorOperation =
   | { type: 'write'; data: string; seq: number }
   | { type: 'resize'; cols: number; rows: number }
-  | { type: 'snapshot'; targetSeq: number; finish: (snapshot: PaneSnapshot | null) => void };
+  | { type: 'snapshot'; targetSeq: number; finish: (snapshot: PaneSnapshot | null) => void }
+  | {
+      type: 'read';
+      targetSeq: number;
+      mode: MirrorBufferReadMode;
+      lines?: number;
+      finish: (lines: string[] | null) => void;
+    };
+
+function normalizeLineLimit(lines?: number): number | undefined {
+  if (lines === undefined || !Number.isFinite(lines) || lines <= 0) {
+    return undefined;
+  }
+  return Math.floor(lines);
+}
+
+function findLastOccupiedRow(buffer: IBuffer): number {
+  for (let y = buffer.length - 1; y >= 0; y -= 1) {
+    const line = buffer.getLine(y);
+    if (line && line.translateToString(true).trimEnd().length > 0) {
+      return y;
+    }
+  }
+  return -1;
+}
+
+function readNonFinalWrappedSegment(
+  line: IBufferLine,
+  nextLine: IBufferLine | undefined,
+): string {
+  const endCol = line.length;
+  if (endCol > 0 && nextLine) {
+    const lastCell = line.getCell(endCol - 1);
+    const nextFirstCell = nextLine.getCell(0);
+    // When a double-width character (CJK/emoji) cannot fit in the final column, xterm leaves
+    // column `cols - 1` empty (code 0, chars '', width 1) and wraps the wide character onto
+    // column 0 of the continuation row. Skip that padding cell so `translateToString(false)`
+    // preserves real boundary spaces without injecting a phantom space into wrapped CJK text.
+    if (
+      lastCell !== undefined &&
+      lastCell.getCode() === 0 &&
+      lastCell.getChars() === '' &&
+      lastCell.getWidth() === 1 &&
+      nextFirstCell !== undefined &&
+      nextFirstCell.getWidth() === 2
+    ) {
+      return line.translateToString(false, 0, endCol - 1);
+    }
+  }
+  return line.translateToString(false);
+}
+
+function joinWrappedLogicalLine(buffer: IBuffer, startY: number, endY: number): string {
+  if (startY === endY) {
+    return (buffer.getLine(startY)?.translateToString(true) ?? '').trimEnd();
+  }
+  let joined = '';
+  for (let y = startY; y <= endY; y += 1) {
+    const line = buffer.getLine(y);
+    if (!line) continue;
+    if (y < endY) {
+      joined += readNonFinalWrappedSegment(line, buffer.getLine(y + 1));
+    } else {
+      joined += line.translateToString(true);
+    }
+  }
+  return joined.trimEnd();
+}
 
 export class TerminalMirror {
   private terminal: {
@@ -89,6 +164,39 @@ export class TerminalMirror {
         const index = this.queue.indexOf(operation, this.queueHead);
         if (index !== -1) this.queue.splice(index, 1);
         resolve(null);
+        if (this.terminal && this.queueHead < this.queue.length) {
+          this.drain();
+        }
+      }, SNAPSHOT_WAIT_MS);
+      timer.unref();
+      this.queue.push(operation);
+    });
+  }
+
+  readLines(targetSeq: number, options: MirrorReadOptions): Promise<string[] | null> {
+    if (!this.terminal) return Promise.resolve(null);
+    if (this.queueHead === this.queue.length && this.parsedSeq >= targetSeq) {
+      return Promise.resolve(this.extractLines(options.mode, options.lines));
+    }
+
+    return new Promise((resolve) => {
+      const operation: MirrorOperation = {
+        type: 'read',
+        targetSeq,
+        mode: options.mode,
+        lines: options.lines,
+        finish: (lines) => {
+          clearTimeout(timer);
+          resolve(lines);
+        },
+      };
+      const timer = setTimeout(() => {
+        const index = this.queue.indexOf(operation, this.queueHead);
+        if (index !== -1) this.queue.splice(index, 1);
+        resolve(null);
+        if (this.terminal && this.queueHead < this.queue.length) {
+          this.drain();
+        }
       }, SNAPSHOT_WAIT_MS);
       timer.unref();
       this.queue.push(operation);
@@ -100,7 +208,7 @@ export class TerminalMirror {
     this.terminal = undefined;
     for (let i = this.queueHead; i < this.queue.length; i++) {
       const operation = this.queue[i]!;
-      if (operation.type === 'snapshot') operation.finish(null);
+      if (operation.type === 'snapshot' || operation.type === 'read') operation.finish(null);
     }
     this.queue.length = 0;
     this.queueHead = 0;
@@ -151,7 +259,12 @@ export class TerminalMirror {
     while (this.terminal && this.queueHead < this.queue.length) {
       const operation = this.queue[this.queueHead]!;
       if (operation.type !== 'write' && this.parsedSeq < this.writtenSeq) break;
-      if (operation.type === 'snapshot' && this.parsedSeq < operation.targetSeq) break;
+      if (
+        (operation.type === 'snapshot' || operation.type === 'read') &&
+        this.parsedSeq < operation.targetSeq
+      ) {
+        break;
+      }
       this.queueHead++;
       switch (operation.type) {
         case 'write':
@@ -163,6 +276,9 @@ export class TerminalMirror {
           break;
         case 'snapshot':
           operation.finish(this.capture());
+          break;
+        case 'read':
+          operation.finish(this.extractLines(operation.mode, operation.lines));
           break;
       }
     }
@@ -180,6 +296,57 @@ export class TerminalMirror {
       this.terminal?.state.resize(cols, rows);
     } catch {
       this.dispose();
+    }
+  }
+
+  private extractLines(mode: MirrorBufferReadMode, lines?: number): string[] | null {
+    if (!this.terminal) return null;
+    try {
+      const instance = this.terminal.instance;
+      const buffer = instance.buffer.active;
+
+      if (mode === 'visible') {
+        const startY = buffer.baseY;
+        const endY = Math.min(buffer.length, buffer.baseY + instance.rows);
+        const viewport: string[] = [];
+        for (let y = startY; y < endY; y += 1) {
+          viewport.push((buffer.getLine(y)?.translateToString(true) ?? '').trimEnd());
+        }
+        while (viewport.length > 0 && viewport[viewport.length - 1] === '') {
+          viewport.pop();
+        }
+        return viewport;
+      }
+
+      const lastContentY = findLastOccupiedRow(buffer);
+      if (lastContentY < 0) return [];
+      const limit = normalizeLineLimit(lines);
+
+      if (mode === 'recent') {
+        const startY = limit !== undefined ? Math.max(0, lastContentY + 1 - limit) : 0;
+        const recent: string[] = [];
+        for (let y = startY; y <= lastContentY; y += 1) {
+          recent.push((buffer.getLine(y)?.translateToString(true) ?? '').trimEnd());
+        }
+        return recent;
+      }
+
+      // `unwrapped`: join soft-wrapped segments (`isWrapped`) into complete logical lines,
+      // walking backwards from the bottommost occupied row so we only materialize `limit` lines.
+      const logicalLines: string[] = [];
+      let endY = lastContentY;
+      while (endY >= 0 && (limit === undefined || logicalLines.length < limit)) {
+        let startY = endY;
+        while (startY > 0 && buffer.getLine(startY)?.isWrapped) {
+          startY -= 1;
+        }
+        logicalLines.push(joinWrappedLogicalLine(buffer, startY, endY));
+        endY = startY - 1;
+      }
+      logicalLines.reverse();
+      return logicalLines;
+    } catch {
+      return null;
     }
   }
 

@@ -9,7 +9,9 @@ import {
   DEFAULT_DAEMON_PORT,
   DEFAULT_MERGE_AUTHORITY,
   MAX_GIT_COMMITS_LIMIT,
+  PANE_BUFFER_READ_MODES,
   SQUAD_TEMPLATES,
+  isPaneBufferReadMode,
   isPaneStatus,
   isTaskStatus,
   parseWsClientMessage,
@@ -1370,17 +1372,29 @@ export async function startDaemonServer(
             const lines = linesParam ? Number.parseInt(linesParam, 10) : undefined;
             const rawParam = url.searchParams.get('raw');
             const ansiParam = url.searchParams.get('ansi');
+            const modeParam = url.searchParams.get('mode');
+            if (modeParam !== null && !isPaneBufferReadMode(modeParam)) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                `Invalid buffer mode "${modeParam}". Valid modes: ${PANE_BUFFER_READ_MODES.join(', ')}.`,
+                [`mode must be one of: ${PANE_BUFFER_READ_MODES.join(', ')}.`],
+                corsHeaders,
+              );
+              return;
+            }
             const includeRaw =
               rawParam === '1' ||
               rawParam === 'true' ||
               ansiParam === '1' ||
-              ansiParam === 'true';
-            sendJson(
-              res,
-              200,
-              ptyManager.getPaneBuffer(paneId, lines, { raw: includeRaw }),
-              corsHeaders,
-            );
+              ansiParam === 'true' ||
+              modeParam === 'raw';
+            const buffer = await ptyManager.readPaneBuffer(paneId, lines, {
+              mode: modeParam ?? undefined,
+              raw: includeRaw,
+            });
+            sendJson(res, 200, buffer, corsHeaders);
             return;
           }
           if (action === 'send' && method === 'POST') {

@@ -19,10 +19,12 @@ import {
   CLI_ADAPTER_LIST,
   HOOK_ENV_VARS,
   PANE_BLOCKED_ERROR_CODE,
+  PANE_BUFFER_READ_MODES,
   PANE_WAITING_INPUT_ERROR_CODE,
   SQUAD_TEMPLATES,
   formatBlockedPaneDeliveryError,
   isPaneBlockedForAutomatedDelivery,
+  isPaneBufferReadMode,
   validateCreateHandoffRequest,
   validateCreatePatrolRequest,
   validateMergeRequest,
@@ -396,15 +398,28 @@ describe('24h CLI end-to-end against local mock daemon', () => {
 
       if (method === 'GET' && pathname.startsWith('/api/workspaces/ws-1/panes/') && pathname.endsWith('/buffer')) {
         const paneId = pathname.split('/')[5]!;
-        if (query.raw === '1') {
+        if (query.mode !== undefined && !isPaneBufferReadMode(query.mode)) {
+          sendJson(400, {
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: `Invalid buffer mode "${query.mode}". Valid modes: ${PANE_BUFFER_READ_MODES.join(', ')}.`,
+            },
+          });
+          return;
+        }
+        const includeRaw = query.raw === '1' || query.ansi === '1' || query.mode === 'raw';
+        const effectiveMode = includeRaw ? 'raw' : (query.mode ?? 'unwrapped');
+        if (includeRaw) {
           sendJson(200, {
             paneId,
+            mode: 'raw',
             lines: mockBufferResponse.lines,
             raw: mockBufferResponse.raw,
           });
         } else {
           sendJson(200, {
             paneId,
+            mode: effectiveMode,
             lines: mockBufferResponse.lines,
             ...(mockBufferResponse.cleanLines ? { cleanLines: mockBufferResponse.cleanLines } : {}),
             ...(mockBufferResponse.raw !== undefined ? { raw: mockBufferResponse.raw } : {}),
@@ -1316,7 +1331,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       raw: rawStream,
     };
 
-    // Default read: requests without raw=1 and strips ANSI as defense-in-depth
+    // Default read: requests mode=unwrapped without raw=1 and strips ANSI as defense-in-depth
     const cleanRes = await execCli(['read', 'dev', '--lines', '25'], {
       TWENTYFOUR_API_URL: baseUrl,
       [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
@@ -1325,20 +1340,21 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(cleanRes.stdout).toBe('PASS 中文测试 ok\nWARN: 0 errors');
     expect(cleanRes.stdout).not.toContain('\x1b');
     const cleanReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-dev/buffer');
-    expect(cleanReq?.query).toEqual({ lines: '25' });
+    expect(cleanReq?.query).toEqual({ lines: '25', mode: 'unwrapped' });
 
-    // Default read with --json also outputs ANSI-stripped lines
+    // Default read with --json also outputs ANSI-stripped lines and preserves mode
     const cleanJsonRes = await execCli(['read', 'dev', '--json'], {
       TWENTYFOUR_API_URL: baseUrl,
       [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
     });
     expect(cleanJsonRes.code).toBe(0);
     const cleanJson = JSON.parse(cleanJsonRes.stdout);
+    expect(cleanJson.mode).toBe('unwrapped');
     expect(cleanJson.lines).toEqual(['PASS 中文测试 ok', 'WARN: 0 errors']);
     expect(cleanJson.cleanLines).toEqual(['PASS 中文测试 ok', 'WARN: 0 errors']);
     expect(cleanJson.raw).not.toContain('\x1b');
 
-    // --ansi requests raw=1 and outputs raw ANSI stream verbatim
+    // --ansi requests raw=1 & mode=raw and outputs raw ANSI stream verbatim
     requests = [];
     const ansiRes = await execCli(['read', 'dev', '--lines', '25', '--ansi'], {
       TWENTYFOUR_API_URL: baseUrl,
@@ -1348,7 +1364,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(ansiRes.stdout).toBe(rawStream);
     expect(ansiRes.stdout).toContain('\x1b[32m');
     const ansiReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-dev/buffer');
-    expect(ansiReq?.query).toEqual({ lines: '25', raw: '1' });
+    expect(ansiReq?.query).toEqual({ lines: '25', mode: 'raw', raw: '1' });
 
     // --raw alias behaves identically to --ansi
     requests = [];
@@ -1359,7 +1375,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(rawRes.code).toBe(0);
     expect(rawRes.stdout).toBe(rawStream);
     const rawReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-dev/buffer');
-    expect(rawReq?.query.raw).toBe('1');
+    expect(rawReq?.query).toEqual({ lines: '80', mode: 'raw', raw: '1' });
   });
 
   it('auto-resolves activeTaskId from calling pane runtime state and TWENTYFOUR_TASK_ID fallback', async () => {
@@ -2545,5 +2561,74 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(skillRes.stdout).toContain('PANE_WAITING_INPUT');
     expect(skillRes.stdout).toContain('PANE_BLOCKED');
     expect(skillRes.stdout).toContain('allowWhenBlocked');
+  });
+
+  it('supports `24h read --mode <unwrapped|recent|visible|raw>`, rejects invalid/conflicting modes, and syncs SKILL.md', async () => {
+    const env = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+    const rawStream = '\x1b[36mRENDERED_LINE_1\x1b[0m\nRENDERED_LINE_2';
+    mockBufferResponse = {
+      lines: ['\x1b[36mRENDERED_LINE_1\x1b[0m', 'RENDERED_LINE_2'],
+      cleanLines: ['RENDERED_LINE_1', 'RENDERED_LINE_2'],
+      raw: rawStream,
+    };
+
+    // 1. Explicit --mode unwrapped, recent, visible (both space and = syntax)
+    for (const [args, expectedQuery] of [
+      [['read', 'dev', '--mode', 'unwrapped', '--lines', '30'], { lines: '30', mode: 'unwrapped' }],
+      [['read', 'dev', '--mode', 'recent', '-n', '15'], { lines: '15', mode: 'recent' }],
+      [['read', 'dev', '--mode=visible', '--json'], { lines: '80', mode: 'visible' }],
+    ] as const) {
+      requests = [];
+      const res = await execCli([...args], env);
+      expect(res.code).toBe(0);
+      const req = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-dev/buffer');
+      expect(req?.query).toEqual(expectedQuery);
+      if (args.includes('--json')) {
+        const parsed = JSON.parse(res.stdout);
+        expect(parsed.mode).toBe('visible');
+        expect(parsed.lines).toEqual(['RENDERED_LINE_1', 'RENDERED_LINE_2']);
+      } else {
+        expect(res.stdout).toBe('RENDERED_LINE_1\nRENDERED_LINE_2');
+      }
+    }
+
+    // 2. --mode raw sends raw=1 & mode=raw and outputs raw ANSI stream verbatim
+    requests = [];
+    const rawModeRes = await execCli(['read', 'dev', '--mode', 'raw', '--lines', '20'], env);
+    expect(rawModeRes.code).toBe(0);
+    expect(rawModeRes.stdout).toBe(rawStream);
+    expect(rawModeRes.stdout).toContain('\x1b[36m');
+    const rawModeReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-dev/buffer');
+    expect(rawModeReq?.query).toEqual({ lines: '20', mode: 'raw', raw: '1' });
+
+    // 3. --mode raw --ansi is allowed (consistent flags)
+    requests = [];
+    const consistentRes = await execCli(['read', 'dev', '--mode', 'raw', '--ansi'], env);
+    expect(consistentRes.code).toBe(0);
+    expect(consistentRes.stdout).toBe(rawStream);
+
+    // 4. Invalid --mode returns exit code 2 without network call
+    requests = [];
+    const invalidRes = await execCli(['read', 'dev', '--mode', 'bogus'], env);
+    expect(invalidRes.code).toBe(2);
+    expect(invalidRes.stderr).toContain('Invalid --mode "bogus"');
+    expect(requests.length).toBe(0);
+
+    // 5. Conflicting --mode visible --ansi returns exit code 2 without network call
+    requests = [];
+    const conflictRes = await execCli(['read', 'dev', '--mode', 'visible', '--ansi'], env);
+    expect(conflictRes.code).toBe(2);
+    expect(conflictRes.stderr).toContain('Cannot combine --ansi/--raw with --mode visible');
+    expect(requests.length).toBe(0);
+
+    // 6. SKILL.md stays synced with --mode contract
+    const skillRes = await execCli(['--skill'], {});
+    expect(skillRes.code).toBe(0);
+    expect(skillRes.stdout).toContain('--mode unwrapped');
+    expect(skillRes.stdout).toContain('recent');
+    expect(skillRes.stdout).toContain('visible');
   });
 });

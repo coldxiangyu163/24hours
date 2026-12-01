@@ -24,6 +24,7 @@ const GLOBAL_VALUE_FLAGS: Readonly<Record<string, keyof Pick<GlobalFlags, 'url' 
 const COMMAND_VALUE_FLAGS = new Set([
   '--lines',
   '-n',
+  '--mode',
   '--task',
   '--kind',
   '--from',
