@@ -627,3 +627,107 @@ it('cancels scheduled fits and ignores late font, DPR, and window events after u
   expect(view.subscribe).not.toHaveBeenCalled();
   expect(view.unsubscribe).not.toHaveBeenCalled();
 });
+
+it('keeps a narrow observer terminal on the authoritative PTY grid without status-bar ghosting and syncs on ownership change', async () => {
+  const view = mountTerminal();
+  view.setPane({ ...runtime, cols: 161, rows: 35 });
+  view.setGrid(89, 27);
+  view.settle();
+
+  // Reports the narrow container grid to daemon for handoff, while keeping local xterm at authoritative 161x35
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 89, 27);
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+
+  const parsed = Promise.withResolvers<void>();
+  const rawWrite = view.terminal.write.bind(view.terminal);
+  vi.spyOn(view.terminal, 'write').mockImplementation((text, done) =>
+    rawWrite(text, () => {
+      done?.();
+      if (typeof text === 'string' && text.includes('DONE_MARKER')) parsed.resolve();
+    }),
+  );
+
+  await act(async () => {
+    for (let tick = 1; tick <= 5; tick += 1) {
+      const line = `STATUS-TICK-0${tick} ${'='.repeat(96)} [OK]`;
+      view.receive(`\r\x1b[2K${line}`, tick, false);
+    }
+    view.receive('\r\nDONE_MARKER\r\n', 6, false);
+    await parsed.promise;
+  });
+
+  const buf = view.terminal.buffer.active;
+  const nonEmptyLines: string[] = [];
+  for (let i = 0; i < buf.length; i += 1) {
+    const text = buf.getLine(i)?.translateToString(true) ?? '';
+    if (text) nonEmptyLines.push(text);
+  }
+  const statusLines = nonEmptyLines.filter((line) => line.includes('STATUS-TICK-'));
+  expect(statusLines).toHaveLength(1);
+  expect(statusLines[0]).toContain('STATUS-TICK-05');
+  for (const ghost of ['STATUS-TICK-01', 'STATUS-TICK-02', 'STATUS-TICK-03', 'STATUS-TICK-04']) {
+    expect(nonEmptyLines.join('\n')).not.toContain(ghost);
+  }
+
+  // Authoritative PTY ownership switch to narrow 89x27 resizes local xterm synchronously via store update
+  view.setPane({ ...runtime, cols: 89, rows: 27 });
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([89, 27]);
+});
+
+it('preserves scrolled-up viewportY and live incremental chunks when returning from document.hidden after >5s', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const view = mountTerminal();
+  view.setGrid(100, 20);
+  view.settle();
+  const reset = vi.spyOn(view.terminal, 'reset');
+
+  const writeSync = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const originalWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      originalWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await vi.advanceTimersByTimeAsync(0);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  const initialHistory = Array.from({ length: 80 }, (_, idx) => `HIST-${String(idx + 1).padStart(3, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(initialHistory, 1);
+  expect(view.terminal.buffer.active.baseY).toBeGreaterThan(20);
+
+  act(() => {
+    view.terminal.scrollToLine(15);
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(15);
+
+  // Document hidden for 10 seconds (> 5s): live chunks still append, no unsubscribe, no reset
+  view.setDocumentHidden(true);
+  vi.advanceTimersByTime(10_000);
+  await writeSync('BG-LINE-81\r\nBG-LINE-82\r\n', 2);
+
+  view.setDocumentHidden(false);
+  view.frame();
+  view.frame();
+
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+  expect(reset).not.toHaveBeenCalled();
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+  expect(view.terminal.buffer.active.viewportY).toBe(15);
+
+  const allLines: string[] = [];
+  for (let i = 0; i < view.terminal.buffer.active.length; i += 1) {
+    const text = view.terminal.buffer.active.getLine(i)?.translateToString(true) ?? '';
+    if (text) allLines.push(text);
+  }
+  expect(allLines).toContain('HIST-001');
+  expect(allLines).toContain('BG-LINE-81');
+  expect(allLines).toContain('BG-LINE-82');
+});

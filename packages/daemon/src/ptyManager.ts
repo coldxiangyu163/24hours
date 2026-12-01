@@ -3472,6 +3472,7 @@ export class PtyManager {
       session.lastResizeAtMs = Date.now();
 
       session.mirror?.resize(cols, rows);
+      this.emitStatus(session);
     }
     this.schedulePaneSizeSave(session, cols, rows);
   }

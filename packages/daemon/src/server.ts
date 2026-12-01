@@ -70,7 +70,7 @@ import { GitManager } from './gitManager.js';
 import { Orchestrator } from './orchestrator.js';
 import { PaneResizeArbitrator } from './paneResizeArbitrator.js';
 import { PatrolEngine } from './patrolEngine.js';
-import { PtyManager } from './ptyManager.js';
+import { PtyManager, isTerminalProtocolResponse } from './ptyManager.js';
 import { CliScanner } from './scanner.js';
 import { ShortTmpDirManager } from './shortTmpDir.js';
 import { DaemonStore } from './store.js';
@@ -2327,15 +2327,34 @@ export async function startDaemonServer(
           );
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          } else if (msg.active) {
+            const pane = store.getPane(msg.paneId);
+            if (pane) {
+              const state = ptyManager.getPaneState(pane);
+              if (
+                (msg.cols !== undefined && state.cols !== msg.cols) ||
+                (msg.rows !== undefined && state.rows !== msg.rows)
+              ) {
+                sendWs(ws, {
+                  type: 'pty:status',
+                  workspaceId: pane.workspaceId,
+                  paneId: pane.id,
+                  state,
+                  ts: new Date().toISOString(),
+                });
+              }
+            }
           }
           break;
         }
 
         case 'pty:input': {
           const fromHuman = msg.fromHuman !== false;
-          const nextSize = resizeArbitrator.handleInput(msg.paneId, clientState.id, fromHuman);
-          if (nextSize) {
-            ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          if (fromHuman && msg.data.length > 0 && !isTerminalProtocolResponse(msg.data)) {
+            const nextSize = resizeArbitrator.handleInput(msg.paneId, clientState.id, true);
+            if (nextSize) {
+              ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+            }
           }
           ptyManager.writeInput(msg.paneId, msg.data, fromHuman);
           break;
@@ -2351,6 +2370,20 @@ export async function startDaemonServer(
           );
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          } else {
+            const pane = store.getPane(msg.paneId);
+            if (pane) {
+              const state = ptyManager.getPaneState(pane);
+              if (state.cols !== msg.cols || state.rows !== msg.rows) {
+                sendWs(ws, {
+                  type: 'pty:status',
+                  workspaceId: pane.workspaceId,
+                  paneId: pane.id,
+                  state,
+                  ts: new Date().toISOString(),
+                });
+              }
+            }
           }
           break;
         }

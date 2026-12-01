@@ -10,6 +10,7 @@ import {
   MAX_PTY_COLS,
   MAX_PTY_ROWS,
   MIN_PTY_DIMENSION,
+  isValidPtySize,
 } from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
@@ -129,6 +130,7 @@ export function TerminalView({
   const pauseForHideRef = useRef<(() => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<PtySize | null>(null);
+  const authoritativeSizeRef = useRef<PtySize | null>(null);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -291,6 +293,27 @@ export function TerminalView({
     let cancelled = false;
     let refreshMetrics = false;
     let resizePending = false;
+    let replayParsing = false;
+    const syncAuthoritativeGrid = () => {
+      if (cancelled || replayParsing) return;
+      const target = authoritativeSizeRef.current;
+      if (!target) return;
+      if (term.cols !== target.cols || term.rows !== target.rows) {
+        term.resize(target.cols, target.rows);
+        syncScrollState();
+      }
+    };
+    const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
+      const pane = state.panes.find((entry) => entry.paneId === paneId);
+      authoritativeSizeRef.current =
+        pane && isValidPtySize(pane.cols, pane.rows)
+          ? { cols: pane.cols, rows: pane.rows }
+          : null;
+      syncAuthoritativeGrid();
+    };
+    applyAuthoritativeFromStore(initialState);
+    const unsubscribeStore = useAppStore.subscribe(applyAuthoritativeFromStore);
+
     const doFit = (): PtySize | undefined => {
       if (!container.offsetWidth || !container.offsetHeight) return;
       try {
@@ -307,7 +330,10 @@ export function TerminalView({
         if (size.rows < MIN_PTY_DIMENSION) return;
         size.cols = Math.min(MAX_PTY_COLS, Math.max(MIN_PTY_DIMENSION, size.cols));
         size.rows = Math.min(MAX_PTY_ROWS, size.rows);
-        if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
+        const targetSize = authoritativeSizeRef.current ?? size;
+        if (term.cols !== targetSize.cols || term.rows !== targetSize.rows) {
+          term.resize(targetSize.cols, targetSize.rows);
+        }
         if (refreshMetrics) {
           refreshMetrics = false;
           term.refresh(0, term.rows - 1);
@@ -322,7 +348,6 @@ export function TerminalView({
     let unsubscribePty: (() => void) | null = null;
     let subscriptionGeneration = 0;
     let replay: { chunk: string; size?: Partial<PtySize>; tail: string[] } | null = null;
-    let replayParsing = false;
     const writeReplay = () => {
       if (replayParsing) return;
       replayParsing = true;
@@ -333,6 +358,7 @@ export function TerminalView({
         if (!current) {
           replayParsing = false;
           if (effectivelyVisibleRef.current) scheduleFit();
+          else syncAuthoritativeGrid();
           return;
         }
 
@@ -347,6 +373,7 @@ export function TerminalView({
             return;
           }
           if (!effectivelyVisibleRef.current) {
+            syncAuthoritativeGrid();
             const completedReplay = replay;
             replay = null;
             if (completedReplay) {
@@ -601,6 +628,7 @@ export function TerminalView({
 
     return () => {
       cancelled = true;
+      unsubscribeStore();
       stopStreaming();
       fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
       dprQuery?.removeEventListener?.('change', onDprChange);

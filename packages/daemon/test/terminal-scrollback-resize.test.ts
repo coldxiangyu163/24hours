@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import xtermHeadless, { type Terminal } from '@xterm/headless';
 import {
   API_ROUTES,
   DEFAULT_SCROLLBACK_LINES,
   type WsClientMessage,
   type WsPtyDataEvent,
+  type WsPtyStatusEvent,
   type WsServerEvent,
 } from '@24hours/shared';
 import { EraseSavedLinesFilter } from '../src/ptyManager.js';
@@ -302,6 +304,273 @@ describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => 
       await clientA.close();
       await waitFor(() => getSize().cols === 84 && getSize().rows === 26);
     } finally {
+      await clientA.close();
+      await clientB.close();
+    }
+  });
+
+  it('ignores automatic terminal protocol responses (e.g. tput u7 DSR) so dual clients never fight or trigger SIGWINCH', async () => {
+    const root = mkdtempSync(join(tmpdir(), '24h-proto-reply-'));
+    tempDirs.push(root);
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(root, 'data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const script = [
+      'let sigwinchCount = 0;',
+      'process.stdout.on("resize", () => {',
+      '  sigwinchCount += 1;',
+      '  process.stdout.write(`RESIZE#${sigwinchCount}:${process.stdout.columns}x${process.stdout.rows}\\r\\n`);',
+      '});',
+      'process.stdin.setRawMode?.(true);',
+      'process.stdin.setEncoding("utf8");',
+      'process.stdin.on("data", (chunk) => {',
+      '  if (chunk.includes("?")) {',
+      '    process.stdout.write(`COUNT=${sigwinchCount}:${process.stdout.columns}x${process.stdout.rows}\\r\\n`);',
+      '  }',
+      '});',
+      'process.stdout.write("READY\\r\\n");',
+      'setInterval(() => {}, 10_000);',
+    ].join('\n');
+
+    const workspace = daemon.store.createWorkspace({
+      name: 'Protocol Reply Guard',
+      repoPath: root,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', script],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = workspace.panes[0]!;
+    daemon.ptyManager.startPane(workspace.id, pane.id);
+
+    const clientA = await connectWs(daemon);
+    const clientB = await connectWs(daemon);
+    const getSize = () => {
+      const state = daemon.ptyManager.getPaneState(pane);
+      return { cols: state.cols, rows: state.rows };
+    };
+    const liveDataFor = (events: WsServerEvent[]) =>
+      events
+        .filter((ev): ev is WsPtyDataEvent => ev.type === 'pty:data' && ev.seq > 0)
+        .map((ev) => ev.data)
+        .join('');
+
+    try {
+      clientA.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: true });
+      await waitFor(() =>
+        clientA.events.some((ev): ev is WsPtyDataEvent => ev.type === 'pty:data' && ev.data.includes('READY')),
+      );
+
+      // Client A owns 161x35; triggers initial SIGWINCH #1
+      clientA.send({ type: 'pty:resize', paneId: pane.id, cols: 161, rows: 35 });
+      await waitFor(() => liveDataFor(clientA.events).includes('RESIZE#1:161x35'));
+
+      // Client B attaches at 89x27 as observer (rejected resize -> authoritative pty:status 161x35)
+      clientB.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: false });
+      clientB.send({ type: 'pty:resize', paneId: pane.id, cols: 89, rows: 27 });
+      clientB.send({ type: 'ping', ts: 10 });
+      await waitFor(() => clientB.events.some((ev) => ev.type === 'pong' && ev.ts === 10));
+      expect(getSize()).toEqual({ cols: 161, rows: 35 });
+
+      // Both clients emit automatic xterm protocol replies with fromHuman: true (tput u7 DSR, DA, OSC 11, focus)
+      for (const reply of [
+        '\x1b[12;34R',
+        '\x1b[?62;22c',
+        '\x1b[>0;276;0c',
+        '\x1b]11;rgb:1a1a/1b1b/2626\x07',
+        '\x1b[I',
+        '\x1b[O',
+      ]) {
+        clientB.send({ type: 'pty:input', paneId: pane.id, data: reply, fromHuman: true });
+        clientA.send({ type: 'pty:input', paneId: pane.id, data: reply, fromHuman: true });
+      }
+      // Query SIGWINCH count from Client A (owner) -> must still be 1 at 161x35
+      clientA.send({ type: 'pty:input', paneId: pane.id, data: '?', fromHuman: true });
+      await waitFor(() => liveDataFor(clientA.events).includes('COUNT=1:161x35'));
+      expect(getSize()).toEqual({ cols: 161, rows: 35 });
+      expect(liveDataFor(clientA.events)).not.toContain('RESIZE#2:');
+
+      // Genuine human keystroke from Client B DOES transfer ownership cleanly to 89x27 (SIGWINCH #2)
+      clientB.send({ type: 'pty:input', paneId: pane.id, data: 'x', fromHuman: true });
+      await waitFor(() => liveDataFor(clientA.events).includes('RESIZE#2:89x27'));
+      expect(getSize()).toEqual({ cols: 89, rows: 27 });
+      await waitFor(() =>
+        clientA.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
+        ),
+      );
+      await waitFor(() =>
+        clientB.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
+        ),
+      );
+    } finally {
+      await clientA.close();
+      await clientB.close();
+    }
+  });
+
+  it('syncs authoritative PTY dimensions via pty:status on rejected resize and keeps both wide and narrow client screens free of progress status ghosting', async () => {
+    const root = mkdtempSync(join(tmpdir(), '24h-auth-grid-'));
+    tempDirs.push(root);
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(root, 'data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const script = [
+      'process.stdin.setRawMode?.(true);',
+      'process.stdin.setEncoding("utf8");',
+      'process.stdout.write("READY\\r\\n");',
+      'process.stdin.on("data", (chunk) => {',
+      '  if (chunk.includes("R")) {',
+      '    for (let tick = 1; tick <= 5; tick += 1) {',
+      '      const label = `PROGRESS-TICK-0${tick} ` + "#".repeat(98) + " [DONE]";',
+      '      process.stdout.write(`\\r\\x1b[2K${label}`);',
+      '    }',
+      '    process.stdout.write("\\r\\nFINISHED\\r\\n");',
+      '  }',
+      '});',
+      'setInterval(() => {}, 10_000);',
+    ].join('\n');
+
+    const workspace = daemon.store.createWorkspace({
+      name: 'Authoritative Grid Sync',
+      repoPath: root,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', script],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = workspace.panes[0]!;
+    daemon.ptyManager.startPane(workspace.id, pane.id);
+
+    const clientA = await connectWs(daemon);
+    const clientB = await connectWs(daemon);
+    const termA: Terminal = new xtermHeadless.Terminal({ cols: 161, rows: 35, allowProposedApi: true });
+    const termB: Terminal = new xtermHeadless.Terminal({ cols: 89, rows: 27, allowProposedApi: true });
+    const writeAsync = (term: Terminal, data: string) =>
+      new Promise<void>((resolve) => term.write(data, resolve));
+
+    const wireClient = (ws: WebSocket, term: Terminal) => {
+      let chain = Promise.resolve();
+      ws.on('message', (raw) => {
+        const ev = JSON.parse(raw.toString()) as WsServerEvent;
+        if (ev.type === 'pty:status' && ev.paneId === pane.id) {
+          const { cols, rows } = ev.state;
+          chain = chain.then(() => {
+            if (term.cols !== cols || term.rows !== rows) term.resize(cols, rows);
+          });
+        } else if (ev.type === 'pty:data' && ev.paneId === pane.id && ev.seq > 0) {
+          chain = chain.then(() => writeAsync(term, ev.data));
+        }
+      });
+      return () => chain;
+    };
+    const flushA = wireClient(clientA.ws, termA);
+    const flushB = wireClient(clientB.ws, termB);
+
+    const visibleNonEmptyLines = (term: Terminal) => {
+      const buf = term.buffer.active;
+      const lines: string[] = [];
+      for (let i = 0; i < buf.length; i += 1) {
+        const text = buf.getLine(i)?.translateToString(true) ?? '';
+        if (text) lines.push(text);
+      }
+      return lines;
+    };
+
+    try {
+      clientA.send({ type: 'pty:resize', paneId: pane.id, cols: 161, rows: 35 });
+      clientA.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: false });
+      await waitFor(() =>
+        clientA.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161 && ev.state.rows === 35,
+        ),
+      );
+
+      // Narrow client B connects and sends its own 89x27 viewport -> daemon rejects and syncs authoritative 161x35 via pty:status
+      clientB.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: false });
+      clientB.send({ type: 'pty:resize', paneId: pane.id, cols: 89, rows: 27 });
+      await waitFor(() =>
+        clientB.events.filter(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161 && ev.state.rows === 35,
+        ).length >= 2,
+      );
+      await flushB();
+      expect([termB.cols, termB.rows]).toEqual([161, 35]);
+
+      // Trigger 5 single-line ~120-column progress overwrites from the PTY
+      clientA.send({ type: 'pty:input', paneId: pane.id, data: 'R', fromHuman: true });
+      await waitFor(() =>
+        clientA.events.some((ev): ev is WsPtyDataEvent => ev.type === 'pty:data' && ev.data.includes('FINISHED')) &&
+        clientB.events.some((ev): ev is WsPtyDataEvent => ev.type === 'pty:data' && ev.data.includes('FINISHED')),
+      );
+      await Promise.all([flushA(), flushB()]);
+
+      for (const lines of [visibleNonEmptyLines(termA), visibleNonEmptyLines(termB)]) {
+        const progressLines = lines.filter((line) => line.includes('PROGRESS-TICK-'));
+        expect(progressLines).toHaveLength(1);
+        expect(progressLines[0]).toContain('PROGRESS-TICK-05');
+        for (const ghost of ['PROGRESS-TICK-01', 'PROGRESS-TICK-02', 'PROGRESS-TICK-03', 'PROGRESS-TICK-04']) {
+          expect(lines.join('\n')).not.toContain(ghost);
+        }
+      }
+
+      // When wide owner hides, daemon transfers ownership to narrow client B and broadcasts authoritative 89x27 to BOTH
+      clientA.send({ type: 'pty:visibility', paneId: pane.id, active: false });
+      await waitFor(() =>
+        clientB.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
+        ) &&
+        clientA.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
+        ),
+      );
+      await Promise.all([flushA(), flushB()]);
+      expect([termA.cols, termA.rows]).toEqual([89, 27]);
+      expect([termB.cols, termB.rows]).toEqual([89, 27]);
+    } finally {
+      termA.dispose();
+      termB.dispose();
       await clientA.close();
       await clientB.close();
     }

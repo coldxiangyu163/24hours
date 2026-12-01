@@ -99,4 +99,23 @@ describe('app navigation dialogs on mobile', () => {
     expect(dialogs()).toEqual([workspaceDialog]);
     expect(document.activeElement).toBe(name);
   });
+
+  it('keeps PTY streaming active when document stays hidden for >5s and refreshes health on return', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const pauseSpy = vi.spyOn(wsClient, 'setPtyStreamingPaused');
+    const fetchHealth = useAppStore.getState().fetchHealth as ReturnType<typeof vi.fn>;
+    fetchHealth.mockClear();
+
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    vi.advanceTimersByTime(10_000);
+
+    expect(pauseSpy).not.toHaveBeenCalledWith(true);
+    expect(wsClient.isPtyStreamingPaused()).toBe(false);
+
+    hiddenSpy.mockReturnValue(false);
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(fetchHealth).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
 });
