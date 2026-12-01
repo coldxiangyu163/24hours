@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
-import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
+import {
+  appendMissingAttachments,
+  computeSynthesisKey,
+  formatCollectedReviewsCandidates,
+} from './handoffMessage.js';
 
 export const LATEST_SCHEMA_VERSION = 13 as const;
 
@@ -279,7 +283,7 @@ function migrateSynthesisKeys(db: DatabaseSync): void {
         votes.set(vote.reviewerPaneId, vote);
       }
       const candidates = Array.from(bySha, ([sha, votes]) => ({
-        text: formatCollectedReviews(panes, votes),
+        texts: formatCollectedReviewsCandidates(panes, votes),
         key: computeSynthesisKey(round, sha, panes, votes),
       }));
       for (const receipt of receipts) {
@@ -291,8 +295,11 @@ function migrateSynthesisKeys(db: DatabaseSync): void {
           const attachments: TaskAttachment[] = JSON.parse(receipt.attachments_json);
           if (appendMissingAttachments(text, attachments) === body) body = text;
         }
-        // Legacy messages used a space or a newline before the complete collected-verdicts section.
-        const matches = candidates.filter(({ text }) => body.endsWith(` ${text}`) || body.endsWith(`\n${text}`));
+        // Legacy messages used a space or a newline before the complete collected-verdicts section,
+        // and pre-#31 receipts used the shorter tail sentence without the triage anchor.
+        const matches = candidates.filter(({ texts }) =>
+          texts.some((text) => body.endsWith(` ${text}`) || body.endsWith(`\n${text}`)),
+        );
         if (matches.length === 1) bind.run(matches[0].key, receipt.id);
       }
     }

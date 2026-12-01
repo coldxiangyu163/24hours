@@ -15,6 +15,12 @@ export function computeSynthesisKey(
   return createHash('sha256').update(JSON.stringify([round, headSha ?? '', entries])).digest('hex');
 }
 
+export const LEGACY_ALL_REVIEWERS_REPORTED_TAIL =
+  'All reviewers reported — please synthesize findings and decide.';
+
+export const ALL_REVIEWERS_REPORTED_TAIL =
+  'All reviewers reported — please synthesize findings and decide (verify real production blockers, downgrade synthetic/non-blocking nits, and keep any rework brief concise).';
+
 export function formatCollectedReviews(
   reviewPanes: readonly Pick<PaneConfig, 'id' | 'name'>[],
   votes: ReadonlyMap<string, ReviewVerdict>,
@@ -31,8 +37,27 @@ export function formatCollectedReviews(
   }
   const progress = pending.length > 0
     ? `Pending reviewers: ${pending.join(', ')}.`
-    : 'All reviewers reported — please synthesize findings and decide.';
+    : ALL_REVIEWERS_REPORTED_TAIL;
   return `Collected verdicts (${reported.length}/${reviewPanes.length}): ${reported.join('; ')}. ${progress}`;
+}
+
+/**
+ * Returns both current and legacy (pre-#31) renderings of `formatCollectedReviews()`
+ * for completed vote sets so SQLite `synthesis_key` backfill remains compatible with
+ * historical receipts written before the short Advisor triage anchor was added.
+ */
+export function formatCollectedReviewsCandidates(
+  reviewPanes: readonly Pick<PaneConfig, 'id' | 'name'>[],
+  votes: ReadonlyMap<string, ReviewVerdict>,
+): string[] {
+  const current = formatCollectedReviews(reviewPanes, votes);
+  if (!current.endsWith(ALL_REVIEWERS_REPORTED_TAIL)) {
+    return [current];
+  }
+  const legacy =
+    current.slice(0, current.length - ALL_REVIEWERS_REPORTED_TAIL.length) +
+    LEGACY_ALL_REVIEWERS_REPORTED_TAIL;
+  return [current, legacy];
 }
 
 export function formatAttachmentsBlock(attachments: readonly TaskAttachment[]): string {
