@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { app, screen, type Rectangle } from 'electron';
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@24hours/shared';
-import type { DaemonTargetConfig, DesktopLocale } from '../shared/ipc.js';
+import type { DaemonTargetConfig, DesktopLocale, DesktopPreferences } from '../shared/ipc.js';
 
 export interface WindowBoundsState {
   x?: number;
@@ -17,6 +17,7 @@ export interface DesktopConfig {
   window: WindowBoundsState;
   minimizeToTrayOnClose: boolean;
   suspendWindowInTray: boolean;
+  launchAtLogin: boolean;
   locale?: DesktopLocale;
 }
 
@@ -35,6 +36,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   window: { ...DEFAULT_WINDOW_STATE },
   minimizeToTrayOnClose: true,
   suspendWindowInTray: true,
+  launchAtLogin: false,
 };
 
 export function getDesktopConfigPath(): string {
@@ -143,6 +145,79 @@ export function normalizeDaemonTargetConfig(
   };
 }
 
+export interface ApplyDesktopPreferencesResult {
+  config: DesktopConfig;
+  changed: boolean;
+  nextLocale?: DesktopLocale;
+}
+
+/**
+ * Applies a `PREFS_SET` patch to `DesktopConfig`, saving non-autostart preferences before
+ * touching the OS login-item / autostart entry so an OS autostart write failure throws a
+ * clear error without losing or corrupting other preferences.
+ */
+export function applyDesktopPreferencesPatch(
+  current: DesktopConfig,
+  patch: Partial<DesktopPreferences> | undefined,
+  deps: {
+    saveConfig: (next: DesktopConfig) => void;
+    applyLaunchAtLogin: (enabled: boolean) => void;
+  },
+): ApplyDesktopPreferencesResult {
+  let nextConfig = current;
+  let changed = false;
+  let nextLocale: DesktopLocale | undefined;
+
+  if (patch && typeof patch.minimizeToTrayOnClose === 'boolean') {
+    if (nextConfig.minimizeToTrayOnClose !== patch.minimizeToTrayOnClose) {
+      nextConfig = {
+        ...nextConfig,
+        minimizeToTrayOnClose: patch.minimizeToTrayOnClose,
+      };
+      changed = true;
+    }
+  }
+
+  if (patch && typeof patch.suspendWindowInTray === 'boolean') {
+    if (nextConfig.suspendWindowInTray !== patch.suspendWindowInTray) {
+      nextConfig = {
+        ...nextConfig,
+        suspendWindowInTray: patch.suspendWindowInTray,
+      };
+      changed = true;
+    }
+  }
+
+  if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
+    nextLocale = patch.locale;
+    if (nextConfig.locale !== patch.locale) {
+      nextConfig = {
+        ...nextConfig,
+        locale: patch.locale,
+      };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    deps.saveConfig(nextConfig);
+  }
+
+  if (patch && typeof patch.launchAtLogin === 'boolean') {
+    deps.applyLaunchAtLogin(patch.launchAtLogin);
+    if (nextConfig.launchAtLogin !== patch.launchAtLogin) {
+      nextConfig = {
+        ...nextConfig,
+        launchAtLogin: patch.launchAtLogin,
+      };
+      deps.saveConfig(nextConfig);
+      changed = true;
+    }
+  }
+
+  return { config: nextConfig, changed, nextLocale };
+}
+
 export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): DesktopConfig {
   try {
     if (!existsSync(configPath)) {
@@ -198,6 +273,11 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
         ? parsed.suspendWindowInTray
         : DEFAULT_DESKTOP_CONFIG.suspendWindowInTray;
 
+    const launchAtLogin =
+      typeof parsed.launchAtLogin === 'boolean'
+        ? parsed.launchAtLogin
+        : DEFAULT_DESKTOP_CONFIG.launchAtLogin;
+
     const locale: DesktopLocale | undefined =
       parsed.locale === 'en' || parsed.locale === 'zh-CN' ? parsed.locale : undefined;
 
@@ -206,6 +286,7 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
       window,
       minimizeToTrayOnClose,
       suspendWindowInTray,
+      launchAtLogin,
       ...(locale !== undefined ? { locale } : {}),
     };
   } catch {

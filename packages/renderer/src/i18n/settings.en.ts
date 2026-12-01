@@ -105,6 +105,12 @@ export const SETTINGS_EN = {
   'settings.general.suspendEnabledToast': 'Low-memory tray mode enabled (suspends UI after 30s hidden)',
   'settings.general.suspendDisabledToast': 'Low-memory tray mode disabled (keeps UI warm in background)',
   'settings.general.suspendErrorToast': 'Failed to update low-memory tray mode',
+  'settings.general.launchAtLogin': 'Launch at login (start in tray)',
+  'settings.general.launchAtLoginHint':
+    'Automatically start 24hours when you sign in and stay silently in the system tray.',
+  'settings.general.launchAtLoginEnabledToast': 'Launch at login enabled (starts silently in tray)',
+  'settings.general.launchAtLoginDisabledToast': 'Launch at login disabled',
+  'settings.general.launchAtLoginErrorToast': 'Failed to update launch-at-login preference',
   'settings.general.shortcutsAndVersion': 'Keyboard Shortcuts & Version',
   'settings.general.shortcutsHint':
     'View global hotkeys, terminal bindings, and runtime build info.',

@@ -74,6 +74,7 @@ export interface WindowAllClosedContext {
   isQuitting: boolean;
   hasTray: boolean;
   isWindowSuspendedInTray: boolean;
+  isRecoveringWindow?: boolean;
 }
 
 /**
@@ -109,6 +110,7 @@ export function shouldSuspendWindowInTray(ctx: TraySuspendContext): boolean {
  */
 export function shouldQuitOnAllWindowsClosed(ctx: WindowAllClosedContext): boolean {
   if (ctx.platform === 'darwin') return false;
+  if (!ctx.isQuitting && ctx.isRecoveringWindow) return false;
   if (!ctx.isQuitting && ctx.hasTray && ctx.isWindowSuspendedInTray) return false;
   return true;
 }

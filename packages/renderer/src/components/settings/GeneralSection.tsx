@@ -111,6 +111,7 @@ export function GeneralSection() {
   );
   const [minimizeToTrayOnClose, setMinimizeToTrayOnClose] = useState<boolean>(true);
   const [suspendWindowInTray, setSuspendWindowInTray] = useState<boolean>(true);
+  const [launchAtLogin, setLaunchAtLogin] = useState<boolean>(false);
   const [trayPrefLoading, setTrayPrefLoading] = useState<boolean>(hasDesktopPrefsBridge);
   const [trayPrefSaving, setTrayPrefSaving] = useState<boolean>(false);
 
@@ -128,9 +129,12 @@ export function GeneralSection() {
         if (typeof prefs?.suspendWindowInTray === 'boolean') {
           setSuspendWindowInTray(prefs.suspendWindowInTray);
         }
+        if (typeof prefs?.launchAtLogin === 'boolean') {
+          setLaunchAtLogin(prefs.launchAtLogin);
+        }
       })
       .catch(() => {
-        // fallback to default true
+        // fallback to default values
       })
       .finally(() => {
         if (active) setTrayPrefLoading(false);
@@ -193,6 +197,35 @@ export function GeneralSection() {
       setSuspendWindowInTray(prev);
       pushToast({
         title: t('settings.general.suspendErrorToast'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error',
+      });
+    } finally {
+      setTrayPrefSaving(false);
+    }
+  };
+
+  const handleToggleLaunchAtLogin = async (next: boolean) => {
+    const setPrefs = window.twentyFourHours?.setDesktopPreferences;
+    if (!setPrefs) return;
+    const prev = launchAtLogin;
+    setLaunchAtLogin(next);
+    setTrayPrefSaving(true);
+    try {
+      const updated = await setPrefs({ launchAtLogin: next });
+      if (typeof updated?.launchAtLogin === 'boolean') {
+        setLaunchAtLogin(updated.launchAtLogin);
+      }
+      pushToast({
+        title: next
+          ? t('settings.general.launchAtLoginEnabledToast')
+          : t('settings.general.launchAtLoginDisabledToast'),
+        tone: 'info',
+      });
+    } catch (err) {
+      setLaunchAtLogin(prev);
+      pushToast({
+        title: t('settings.general.launchAtLoginErrorToast'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
@@ -391,6 +424,29 @@ export function GeneralSection() {
                   checked={suspendWindowInTray}
                   onChange={(next) => void handleToggleTraySuspend(next)}
                   aria-label={t('settings.general.suspendInTray')}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="launch-at-login-toggle-input"
+                    className="cursor-pointer text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    {t('settings.general.launchAtLogin')}
+                  </label>
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.general.launchAtLoginHint')}
+                  </p>
+                </div>
+
+                <Switch
+                  id="launch-at-login-toggle-input"
+                  data-testid="launch-at-login-toggle"
+                  disabled={trayPrefLoading || trayPrefSaving}
+                  checked={launchAtLogin}
+                  onChange={(next) => void handleToggleLaunchAtLogin(next)}
+                  aria-label={t('settings.general.launchAtLogin')}
                 />
               </div>
             </>

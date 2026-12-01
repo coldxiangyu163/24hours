@@ -350,6 +350,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     // Web mode omits tray toggles
     expect(enHtml).not.toContain('data-testid="tray-close-toggle"');
     expect(enHtml).not.toContain('data-testid="tray-suspend-toggle"');
+    expect(enHtml).not.toContain('data-testid="launch-at-login-toggle"');
 
     // Chinese + Electron tray bridge
     Object.defineProperty(globalThis, 'window', {
@@ -389,6 +390,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(zhSettingsHtml).toContain('data-testid="tray-close-toggle"');
     expect(zhSettingsHtml).toContain('托盘低内存休眠');
     expect(zhSettingsHtml).toContain('data-testid="tray-suspend-toggle"');
+    expect(zhSettingsHtml).toContain('开机自动启动（静默驻留托盘）');
+    expect(zhSettingsHtml).toContain('data-testid="launch-at-login-toggle"');
     expect(zhSettingsHtml).toContain('data-testid="open-shortcuts-button"');
     expect(zhSettingsHtml).toContain('快捷键');
     expect(zhSettingsHtml).not.toContain('data-testid="font-size-reset"');
@@ -398,6 +401,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(daemonHtml).toContain('服务与远程');
     expect(daemonHtml).not.toContain('data-testid="tray-close-toggle"');
     expect(daemonHtml).not.toContain('data-testid="tray-suspend-toggle"');
+    expect(daemonHtml).not.toContain('data-testid="launch-at-login-toggle"');
     expect(daemonHtml).not.toContain('data-testid="open-shortcuts-button"');
   });
 
