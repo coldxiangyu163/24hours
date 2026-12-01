@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { wsClient } from './api/ws';
 import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
-import { useAppStore } from './store/appStore';
+import { syncNativeWindowTheme, useAppStore } from './store/appStore';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
 import { MorningBriefingBar } from './components/layout/MorningBriefingBar';
@@ -119,6 +119,7 @@ export function App() {
   const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
   const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
   const setLocale = useAppStore((s) => s.setLocale);
+  const setWindowFullScreen = useAppStore((s) => s.setWindowFullScreen);
 
   const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
@@ -147,6 +148,26 @@ export function App() {
   useEffect(() => {
     const bridge = window.twentyFourHours;
     if (!bridge) return;
+
+    syncNativeWindowTheme(useAppStore.getState().themePreset);
+
+    let disposed = false;
+    let fullScreenEventReceived = false;
+    const unsubFullScreen = bridge.onFullScreenChange?.((isFullScreen) => {
+      fullScreenEventReceived = true;
+      setWindowFullScreen(Boolean(isFullScreen));
+    });
+    if (bridge.getWindowFullScreen) {
+      void Promise.resolve(bridge.getWindowFullScreen())
+        .then((isFullScreen) => {
+          if (!disposed && !fullScreenEventReceived) {
+            setWindowFullScreen(Boolean(isFullScreen));
+          }
+        })
+        .catch(() => {
+          // ignore IPC errors
+        });
+    }
 
     if (bridge.getDaemonInfo) {
       void bridge
@@ -209,10 +230,18 @@ export function App() {
     });
 
     return () => {
+      disposed = true;
+      unsubFullScreen?.();
       unsubNav?.();
       unsubNotif?.();
     };
-  }, [setActiveView, setDaemonTarget, handleNotificationTarget, setLocale]);
+  }, [
+    setActiveView,
+    setDaemonTarget,
+    handleNotificationTarget,
+    setLocale,
+    setWindowFullScreen,
+  ]);
 
   // Global Cmd/Ctrl+1..4, Cmd/Ctrl+, navigation shortcuts and Cmd/Ctrl+K Command Palette
   useEffect(() => {

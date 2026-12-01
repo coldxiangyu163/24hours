@@ -60,7 +60,9 @@ describe('shell and terminal presets', () => {
   it.each(THEME_PRESETS)('$id supplies all ANSI slots and matches its terminal surround byte for byte', (preset) => {
     const { xtermTheme } = preset;
     for (const slot of ansiSlots) expect(xtermTheme[slot], slot).toMatch(/^#[a-f\d]{6}$/i);
-    expect(shellColors(preset)('--bg-terminal')).toBe(xtermTheme.background);
+    const color = shellColors(preset);
+    expect(color('--bg-app')).toBe(preset.appBackground);
+    expect(color('--bg-terminal')).toBe(xtermTheme.background);
     expect(contrast(xtermTheme.foreground, xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
   });
 

@@ -14,6 +14,7 @@ import {
   type PickAttachmentsOptions,
   type PickDirectoryOptions,
   type TwentyFourHoursBridge,
+  type WindowThemePayload,
 } from '../shared/ipc.js';
 
 let currentDaemonUrl = (
@@ -142,6 +143,34 @@ const bridge: TwentyFourHoursBridge = {
     ipcRenderer.on(IPC_CHANNELS.NAVIGATE_EVENT, listener);
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.NAVIGATE_EVENT, listener);
+    };
+  },
+
+  async setWindowTheme(payload: WindowThemePayload): Promise<void> {
+    if (!payload || (payload.theme !== 'dark' && payload.theme !== 'light')) {
+      return;
+    }
+    const sanitized: WindowThemePayload = {
+      theme: payload.theme,
+      ...(typeof payload.backgroundColor === 'string' && payload.backgroundColor.trim()
+        ? { backgroundColor: payload.backgroundColor.trim() }
+        : {}),
+    };
+    await ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_THEME, sanitized);
+  },
+
+  async getWindowFullScreen(): Promise<boolean> {
+    const value = await ipcRenderer.invoke(IPC_CHANNELS.WINDOW_GET_FULLSCREEN);
+    return Boolean(value);
+  },
+
+  onFullScreenChange(callback: (isFullScreen: boolean) => void): () => void {
+    const listener = (_event: IpcRendererEvent, isFullScreen: unknown) => {
+      callback(Boolean(isFullScreen));
+    };
+    ipcRenderer.on(IPC_CHANNELS.WINDOW_FULLSCREEN_CHANGE_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_FULLSCREEN_CHANGE_EVENT, listener);
     };
   },
 };

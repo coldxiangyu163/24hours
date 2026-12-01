@@ -283,6 +283,22 @@ function resolveInitialTerminalFontSize(): number {
   return clampTerminalFontSize(Number(saved));
 }
 
+export function syncNativeWindowTheme(presetId: ThemePresetId): void {
+  if (typeof window === 'undefined') return;
+  const setWindowTheme = window.twentyFourHours?.setWindowTheme;
+  if (typeof setWindowTheme !== 'function') return;
+  const { appearance, appBackground } = getThemePreset(presetId);
+  try {
+    void Promise.resolve(
+      setWindowTheme({ theme: appearance, backgroundColor: appBackground }),
+    ).catch(() => {
+      // ignore IPC errors
+    });
+  } catch {
+    // ignore synchronous bridge errors
+  }
+}
+
 function applyThemeToDocument(presetId: ThemePresetId): ThemeMode {
   const { appearance } = getThemePreset(presetId);
   if (typeof document !== 'undefined') {
@@ -291,6 +307,7 @@ function applyThemeToDocument(presetId: ThemePresetId): ThemeMode {
     root.classList.toggle('dark', appearance === 'dark');
     root.style.colorScheme = appearance;
   }
+  syncNativeWindowTheme(presetId);
   return appearance;
 }
 
@@ -316,6 +333,7 @@ export interface AppState {
   activeView: NavViewId;
   settingsTab: SettingsTabId;
   railCollapsed: boolean;
+  windowFullScreen: boolean;
   paneLayout: PaneLayoutMode;
   activePaneTab: string | null;
   activeWorkspaceTabId: string | null;
@@ -368,6 +386,7 @@ export interface AppState {
   setActiveView: (view: NavViewId) => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   toggleRailCollapsed: () => void;
+  setWindowFullScreen: (fullScreen: boolean) => void;
   setPaneLayout: (layout: PaneLayoutMode) => void;
   setActivePaneTab: (tab: string | null) => void;
   selectWorkspaceTab: (tabId: string) => void;
@@ -1027,6 +1046,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeView: 'panes',
   settingsTab: 'general',
   railCollapsed: readStorage(STORAGE_KEYS.railCollapsed) === '1',
+  windowFullScreen: false,
   paneLayout: (readStorage(STORAGE_KEYS.paneLayout) as PaneLayoutMode) || 'autopilot',
   activePaneTab: null,
   activeWorkspaceTabId: null,
@@ -1110,6 +1130,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     writeStorage(STORAGE_KEYS.railCollapsed, next ? '1' : '0');
     set({ railCollapsed: next });
   },
+
+  setWindowFullScreen: (windowFullScreen) => set({ windowFullScreen }),
 
   setPaneLayout: (paneLayout) => {
     writeStorage(STORAGE_KEYS.paneLayout, paneLayout);
