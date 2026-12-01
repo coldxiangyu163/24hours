@@ -442,6 +442,8 @@ export interface SendPaneMessageRequest {
   submit?: boolean;
   /** Defer automated send while human typing shield is active (default true). */
   respectDraftShield?: boolean;
+  /** Allow automated delivery even when target pane is in `waiting_input` or `blocked` status (default false). */
+  allowWhenBlocked?: boolean;
   /** Wait until target pane reports idle/done before injecting (default false). */
   waitForIdle?: boolean;
   /** Queue message if target pane is stopped instead of failing immediately. */
@@ -541,6 +543,8 @@ export interface CreateHandoffRequest {
   message: string;
   attachments?: TaskAttachment[];
   respectDraftShield?: boolean;
+  /** Allow automated handoff delivery even when target pane is in `waiting_input` or `blocked` status (default false). */
+  allowWhenBlocked?: boolean;
   waitForIdle?: boolean;
   /** Queue handoff if target pane is stopped instead of failing immediately. */
   queueIfStopped?: boolean;

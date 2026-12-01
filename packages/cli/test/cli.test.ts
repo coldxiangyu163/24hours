@@ -18,7 +18,11 @@ import {
   APP_VERSION,
   CLI_ADAPTER_LIST,
   HOOK_ENV_VARS,
+  PANE_BLOCKED_ERROR_CODE,
+  PANE_WAITING_INPUT_ERROR_CODE,
   SQUAD_TEMPLATES,
+  formatBlockedPaneDeliveryError,
+  isPaneBlockedForAutomatedDelivery,
   validateCreateHandoffRequest,
   validateCreatePatrolRequest,
   validateMergeRequest,
@@ -439,6 +443,18 @@ describe('24h CLI end-to-end against local mock daemon', () => {
             deliveryStatus = 'failed';
             deliveryError = `Target pane ${paneId} is stopped (pass --queue to queue until started)`;
           }
+        } else if (
+          target &&
+          isPaneBlockedForAutomatedDelivery(target.status) &&
+          body.allowWhenBlocked !== true
+        ) {
+          deliveryStatus = 'failed';
+          deliveryError = formatBlockedPaneDeliveryError(
+            target.name,
+            target.paneId,
+            target.status,
+            target.statusDetail,
+          ).message;
         } else {
           deliveryStatus = body.respectDraftShield ? 'waiting_draft_shield' : 'delivered';
         }
@@ -620,6 +636,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
             kind: string;
             message: string;
             fromPaneId?: string;
+            allowWhenBlocked?: boolean;
             queueIfStopped?: boolean;
             deliveryMode?: string;
           };
@@ -644,6 +661,18 @@ describe('24h CLI end-to-end against local mock daemon', () => {
               deliveryStatus = 'failed';
               deliveryError = `Target pane ${body.toPaneId} is stopped`;
             }
+          } else if (
+            target &&
+            isPaneBlockedForAutomatedDelivery(target.status) &&
+            body.allowWhenBlocked !== true
+          ) {
+            deliveryStatus = 'failed';
+            deliveryError = formatBlockedPaneDeliveryError(
+              target.name,
+              target.paneId,
+              target.status,
+              target.statusDetail,
+            ).message;
           }
           const resolvedTask = matchedTask ?? makeTask({ id: decodedTaskId });
           sendJson(200, {
@@ -2350,5 +2379,144 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     } finally {
       rmSync(attDir, { recursive: true, force: true });
     }
+  });
+
+  it('blocks send/handoff/escalate on waiting_input and blocked panes by default and allows override via --force', async () => {
+    mockPanes = [
+      makePane({
+        paneId: 'p-dev',
+        name: 'Dev',
+        role: 'dev',
+        status: 'waiting_input',
+        statusDetail: 'Trust folder?',
+        activeTaskId: 'task-1',
+      }),
+      makePane({
+        paneId: 'p-rev',
+        name: 'Review',
+        role: 'review',
+        status: 'blocked',
+        statusDetail: 'Waiting for auth',
+      }),
+      makePane({
+        paneId: 'p-adv',
+        name: 'Advisor',
+        role: 'advisor',
+        status: 'waiting_input',
+        statusDetail: 'Confirm action?',
+      }),
+    ];
+    const env = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      [HOOK_ENV_VARS.PANE_ID]: 'p-dev',
+    };
+
+    // 1. 24h send without --force on waiting_input -> exit 1, --json preserves deliveryStatus & deliveryError
+    requests = [];
+    const blockedSend = await execCli(['send', 'dev', 'yes', '--json'], env);
+    expect(blockedSend.code).toBe(1);
+    expect(blockedSend.stderr).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    const sendJson = JSON.parse(blockedSend.stdout);
+    expect(sendJson.deliveryStatus).toBe('failed');
+    expect(sendJson.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(sendJson.handoff.deliveryStatus).toBe('failed');
+    expect(sendJson.handoff.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    const sendReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-dev/send');
+    expect(sendReq?.body).toMatchObject({
+      respectDraftShield: true,
+      allowWhenBlocked: false,
+    });
+
+    // 2. 24h send with --force -> maps respectDraftShield: false AND allowWhenBlocked: true -> delivered (exit 0)
+    requests = [];
+    const forcedSend = await execCli(['send', 'dev', 'y', '--force', '--json'], env);
+    expect(forcedSend.code).toBe(0);
+    expect(JSON.parse(forcedSend.stdout).deliveryStatus).toBe('delivered');
+    const forcedSendReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-dev/send');
+    expect(forcedSendReq?.body).toMatchObject({
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+
+    // 3. 24h handoff (with task) on blocked pane without --force -> exit 1, PANE_BLOCKED
+    requests = [];
+    const blockedHandoff = await execCli(
+      ['handoff', 'review', 'Please review', '--task', 'task-1', '--json'],
+      env,
+    );
+    expect(blockedHandoff.code).toBe(1);
+    expect(blockedHandoff.stderr).toContain(PANE_BLOCKED_ERROR_CODE);
+    const hofJson = JSON.parse(blockedHandoff.stdout);
+    expect(hofJson.deliveryStatus).toBe('failed');
+    expect(hofJson.deliveryError).toContain(PANE_BLOCKED_ERROR_CODE);
+    const hofReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/task-1/handoff');
+    expect(hofReq?.body).toMatchObject({
+      respectDraftShield: true,
+      allowWhenBlocked: false,
+    });
+
+    // 4. 24h handoff (with task) + --force -> exit 0, delivered
+    requests = [];
+    const forcedHandoff = await execCli(
+      ['handoff', 'review', 'Force review', '--task', 'task-1', '--force'],
+      env,
+    );
+    expect(forcedHandoff.code).toBe(0);
+    expect(forcedHandoff.stdout).toContain('delivery=delivered');
+    const forcedHofReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/task-1/handoff');
+    expect(forcedHofReq?.body).toMatchObject({
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+
+    // 5. 24h handoff (pane-only fallback, no task) on blocked pane -> blocked without --force, allowed with --force
+    const noTaskEnv = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+    requests = [];
+    const blockedPaneHandoff = await execCli(['handoff', 'review', 'Quick ping'], noTaskEnv);
+    expect(blockedPaneHandoff.code).toBe(1);
+    expect(blockedPaneHandoff.stderr).toContain(PANE_BLOCKED_ERROR_CODE);
+    const paneHofReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-rev/send');
+    expect(paneHofReq?.body).toMatchObject({
+      respectDraftShield: true,
+      allowWhenBlocked: false,
+    });
+
+    requests = [];
+    const forcedPaneHandoff = await execCli(
+      ['handoff', 'review', 'Quick ping', '--force'],
+      noTaskEnv,
+    );
+    expect(forcedPaneHandoff.code).toBe(0);
+    const forcedPaneHofReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-rev/send');
+    expect(forcedPaneHofReq?.body).toMatchObject({
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+
+    // 6. 24h escalate on waiting_input advisor -> blocked without --force, allowed with --force
+    requests = [];
+    const blockedEsc = await execCli(['escalate', 'Need ruling'], env);
+    expect(blockedEsc.code).toBe(1);
+    expect(blockedEsc.stderr).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+
+    requests = [];
+    const forcedEsc = await execCli(['escalate', 'Need ruling', '--force'], env);
+    expect(forcedEsc.code).toBe(0);
+    const forcedEscReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/task-1/handoff');
+    expect(forcedEscReq?.body).toMatchObject({
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+
+    // 7. Canonical SKILL.md stays synced with blocked-pane guard and --force contract
+    const skillRes = await execCli(['--skill'], {});
+    expect(skillRes.code).toBe(0);
+    expect(skillRes.stdout).toContain('PANE_WAITING_INPUT');
+    expect(skillRes.stdout).toContain('PANE_BLOCKED');
+    expect(skillRes.stdout).toContain('allowWhenBlocked');
   });
 });

@@ -171,9 +171,9 @@ export function buildHelpText(baseUrl: string): string {
     '  24h read <role-or-pane-id> [--lines 80] [--ansi]',
     '      Read ANSI-stripped scrollback lines from another pane (use --ansi / --raw for raw ANSI stream).',
     '  24h send <role-or-pane-id> <message...> [--task <id|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
-    '      Send text/attachments to another pane (respects human typing shield unless --force; --queue queues if stopped).',
+    '      Send text/attachments to another pane (respects Draft Shield and waiting_input/blocked guard unless --force; --queue queues if stopped).',
     '  24h handoff <to-role-or-pane-id> <message...> [--task <id|#N>] [--kind <kind>] [--attach <path>] [--if-idle] [--force] [--queue]',
-    '      Send a tracked handoff (auto-resolves active task from calling pane; enforces review-round cap).',
+    '      Send a tracked handoff (auto-resolves active task; blocks waiting_input/blocked targets unless --force; enforces review-round cap).',
     '  24h escalate <reason...> [--task <id|#N>] [--if-idle] [--force] [--queue]',
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
     '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha>]',
@@ -758,13 +758,15 @@ export async function runCli(
       const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const panes = await client.listPanes(workspaceId);
       const target = resolvePaneTarget(panes, selector);
+      const force = getBoolOption(options, 'force');
       const queueIfStopped = getBoolOption(options, 'queue');
 
       const payload: SendPaneMessageRequest = {
         text,
         ...(attachments ? { attachments } : {}),
         submit: !getBoolOption(options, 'no-submit'),
-        respectDraftShield: !getBoolOption(options, 'force'),
+        respectDraftShield: !force,
+        allowWhenBlocked: force,
         waitForIdle: getBoolOption(options, 'if-idle'),
         ...(queueIfStopped
           ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
@@ -811,7 +813,9 @@ export async function runCli(
       const kind: HandoffKind = kindRaw ?? inferHandoffKind(target, fromRole);
 
       const taskId = resolveActiveTaskId(options, panes, env, fromPane);
-      const respectDraftShield = !getBoolOption(options, 'force');
+      const force = getBoolOption(options, 'force');
+      const respectDraftShield = !force;
+      const allowWhenBlocked = force;
       const waitForIdle = getBoolOption(options, 'if-idle');
       const queueIfStopped = getBoolOption(options, 'queue');
 
@@ -823,6 +827,7 @@ export async function runCli(
           message,
           ...(attachments ? { attachments } : {}),
           respectDraftShield,
+          allowWhenBlocked,
           waitForIdle,
           ...(queueIfStopped
             ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
@@ -840,6 +845,7 @@ export async function runCli(
         ...(attachments ? { attachments } : {}),
         submit: true,
         respectDraftShield,
+        allowWhenBlocked,
         waitForIdle,
         ...(queueIfStopped
           ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
@@ -873,7 +879,9 @@ export async function runCli(
         getStringOption(options, 'from')?.trim() || env[HOOK_ENV_VARS.PANE_ID]?.trim() || undefined;
       const fromPane = fromPaneId ? panes.find((p) => p.paneId === fromPaneId) : undefined;
       const taskId = resolveActiveTaskId(options, panes, env, fromPane);
-      const respectDraftShield = !getBoolOption(options, 'force');
+      const force = getBoolOption(options, 'force');
+      const respectDraftShield = !force;
+      const allowWhenBlocked = force;
       const waitForIdle = getBoolOption(options, 'if-idle');
       const queueIfStopped = getBoolOption(options, 'queue');
 
@@ -893,6 +901,7 @@ export async function runCli(
           kind: 'advisor_escalation',
           message: reason,
           respectDraftShield,
+          allowWhenBlocked,
           waitForIdle,
           ...(queueIfStopped
             ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
@@ -936,6 +945,7 @@ export async function runCli(
           kind: 'advisor_escalation',
           message: reason,
           respectDraftShield,
+          allowWhenBlocked,
           waitForIdle,
           ...(queueIfStopped
             ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }
@@ -952,6 +962,7 @@ export async function runCli(
         text: reason,
         submit: true,
         respectDraftShield,
+        allowWhenBlocked,
         waitForIdle,
         ...(queueIfStopped
           ? { queueIfStopped: true, deliveryMode: 'queue_if_stopped' as const }

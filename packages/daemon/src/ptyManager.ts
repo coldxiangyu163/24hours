@@ -28,9 +28,11 @@ import {
   DEFAULT_SCROLLBACK_LINES,
   HOOK_ENV_VARS,
   OSC_STATUS_CODE,
+  formatBlockedPaneDeliveryError,
   getAdapterPreset,
   getDraftShieldRemainingMs,
   isDraftShieldActive,
+  isPaneBlockedForAutomatedDelivery,
   isPaneStatus,
   isValidPtySize,
   resolvePlatformShell,
@@ -784,6 +786,7 @@ interface PendingDelivery {
   text: string;
   submit: boolean;
   respectDraftShield: boolean;
+  allowWhenBlocked: boolean;
   waitForIdle: boolean;
   idleTimeoutMs: number;
   createdAtMs: number;
@@ -906,6 +909,7 @@ export interface AutomatedSendOptions {
   text: string;
   submit?: boolean;
   respectDraftShield?: boolean;
+  allowWhenBlocked?: boolean;
   waitForIdle?: boolean;
   queueIfStopped?: boolean;
   deliveryMode?: PaneDeliveryMode | 'queue';
@@ -1958,11 +1962,14 @@ export class PtyManager {
       return true;
     }
 
-    // Running interactive shell pane: relocate cwd cleanly if human-typing shield isn't active
+    // Running interactive shell pane: relocate cwd cleanly if human-typing shield isn't active and pane isn't blocked
     if (pane.adapterId === 'shell' && (!pane.command || pane.command.trim().length === 0)) {
       const ws = this.store.getWorkspace(session.workspaceId);
       const draftWaitMs = ws?.draftWaitMs ?? 15_000;
-      if (!isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs)) {
+      if (
+        !isDraftShieldActive(session.state.lastHumanInputAt, draftWaitMs) &&
+        !isPaneBlockedForAutomatedDelivery(session.state.status)
+      ) {
         const cdCmd =
           process.platform === 'win32'
             ? `cd /d "${resolvedWt}"\r`
@@ -2260,7 +2267,9 @@ export class PtyManager {
       this.emitStatus(session);
     }
 
-    if (status === 'idle' || status === 'done') {
+    if (isPaneBlockedForAutomatedDelivery(status)) {
+      this.failBlockedPendingDeliveries(session);
+    } else if (status === 'idle' || status === 'done') {
       this.drainPendingDeliveries(session);
     }
   }
@@ -2915,6 +2924,9 @@ export class PtyManager {
     if (!session.ptyProcess || session.state.status === 'exited') return;
     if (session.stoppedQueue.length === 0) return;
 
+    this.failBlockedPendingDeliveries(session);
+    if (session.stoppedQueue.length === 0) return;
+
     const queued = new Set(session.stoppedQueue);
     for (const pending of session.submitQueue) {
       queued.add(pending);
@@ -3541,6 +3553,7 @@ export class PtyManager {
       text: opts.text,
       submit: opts.submit ?? true,
       respectDraftShield: opts.respectDraftShield ?? true,
+      allowWhenBlocked: opts.allowWhenBlocked === true,
       waitForIdle: opts.waitForIdle ?? false,
       idleTimeoutMs: opts.idleTimeoutMs ?? 30_000,
       createdAtMs: Date.now(),
@@ -3585,6 +3598,12 @@ export class PtyManager {
         return res;
       }
     } else {
+      if (!pending.allowWhenBlocked) {
+        const blockedFailure = this.buildBlockedPaneFailure(session);
+        if (blockedFailure) {
+          return this.publishDeliveryUpdate(pending, blockedFailure);
+        }
+      }
       if (session.submitTimer || session.submitQueue.size > 0 || session.stoppedQueue.length > 0) {
         session.submitQueue.add(pending);
       } else {
@@ -3635,6 +3654,59 @@ export class PtyManager {
     for (const session of affectedSessions) this.drainPendingDeliveries(session);
   }
 
+  private buildBlockedPaneFailure(session: PaneSession): AutomatedSendUpdate | undefined {
+    const status = session.state.status;
+    if (!isPaneBlockedForAutomatedDelivery(status)) return undefined;
+    const { message } = formatBlockedPaneDeliveryError(
+      session.state.name,
+      session.paneId,
+      status,
+      session.state.statusDetail,
+    );
+    return {
+      deliveryStatus: 'failed',
+      error: message,
+      deliveryError: message,
+    };
+  }
+
+  private failBlockedPendingDeliveries(session: PaneSession): void {
+    if (!session.ptyProcess) return;
+    const failure = this.buildBlockedPaneFailure(session);
+    if (!failure) return;
+
+    const blocked: PendingDelivery[] = [];
+    let retainedStopped = 0;
+    for (const pending of session.stoppedQueue) {
+      if (pending.allowWhenBlocked) {
+        session.stoppedQueue[retainedStopped++] = pending;
+      } else {
+        blocked.push(pending);
+      }
+    }
+    session.stoppedQueue.length = retainedStopped;
+    if (session.stoppedQueue.length === 0 && session.stoppedQueueFlushTimer) {
+      clearTimeout(session.stoppedQueueFlushTimer);
+      session.stoppedQueueFlushTimer = undefined;
+    }
+
+    for (const deliveries of [session.pendingDeliveries, session.submitQueue]) {
+      for (const pending of deliveries) {
+        if (pending.allowWhenBlocked) continue;
+        deliveries.delete(pending);
+        blocked.push(pending);
+      }
+    }
+
+    // Detach & disarm timers before notifying callbacks to stay re-entrancy safe.
+    for (const pending of blocked) {
+      this.clearPendingDeliveryTimers(pending);
+    }
+    for (const pending of blocked) {
+      this.publishDeliveryUpdate(pending, failure);
+    }
+  }
+
   private drainPendingDeliveries(session: PaneSession): void {
     const proc = session.ptyProcess;
     if (!proc || session.drainingDeliveries === proc) return;
@@ -3654,13 +3726,16 @@ export class PtyManager {
         const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
         const remainingMs = getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs);
         const idle = session.state.status === 'idle' || session.state.status === 'done';
+        const blocked = isPaneBlockedForAutomatedDelivery(session.state.status);
 
         // Independent waiters predate the submit queue and can run as soon as they are eligible.
         let pending: PendingDelivery | undefined;
         for (const waiter of waiting) {
+          const failForBlocked = blocked && !waiter.allowWhenBlocked;
           if (
-            (waiter.draftTimer && remainingMs > 0) ||
-            (waiter.update?.deliveryStatus === 'waiting_idle' && !idle)
+            !failForBlocked &&
+            ((waiter.draftTimer && remainingMs > 0) ||
+              (waiter.update?.deliveryStatus === 'waiting_idle' && !idle))
           ) {
             continue;
           }
@@ -3670,7 +3745,8 @@ export class PtyManager {
 
         const deliveries = pending ? waiting : queued;
         pending ??= queued.values().next().value;
-        if (!pending || (pending.draftTimer && remainingMs > 0)) break;
+        const failForBlocked = Boolean(pending && blocked && !pending.allowWhenBlocked);
+        if (!pending || (!failForBlocked && pending.draftTimer && remainingMs > 0)) break;
 
         const update = this.attemptDelivery(session, pending, proc, deliveries, remainingMs);
         this.publishDeliveryUpdate(pending, update);
@@ -3699,6 +3775,16 @@ export class PtyManager {
     if (pending.draftTimer) {
       clearTimeout(pending.draftTimer);
       pending.draftTimer = undefined;
+    }
+
+    // 0. Block automated delivery into waiting_input / blocked panes unless explicitly allowed
+    if (!pending.allowWhenBlocked) {
+      const blockedFailure = this.buildBlockedPaneFailure(session);
+      if (blockedFailure) {
+        deliveries.delete(pending);
+        this.clearPendingDeliveryTimers(pending);
+        return blockedFailure;
+      }
     }
 
     // 1. Check Human-Typing Shield

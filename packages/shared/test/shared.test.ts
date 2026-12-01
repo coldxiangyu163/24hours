@@ -16,6 +16,7 @@ import {
   DEFAULT_REVIEW_MODE,
   DEFAULT_SQUAD_TEMPLATE,
   DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
+  DELIVERY_BLOCKED_ERROR_CODES,
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
   MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
@@ -26,15 +27,19 @@ import {
   MERGE_AUTHORITIES,
   MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  PANE_BLOCKED_ERROR_CODE,
   PANE_STATUSES,
+  PANE_WAITING_INPUT_ERROR_CODE,
   REVIEW_MODES,
   SQUAD_DUAL_REVIEW_TEMPLATE,
   SQUAD_TEMPLATES,
   WS_SERVER_EVENT_TYPES,
+  formatBlockedPaneDeliveryError,
   getDraftShieldRemainingMs,
   getSquadTemplate,
   isDraftShieldActive,
   isMergeAuthority,
+  isPaneBlockedForAutomatedDelivery,
   isReviewMode,
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
@@ -1516,6 +1521,74 @@ describe('@24hours/shared contracts', () => {
       ).toBe(false);
       expect(
         validateUpdateWorkspaceRequest({ advisorWatchdogCooldownSeconds: invalidCooldown }).ok,
+      ).toBe(false);
+    }
+  });
+
+  it('validates allowWhenBlocked on send/handoff requests and formats waiting_input/blocked delivery errors', () => {
+    expect(PANE_WAITING_INPUT_ERROR_CODE).toBe('PANE_WAITING_INPUT');
+    expect(PANE_BLOCKED_ERROR_CODE).toBe('PANE_BLOCKED');
+    expect(DELIVERY_BLOCKED_ERROR_CODES).toEqual({
+      WAITING_INPUT: 'PANE_WAITING_INPUT',
+      BLOCKED: 'PANE_BLOCKED',
+    });
+
+    expect(isPaneBlockedForAutomatedDelivery('waiting_input')).toBe(true);
+    expect(isPaneBlockedForAutomatedDelivery('blocked')).toBe(true);
+    for (const allowedStatus of ['idle', 'working', 'done', 'exited'] as const) {
+      expect(isPaneBlockedForAutomatedDelivery(allowedStatus)).toBe(false);
+    }
+
+    const waitErr = formatBlockedPaneDeliveryError('Dev', 'pane-1', 'waiting_input', 'Allow command?');
+    expect(waitErr.code).toBe('PANE_WAITING_INPUT');
+    expect(waitErr.message).toContain('[PANE_WAITING_INPUT]');
+    expect(waitErr.message).toContain('Allow command?');
+    expect(waitErr.message).toContain('--force');
+
+    const blockedErr = formatBlockedPaneDeliveryError('Dev', 'pane-1', 'blocked');
+    expect(blockedErr.code).toBe('PANE_BLOCKED');
+    expect(blockedErr.message).toContain('[PANE_BLOCKED]');
+    expect(blockedErr.message).toContain('--force');
+
+    // Valid boolean / omitted allowWhenBlocked
+    expect(validateSendPaneMessageRequest({ text: 'hello' }).ok).toBe(true);
+    expect(validateSendPaneMessageRequest({ text: 'hello', allowWhenBlocked: false }).ok).toBe(true);
+    expect(
+      validateSendPaneMessageRequest({
+        text: 'hello',
+        respectDraftShield: true,
+        allowWhenBlocked: true,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreateHandoffRequest({
+        toPaneId: 'pane-1',
+        kind: 'assign',
+        message: 'Start task',
+        allowWhenBlocked: false,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreateHandoffRequest({
+        toPaneId: 'pane-1',
+        kind: 'assign',
+        message: 'Start task',
+        allowWhenBlocked: true,
+      }).ok,
+    ).toBe(true);
+
+    // Reject non-boolean allowWhenBlocked
+    for (const bad of ['true', 1, 0, null, {}]) {
+      expect(validateSendPaneMessageRequest({ text: 'hello', allowWhenBlocked: bad }).ok).toBe(
+        false,
+      );
+      expect(
+        validateCreateHandoffRequest({
+          toPaneId: 'pane-1',
+          kind: 'assign',
+          message: 'Start task',
+          allowWhenBlocked: bad,
+        }).ok,
       ).toBe(false);
     }
   });
