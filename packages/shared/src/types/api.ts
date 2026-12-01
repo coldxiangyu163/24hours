@@ -168,6 +168,9 @@ export interface CreateWorkspaceRequest {
   defaultBranch?: string;
   worktreeBaseDir?: string;
   worktreeEnabled?: boolean;
+  worktreeLinkPaths?: string[];
+  worktreeSetupCommand?: string;
+  shortTmpDirEnabled?: boolean;
   blockGitPush?: boolean;
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;
@@ -187,6 +190,9 @@ export interface UpdateWorkspaceRequest {
   defaultBranch?: string;
   worktreeBaseDir?: string | null;
   worktreeEnabled?: boolean;
+  worktreeLinkPaths?: string[];
+  worktreeSetupCommand?: string | null;
+  shortTmpDirEnabled?: boolean;
   blockGitPush?: boolean;
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;

@@ -9,11 +9,13 @@ import {
   DEFAULT_REVIEW_MODE,
   DEFAULT_SQUAD_TEMPLATE,
   DEFAULT_STALL_TIMEOUT_MS,
+  MAX_WORKTREE_SETUP_COMMAND_LENGTH,
   SQUAD_TEMPLATES,
   getSquadTemplate,
   isMergeAuthority,
   isReviewMode,
   isTaskStatus,
+  sanitizeWorktreeLinkPaths,
   type Alert,
   type AlertKind,
   type AlertSeverity,
@@ -74,6 +76,15 @@ function asTrimmedOptionalString(v: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function sanitizeWorktreeSetupCommand(v: unknown): string | undefined {
+  const trimmed = asTrimmedOptionalString(v);
+  if (trimmed === undefined) return undefined;
+  if (trimmed.includes('\0') || trimmed.length > MAX_WORKTREE_SETUP_COMMAND_LENGTH) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 function asOptionalNumber(v: unknown): number | undefined {
   return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
 }
@@ -131,6 +142,9 @@ export interface RepoWorkspaceFile {
   defaultBranch?: string;
   worktreeBaseDir?: string;
   worktreeEnabled?: boolean;
+  worktreeLinkPaths?: string[];
+  worktreeSetupCommand?: string;
+  shortTmpDirEnabled?: boolean;
   blockGitPush?: boolean;
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;
@@ -321,6 +335,13 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
     };
   }
 
+  if (parsed.worktreeLinkPaths !== undefined) {
+    parsed = {
+      ...parsed,
+      worktreeLinkPaths: sanitizeWorktreeLinkPaths(parsed.worktreeLinkPaths),
+    };
+  }
+
   const verifyCommandCount = Array.isArray(parsed.verifyCommands)
     ? parsed.verifyCommands.length
     : 0;
@@ -333,8 +354,15 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
   const hasCustomPaneCommands = customPaneCommandCount > 0;
   const hasPatrols = patrolCount > 0;
   const disablesBlockGitPush = parsed.blockGitPush === false;
+  const hasWorktreeSetupCommand =
+    typeof parsed.worktreeSetupCommand === 'string' &&
+    parsed.worktreeSetupCommand.trim().length > 0;
   const hasExecFields =
-    hasVerifyCommands || hasCustomPaneCommands || hasPatrols || disablesBlockGitPush;
+    hasVerifyCommands ||
+    hasCustomPaneCommands ||
+    hasPatrols ||
+    disablesBlockGitPush ||
+    hasWorktreeSetupCommand;
 
   const summary: RepoConfigTrustSummary | null = hasExecFields
     ? {
@@ -342,6 +370,7 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
         hasCustomPaneCommands,
         hasPatrols,
         ...(disablesBlockGitPush ? { disablesBlockGitPush: true } : {}),
+        ...(hasWorktreeSetupCommand ? { hasWorktreeSetupCommand: true } : {}),
         sourcePath: filePath,
         verifyCommandCount,
         customPaneCommandCount,
@@ -492,6 +521,11 @@ export class DaemonStore {
         defaultBranch: workspace.defaultBranch,
         worktreeBaseDir: workspace.worktreeBaseDir,
         worktreeEnabled: workspace.worktreeEnabled,
+        worktreeLinkPaths: sanitizeWorktreeLinkPaths(workspace.worktreeLinkPaths ?? []),
+        ...(workspace.worktreeSetupCommand !== undefined
+          ? { worktreeSetupCommand: workspace.worktreeSetupCommand }
+          : {}),
+        shortTmpDirEnabled: workspace.shortTmpDirEnabled ?? true,
         blockGitPush: workspace.blockGitPush ?? true,
         maxReviewRounds: workspace.maxReviewRounds,
         reviewMode: workspace.reviewMode ?? DEFAULT_REVIEW_MODE,
@@ -594,6 +628,14 @@ export class DaemonStore {
       row.block_git_push === undefined || row.block_git_push === null
         ? true
         : toBool(row.block_git_push);
+    const worktreeLinkPaths = sanitizeWorktreeLinkPaths(
+      parseJson<unknown>(row.worktree_link_paths_json, []),
+    );
+    const worktreeSetupCommand = sanitizeWorktreeSetupCommand(row.worktree_setup_command);
+    const shortTmpDirEnabled =
+      row.short_tmp_dir_enabled === undefined || row.short_tmp_dir_enabled === null
+        ? true
+        : toBool(row.short_tmp_dir_enabled);
 
     return {
       id,
@@ -602,6 +644,9 @@ export class DaemonStore {
       defaultBranch: String(row.default_branch),
       worktreeBaseDir: asOptionalString(row.worktree_base_dir),
       worktreeEnabled: toBool(row.worktree_enabled),
+      worktreeLinkPaths,
+      ...(worktreeSetupCommand !== undefined ? { worktreeSetupCommand } : {}),
+      shortTmpDirEnabled,
       blockGitPush,
       maxReviewRounds: Number(row.max_review_rounds),
       reviewMode,
@@ -779,6 +824,30 @@ export class DaemonStore {
     const defaultBranch = req.defaultBranch?.trim() || repoCfg?.defaultBranch || 'main';
     const worktreeBaseDir = req.worktreeBaseDir ?? repoCfg?.worktreeBaseDir;
     const worktreeEnabled = req.worktreeEnabled ?? repoCfg?.worktreeEnabled ?? true;
+    const worktreeLinkPaths =
+      req.worktreeLinkPaths !== undefined
+        ? sanitizeWorktreeLinkPaths(req.worktreeLinkPaths)
+        : repoCfg?.worktreeLinkPaths !== undefined
+          ? sanitizeWorktreeLinkPaths(repoCfg.worktreeLinkPaths)
+          : [];
+    const repoWorktreeSetupCommand = sanitizeWorktreeSetupCommand(repoCfg?.worktreeSetupCommand);
+    // Never silently adopt worktreeSetupCommand from an untrusted .24hours/workspace.json
+    const worktreeSetupCommand =
+      req.worktreeSetupCommand !== undefined
+        ? sanitizeWorktreeSetupCommand(req.worktreeSetupCommand)
+        : repoConfigTrusted
+          ? repoWorktreeSetupCommand
+          : undefined;
+    const worktreeSetupCommandSource: 'default' | 'local' | 'repo_trust' =
+      req.worktreeSetupCommand !== undefined
+        ? 'local'
+        : repoConfigTrusted && repoWorktreeSetupCommand !== undefined
+          ? 'repo_trust'
+          : 'default';
+    const shortTmpDirEnabled =
+      req.shortTmpDirEnabled ??
+      (typeof repoCfg?.shortTmpDirEnabled === 'boolean' ? repoCfg.shortTmpDirEnabled : undefined) ??
+      true;
     // Never silently disable blockGitPush from an untrusted .24hours/workspace.json
     const blockGitPush =
       req.blockGitPush ??
@@ -859,10 +928,11 @@ export class DaemonStore {
         .prepare(
           `INSERT INTO workspaces (
             id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
+            worktree_link_paths_json, worktree_setup_command, worktree_setup_command_source, short_tmp_dir_enabled,
             block_git_push, block_git_push_source, max_review_rounds, review_mode, merge_authority, draft_wait_ms,
             stall_timeout_ms, verify_commands_json, auto_start_panes, repo_config_trusted,
             untrusted_repo_config_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -871,6 +941,10 @@ export class DaemonStore {
           defaultBranch,
           worktreeBaseDir ?? null,
           worktreeEnabled ? 1 : 0,
+          JSON.stringify(worktreeLinkPaths),
+          worktreeSetupCommand ?? null,
+          worktreeSetupCommandSource,
+          shortTmpDirEnabled ? 1 : 0,
           blockGitPush ? 1 : 0,
           blockGitPushSource,
           maxReviewRounds,
@@ -925,13 +999,19 @@ export class DaemonStore {
     const appliedPatrols: PatrolConfig[] = [];
 
     const sourceRow = this.db
-      .prepare('SELECT block_git_push_source FROM workspaces WHERE id = ?')
+      .prepare('SELECT block_git_push_source, worktree_setup_command_source FROM workspaces WHERE id = ?')
       .get(workspaceId) as Row | undefined;
     const currentBlockGitPushSource: 'default' | 'local' | 'repo_trust' =
       sourceRow?.block_git_push_source === 'local' ||
       sourceRow?.block_git_push_source === 'repo_trust'
         ? sourceRow.block_git_push_source
         : 'default';
+    const currentWorktreeSetupCommandSource: 'default' | 'local' | 'repo_trust' =
+      sourceRow?.worktree_setup_command_source === 'local' ||
+      sourceRow?.worktree_setup_command_source === 'repo_trust'
+        ? sourceRow.worktree_setup_command_source
+        : 'default';
+    const repoWorktreeSetupCommand = sanitizeWorktreeSetupCommand(repoCfg?.worktreeSetupCommand);
 
     const updated = this.runInTransaction(() => {
       if (trust) {
@@ -954,6 +1034,15 @@ export class DaemonStore {
           ? 'repo_trust'
           : currentBlockGitPushSource;
 
+        const applyRepoSetupCommand =
+          repoWorktreeSetupCommand !== undefined && currentWorktreeSetupCommandSource !== 'local';
+        const nextWorktreeSetupCommand = applyRepoSetupCommand
+          ? repoWorktreeSetupCommand
+          : existing.worktreeSetupCommand;
+        const nextWorktreeSetupCommandSource = applyRepoSetupCommand
+          ? 'repo_trust'
+          : currentWorktreeSetupCommandSource;
+
         this.db
           .prepare(
             `UPDATE workspaces
@@ -963,6 +1052,8 @@ export class DaemonStore {
                  auto_start_panes = ?,
                  block_git_push = ?,
                  block_git_push_source = ?,
+                 worktree_setup_command = ?,
+                 worktree_setup_command_source = ?,
                  updated_at = ?
              WHERE id = ?`,
           )
@@ -971,6 +1062,8 @@ export class DaemonStore {
             nextAutoStartPanes ? 1 : 0,
             nextBlockGitPush ? 1 : 0,
             nextBlockGitPushSource,
+            nextWorktreeSetupCommand ?? null,
+            nextWorktreeSetupCommandSource,
             now,
             workspaceId,
           );
@@ -1057,6 +1150,15 @@ export class DaemonStore {
             repoCfg?.blockGitPush === false);
         const nextBlockGitPush = shouldRevertToProtected ? true : (existing.blockGitPush ?? true);
         const nextBlockGitPushSource = shouldRevertToProtected ? 'default' : currentBlockGitPushSource;
+
+        const revertRepoSetupCommand = currentWorktreeSetupCommandSource === 'repo_trust';
+        const nextWorktreeSetupCommand = revertRepoSetupCommand
+          ? undefined
+          : existing.worktreeSetupCommand;
+        const nextWorktreeSetupCommandSource = revertRepoSetupCommand
+          ? 'default'
+          : currentWorktreeSetupCommandSource;
+
         this.db
           .prepare(
             `UPDATE workspaces
@@ -1064,6 +1166,8 @@ export class DaemonStore {
                  untrusted_repo_config_json = ?,
                  block_git_push = ?,
                  block_git_push_source = ?,
+                 worktree_setup_command = ?,
+                 worktree_setup_command_source = ?,
                  updated_at = ?
              WHERE id = ?`,
           )
@@ -1071,6 +1175,8 @@ export class DaemonStore {
             inspection.summary ? JSON.stringify(inspection.summary) : null,
             nextBlockGitPush ? 1 : 0,
             nextBlockGitPushSource,
+            nextWorktreeSetupCommand ?? null,
+            nextWorktreeSetupCommandSource,
             now,
             workspaceId,
           );
@@ -1094,6 +1200,18 @@ export class DaemonStore {
       trim: true,
     });
     const worktreeEnabled = req.worktreeEnabled ?? existing.worktreeEnabled;
+    const worktreeLinkPaths =
+      req.worktreeLinkPaths !== undefined
+        ? sanitizeWorktreeLinkPaths(req.worktreeLinkPaths)
+        : (existing.worktreeLinkPaths ?? []);
+    const existingWorktreeSetupCommand = existing.worktreeSetupCommand;
+    const worktreeSetupCommand = sanitizeWorktreeSetupCommand(
+      resolveNullableString(req.worktreeSetupCommand, existingWorktreeSetupCommand, { trim: true }),
+    );
+    const hasExplicitWorktreeSetupCommand = req.worktreeSetupCommand !== undefined;
+    const worktreeSetupCommandChanged =
+      hasExplicitWorktreeSetupCommand && worktreeSetupCommand !== existingWorktreeSetupCommand;
+    const shortTmpDirEnabled = req.shortTmpDirEnabled ?? existing.shortTmpDirEnabled ?? true;
     const existingBlockGitPush = existing.blockGitPush ?? true;
     const blockGitPush = req.blockGitPush ?? existingBlockGitPush;
     const hasExplicitBlockGitPush = req.blockGitPush !== undefined;
@@ -1110,6 +1228,13 @@ export class DaemonStore {
       .prepare(
         `UPDATE workspaces SET
           name = ?, default_branch = ?, worktree_base_dir = ?, worktree_enabled = ?,
+          worktree_link_paths_json = ?,
+          worktree_setup_command = ?,
+          worktree_setup_command_source = CASE
+            WHEN ? = 1 AND (? = 1 OR worktree_setup_command_source != 'repo_trust') THEN 'local'
+            ELSE worktree_setup_command_source
+          END,
+          short_tmp_dir_enabled = ?,
           block_git_push = ?,
           block_git_push_source = CASE
             WHEN ? = 1 AND (? = 1 OR block_git_push_source != 'repo_trust') THEN 'local'
@@ -1125,6 +1250,11 @@ export class DaemonStore {
         defaultBranch,
         worktreeBaseDir ?? null,
         worktreeEnabled ? 1 : 0,
+        JSON.stringify(worktreeLinkPaths),
+        worktreeSetupCommand ?? null,
+        hasExplicitWorktreeSetupCommand ? 1 : 0,
+        worktreeSetupCommandChanged ? 1 : 0,
+        shortTmpDirEnabled ? 1 : 0,
         blockGitPush ? 1 : 0,
         hasExplicitBlockGitPush ? 1 : 0,
         blockGitPushChanged ? 1 : 0,

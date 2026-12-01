@@ -1,14 +1,18 @@
 import { spawn } from 'node:child_process';
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   opendirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   statSync,
+  symlinkSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -18,7 +22,10 @@ import {
   DEFAULT_GIT_COMMITS_LIMIT,
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_VERIFY_TIMEOUT_MS,
+  DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
   MAX_GIT_COMMITS_LIMIT,
+  MAX_WORKTREE_SETUP_COMMAND_LENGTH,
+  validateWorktreeLinkPath,
   type Alert,
   type DiffHunk,
   type DiffLine,
@@ -52,6 +59,7 @@ import {
 } from './execUtil.js';
 import { resolveRealGitPath } from './gitShim.js';
 import type { PtyManager } from './ptyManager.js';
+import type { ShortTmpDirManager } from './shortTmpDir.js';
 import { inspectRepoWorkspaceConfig, type DaemonStore } from './store.js';
 import { TASK_COMPLETION_ALERT_KINDS } from './taskAlerts.js';
 
@@ -609,8 +617,163 @@ export interface GitManagerCallbacks {
     repoPath: string;
   }) => Promise<WorktreeCleanupCheckResult> | WorktreeCleanupCheckResult;
   onTaskMerged?: (workspaceId: string, task: Task) => void;
+  /** Shared short TMPDIR lifecycle manager (for task worktree setup & cleanup). */
+  shortTmpDirManager?: ShortTmpDirManager;
+  /** Optional timeout override for `worktreeSetupCommand` (defaults to `DEFAULT_WORKTREE_SETUP_TIMEOUT_MS`). */
+  worktreeSetupTimeoutMs?: number;
+  /** Optional controlled environment builder for `worktreeSetupCommand` (short TMPDIR + git push guardrails). */
+  buildWorktreeSetupEnv?: (
+    workspace: WorkspaceConfig,
+    task: Task,
+    worktreePath: string,
+  ) => NodeJS.ProcessEnv;
   /** Optional injectable Git command runner for deterministic testing (e.g. Git <2.38 fallback). */
   gitRunner?: GitCommandRunner;
+}
+
+const HARDLINK_FALLBACK_ERRNO = new Set([
+  'EXDEV',
+  'EPERM',
+  'EACCES',
+  'EMLINK',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+]);
+
+function isCanonicalPathStrictlyInside(candidate: string, canonicalRoot: string): boolean {
+  const isWin = process.platform === 'win32';
+  const normCandidate = isWin ? candidate.toLowerCase() : candidate;
+  const normRoot = isWin ? canonicalRoot.toLowerCase() : canonicalRoot;
+  if (normCandidate === normRoot) return false;
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function isCanonicalPathEqualOrInside(candidate: string, canonicalRoot: string): boolean {
+  const isWin = process.platform === 'win32';
+  const normCandidate = isWin ? candidate.toLowerCase() : candidate;
+  const normRoot = isWin ? canonicalRoot.toLowerCase() : canonicalRoot;
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+/**
+ * Zero-copy worktree path cloner:
+ * - Linux: tries CoW `cp -a --reflink=always` first (Btrfs/XFS write isolation + zero extra blocks);
+ *   if unsupported (e.g. ext4), cleans partial output and falls back to `cp -al` hard-links
+ *   (never silently downgrading to full-byte copy on ext4), then Node recursive hard-link fallback.
+ * - macOS: tries APFS CoW `cp -cRP`, falling back to Node recursive hard-link.
+ * - Other platforms: uses Node `recursiveHardLinkOrCopy`.
+ */
+export async function cloneWorktreePathZeroCopy(
+  srcPath: string,
+  destPath: string,
+  wtRoot: string,
+  options: {
+    platform?: NodeJS.Platform;
+    execRunner?: (
+      file: string,
+      args: string[],
+      opts: { timeoutMs?: number },
+    ) => Promise<ExecFileCaptureResult>;
+    fallbackFn?: (src: string, dst: string) => void;
+  } = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const runExec = options.execRunner ?? execFileCapture;
+  const runFallback = options.fallbackFn ?? recursiveHardLinkOrCopy;
+
+  const cleanupPartial = () => {
+    if (!isCanonicalPathStrictlyInside(resolve(destPath), wtRoot)) return;
+    try {
+      lstatSync(destPath);
+      rmSync(destPath, { recursive: true, force: true });
+    } catch {
+      // ignore if already absent
+    }
+  };
+
+  if (platform === 'linux') {
+    const reflinkRes = await runExec('cp', ['-a', '--reflink=always', '--', srcPath, destPath], {
+      timeoutMs: 60_000,
+    });
+    if (reflinkRes.exitCode === 0) return;
+    cleanupPartial();
+
+    const hardlinkRes = await runExec('cp', ['-al', '--', srcPath, destPath], {
+      timeoutMs: 60_000,
+    });
+    if (hardlinkRes.exitCode === 0) return;
+    cleanupPartial();
+    runFallback(srcPath, destPath);
+    return;
+  }
+
+  if (platform === 'darwin') {
+    const cpRes = await runExec('cp', ['-cRP', '--', srcPath, destPath], {
+      timeoutMs: 60_000,
+    });
+    if (cpRes.exitCode === 0) return;
+    cleanupPartial();
+    runFallback(srcPath, destPath);
+    return;
+  }
+
+  runFallback(srcPath, destPath);
+}
+
+/**
+ * Recursively hard-links a file or directory tree from `src` to `dst` using `lstatSync`
+ * (never dereferencing symlinks). Relative symlinks (such as pnpm `node_modules/.pnpm`
+ * links) are recreated verbatim; regular files prefer `linkSync` and fall back to
+ * `copyFileSync` when crossing filesystems (`EXDEV`) or hitting hard-link limits (`EMLINK`).
+ */
+export function recursiveHardLinkOrCopy(
+  src: string,
+  dst: string,
+  options: {
+    linkFn?: (existingPath: string, newPath: string) => void;
+    copyFn?: (srcPath: string, destPath: string) => void;
+  } = {},
+): void {
+  const linkFile = options.linkFn ?? linkSync;
+  const copyFile = options.copyFn ?? copyFileSync;
+  const st = lstatSync(src);
+
+  if (st.isSymbolicLink()) {
+    const target = readlinkSync(src);
+    symlinkSync(target, dst);
+    return;
+  }
+
+  if (st.isDirectory()) {
+    mkdirSync(dst, { recursive: true });
+    const dir = opendirSync(src);
+    try {
+      for (;;) {
+        const entry = dir.readSync();
+        if (!entry) break;
+        recursiveHardLinkOrCopy(join(src, entry.name), join(dst, entry.name), options);
+      }
+    } finally {
+      dir.closeSync();
+    }
+    return;
+  }
+
+  if (st.isFile()) {
+    try {
+      linkFile(src, dst);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code && HARDLINK_FALLBACK_ERRNO.has(code)) {
+        copyFile(src, dst);
+      } else {
+        throw err;
+      }
+    }
+  }
 }
 
 function unquoteGitPath(raw: string): string {
@@ -1463,8 +1626,363 @@ export class GitManager {
         'daemon',
       ) ?? task;
 
+    await this.prepareNewWorktree(workspace, updated, worktreePath);
+
     this.callbacks.onBoardUpdated?.(workspace.id, 'task_updated', updated);
     return { task: updated, worktreePath, branchName };
+  }
+
+  private emitWorktreePrepWarning(
+    workspaceId: string,
+    task: Task,
+    title: string,
+    message: string,
+    payload?: Record<string, unknown>,
+  ): void {
+    this.store.addTaskEvent({
+      taskId: task.id,
+      workspaceId,
+      type: 'comment',
+      actor: 'daemon',
+      summary: message,
+      ...(payload ? { payload } : {}),
+    });
+    const alert = this.store.createAlert({
+      workspaceId,
+      kind: 'human_input_needed',
+      severity: 'warning',
+      title,
+      message,
+      taskId: task.id,
+    });
+    this.callbacks.onAlertCreated?.(workspaceId, alert);
+  }
+
+  private async cloneWorktreePathZeroCopy(
+    srcPath: string,
+    destPath: string,
+    wtRoot: string,
+  ): Promise<void> {
+    await cloneWorktreePathZeroCopy(srcPath, destPath, wtRoot);
+  }
+
+  /**
+   * Runs strictly on newly created task worktrees:
+   * 1. Hard-links / clones validated `workspace.worktreeLinkPaths` from main checkout without dereferencing symlinks.
+   * 2. Executes optional `workspace.worktreeSetupCommand` inside `worktreePath` with controlled short TMPDIR and git push guardrails.
+   */
+  private async prepareNewWorktree(
+    workspace: WorkspaceConfig,
+    task: Task,
+    worktreePath: string,
+  ): Promise<void> {
+    const rawLinkPaths = workspace.worktreeLinkPaths ?? [];
+    if (rawLinkPaths.length > 0) {
+      const startedMs = Date.now();
+      const repoRoot = realpathSync.native(resolve(workspace.repoPath));
+      const wtRoot = realpathSync.native(resolve(worktreePath));
+      const linkedPaths: string[] = [];
+      const skippedPaths: string[] = [];
+      const failedPaths: Array<{ path: string; reason: string }> = [];
+
+      for (const rawRel of rawLinkPaths) {
+        const validated = validateWorktreeLinkPath(rawRel);
+        if (!validated.ok) {
+          const reason = validated.errors.join('; ');
+          failedPaths.push({ path: String(rawRel), reason });
+          this.emitWorktreePrepWarning(
+            workspace.id,
+            task,
+            `Worktree link path rejected: ${task.title}`,
+            `Rejected unsafe worktree link path "${String(rawRel)}": ${reason}`,
+            { kind: 'worktree_link_rejected', path: String(rawRel), reason },
+          );
+          continue;
+        }
+
+        const relPath = validated.data;
+        const segments = relPath.split('/');
+        let srcStatus: 'ok' | 'missing' | 'escape' = 'ok';
+        let escapeReason = '';
+
+        for (let i = 0; i < segments.length; i += 1) {
+          const cur = join(repoRoot, ...segments.slice(0, i + 1));
+          let st;
+          try {
+            st = lstatSync(cur);
+          } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+              srcStatus = 'missing';
+              break;
+            }
+            srcStatus = 'escape';
+            escapeReason = err instanceof Error ? err.message : String(err);
+            break;
+          }
+
+          if (st.isSymbolicLink()) {
+            try {
+              const realCur = realpathSync.native(cur);
+              if (!isCanonicalPathStrictlyInside(realCur, repoRoot)) {
+                srcStatus = 'escape';
+                escapeReason = `Symlink "${relPath}" escapes repository root.`;
+                break;
+              }
+            } catch {
+              srcStatus = 'escape';
+              escapeReason = `Symlink "${relPath}" has an unresolvable or escaping target.`;
+              break;
+            }
+          }
+        }
+
+        if (srcStatus === 'missing') {
+          skippedPaths.push(relPath);
+          continue;
+        }
+        if (srcStatus === 'escape') {
+          failedPaths.push({ path: relPath, reason: escapeReason });
+          this.emitWorktreePrepWarning(
+            workspace.id,
+            task,
+            `Worktree link path rejected: ${task.title}`,
+            `Rejected worktree link path "${relPath}": ${escapeReason}`,
+            { kind: 'worktree_link_rejected', path: relPath, reason: escapeReason },
+          );
+          continue;
+        }
+
+        const srcPath = join(repoRoot, ...segments);
+        try {
+          const realSrc = realpathSync.native(srcPath);
+          if (!isCanonicalPathStrictlyInside(realSrc, repoRoot)) {
+            const reason = `Resolved source path for "${relPath}" escapes repository root.`;
+            failedPaths.push({ path: relPath, reason });
+            this.emitWorktreePrepWarning(
+              workspace.id,
+              task,
+              `Worktree link path rejected: ${task.title}`,
+              `Rejected worktree link path "${relPath}": ${reason}`,
+              { kind: 'worktree_link_rejected', path: relPath, reason },
+            );
+            continue;
+          }
+          if (
+            isCanonicalPathEqualOrInside(wtRoot, realSrc) ||
+            isCanonicalPathEqualOrInside(realSrc, wtRoot)
+          ) {
+            const reason = `Source path "${relPath}" equals or contains the target worktree directory and cannot be linked into itself.`;
+            failedPaths.push({ path: relPath, reason });
+            this.emitWorktreePrepWarning(
+              workspace.id,
+              task,
+              `Worktree link path rejected: ${task.title}`,
+              `Rejected worktree link path "${relPath}": ${reason}`,
+              { kind: 'worktree_link_rejected', path: relPath, reason },
+            );
+            continue;
+          }
+        } catch (err: unknown) {
+          const reason = err instanceof Error ? err.message : String(err);
+          failedPaths.push({ path: relPath, reason });
+          this.emitWorktreePrepWarning(
+            workspace.id,
+            task,
+            `Worktree link path rejected: ${task.title}`,
+            `Rejected worktree link path "${relPath}": ${reason}`,
+            { kind: 'worktree_link_rejected', path: relPath, reason },
+          );
+          continue;
+        }
+
+        let destParentUnsafe: string | null = null;
+        for (let i = 0; i < segments.length - 1; i += 1) {
+          const curDestParent = join(wtRoot, ...segments.slice(0, i + 1));
+          try {
+            const st = lstatSync(curDestParent);
+            if (st.isSymbolicLink()) {
+              try {
+                const realDestParent = realpathSync.native(curDestParent);
+                if (!isCanonicalPathStrictlyInside(realDestParent, wtRoot)) {
+                  destParentUnsafe = `Destination parent for "${relPath}" escapes worktree root via symlink.`;
+                  break;
+                }
+              } catch {
+                destParentUnsafe = `Destination parent symlink for "${relPath}" is unresolvable.`;
+                break;
+              }
+            } else if (!st.isDirectory()) {
+              destParentUnsafe = `Destination parent for "${relPath}" is not a directory.`;
+              break;
+            }
+          } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+              break;
+            }
+            destParentUnsafe = err instanceof Error ? err.message : String(err);
+            break;
+          }
+        }
+
+        if (destParentUnsafe) {
+          failedPaths.push({ path: relPath, reason: destParentUnsafe });
+          this.emitWorktreePrepWarning(
+            workspace.id,
+            task,
+            `Worktree link path rejected: ${task.title}`,
+            `Rejected worktree link path "${relPath}": ${destParentUnsafe}`,
+            { kind: 'worktree_link_rejected', path: relPath, reason: destParentUnsafe },
+          );
+          continue;
+        }
+
+        const destPath = join(wtRoot, ...segments);
+        let destExists = false;
+        try {
+          lstatSync(destPath);
+          destExists = true;
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            destExists = true;
+          }
+        }
+
+        if (destExists) {
+          skippedPaths.push(relPath);
+          continue;
+        }
+
+        try {
+          mkdirSync(dirname(destPath), { recursive: true });
+          await this.cloneWorktreePathZeroCopy(srcPath, destPath, wtRoot);
+          linkedPaths.push(relPath);
+        } catch (err: unknown) {
+          // Safely remove any half-written artifact strictly inside wtRoot (never touch repoRoot)
+          if (isCanonicalPathStrictlyInside(resolve(destPath), wtRoot)) {
+            try {
+              lstatSync(destPath);
+              rmSync(destPath, { recursive: true, force: true });
+            } catch {
+              // ignore cleanup errors
+            }
+          }
+          const reason = err instanceof Error ? err.message : String(err);
+          failedPaths.push({ path: relPath, reason });
+          this.emitWorktreePrepWarning(
+            workspace.id,
+            task,
+            `Worktree link pre-warm failed: ${task.title}`,
+            `Failed to pre-warm worktree path "${relPath}": ${reason}`,
+            { kind: 'worktree_link_failed', path: relPath, reason },
+          );
+        }
+      }
+
+      if (linkedPaths.length > 0) {
+        const durationMs = Date.now() - startedMs;
+        this.store.addTaskEvent({
+          taskId: task.id,
+          workspaceId: workspace.id,
+          type: 'comment',
+          actor: 'daemon',
+          summary: `Pre-warmed worktree paths (${linkedPaths.join(', ')}) in ${durationMs}ms`,
+          payload: {
+            kind: 'worktree_link_paths',
+            linkedPaths,
+            skippedPaths,
+            failedPaths,
+            durationMs,
+          },
+        });
+      }
+    }
+
+    const setupCommand = workspace.worktreeSetupCommand?.trim();
+    if (
+      setupCommand &&
+      setupCommand.length <= MAX_WORKTREE_SETUP_COMMAND_LENGTH &&
+      !setupCommand.includes('\0')
+    ) {
+      let setupEnv: NodeJS.ProcessEnv;
+      if (this.callbacks.buildWorktreeSetupEnv) {
+        try {
+          setupEnv = this.callbacks.buildWorktreeSetupEnv(workspace, task, worktreePath);
+        } catch (err: unknown) {
+          const reason = err instanceof Error ? err.message : String(err);
+          const code = err instanceof DaemonHttpError ? err.code : undefined;
+          this.emitWorktreePrepWarning(
+            workspace.id,
+            task,
+            `Worktree setup skipped: ${task.title}`,
+            `Skipped worktree setup command "${setupCommand.slice(0, 120)}": ${reason}`,
+            {
+              kind: 'worktree_setup_skipped',
+              command: setupCommand,
+              ...(code ? { code } : {}),
+              reason,
+            },
+          );
+          return;
+        }
+      } else {
+        setupEnv = { ...process.env };
+        if (workspace.shortTmpDirEnabled !== false && this.callbacks.shortTmpDirManager) {
+          const taskTmpDir = this.callbacks.shortTmpDirManager.ensureTaskTmpDir(
+            workspace.id,
+            task.id,
+          );
+          setupEnv.TMPDIR = taskTmpDir;
+          if (process.platform === 'win32') {
+            setupEnv.TEMP = taskTmpDir;
+            setupEnv.TMP = taskTmpDir;
+          }
+        }
+      }
+
+      const timeoutMs =
+        this.callbacks.worktreeSetupTimeoutMs ?? DEFAULT_WORKTREE_SETUP_TIMEOUT_MS;
+      const run = await runShellCommand(setupCommand, {
+        cwd: worktreePath,
+        timeoutMs,
+        env: setupEnv,
+      });
+
+      if (!run.timedOut && run.exitCode === 0) {
+        this.store.addTaskEvent({
+          taskId: task.id,
+          workspaceId: workspace.id,
+          type: 'comment',
+          actor: 'daemon',
+          summary: `Worktree setup command succeeded (${run.durationMs}ms): ${setupCommand.slice(0, 120)}`,
+          payload: {
+            kind: 'worktree_setup_succeeded',
+            command: setupCommand,
+            durationMs: run.durationMs,
+            outputTail: run.combinedTail,
+          },
+        });
+      } else {
+        const reason = run.timedOut
+          ? `timed out after ${run.durationMs}ms`
+          : `exited with code ${run.exitCode ?? 'unknown'}`;
+        const tail = run.combinedTail.trim().slice(-500);
+        const detail = tail ? `\n${tail}` : '';
+        this.emitWorktreePrepWarning(
+          workspace.id,
+          task,
+          `Worktree setup failed: ${task.title}`,
+          `Worktree setup command "${setupCommand.slice(0, 120)}" ${reason}.${detail}`,
+          {
+            kind: 'worktree_setup_failed',
+            command: setupCommand,
+            exitCode: run.exitCode,
+            timedOut: run.timedOut,
+            durationMs: run.durationMs,
+            outputTail: run.combinedTail,
+          },
+        );
+      }
+    }
   }
 
   private async listRegisteredWorktrees(repoPath: string): Promise<RegisteredWorktree[]> {
@@ -1691,6 +2209,7 @@ export class GitManager {
       if (result.exitCode !== 0) {
         throw new Error(`Git could not remove the worktree at ${path}. ${result.stderr.trim()}`);
       }
+      this.callbacks.shortTmpDirManager?.cleanupTaskTmpDir(workspace.id, source.id);
     });
   }
 
@@ -3378,6 +3897,7 @@ export class GitManager {
         const rmRes = await this.git(repoPath, ['worktree', 'remove', worktreePath]);
         if (rmRes.exitCode === 0) {
           worktreeCleaned = true;
+          this.callbacks.shortTmpDirManager?.cleanupTaskTmpDir(workspace.id, task.id);
           await this.git(repoPath, ['worktree', 'prune']);
           // Squash merges are not tracked as merged ancestors by Git, so use `-D` for squash
           const deleteFlag = strategy === 'squash' ? '-D' : '-d';

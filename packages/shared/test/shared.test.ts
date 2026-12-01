@@ -11,8 +11,12 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
   DEFAULT_SQUAD_TEMPLATE,
+  DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
+  MAX_WORKTREE_LINK_PATH_LENGTH,
+  MAX_WORKTREE_LINK_PATHS,
+  MAX_WORKTREE_SETUP_COMMAND_LENGTH,
   MERGE_AUTHORITIES,
   PANE_STATUSES,
   REVIEW_MODES,
@@ -26,9 +30,11 @@ import {
   isReviewMode,
   isWsClientMessage,
   isWsServerEvent,
+  normalizeWorktreeLinkPaths,
   parseWsServerEvent,
   resolveDefaultDataDir,
   resolvePlatformShell,
+  sanitizeWorktreeLinkPaths,
   shouldEscalateReview,
   stripAnsi,
   validateCreateHandoffRequest,
@@ -44,6 +50,7 @@ import {
   validateUpdatePatrolRequest,
   validateUpdateTaskRequest,
   validateUpdateWorkspaceRequest,
+  validateWorktreeLinkPath,
   type MergePreview,
   type MergeRequest,
   type MergeResult,
@@ -1277,5 +1284,148 @@ describe('@24hours/shared contracts', () => {
     expect(mergeReq.callerPaneId).toBe('pane_advisor');
     expect(mergeRes.mergedBy).toBe('advisor');
     expect(reviewRes.pendingReviewerPaneIds).toEqual(['pane_rev_b']);
+  });
+
+  it('validates worktreeLinkPaths, worktreeSetupCommand, and shortTmpDirEnabled contracts strictly', () => {
+    expect(MAX_WORKTREE_LINK_PATHS).toBe(20);
+    expect(MAX_WORKTREE_LINK_PATH_LENGTH).toBe(256);
+    expect(MAX_WORKTREE_SETUP_COMMAND_LENGTH).toBe(2048);
+    expect(DEFAULT_WORKTREE_SETUP_TIMEOUT_MS).toBe(120_000);
+
+    // Valid relative POSIX paths
+    expect(validateWorktreeLinkPath('node_modules')).toEqual({ ok: true, data: 'node_modules' });
+    expect(validateWorktreeLinkPath('node_modules/')).toEqual({ ok: true, data: 'node_modules' });
+    expect(validateWorktreeLinkPath('  packages/daemon/node_modules  ')).toEqual({
+      ok: true,
+      data: 'packages/daemon/node_modules',
+    });
+    expect(validateWorktreeLinkPath('.venv')).toEqual({ ok: true, data: '.venv' });
+    expect(validateWorktreeLinkPath('.github/cache')).toEqual({ ok: true, data: '.github/cache' });
+    expect(validateWorktreeLinkPath('a'.repeat(MAX_WORKTREE_LINK_PATH_LENGTH)).ok).toBe(true);
+
+    // Rejected unsafe paths
+    const invalidPaths = [
+      '',
+      '   ',
+      'node_modules\0',
+      'foo\nbar',
+      '\tfoo',
+      'a'.repeat(MAX_WORKTREE_LINK_PATH_LENGTH + 1),
+      '/etc/passwd',
+      '/node_modules',
+      '/',
+      '\\\\server\\share\\deps',
+      'C:\\node_modules',
+      'C:node_modules',
+      'c:/node_modules',
+      'packages\\daemon\\node_modules',
+      '.',
+      '..',
+      './node_modules',
+      '../secret',
+      'packages/../secret',
+      'packages/./node_modules',
+      'packages//node_modules',
+      '.git',
+      '.GIT',
+      'sub/.git',
+      '.git/hooks',
+      'packages/a/.Git/config',
+      '.git.',
+    ];
+    for (const bad of invalidPaths) {
+      expect(validateWorktreeLinkPath(bad).ok, `expected "${bad}" to be rejected`).toBe(false);
+    }
+
+    // Normalization, deduplication, and 20-item cap
+    expect(
+      normalizeWorktreeLinkPaths(['node_modules', 'node_modules/', '.venv', 'packages/a/node_modules']),
+    ).toEqual({
+      ok: true,
+      data: ['node_modules', '.venv', 'packages/a/node_modules'],
+    });
+
+    const exactly20 = Array.from({ length: 20 }, (_, i) => `pkg-${i}/node_modules`);
+    const over20 = Array.from({ length: 21 }, (_, i) => `pkg-${i}/node_modules`);
+    expect(normalizeWorktreeLinkPaths(exactly20).ok).toBe(true);
+    expect(normalizeWorktreeLinkPaths(over20).ok).toBe(false);
+
+    expect(
+      sanitizeWorktreeLinkPaths(['node_modules', '../escape', '.git', '/etc', '.venv', 'node_modules/']),
+    ).toEqual(['node_modules', '.venv']);
+
+    // Workspace create & update request validation
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Prep Repo',
+        repoPath: '/tmp/repo',
+        worktreeLinkPaths: ['node_modules', '.venv'],
+        worktreeSetupCommand: 'pnpm install --offline --frozen-lockfile',
+        shortTmpDirEnabled: true,
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Prep Repo',
+        repoPath: '/tmp/repo',
+        worktreeLinkPaths: ['../escape'],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Prep Repo',
+        repoPath: '/tmp/repo',
+        worktreeLinkPaths: over20,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Prep Repo',
+        repoPath: '/tmp/repo',
+        worktreeSetupCommand: 'x'.repeat(MAX_WORKTREE_SETUP_COMMAND_LENGTH + 1),
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Prep Repo',
+        repoPath: '/tmp/repo',
+        worktreeSetupCommand: 'echo bad\0cmd',
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Prep Repo',
+        repoPath: '/tmp/repo',
+        worktreeSetupCommand: null as unknown as string,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Prep Repo',
+        repoPath: '/tmp/repo',
+        shortTmpDirEnabled: 'yes' as unknown as boolean,
+      }).ok,
+    ).toBe(false);
+
+    // Update allows null for clearing worktreeSetupCommand
+    expect(validateUpdateWorkspaceRequest({ worktreeSetupCommand: null }).ok).toBe(true);
+    expect(validateUpdateWorkspaceRequest({ worktreeSetupCommand: '' }).ok).toBe(true);
+    expect(
+      validateUpdateWorkspaceRequest({
+        worktreeLinkPaths: ['node_modules'],
+        worktreeSetupCommand: 'echo ok',
+        shortTmpDirEnabled: false,
+      }).ok,
+    ).toBe(true);
+    expect(validateUpdateWorkspaceRequest({ worktreeLinkPaths: ['.GIT/config'] }).ok).toBe(false);
+    expect(validateUpdateWorkspaceRequest({ shortTmpDirEnabled: 1 as unknown as boolean }).ok).toBe(
+      false,
+    );
   });
 });

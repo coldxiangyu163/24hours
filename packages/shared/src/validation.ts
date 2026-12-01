@@ -7,6 +7,9 @@ import {
   KANBAN_COLUMNS,
   MAX_PTY_COLS,
   MAX_PTY_ROWS,
+  MAX_WORKTREE_LINK_PATH_LENGTH,
+  MAX_WORKTREE_LINK_PATHS,
+  MAX_WORKTREE_SETUP_COMMAND_LENGTH,
   MERGE_AUTHORITIES,
   MERGE_STRATEGIES,
   MIN_PTY_DIMENSION,
@@ -304,6 +307,142 @@ export function isGitSha(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-fA-F]{7,40}$/.test(value.trim());
 }
 
+/**
+ * Validates and normalizes a single repository-relative POSIX path for worktree hard-link pre-warming.
+ * Rejects empty/whitespace strings, control characters (including NUL), lengths > 256,
+ * absolute paths (`/...`, `\\...`, Windows drive prefixes `C:...`), backslashes,
+ * empty / `.` / `..` segments, and any `.git` segment (case-insensitive, including trailing dot/space variants).
+ */
+export function validateWorktreeLinkPath(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return { ok: false, errors: ['Worktree link path must be a string.'] };
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return {
+      ok: false,
+      errors: ['Worktree link path must not contain NUL or control characters.'],
+    };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, errors: ['Worktree link path must not be empty.'] };
+  }
+  if (trimmed.length > MAX_WORKTREE_LINK_PATH_LENGTH) {
+    return {
+      ok: false,
+      errors: [
+        `Worktree link path must be at most ${MAX_WORKTREE_LINK_PATH_LENGTH} characters.`,
+      ],
+    };
+  }
+  if (trimmed.includes('\\')) {
+    return {
+      ok: false,
+      errors: ['Worktree link path must use POSIX "/" separators and must not contain backslashes.'],
+    };
+  }
+  if (trimmed.startsWith('/')) {
+    return {
+      ok: false,
+      errors: ['Worktree link path must be relative to the repository root (must not start with "/").'],
+    };
+  }
+  if (/^[a-zA-Z]:/.test(trimmed)) {
+    return {
+      ok: false,
+      errors: ['Worktree link path must be relative to the repository root (Windows drive prefixes are not allowed).'],
+    };
+  }
+
+  const withoutTrailing = trimmed.replace(/\/+$/, '');
+  if (withoutTrailing.length === 0) {
+    return { ok: false, errors: ['Worktree link path must not be empty.'] };
+  }
+
+  const segments = withoutTrailing.split('/');
+  for (const segment of segments) {
+    if (segment.length === 0) {
+      return {
+        ok: false,
+        errors: [`Worktree link path "${trimmed}" contains an empty path segment.`],
+      };
+    }
+    if (segment === '.' || segment === '..') {
+      return {
+        ok: false,
+        errors: [`Worktree link path "${trimmed}" must not contain "." or ".." segments.`],
+      };
+    }
+    const normalizedDotGit = segment.replace(/[. ]+$/, '').toLowerCase();
+    if (normalizedDotGit === '.git') {
+      return {
+        ok: false,
+        errors: [`Worktree link path "${trimmed}" must not target ".git" metadata.`],
+      };
+    }
+  }
+
+  return { ok: true, data: segments.join('/') };
+}
+
+/**
+ * Validates, normalizes, and deduplicates an array of worktree link paths (max `MAX_WORKTREE_LINK_PATHS`).
+ */
+export function normalizeWorktreeLinkPaths(paths: readonly unknown[]): ValidationResult<string[]> {
+  if (!Array.isArray(paths)) {
+    return { ok: false, errors: ['worktreeLinkPaths must be an array of relative paths.'] };
+  }
+  if (paths.length > MAX_WORKTREE_LINK_PATHS) {
+    return {
+      ok: false,
+      errors: [`worktreeLinkPaths cannot exceed ${MAX_WORKTREE_LINK_PATHS} paths.`],
+    };
+  }
+
+  const errors: string[] = [];
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+
+  paths.forEach((entry, index) => {
+    const res = validateWorktreeLinkPath(entry);
+    if (!res.ok) {
+      for (const err of res.errors) {
+        errors.push(`worktreeLinkPaths[${index}]: ${err}`);
+      }
+      return;
+    }
+    if (!seen.has(res.data)) {
+      seen.add(res.data);
+      normalized.push(res.data);
+    }
+  });
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+  return { ok: true, data: normalized };
+}
+
+/**
+ * Best-effort allowlist filter used when loading `.24hours/workspace.json` or persisted JSON:
+ * retains only strictly validated, deduplicated relative paths up to `MAX_WORKTREE_LINK_PATHS`.
+ */
+export function sanitizeWorktreeLinkPaths(paths: unknown): string[] {
+  if (!Array.isArray(paths)) return [];
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of paths) {
+    const res = validateWorktreeLinkPath(entry);
+    if (!res.ok) continue;
+    if (seen.has(res.data)) continue;
+    seen.add(res.data);
+    normalized.push(res.data);
+    if (normalized.length >= MAX_WORKTREE_LINK_PATHS) break;
+  }
+  return normalized;
+}
+
 // --- Domain Guard Helpers ---
 
 /**
@@ -407,6 +546,26 @@ export function validateCreateWorkspaceRequest(
   if (input.worktreeEnabled !== undefined && typeof input.worktreeEnabled !== 'boolean') {
     errors.push('worktreeEnabled must be a boolean.');
   }
+  if (input.worktreeLinkPaths !== undefined) {
+    const linkRes = normalizeWorktreeLinkPaths(input.worktreeLinkPaths as readonly unknown[]);
+    if (!linkRes.ok) {
+      errors.push(...linkRes.errors);
+    }
+  }
+  if (input.worktreeSetupCommand !== undefined) {
+    if (typeof input.worktreeSetupCommand !== 'string') {
+      errors.push('worktreeSetupCommand must be a string.');
+    } else if (input.worktreeSetupCommand.includes('\0')) {
+      errors.push('worktreeSetupCommand must not contain NUL bytes.');
+    } else if (input.worktreeSetupCommand.length > MAX_WORKTREE_SETUP_COMMAND_LENGTH) {
+      errors.push(
+        `worktreeSetupCommand must be at most ${MAX_WORKTREE_SETUP_COMMAND_LENGTH} characters.`,
+      );
+    }
+  }
+  if (input.shortTmpDirEnabled !== undefined && typeof input.shortTmpDirEnabled !== 'boolean') {
+    errors.push('shortTmpDirEnabled must be a boolean.');
+  }
   if (input.blockGitPush !== undefined && typeof input.blockGitPush !== 'boolean') {
     errors.push('blockGitPush must be a boolean.');
   }
@@ -452,6 +611,26 @@ export function validateUpdateWorkspaceRequest(
   }
   if (input.worktreeEnabled !== undefined && typeof input.worktreeEnabled !== 'boolean') {
     errors.push('worktreeEnabled must be a boolean.');
+  }
+  if (input.worktreeLinkPaths !== undefined) {
+    const linkRes = normalizeWorktreeLinkPaths(input.worktreeLinkPaths as readonly unknown[]);
+    if (!linkRes.ok) {
+      errors.push(...linkRes.errors);
+    }
+  }
+  if (input.worktreeSetupCommand !== undefined && input.worktreeSetupCommand !== null) {
+    if (typeof input.worktreeSetupCommand !== 'string') {
+      errors.push('worktreeSetupCommand must be a string or null.');
+    } else if (input.worktreeSetupCommand.includes('\0')) {
+      errors.push('worktreeSetupCommand must not contain NUL bytes.');
+    } else if (input.worktreeSetupCommand.length > MAX_WORKTREE_SETUP_COMMAND_LENGTH) {
+      errors.push(
+        `worktreeSetupCommand must be at most ${MAX_WORKTREE_SETUP_COMMAND_LENGTH} characters.`,
+      );
+    }
+  }
+  if (input.shortTmpDirEnabled !== undefined && typeof input.shortTmpDirEnabled !== 'boolean') {
+    errors.push('shortTmpDirEnabled must be a boolean.');
   }
   if (input.blockGitPush !== undefined && typeof input.blockGitPush !== 'boolean') {
     errors.push('blockGitPush must be a boolean.');

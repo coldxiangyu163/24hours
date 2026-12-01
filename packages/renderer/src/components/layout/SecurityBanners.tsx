@@ -37,6 +37,9 @@ export function formatPausedRepoConfigFields(
   if (summary.disablesBlockGitPush) {
     fields.push(translate(locale, 'banners.pausedDisablesBlockGitPush'));
   }
+  if (summary.hasWorktreeSetupCommand) {
+    fields.push(translate(locale, 'banners.pausedWorktreeSetupCommand'));
+  }
   return fields;
 }
 

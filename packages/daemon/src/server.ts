@@ -57,6 +57,7 @@ import { Orchestrator } from './orchestrator.js';
 import { PatrolEngine } from './patrolEngine.js';
 import { PtyManager } from './ptyManager.js';
 import { CliScanner } from './scanner.js';
+import { ShortTmpDirManager } from './shortTmpDir.js';
 import { DaemonStore } from './store.js';
 import { updateTaskWithAlerts } from './taskAlerts.js';
 import type { PaneSnapshot } from './terminalMirror.js';
@@ -76,6 +77,10 @@ export interface DaemonServerOptions {
   enablePatrolScheduler?: boolean;
   /** Auto-start panes for workspaces configured with `autoStartPanes: true` on daemon startup (default `true`). */
   enableAutoStartPanes?: boolean;
+  /** Optional isolated parent directory for 24hours short TMPDIR allocations. */
+  shortTmpBaseDir?: string;
+  /** Optional timeout override for `worktreeSetupCommand` (defaults to `DEFAULT_WORKTREE_SETUP_TIMEOUT_MS`). */
+  worktreeSetupTimeoutMs?: number;
 }
 
 export interface DaemonServerHandle {
@@ -84,6 +89,7 @@ export interface DaemonServerHandle {
   database: DaemonDatabase;
   store: DaemonStore;
   scanner: CliScanner;
+  shortTmpDirManager: ShortTmpDirManager;
   ptyManager: PtyManager;
   gitManager: GitManager;
   orchestrator: Orchestrator;
@@ -506,6 +512,10 @@ export async function startDaemonServer(
     });
   };
 
+  const shortTmpDirManager = new ShortTmpDirManager(
+    options.shortTmpBaseDir ? { baseDir: options.shortTmpBaseDir } : {},
+  );
+
   const ptyManager = new PtyManager({
     store,
     scanner,
@@ -516,6 +526,7 @@ export async function startDaemonServer(
     silenceIdleMs: options.silenceIdleMs,
     stallCheckIntervalMs: options.stallCheckIntervalMs,
     restartBackoffBaseMs: options.restartBackoffBaseMs,
+    shortTmpDirManager,
     callbacks: {
       onData: (ev) => {
         const wsEvent: WsPtyDataEvent = {
@@ -656,12 +667,20 @@ export async function startDaemonServer(
     onTaskMerged: (workspaceId, task) => {
       ptyManager.clearActiveTaskForTaskId(workspaceId, task.id);
     },
+    shortTmpDirManager,
+    worktreeSetupTimeoutMs: options.worktreeSetupTimeoutMs,
+    buildWorktreeSetupEnv: (workspace, task, worktreePath) =>
+      ptyManager.buildControlledCommandEnv(workspace, {
+        cwd: worktreePath,
+        taskId: task.id,
+      }),
   });
 
   const orchestrator = new Orchestrator({
     store,
     ptyManager,
     gitManager,
+    shortTmpDirManager,
     callbacks: {
       onBoardUpdated: (workspaceId, reason, task) => broadcastBoardUpdated(workspaceId, reason, task),
       onHandoffCreated: (workspaceId, handoff) => broadcastHandoff(workspaceId, handoff),
@@ -966,6 +985,7 @@ export async function startDaemonServer(
         if (method === 'DELETE') {
           patrolEngine.removeWorkspacePatrols(workspaceId);
           ptyManager.stopWorkspacePanes(workspaceId);
+          shortTmpDirManager.cleanupWorkspaceTmpDirs(workspaceId);
           const deleted = store.deleteWorkspace(workspaceId);
           if (deleted) {
             broadcastWorkspaceUpdated(workspaceId, 'deleted');
@@ -2175,6 +2195,7 @@ export async function startDaemonServer(
     database,
     store,
     scanner,
+    shortTmpDirManager,
     ptyManager,
     gitManager,
     orchestrator,
@@ -2186,6 +2207,7 @@ export async function startDaemonServer(
     async stop() {
       patrolEngine.stop();
       ptyManager.stopAll();
+      shortTmpDirManager.cleanupAll();
       for (const client of clients) {
         try {
           client.ws.terminate();

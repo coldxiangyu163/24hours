@@ -113,6 +113,19 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.defaultBranch': '默认目标分支',
   'settings.policy.worktreeIsolation': 'Worktree 隔离',
   'settings.policy.worktreeIsolationHint': '为每个任务分支创建独立 Git Worktree，隔离开发窗格改动。',
+  'settings.policy.worktreeLinkPaths': 'Worktree 预热硬链接路径',
+  'settings.policy.worktreeLinkPathsHint':
+    '以逗号或换行分隔的仓库相对 POSIX 路径（最多 20 项），仅用于可重定位依赖目录（如 node_modules、packages/app/node_modules）；优先写时复制，否则硬链接。勿填可写构建产物（如 dist）或含绝对路径的 .venv（应改用 Worktree 初始化命令创建）。',
+  'settings.policy.worktreeLinkPathsPlaceholder': 'node_modules',
+  'settings.policy.worktreeLinkPathInvalid': '无效的预热路径：{detail}',
+  'settings.policy.worktreeSetupCommand': 'Worktree 初始化命令',
+  'settings.policy.worktreeSetupCommandHint':
+    '仅在首次新建任务 Worktree 时于该目录内执行一次的可选 Shell 命令，受超时与仓库信任边界保护。',
+  'settings.policy.worktreeSetupCommandPlaceholder': 'pnpm install --offline --frozen-lockfile',
+  'settings.policy.worktreeSetupCommandTooLong': '初始化命令长度不能超过 {max} 个字符。',
+  'settings.policy.shortTmpDir': '自动隔离短 TMPDIR',
+  'settings.policy.shortTmpDirHint':
+    '为每个任务或窗格自动创建专属 <tmpdir>/24h-xxxxxx（0700）短临时目录，规避 Electron/Chromium 108 字节 socket 路径上限。更改后对新启动或重启的窗格生效。',
   'settings.policy.blockGitPush': '禁止托管终端执行 git push',
   'settings.policy.blockGitPushHint':
     '在托管终端环境级拦截 git push 与 send-pack，不修改仓库 .git/hooks/ 或 Husky 钩子。更改后对新启动或重启的窗格生效。',

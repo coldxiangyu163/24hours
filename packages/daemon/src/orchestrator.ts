@@ -25,6 +25,7 @@ import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import type { GitManager } from './gitManager.js';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 import type { PtyManager } from './ptyManager.js';
+import type { ShortTmpDirManager } from './shortTmpDir.js';
 import type { CreateAlertRecordInput, DaemonStore, InternalTaskUpdatePatch } from './store.js';
 import { resolveStaleAlertKindsForTaskTransition, updateTaskWithAlerts } from './taskAlerts.js';
 
@@ -124,6 +125,7 @@ export class Orchestrator {
   private readonly store: DaemonStore;
   private readonly ptyManager: PtyManager;
   private readonly gitManager: GitManager;
+  private readonly shortTmpDirManager?: ShortTmpDirManager;
   private readonly callbacks: OrchestratorCallbacks;
   private readonly taskOperations = new Map<string, number>();
   private readonly transferringTasks = new Set<string>();
@@ -132,11 +134,17 @@ export class Orchestrator {
     store: DaemonStore;
     ptyManager: PtyManager;
     gitManager: GitManager;
+    shortTmpDirManager?: ShortTmpDirManager;
     callbacks?: OrchestratorCallbacks;
   }) {
     this.store = options.store;
     this.ptyManager = options.ptyManager;
     this.gitManager = options.gitManager;
+    this.shortTmpDirManager =
+      options.shortTmpDirManager ??
+      (typeof options.ptyManager.getShortTmpDirManager === 'function'
+        ? options.ptyManager.getShortTmpDirManager()
+        : undefined);
     this.callbacks = options.callbacks ?? {};
   }
 
@@ -347,6 +355,7 @@ export class Orchestrator {
   private publishTaskDeletion(task: Task, reason: string, acknowledgedAlerts: readonly Alert[]): void {
     this.ptyManager.clearActiveTaskForTaskId(task.workspaceId, task.id);
     this.ptyManager.cancelDeliveriesForTask(task.workspaceId, task.id, reason);
+    this.shortTmpDirManager?.cleanupTaskTmpDir(task.workspaceId, task.id);
     for (const alert of acknowledgedAlerts) {
       this.callbacks.onAlertUpdated?.(task.workspaceId, alert);
     }
