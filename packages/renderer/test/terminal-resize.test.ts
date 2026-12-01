@@ -410,7 +410,8 @@ it.each(['pane', 'document'] as const)('keeps local buffer and live stream while
   view.frame();
   expect(view.fit).toHaveBeenCalledTimes(measureCount);
   expect(view.subscribe).toHaveBeenCalledTimes(1);
-  expect(write).toHaveBeenCalledExactlyOnceWith('in-flight background output');
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0]?.[0]).toBe('in-flight background output');
   expect(view.sendResize).toHaveBeenCalledTimes(1);
   expect(reset).not.toHaveBeenCalled();
 
@@ -578,7 +579,7 @@ it('flushes a pending replay tail without resizing when hidden mid-replay', () =
   expect(view.frames.size).toBe(0);
   expect(view.sendResize).toHaveBeenCalledTimes(1);
   expect(write).toHaveBeenCalledTimes(3);
-  expect(write).toHaveBeenLastCalledWith('queued live output');
+  expect(write.mock.calls[2]?.[0]).toBe('queued live output');
 });
 
 it('re-sends an unchanged grid for a starting or restarted PTY and triggers snapshot resync only on genuine restart', () => {
@@ -730,4 +731,131 @@ it('preserves scrolled-up viewportY and live incremental chunks when returning f
   expect(allLines).toContain('HIST-001');
   expect(allLines).toContain('BG-LINE-81');
   expect(allLines).toContain('BG-LINE-82');
+});
+
+it('enables bounded container scrolling and aligns bottom prompt visibility when authoritative PTY grid overflows a narrow observer', () => {
+  const view = mountTerminal();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  let scrollHeight = 460;
+  let scrollWidth = 650;
+  Object.defineProperties(container, {
+    clientHeight: { configurable: true, get: () => 460 },
+    clientWidth: { configurable: true, get: () => 650 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollWidth: { configurable: true, get: () => scrollWidth },
+  });
+
+  // Matched container/PTY grid keeps overflow-hidden with zero extra scrollbars
+  view.setGrid(89, 27);
+  view.settle();
+  expect(container.className).toContain('overflow-hidden');
+  expect(container.className).not.toContain('overflow-auto');
+  expect(container.dataset.gridOverflow).toBeUndefined();
+
+  // Authoritative wide/tall PTY (161x35) overflowing narrow container (89x27):
+  // enables overflow-auto + data-grid-overflow and aligns scrollTop to bottom row
+  scrollHeight = 620;
+  scrollWidth = 1190;
+  view.setPane({ ...runtime, cols: 161, rows: 35 });
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+  expect(container.className).toContain('overflow-auto');
+  expect(container.className).not.toContain('overflow-hidden');
+  expect(container.dataset.gridOverflow).toBe('true');
+  expect(container.scrollTop).toBe(160);
+
+  // Scrolling the outer container up surfaces the Jump-to-Bottom button, and clicking it
+  // realigns the outer container to the bottom prompt row
+  act(() => {
+    container.scrollTop = 0;
+    container.dispatchEvent(new Event('scroll'));
+  });
+  const jumpBtn = document.querySelector<HTMLButtonElement>('[data-testid="terminal-jump-bottom"]');
+  expect(jumpBtn).not.toBeNull();
+  const scrollToBottomSpy = vi.spyOn(view.terminal, 'scrollToBottom');
+  act(() => {
+    jumpBtn!.click();
+  });
+  expect(scrollToBottomSpy).toHaveBeenCalledTimes(1);
+  expect(container.scrollTop).toBe(160);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).toBeNull();
+
+  // Horizontal scroll to the right edge remains possible until ownership transfers back to narrow grid
+  container.scrollLeft = 400;
+  expect(container.scrollLeft).toBe(400);
+
+  // Ownership transfer back to narrow 89x27 restores overflow-hidden and resets scroll offsets
+  scrollHeight = 460;
+  scrollWidth = 650;
+  view.setPane({ ...runtime, cols: 89, rows: 27 });
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([89, 27]);
+  expect(container.className).toContain('overflow-hidden');
+  expect(container.dataset.gridOverflow).toBeUndefined();
+  expect(container.scrollTop).toBe(0);
+  expect(container.scrollLeft).toBe(0);
+});
+
+it('serializes in-flight writes before an incoming authoritative term.resize so slow observers have zero handoff ghosting', async () => {
+  const view = mountTerminal();
+  view.setPane({ ...runtime, cols: 161, rows: 35 });
+  view.setGrid(89, 27);
+  view.settle();
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+
+  const rawWrite = view.terminal.write.bind(view.terminal);
+  const recorded: Array<{ cols: number; rows: number; text: string }> = [];
+  const gate = Promise.withResolvers<void>();
+  const postResizeDone = Promise.withResolvers<void>();
+
+  let firstWriteHeld = true;
+  let heldWriteDone: (() => void) | undefined;
+  vi.spyOn(view.terminal, 'write').mockImplementation((data, cb) => {
+    const text = typeof data === 'string' ? data : '';
+    recorded.push({ cols: view.terminal.cols, rows: view.terminal.rows, text });
+    if (firstWriteHeld) {
+      firstWriteHeld = false;
+      rawWrite(data, () => {
+        heldWriteDone = cb;
+        gate.resolve();
+      });
+      return;
+    }
+    rawWrite(data, () => {
+      cb?.();
+      if (text.includes('AFTER_HANDOFF')) postResizeDone.resolve();
+    });
+  });
+
+  // 1. Wide 161x35 single-line progress update arrives and starts async parsing (not yet finished)
+  const wideLine1 = `WIDE-OLD-01 ${'#'.repeat(100)} [1]`;
+  const wideLine2 = `WIDE-OLD-02 ${'#'.repeat(100)} [2]`;
+  view.receive(`\r\x1b[2K${wideLine1}\r\x1b[2K${wideLine2}`, 1, false);
+  await gate.promise;
+
+  // 2. While the wide chunk's completion callback has NOT fired yet, ownership hands off to 89x27
+  //    AND a post-handoff 89x27 redraw arrives immediately behind it.
+  view.setPane({ ...runtime, cols: 89, rows: 27 });
+  view.receive('\r\x1b[2KNARROW-STATUS-OK\r\nAFTER_HANDOFF\r\n', 2, false);
+
+  // term MUST stay at 161x35 and MUST NOT dispatch chunk #2 until chunk #1 completes!
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+  expect(recorded).toHaveLength(1);
+
+  // 3. Complete chunk #1 -> queue drains resize(89, 27) -> then dispatches chunk #2 at 89x27
+  await act(async () => {
+    heldWriteDone?.();
+    await postResizeDone.promise;
+  });
+
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([89, 27]);
+  expect(recorded).toHaveLength(2);
+  expect(recorded[0]).toMatchObject({ cols: 161, rows: 35 });
+  expect(recorded[1]).toMatchObject({ cols: 89, rows: 27 });
+
+  const buf = view.terminal.buffer.active;
+  const visibleLines: string[] = [];
+  for (let i = 0; i < buf.length; i += 1) {
+    const line = buf.getLine(i)?.translateToString(true) ?? '';
+    if (line) visibleLines.push(line);
+  }
+  expect(visibleLines).toEqual(['NARROW-STATUS-OK', 'AFTER_HANDOFF']);
 });

@@ -283,6 +283,7 @@ const TERMINAL_PROTOCOL_RESPONSE_RE = new RegExp(
       '\\x1b\\[\\?[0-9;]*c', // DA1
       '\\x1b\\[>[0-9;]*c', // DA2
       '\\x1bP!\\|[0-9a-fA-F]*\\x1b\\\\', // DA3
+      '\\x1bP[01]\\$r[^\\x1b]*\\x1b\\\\', // DECRPSS (reply to DECRQSS, e.g. Neovim)
       '\\x1b\\[\\??[0-9;]+R', // CPR / DECXCPR
       '\\x1b\\[[0-9;]+n', // DSR
       '\\x1b\\](?:4|10|11|12);[^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)', // OSC palette/color replies

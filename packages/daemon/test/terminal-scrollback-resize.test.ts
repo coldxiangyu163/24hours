@@ -389,11 +389,15 @@ describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => 
       await waitFor(() => clientB.events.some((ev) => ev.type === 'pong' && ev.ts === 10));
       expect(getSize()).toEqual({ cols: 161, rows: 35 });
 
-      // Both clients emit automatic xterm protocol replies with fromHuman: true (tput u7 DSR, DA, OSC 11, focus)
+      // Both clients emit automatic xterm protocol replies with fromHuman: true
+      // (tput u7 DSR, DA1/DA2, Neovim DECRPSS, OSC 11, focus)
       for (const reply of [
         '\x1b[12;34R',
         '\x1b[?62;22c',
         '\x1b[>0;276;0c',
+        '\x1bP1$r2 q\x1b\\',
+        '\x1bP0$r\x1b\\',
+        '\x1bP1$r0m\x1b\\',
         '\x1b]11;rgb:1a1a/1b1b/2626\x07',
         '\x1b[I',
         '\x1b[O',

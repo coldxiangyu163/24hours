@@ -427,6 +427,9 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
     expect(isTerminalProtocolResponse('\x1b[?62;22c')).toBe(true);
     expect(isTerminalProtocolResponse('\x1b[>0;276;0c')).toBe(true);
     expect(isTerminalProtocolResponse('\x1bP!|00000000\x1b\\')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1bP1$r2 q\x1b\\')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1bP1$r0m\x1b\\')).toBe(true);
+    expect(isTerminalProtocolResponse('\x1bP0$r\x1b\\')).toBe(true);
     expect(isTerminalProtocolResponse('\x1b[12;34R')).toBe(true);
     expect(isTerminalProtocolResponse('\x1b[?12;34R')).toBe(true);
     expect(isTerminalProtocolResponse('\x1b[0n')).toBe(true);
@@ -454,6 +457,7 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
     expect(isTerminalProtocolResponse('\x1b[13;2u')).toBe(false); // Kitty real key press (no `?`)
     expect(isTerminalProtocolResponse('\x1b[Ia')).toBe(false);
     expect(isTerminalProtocolResponse('\x1b[O\r')).toBe(false);
+    expect(isTerminalProtocolResponse('\x1bP1$r2 q\x1b\\i')).toBe(false);
   });
 
   it('normalizes CR spinner overwrites & clear-line sequences cleanly while keeping raw scrollback lossless', () => {

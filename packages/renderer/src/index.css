@@ -288,6 +288,15 @@ body,
   background-color: var(--bg-terminal) !important;
 }
 
+/* When an observer renders an authoritative PTY grid larger than its pane container,
+   let the outer terminal host scroll cleanly to the bottom prompt and right edge. */
+[data-grid-overflow='true'] > .xterm {
+  width: max-content;
+  min-width: 100%;
+  height: max-content;
+  min-height: 100%;
+}
+
 @keyframes pulse-ring {
   0% {
     box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.5);

@@ -130,7 +130,10 @@ export function TerminalView({
   const pauseForHideRef = useRef<(() => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<PtySize | null>(null);
+  const lastContainerSizeRef = useRef<PtySize | null>(null);
   const authoritativeSizeRef = useRef<PtySize | null>(null);
+  const gridOverflowsRef = useRef<boolean>(false);
+  const outerPinnedToBottomRef = useRef<boolean>(true);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -182,6 +185,7 @@ export function TerminalView({
     count: 0,
   });
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [gridOverflows, setGridOverflows] = useState(false);
 
   const focusSearchInput = useCallback(() => {
     searchInputRef.current?.focus();
@@ -280,10 +284,30 @@ export function TerminalView({
     termRef.current = term;
     searchAddonRef.current = searchAddon;
 
+    const isContainerAtBottom = (el: HTMLElement): boolean => {
+      if (el.scrollHeight <= el.clientHeight + 1) return true;
+      return el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    };
+    const alignContainerToBottom = (el: HTMLElement): void => {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (el.scrollTop !== maxScrollTop) {
+        el.scrollTop = maxScrollTop;
+      }
+    };
+    const isXtermAtBottom = (): boolean => {
+      try {
+        const buf = term.buffer.active;
+        return buf.baseY === 0 || buf.viewportY >= buf.baseY;
+      } catch {
+        return true;
+      }
+    };
     const syncScrollState = () => {
       try {
         const buf = term.buffer.active;
-        const awayFromBottom = buf.baseY > 0 && buf.viewportY < buf.baseY;
+        const xtermAway = buf.baseY > 0 && buf.viewportY < buf.baseY;
+        const outerAway = gridOverflowsRef.current && !isContainerAtBottom(container);
+        const awayFromBottom = xtermAway || outerAway;
         setScrolledUp((prev) => (prev === awayFromBottom ? prev : awayFromBottom));
       } catch {
         // ignore buffer inspection errors during dispose
@@ -294,14 +318,123 @@ export function TerminalView({
     let refreshMetrics = false;
     let resizePending = false;
     let replayParsing = false;
+
+    const syncGridOverflow = () => {
+      if (cancelled) return;
+      const containerSize = lastContainerSizeRef.current;
+      const overflows = Boolean(
+        containerSize && (term.cols > containerSize.cols || term.rows > containerSize.rows),
+      );
+      const prev = gridOverflowsRef.current;
+      gridOverflowsRef.current = overflows;
+      if (prev !== overflows) {
+        setGridOverflows(overflows);
+      }
+      if (!overflows) {
+        outerPinnedToBottomRef.current = true;
+        if (container.scrollTop !== 0) container.scrollTop = 0;
+        if (container.scrollLeft !== 0) container.scrollLeft = 0;
+      } else if (outerPinnedToBottomRef.current && isXtermAtBottom()) {
+        alignContainerToBottom(container);
+      }
+      syncScrollState();
+    };
+
+    // Lightweight arrival-ordered serial queue ensuring in-flight xterm writes finish
+    // parsing at their original dimensions before an incoming authoritative resize executes.
+    type TerminalOp =
+      | { type: 'write'; chunk: string }
+      | { type: 'resize'; cols: number; rows: number };
+    let pendingOps: TerminalOp[] = [];
+    let pendingOpsHead = 0;
+    let writtenOpSeq = 0;
+    let parsedOpSeq = 0;
+    let queueEpoch = 0;
+    let drainingOps = false;
+
+    const resetOpQueue = () => {
+      queueEpoch += 1;
+      pendingOps.length = 0;
+      pendingOpsHead = 0;
+      parsedOpSeq = writtenOpSeq;
+    };
+
+    const applyTermResize = (cols: number, rows: number) => {
+      if (cancelled) return;
+      if (term.cols !== cols || term.rows !== rows) {
+        term.resize(cols, rows);
+      }
+      syncGridOverflow();
+    };
+
+    const dispatchWrite = (chunk: string) => {
+      if (cancelled || !chunk) return;
+      const opSeq = ++writtenOpSeq;
+      const epoch = queueEpoch;
+      term.write(chunk, () => {
+        if (cancelled || epoch !== queueEpoch) return;
+        if (opSeq > parsedOpSeq) parsedOpSeq = opSeq;
+        if (!replayParsing && parsedOpSeq === writtenOpSeq && pendingOpsHead < pendingOps.length) {
+          drainPendingOps();
+        }
+      });
+    };
+
+    const drainPendingOps = () => {
+      if (drainingOps) return;
+      drainingOps = true;
+      try {
+        while (!cancelled && !replayParsing && pendingOpsHead < pendingOps.length) {
+          const op = pendingOps[pendingOpsHead]!;
+          if (op.type === 'resize' && parsedOpSeq < writtenOpSeq) {
+            break;
+          }
+          pendingOpsHead += 1;
+          if (op.type === 'write') {
+            dispatchWrite(op.chunk);
+          } else {
+            applyTermResize(op.cols, op.rows);
+          }
+        }
+        if (pendingOpsHead === pendingOps.length) {
+          pendingOps.length = 0;
+          pendingOpsHead = 0;
+        } else if (pendingOpsHead > 64 && pendingOpsHead * 2 >= pendingOps.length) {
+          pendingOps = pendingOps.slice(pendingOpsHead);
+          pendingOpsHead = 0;
+        }
+      } finally {
+        drainingOps = false;
+      }
+    };
+
+    const enqueueWrite = (chunk: string) => {
+      if (cancelled || !chunk) return;
+      if (pendingOpsHead === pendingOps.length) {
+        dispatchWrite(chunk);
+        return;
+      }
+      pendingOps.push({ type: 'write', chunk });
+    };
+
+    const enqueueResize = (cols: number, rows: number) => {
+      if (cancelled || replayParsing) return;
+      if (pendingOpsHead === pendingOps.length && parsedOpSeq === writtenOpSeq) {
+        applyTermResize(cols, rows);
+        return;
+      }
+      if (pendingOps.length > pendingOpsHead && pendingOps[pendingOps.length - 1]!.type === 'resize') {
+        pendingOps[pendingOps.length - 1] = { type: 'resize', cols, rows };
+      } else {
+        pendingOps.push({ type: 'resize', cols, rows });
+      }
+    };
+
     const syncAuthoritativeGrid = () => {
       if (cancelled || replayParsing) return;
       const target = authoritativeSizeRef.current;
       if (!target) return;
-      if (term.cols !== target.cols || term.rows !== target.rows) {
-        term.resize(target.cols, target.rows);
-        syncScrollState();
-      }
+      enqueueResize(target.cols, target.rows);
     };
     const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
       const pane = state.panes.find((entry) => entry.paneId === paneId);
@@ -330,15 +463,14 @@ export function TerminalView({
         if (size.rows < MIN_PTY_DIMENSION) return;
         size.cols = Math.min(MAX_PTY_COLS, Math.max(MIN_PTY_DIMENSION, size.cols));
         size.rows = Math.min(MAX_PTY_ROWS, size.rows);
+        lastContainerSizeRef.current = { cols: size.cols, rows: size.rows };
         const targetSize = authoritativeSizeRef.current ?? size;
-        if (term.cols !== targetSize.cols || term.rows !== targetSize.rows) {
-          term.resize(targetSize.cols, targetSize.rows);
-        }
+        enqueueResize(targetSize.cols, targetSize.rows);
         if (refreshMetrics) {
           refreshMetrics = false;
           term.refresh(0, term.rows - 1);
         }
-        syncScrollState();
+        syncGridOverflow();
         return size;
       } catch {
         // ignore layout race
@@ -351,6 +483,7 @@ export function TerminalView({
     const writeReplay = () => {
       if (replayParsing) return;
       replayParsing = true;
+      resetOpQueue();
       // CAN cancels a partial escape sequence and its callback runs behind queued output.
       term.write('\x18', () => {
         if (cancelled) return;
@@ -377,7 +510,7 @@ export function TerminalView({
             const completedReplay = replay;
             replay = null;
             if (completedReplay) {
-              for (const chunk of completedReplay.tail) term.write(chunk);
+              for (const chunk of completedReplay.tail) enqueueWrite(chunk);
             }
             return;
           }
@@ -431,7 +564,7 @@ export function TerminalView({
         const completedReplay = replay;
         replay = null;
         if (completedReplay) {
-          for (const chunk of completedReplay.tail) term.write(chunk);
+          for (const chunk of completedReplay.tail) enqueueWrite(chunk);
         }
         return;
       }
@@ -462,7 +595,7 @@ export function TerminalView({
           writeReplay();
         } else if (chunk) {
           if (replay) replay.tail.push(chunk);
-          else term.write(chunk);
+          else enqueueWrite(chunk);
         }
       });
     };
@@ -496,6 +629,7 @@ export function TerminalView({
       firstFitSample = null;
       lastSizeRef.current = null;
       replay = null;
+      resetOpQueue();
       ++subscriptionGeneration;
       unsubscribePty?.();
       unsubscribePty = null;
@@ -608,8 +742,18 @@ export function TerminalView({
     });
 
     const writeParsedDisposable = term.onWriteParsed(() => {
+      if (gridOverflowsRef.current && outerPinnedToBottomRef.current && isXtermAtBottom()) {
+        alignContainerToBottom(container);
+      }
       syncScrollState();
     });
+
+    const onContainerScroll = () => {
+      if (cancelled || !gridOverflowsRef.current) return;
+      outerPinnedToBottomRef.current = isContainerAtBottom(container);
+      syncScrollState();
+    };
+    container.addEventListener('scroll', onContainerScroll, { passive: true });
 
     const observer = new ResizeObserver(() => {
       if (cancelled || !effectivelyVisibleRef.current) return;
@@ -630,9 +774,13 @@ export function TerminalView({
       cancelled = true;
       unsubscribeStore();
       stopStreaming();
+      lastContainerSizeRef.current = null;
+      gridOverflowsRef.current = false;
+      outerPinnedToBottomRef.current = true;
       fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
+      container.removeEventListener('scroll', onContainerScroll);
       scheduleFitRef.current = null;
       pauseForHideRef.current = null;
       stopStreamingRef.current = null;
@@ -779,6 +927,27 @@ export function TerminalView({
     }
   }, [paneId, panePid, paneStatus, paneRunning]);
 
+  // Align the overflow scroll container to the bottom row right after React toggles overflow-auto.
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (gridOverflows) {
+      const term = termRef.current;
+      const xtermAtBottom =
+        !term || term.buffer.active.baseY === 0 || term.buffer.active.viewportY >= term.buffer.active.baseY;
+      if (outerPinnedToBottomRef.current && xtermAtBottom) {
+        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        if (container.scrollTop !== maxScrollTop) {
+          container.scrollTop = maxScrollTop;
+        }
+      }
+    } else {
+      outerPinnedToBottomRef.current = true;
+      if (container.scrollTop !== 0) container.scrollTop = 0;
+      if (container.scrollLeft !== 0) container.scrollLeft = 0;
+    }
+  }, [gridOverflows]);
+
   // Focus terminal when focused externally (e.g. clicking top status pill)
   useEffect(() => {
     if (isFocused && isPaneVisible && termRef.current && !searchOpen) {
@@ -798,9 +967,12 @@ export function TerminalView({
       <div
         ref={containerRef}
         data-testid={`terminal-pane-${paneId}`}
+        data-grid-overflow={gridOverflows ? 'true' : undefined}
         onMouseDown={onFocus}
         style={{ fontSize: terminalFontSize }}
-        className="h-full w-full overflow-hidden bg-[var(--bg-terminal)]"
+        className={`h-full w-full bg-[var(--bg-terminal)] ${
+          gridOverflows ? 'overflow-auto' : 'overflow-hidden'
+        }`}
       />
 
       {/* Floating Search Overlay (Cmd/Ctrl+F) */}
@@ -917,6 +1089,14 @@ export function TerminalView({
           onClick={(e) => {
             e.stopPropagation();
             termRef.current?.scrollToBottom();
+            outerPinnedToBottomRef.current = true;
+            const container = containerRef.current;
+            if (container && gridOverflowsRef.current) {
+              const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+              if (container.scrollTop !== maxScrollTop) {
+                container.scrollTop = maxScrollTop;
+              }
+            }
             setScrolledUp(false);
             termRef.current?.focus();
           }}
