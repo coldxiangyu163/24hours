@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 11 as const;
+export const LATEST_SCHEMA_VERSION = 12 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS workspaces (
   worktree_enabled INTEGER NOT NULL DEFAULT 1,
   block_git_push INTEGER NOT NULL DEFAULT 1,
   block_git_push_source TEXT NOT NULL DEFAULT 'default',
+  worktree_link_paths_json TEXT NOT NULL DEFAULT '[]',
+  worktree_setup_command TEXT,
+  worktree_setup_command_source TEXT NOT NULL DEFAULT 'default',
+  short_tmp_dir_enabled INTEGER NOT NULL DEFAULT 1,
   max_review_rounds INTEGER NOT NULL DEFAULT 2,
   draft_wait_ms INTEGER NOT NULL DEFAULT 15000,
   stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
@@ -430,6 +434,27 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         'block_git_push_source',
         `TEXT NOT NULL DEFAULT 'default'`,
       );
+    },
+  },
+  {
+    version: 12,
+    name: 'workspace_worktree_prep_and_short_tmpdir',
+    up: (db) => {
+      if (!hasTable(db, 'workspaces')) return;
+      addColumnIfMissing(
+        db,
+        'workspaces',
+        'worktree_link_paths_json',
+        `TEXT NOT NULL DEFAULT '[]'`,
+      );
+      addColumnIfMissing(db, 'workspaces', 'worktree_setup_command', 'TEXT');
+      addColumnIfMissing(
+        db,
+        'workspaces',
+        'worktree_setup_command_source',
+        `TEXT NOT NULL DEFAULT 'default'`,
+      );
+      addColumnIfMissing(db, 'workspaces', 'short_tmp_dir_enabled', 'INTEGER NOT NULL DEFAULT 1');
     },
   },
 ];

@@ -1,0 +1,224 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RepoConfigTrustSummary, WorkspaceConfig } from '@24hours/shared';
+import {
+  formatPausedRepoConfigFields,
+  UntrustedRepoConfigBanner,
+} from '../src/components/layout/SecurityBanners';
+import { GuardrailsSection } from '../src/components/settings/GuardrailsSection';
+import { useAppStore } from '../src/store/appStore';
+
+function makeWorkspace(overrides: Partial<WorkspaceConfig> = {}): WorkspaceConfig {
+  return {
+    id: 'ws-prep',
+    name: 'Worktree Prep Demo',
+    repoPath: '/tmp/worktree-prep-demo',
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    worktreeLinkPaths: [],
+    shortTmpDirEnabled: true,
+    maxReviewRounds: 2,
+    reviewMode: 'single',
+    mergeAuthority: 'human',
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    panes: [],
+    patrols: [],
+    autoStartPanes: false,
+    repoConfigTrusted: true,
+    untrustedRepoConfigSummary: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto =
+    el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!;
+  setter.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners hasWorktreeSetupCommand', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const originalLocale = useAppStore.getState().locale;
+  const originalWorkspace = useAppStore.getState().activeWorkspace;
+  const originalUpdateWorkspace = useAppStore.getState().updateWorkspace;
+
+  function query<T extends HTMLElement = HTMLElement>(id: string) {
+    return host.querySelector<T>(`[data-testid="${id}"]`);
+  }
+
+  function get<T extends HTMLElement = HTMLElement>(id: string) {
+    const el = query<T>(id);
+    if (!el) throw new Error(`Missing [data-testid="${id}"]`);
+    return el;
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    useAppStore.setState({
+      locale: originalLocale,
+      activeWorkspace: originalWorkspace,
+      updateWorkspace: originalUpdateWorkspace,
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('validates worktreeLinkPaths live (blocking .., absolute, and .git), renders bilingual labels, and submits normalized config', async () => {
+    const updateWorkspaceMock = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: makeWorkspace(),
+      updateWorkspace: updateWorkspaceMock,
+    });
+
+    await act(async () => root.render(createElement(GuardrailsSection)));
+
+    const tmpSwitch = get<HTMLButtonElement>('guardrails-short-tmpdir-switch');
+    const linkPathsInput = get<HTMLTextAreaElement>('guardrails-worktree-link-paths');
+    const setupInput = get<HTMLInputElement>('guardrails-worktree-setup-command');
+
+    expect(tmpSwitch.getAttribute('aria-checked')).toBe('true');
+    expect(linkPathsInput.value).toBe('');
+    expect(setupInput.value).toBe('');
+    expect(query('guardrails-dirty-bar')).toBeNull();
+    expect(host.textContent).toContain('Auto-isolate short TMPDIR');
+    expect(host.textContent).toContain('Worktree Pre-warm Link Paths');
+    expect(host.textContent).toContain('Worktree Setup Command');
+
+    // Invalid paths show inline error and disable save
+    for (const invalidVal of ['../secret', '/etc/passwd', '.git/hooks']) {
+      await act(async () => {
+        setInputValue(linkPathsInput, invalidVal);
+      });
+      expect(get('guardrails-worktree-link-paths-error')).toBeTruthy();
+      expect(get<HTMLButtonElement>('save-guardrails-button').disabled).toBe(true);
+      await act(async () => {
+        get<HTMLButtonElement>('save-guardrails-button').click();
+      });
+      expect(updateWorkspaceMock).not.toHaveBeenCalled();
+    }
+
+    // Switch locale to zh-CN and verify localized labels & error copy
+    await act(async () => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
+    expect(host.textContent).toContain('自动隔离短 TMPDIR');
+    expect(host.textContent).toContain('Worktree 预热硬链接路径');
+    expect(host.textContent).toContain('Worktree 初始化命令');
+    expect(get('guardrails-worktree-link-paths-error').textContent).toContain('无效的预热路径');
+
+    // Fix to valid comma/newline-separated paths, set setup command, toggle short TMPDIR off
+    await act(async () => {
+      setInputValue(linkPathsInput, 'node_modules, .venv\npackages/app/node_modules/');
+      setInputValue(setupInput, 'pnpm install --offline --frozen-lockfile');
+      tmpSwitch.click();
+    });
+    expect(query('guardrails-worktree-link-paths-error')).toBeNull();
+    expect(get<HTMLButtonElement>('save-guardrails-button').disabled).toBe(false);
+
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+    expect(updateWorkspaceMock).toHaveBeenCalledTimes(1);
+    expect(updateWorkspaceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktreeLinkPaths: ['node_modules', '.venv', 'packages/app/node_modules'],
+        worktreeSetupCommand: 'pnpm install --offline --frozen-lockfile',
+        shortTmpDirEnabled: false,
+      }),
+    );
+  });
+
+  it('omits worktreeSetupCommand when only unrelated settings like defaultBranch change (preserves repo_trust)', async () => {
+    const updateWorkspaceMock = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: makeWorkspace({
+        worktreeSetupCommand: 'echo from-repo',
+        worktreeLinkPaths: ['node_modules'],
+      }),
+      updateWorkspace: updateWorkspaceMock,
+    });
+
+    await act(async () => root.render(createElement(GuardrailsSection)));
+
+    await act(async () => {
+      setInputValue(get<HTMLInputElement>('guardrails-branch-input'), 'release');
+    });
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+    expect(updateWorkspaceMock).toHaveBeenCalledTimes(1);
+    const firstPayload = updateWorkspaceMock.mock.calls[0]![0] as Record<string, unknown>;
+    expect(firstPayload.defaultBranch).toBe('release');
+    expect('worktreeSetupCommand' in firstPayload).toBe(false);
+
+    // Explicitly editing worktreeSetupCommand includes it in payload
+    await act(async () => {
+      setInputValue(get<HTMLInputElement>('guardrails-worktree-setup-command'), 'echo custom-local');
+    });
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+    expect(updateWorkspaceMock).toHaveBeenCalledTimes(2);
+    const secondPayload = updateWorkspaceMock.mock.calls[1]![0] as Record<string, unknown>;
+    expect(secondPayload.worktreeSetupCommand).toBe('echo custom-local');
+  });
+
+  it('surfaces hasWorktreeSetupCommand in formatPausedRepoConfigFields and UntrustedRepoConfigBanner (en & zh-CN)', async () => {
+    const summary: RepoConfigTrustSummary = {
+      hasVerifyCommands: false,
+      hasCustomPaneCommands: false,
+      hasPatrols: false,
+      hasWorktreeSetupCommand: true,
+      sourcePath: '/tmp/untrusted/.24hours/workspace.json',
+      verifyCommandCount: 0,
+      customPaneCommandCount: 0,
+      patrolCount: 0,
+    };
+
+    expect(formatPausedRepoConfigFields(summary, 'en')).toEqual([
+      'worktreeSetupCommand (executes on new task worktrees)',
+    ]);
+    expect(formatPausedRepoConfigFields(summary, 'zh-CN')).toEqual([
+      'Worktree 初始化命令（worktreeSetupCommand）',
+    ]);
+
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: makeWorkspace({
+        repoConfigTrusted: false,
+        untrustedRepoConfigSummary: summary,
+      }),
+    });
+
+    await act(async () => root.render(createElement(UntrustedRepoConfigBanner)));
+    expect(get('untrusted-repo-config-banner').textContent).toContain(
+      'worktreeSetupCommand (executes on new task worktrees)',
+    );
+
+    await act(async () => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
+    expect(get('untrusted-repo-config-banner').textContent).toContain(
+      'Worktree 初始化命令（worktreeSetupCommand）',
+    );
+  });
+});

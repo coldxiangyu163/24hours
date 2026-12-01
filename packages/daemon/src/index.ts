@@ -90,6 +90,7 @@ export {
   GitManager,
   parseGitPorcelainZ,
   parseUnifiedDiff,
+  recursiveHardLinkOrCopy,
   type ConflictCheckResult,
   type GitCommandRunner,
   type GitManagerCallbacks,
@@ -99,6 +100,12 @@ export {
   type WorkingTreeChangesOptions,
   type WorktreeCleanupCheckResult,
 } from './gitManager.js';
+export {
+  ShortTmpDirManager,
+  SHORT_TMP_DIR_NAME_PATTERN,
+  resolveShortTmpBaseDir,
+  type ShortTmpDirManagerOptions,
+} from './shortTmpDir.js';
 export { Orchestrator } from './orchestrator.js';
 export { formatAttachmentsBlock } from './handoffMessage.js';
 export { PatrolEngine } from './patrolEngine.js';

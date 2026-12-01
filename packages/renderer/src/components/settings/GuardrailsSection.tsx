@@ -3,6 +3,8 @@ import { AlertTriangle, ChevronRight, Plus, RotateCcw, Save, Trash2 } from 'luci
 import {
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
+  MAX_WORKTREE_SETUP_COMMAND_LENGTH,
+  normalizeWorktreeLinkPaths,
   type MergeAuthority,
   type ReviewMode,
   type VerifyCommandConfig,
@@ -43,6 +45,21 @@ function areVerifyCommandsEqual(
   return true;
 }
 
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function parseRawWorktreeLinkPaths(raw: string): string[] {
+  return raw
+    .split(/[\r\n,]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
 export function GuardrailsSection() {
   const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
@@ -53,6 +70,16 @@ export function GuardrailsSection() {
   const [defaultBranch, setDefaultBranch] = useState(() => activeWorkspace?.defaultBranch ?? 'main');
   const [worktreeEnabled, setWorktreeEnabled] = useState(
     () => activeWorkspace?.worktreeEnabled ?? true,
+  );
+  const [worktreeLinkPathsText, setWorktreeLinkPathsText] = useState(
+    () => (activeWorkspace?.worktreeLinkPaths ?? []).join('\n'),
+  );
+  const [worktreeSetupCommand, setWorktreeSetupCommand] = useState(
+    () => activeWorkspace?.worktreeSetupCommand ?? '',
+  );
+  const [worktreeSetupCommandDirty, setWorktreeSetupCommandDirty] = useState(false);
+  const [shortTmpDirEnabled, setShortTmpDirEnabled] = useState(
+    () => activeWorkspace?.shortTmpDirEnabled ?? true,
   );
   const [blockGitPush, setBlockGitPush] = useState(
     () => activeWorkspace?.blockGitPush ?? true,
@@ -93,6 +120,10 @@ export function GuardrailsSection() {
     setName(ws.name);
     setDefaultBranch(ws.defaultBranch);
     setWorktreeEnabled(ws.worktreeEnabled);
+    setWorktreeLinkPathsText((ws.worktreeLinkPaths ?? []).join('\n'));
+    setWorktreeSetupCommand(ws.worktreeSetupCommand ?? '');
+    setWorktreeSetupCommandDirty(false);
+    setShortTmpDirEnabled(ws.shortTmpDirEnabled ?? true);
     setBlockGitPush(ws.blockGitPush ?? true);
     setBlockGitPushDirty(false);
     setWorktreeBaseDir(ws.worktreeBaseDir ?? '');
@@ -112,6 +143,14 @@ export function GuardrailsSection() {
     syncFromWorkspace(activeWorkspace);
   }, [activeWorkspace, syncFromWorkspace]);
 
+  const linkPathsValidation = useMemo(
+    () => normalizeWorktreeLinkPaths(parseRawWorktreeLinkPaths(worktreeLinkPathsText)),
+    [worktreeLinkPathsText],
+  );
+
+  const setupCommandTooLong = worktreeSetupCommand.length > MAX_WORKTREE_SETUP_COMMAND_LENGTH;
+  const hasValidationErrors = worktreeEnabled && (!linkPathsValidation.ok || setupCommandTooLong);
+
   const isDirty = useMemo(() => {
     if (!activeWorkspace) return false;
     const initialDraftWaitSeconds = Math.round(activeWorkspace.draftWaitMs / 1000);
@@ -119,11 +158,21 @@ export function GuardrailsSection() {
     const initialReviewMode = activeWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE;
     const initialMergeAuthority = activeWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
     const initialBlockGitPush = activeWorkspace.blockGitPush ?? true;
+    const initialShortTmpDir = activeWorkspace.shortTmpDirEnabled ?? true;
+    const initialLinkPaths = activeWorkspace.worktreeLinkPaths ?? [];
+    const initialSetupCommand = activeWorkspace.worktreeSetupCommand ?? '';
+
+    const linkPathsChanged =
+      !linkPathsValidation.ok ||
+      !areStringArraysEqual(linkPathsValidation.data, initialLinkPaths);
 
     return (
       name !== activeWorkspace.name ||
       defaultBranch !== activeWorkspace.defaultBranch ||
       worktreeEnabled !== activeWorkspace.worktreeEnabled ||
+      linkPathsChanged ||
+      (worktreeSetupCommandDirty && worktreeSetupCommand.trim() !== initialSetupCommand) ||
+      shortTmpDirEnabled !== initialShortTmpDir ||
       blockGitPush !== initialBlockGitPush ||
       worktreeBaseDir !== (activeWorkspace.worktreeBaseDir ?? '') ||
       autoStartPanes !== activeWorkspace.autoStartPanes ||
@@ -139,6 +188,10 @@ export function GuardrailsSection() {
     name,
     defaultBranch,
     worktreeEnabled,
+    linkPathsValidation,
+    worktreeSetupCommandDirty,
+    worktreeSetupCommand,
+    shortTmpDirEnabled,
     blockGitPush,
     worktreeBaseDir,
     autoStartPanes,
@@ -203,6 +256,7 @@ export function GuardrailsSection() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (hasValidationErrors) return;
     setSaving(true);
     try {
       const parsedStallMinutes = Number(stallTimeoutMinutes);
@@ -218,6 +272,11 @@ export function GuardrailsSection() {
         name: name.trim() || activeWorkspace.name,
         defaultBranch: defaultBranch.trim() || 'main',
         worktreeEnabled,
+        ...(linkPathsValidation.ok ? { worktreeLinkPaths: linkPathsValidation.data } : {}),
+        ...(worktreeSetupCommandDirty
+          ? { worktreeSetupCommand: worktreeSetupCommand.trim() || null }
+          : {}),
+        shortTmpDirEnabled,
         ...(blockGitPushDirty ? { blockGitPush } : {}),
         worktreeBaseDir: worktreeBaseDir.trim() || null,
         maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
@@ -287,20 +346,122 @@ export function GuardrailsSection() {
               </div>
             </div>
 
-            {/* Row 2: Worktree Isolation */}
+            {/* Row 2: Worktree Isolation + Pre-warm & Setup Hook */}
+            <div className="space-y-3.5 px-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {t('settings.policy.worktreeIsolation')}
+                  </div>
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.policy.worktreeIsolationHint')}
+                  </p>
+                </div>
+                <Switch
+                  data-testid="guardrails-worktree-enabled-switch"
+                  checked={worktreeEnabled}
+                  onChange={setWorktreeEnabled}
+                  aria-label={t('settings.policy.worktreeIsolation')}
+                />
+              </div>
+
+              {worktreeEnabled && (
+                <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40 p-3">
+                  <div>
+                    <label
+                      htmlFor="guardrails-worktree-link-paths-input"
+                      className="block text-xs font-medium text-[var(--text-primary)]"
+                    >
+                      {t('settings.policy.worktreeLinkPaths')}
+                    </label>
+                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                      {t('settings.policy.worktreeLinkPathsHint')}
+                    </p>
+                    <textarea
+                      id="guardrails-worktree-link-paths-input"
+                      data-testid="guardrails-worktree-link-paths"
+                      rows={2}
+                      value={worktreeLinkPathsText}
+                      onChange={(e) => setWorktreeLinkPathsText(e.target.value)}
+                      placeholder={t('settings.policy.worktreeLinkPathsPlaceholder')}
+                      aria-invalid={!linkPathsValidation.ok}
+                      className={`mt-1.5 font-mono-code resize-y ${INPUT_CLASS} ${
+                        !linkPathsValidation.ok
+                          ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
+                          : ''
+                      }`}
+                    />
+                    {!linkPathsValidation.ok && (
+                      <p
+                        data-testid="guardrails-worktree-link-paths-error"
+                        role="alert"
+                        className="mt-1 text-[0.6875rem] leading-relaxed [overflow-wrap:anywhere] text-rose-600 dark:text-rose-400"
+                      >
+                        {t('settings.policy.worktreeLinkPathInvalid', {
+                          detail: linkPathsValidation.errors[0] ?? '',
+                        })}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="guardrails-worktree-setup-command-input"
+                      className="block text-xs font-medium text-[var(--text-primary)]"
+                    >
+                      {t('settings.policy.worktreeSetupCommand')}
+                    </label>
+                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                      {t('settings.policy.worktreeSetupCommandHint')}
+                    </p>
+                    <input
+                      id="guardrails-worktree-setup-command-input"
+                      type="text"
+                      data-testid="guardrails-worktree-setup-command"
+                      value={worktreeSetupCommand}
+                      onChange={(e) => {
+                        setWorktreeSetupCommand(e.target.value);
+                        setWorktreeSetupCommandDirty(true);
+                      }}
+                      placeholder={t('settings.policy.worktreeSetupCommandPlaceholder')}
+                      aria-invalid={setupCommandTooLong}
+                      className={`mt-1.5 font-mono-code ${INPUT_CLASS} ${
+                        setupCommandTooLong
+                          ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
+                          : ''
+                      }`}
+                    />
+                    {setupCommandTooLong && (
+                      <p
+                        data-testid="guardrails-worktree-setup-command-error"
+                        role="alert"
+                        className="mt-1 text-[0.6875rem] leading-relaxed text-rose-600 dark:text-rose-400"
+                      >
+                        {t('settings.policy.worktreeSetupCommandTooLong', {
+                          max: MAX_WORKTREE_SETUP_COMMAND_LENGTH,
+                        })}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Row 3: Auto-isolate short TMPDIR */}
             <div className="flex items-center justify-between gap-4 px-4 py-3.5">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('settings.policy.worktreeIsolation')}
+                  {t('settings.policy.shortTmpDir')}
                 </div>
                 <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('settings.policy.worktreeIsolationHint')}
+                  {t('settings.policy.shortTmpDirHint')}
                 </p>
               </div>
               <Switch
-                checked={worktreeEnabled}
-                onChange={setWorktreeEnabled}
-                aria-label={t('settings.policy.worktreeIsolation')}
+                data-testid="guardrails-short-tmpdir-switch"
+                checked={shortTmpDirEnabled}
+                onChange={setShortTmpDirEnabled}
+                aria-label={t('settings.policy.shortTmpDir')}
               />
             </div>
 
@@ -694,7 +855,7 @@ export function GuardrailsSection() {
               <button
                 type="submit"
                 data-testid="save-guardrails-button"
-                disabled={saving}
+                disabled={saving || hasValidationErrors}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5" />

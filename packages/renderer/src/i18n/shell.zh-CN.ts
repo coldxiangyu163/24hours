@@ -266,6 +266,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'banners.pausedPatrolsCount': '巡检 ({count})',
   'banners.pausedPatrols': '巡检',
   'banners.pausedDisablesBlockGitPush': '关闭托管终端 git push 护栏（blockGitPush: false）',
+  'banners.pausedWorktreeSetupCommand': 'Worktree 初始化命令（worktreeSetupCommand）',
   'banners.nonLoopbackHostFallback': '非回环地址',
   'banners.insecureTitlePrefix': '高安全风险：Daemon 暴露在 ',
   'banners.insecureTitleMiddle': ' 且未配置 ',

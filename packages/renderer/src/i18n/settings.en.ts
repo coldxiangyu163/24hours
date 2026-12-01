@@ -120,6 +120,20 @@ export const SETTINGS_EN = {
   'settings.policy.worktreeIsolation': 'Worktree Isolation',
   'settings.policy.worktreeIsolationHint':
     'Isolate coding panes in a dedicated Git worktree per task branch.',
+  'settings.policy.worktreeLinkPaths': 'Worktree Pre-warm Link Paths',
+  'settings.policy.worktreeLinkPathsHint':
+    'Repository-relative POSIX paths (comma or newline separated, max 20) hard-linked into newly created worktrees without copying bytes (e.g. node_modules, .venv).',
+  'settings.policy.worktreeLinkPathsPlaceholder': 'node_modules',
+  'settings.policy.worktreeLinkPathInvalid': 'Invalid link path: {detail}',
+  'settings.policy.worktreeSetupCommand': 'Worktree Setup Command',
+  'settings.policy.worktreeSetupCommandHint':
+    'Optional shell command run once inside a newly created task worktree, protected by timeout and repository trust boundaries.',
+  'settings.policy.worktreeSetupCommandPlaceholder': 'pnpm install --offline --frozen-lockfile',
+  'settings.policy.worktreeSetupCommandTooLong':
+    'Setup command must be at most {max} characters.',
+  'settings.policy.shortTmpDir': 'Auto-isolate short TMPDIR',
+  'settings.policy.shortTmpDirHint':
+    'Allocates a dedicated <tmpdir>/24h-xxxxxx (0700) temporary directory per task/pane to avoid the 108-byte Chromium/Electron socket limit. Applies to newly started or restarted panes.',
   'settings.policy.blockGitPush': 'Block git push in managed panes',
   'settings.policy.blockGitPushHint':
     'Intercepts git push and send-pack at the managed PTY environment level without touching .git/hooks/ or Husky. Applies to newly started or restarted panes.',

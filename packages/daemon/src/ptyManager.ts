@@ -42,6 +42,7 @@ import {
   type PaneStatus,
   type StatusSignalSource,
   type Task,
+  type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
 import { execFileCapture, randomToken } from './execUtil.js';
@@ -58,6 +59,7 @@ import {
   type EnsureManagedShellInitResult,
 } from './gitShim.js';
 import type { CliScanner } from './scanner.js';
+import { ShortTmpDirManager } from './shortTmpDir.js';
 import type { DaemonStore } from './store.js';
 import { TerminalMirror, type PaneSnapshot } from './terminalMirror.js';
 
@@ -751,6 +753,8 @@ export interface PtyManagerOptions {
   restartBackoffBaseMs?: number;
   platform?: NodeJS.Platform;
   gitShimOptions?: EnsureGitShimOptions;
+  shortTmpDirManager?: ShortTmpDirManager;
+  shortTmpBaseDir?: string;
   callbacks?: PtyManagerCallbacks;
 }
 
@@ -1381,6 +1385,7 @@ export class PtyManager {
   private readonly windowsNativeGitExeError?: string;
   private readonly gitHooksDir: string;
   private readonly managedShellInit: EnsureManagedShellInitResult;
+  private readonly shortTmpDirManager: ShortTmpDirManager;
   private readonly silenceIdleMs: number;
   private readonly resizeRedrawGraceMs: number;
   private readonly restartBackoffBaseMs: number;
@@ -1418,6 +1423,12 @@ export class PtyManager {
     this.gitHooksDir = gitHooks.hooksDir;
 
     this.managedShellInit = ensureManagedShellInit(this.dataDir);
+    this.shortTmpDirManager =
+      options.shortTmpDirManager ??
+      new ShortTmpDirManager({
+        ...(options.shortTmpBaseDir ? { baseDir: options.shortTmpBaseDir } : {}),
+        platform: this.platform,
+      });
 
     const stallInterval = options.stallCheckIntervalMs ?? DEFAULT_STALL_CHECK_INTERVAL_MS;
     this.stallWatchdogTimer = setInterval(() => this.checkStalledPanes(), stallInterval);
@@ -1446,6 +1457,73 @@ export class PtyManager {
 
   getManagedShellInit(): EnsureManagedShellInitResult {
     return this.managedShellInit;
+  }
+
+  getShortTmpDirManager(): ShortTmpDirManager {
+    return this.shortTmpDirManager;
+  }
+
+  /**
+   * Builds a controlled subprocess environment for daemon-initiated hooks such as
+   * `worktreeSetupCommand`, applying the workspace's short `TMPDIR` and `git push`
+   * PATH/config guardrails consistently with managed PTY panes.
+   */
+  buildControlledCommandEnv(
+    workspace: WorkspaceConfig,
+    opts: { cwd: string; taskId?: string },
+  ): Record<string, string> {
+    const blockGitPush = workspace.blockGitPush !== false;
+    const shortTmpDirEnabled = workspace.shortTmpDirEnabled !== false;
+    const shortTmpDir =
+      shortTmpDirEnabled && opts.taskId
+        ? this.shortTmpDirManager.ensureTaskTmpDir(workspace.id, opts.taskId)
+        : undefined;
+
+    const scopedEnv: Record<string, string | undefined> = {
+      [HOOK_ENV_VARS.DAEMON_URL]: this.daemonUrl,
+      TWENTYFOUR_API_URL: this.daemonUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: workspace.id,
+      [HOOK_ENV_VARS.WORKTREE_PATH]: opts.cwd,
+      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: blockGitPush ? '1' : '0',
+      [HOOK_ENV_VARS.BLOCK_PUSH]: blockGitPush ? '1' : '0',
+      ...(this.realGitPath ? { [HOOK_ENV_VARS.REAL_GIT]: this.realGitPath } : {}),
+      ...(opts.taskId ? { [HOOK_ENV_VARS.TASK_ID]: opts.taskId } : {}),
+      ...(shortTmpDir
+        ? {
+            TMPDIR: shortTmpDir,
+            ...(this.platform === 'win32' ? { TEMP: shortTmpDir, TMP: shortTmpDir } : {}),
+          }
+        : {}),
+    };
+
+    const merged = mergeEnvWithPrependedPath(
+      process.env,
+      [scopedEnv],
+      this.cliBinDir,
+      this.platform,
+    );
+    const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, this.platform);
+    let withGitGuard = cleaned;
+    if (blockGitPush) {
+      const pushUrlKeys = new Set<string>(
+        queryRepoRemotePushUrlKeys(this.realGitPath, opts.cwd, cleaned),
+      );
+      if (workspace.repoPath && resolve(workspace.repoPath) !== resolve(opts.cwd)) {
+        for (const key of queryRepoRemotePushUrlKeys(
+          this.realGitPath,
+          workspace.repoPath,
+          cleaned,
+        )) {
+          pushUrlKeys.add(key);
+        }
+      }
+      withGitGuard = injectGitPushBlockedConfigEnv(
+        cleaned,
+        this.platform,
+        Array.from(pushUrlKeys),
+      );
+    }
+    return injectManagedShellEnv(withGitGuard, this.managedShellInit, this.cliBinDir, this.platform);
   }
 
   getActivePaneCount(): number {
@@ -2283,6 +2361,12 @@ export class PtyManager {
     const workspace = this.store.getWorkspace(pane.workspaceId);
     const blockGitPush = workspace?.blockGitPush !== false;
     this.assertGitPushGuardReady(blockGitPush);
+    const shortTmpDirEnabled = workspace?.shortTmpDirEnabled !== false;
+    const shortTmpDir = shortTmpDirEnabled
+      ? session.state.activeTaskId
+        ? this.shortTmpDirManager.ensureTaskTmpDir(pane.workspaceId, session.state.activeTaskId)
+        : this.shortTmpDirManager.ensurePaneTmpDir(pane.workspaceId, pane.id)
+      : undefined;
     const scopedEnv: Record<string, string | undefined> = {
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
@@ -2301,6 +2385,12 @@ export class PtyManager {
       ...(session.state.activeTaskId ? { [HOOK_ENV_VARS.TASK_ID]: session.state.activeTaskId } : {}),
       ...(session.activeBranchName ? { [HOOK_ENV_VARS.BRANCH_NAME]: session.activeBranchName } : {}),
       ...(this.authToken ? { [HOOK_ENV_VARS.AUTH_TOKEN]: this.authToken } : {}),
+      ...(shortTmpDir
+        ? {
+            TMPDIR: shortTmpDir,
+            ...(this.platform === 'win32' ? { TEMP: shortTmpDir, TMP: shortTmpDir } : {}),
+          }
+        : {}),
     };
 
     const sanitizedPaneEnv = pane.env
@@ -2877,6 +2967,7 @@ export class PtyManager {
 
     // Final capture in case the CLI flushed session logs right as it exited
     this.capturePaneSessionFromLog(session);
+    this.shortTmpDirManager.cleanupPaneTmpDir(workspaceId, paneId);
 
     session.state.pid = undefined;
     session.state.status = 'exited';
@@ -2961,6 +3052,7 @@ export class PtyManager {
     if (purgeSessionData) {
       this.purgePaneSessionFiles(paneId);
     }
+    this.shortTmpDirManager.cleanupPaneTmpDir(workspaceId, paneId);
   }
 
   stopWorkspacePanes(workspaceId: string): void {
@@ -2979,6 +3071,7 @@ export class PtyManager {
         }
       }
     }
+    this.shortTmpDirManager.cleanupWorkspaceTmpDirs(workspaceId);
   }
 
   interruptPane(workspaceId: string, paneId: string): PaneRuntimeState {
@@ -3604,5 +3697,6 @@ export class PtyManager {
     for (const session of [...this.sessions.values()]) {
       this.removePaneSession(session.workspaceId, session.paneId, { purgeSessionData: false });
     }
+    this.shortTmpDirManager.cleanupAll();
   }
 }

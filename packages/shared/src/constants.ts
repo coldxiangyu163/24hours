@@ -40,6 +40,12 @@ export const DEFAULT_PATROL_DEDUP_SECONDS = 600 as const;
 export const DEFAULT_PATROL_TIMEOUT_MS = 30_000 as const;
 export const DEFAULT_VERIFY_TIMEOUT_MS = 300_000 as const;
 
+/** Worktree dependency pre-warming and setup command limits. */
+export const MAX_WORKTREE_LINK_PATHS = 20 as const;
+export const MAX_WORKTREE_LINK_PATH_LENGTH = 256 as const;
+export const MAX_WORKTREE_SETUP_COMMAND_LENGTH = 2048 as const;
+export const DEFAULT_WORKTREE_SETUP_TIMEOUT_MS = 120_000 as const;
+
 /** OSC code used for structured pane status signaling (compatible with Herdr OSC 7501). */
 export const OSC_STATUS_CODE = 7501 as const;
 
