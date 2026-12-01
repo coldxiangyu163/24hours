@@ -57,6 +57,7 @@ export function GuardrailsSection() {
   const [blockGitPush, setBlockGitPush] = useState(
     () => activeWorkspace?.blockGitPush ?? true,
   );
+  const [blockGitPushDirty, setBlockGitPushDirty] = useState(false);
   const [worktreeBaseDir, setWorktreeBaseDir] = useState(
     () => activeWorkspace?.worktreeBaseDir ?? '',
   );
@@ -93,6 +94,7 @@ export function GuardrailsSection() {
     setDefaultBranch(ws.defaultBranch);
     setWorktreeEnabled(ws.worktreeEnabled);
     setBlockGitPush(ws.blockGitPush ?? true);
+    setBlockGitPushDirty(false);
     setWorktreeBaseDir(ws.worktreeBaseDir ?? '');
     setMaxReviewRounds(ws.maxReviewRounds);
     setReviewMode(ws.reviewMode ?? DEFAULT_REVIEW_MODE);
@@ -216,7 +218,7 @@ export function GuardrailsSection() {
         name: name.trim() || activeWorkspace.name,
         defaultBranch: defaultBranch.trim() || 'main',
         worktreeEnabled,
-        blockGitPush,
+        ...(blockGitPushDirty ? { blockGitPush } : {}),
         worktreeBaseDir: worktreeBaseDir.trim() || null,
         maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
         reviewMode,
@@ -316,7 +318,10 @@ export function GuardrailsSection() {
                 <Switch
                   data-testid="guardrails-block-git-push-switch"
                   checked={blockGitPush}
-                  onChange={setBlockGitPush}
+                  onChange={(checked) => {
+                    setBlockGitPush(checked);
+                    setBlockGitPushDirty(true);
+                  }}
                   aria-label={t('settings.policy.blockGitPush')}
                 />
               </div>

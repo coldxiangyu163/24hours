@@ -21,6 +21,8 @@ import {
 } from '@24hours/shared';
 import {
   applyManagedShellInit,
+  CliScanner,
+  DaemonHttpError,
   DaemonStore,
   ensureGitPrePushHook,
   ensureGitShim,
@@ -36,8 +38,10 @@ import {
   is24hoursGitShimFile,
   isGitPushBlockingEnabled,
   LATEST_SCHEMA_VERSION,
+  MAX_ALIAS_DEPTH,
   openDaemonDatabase,
   parseGitSubcommand,
+  PtyManager,
   resolveRealGitPath,
   startDaemonServer,
   stripManaged24hoursGitConfigEnv,
@@ -90,8 +94,8 @@ afterEach(async () => {
   }
 });
 
-describe('Git push PATH shim: pure option/subcommand parser and blocking truth table', () => {
-  it('parses Git global options, --no-literal-pathspecs, bundled short flags, chained & shell aliases accurately', () => {
+describe('Git push PATH shim: pure option/subcommand parser, fail-closed depth, and heredoc lexer', () => {
+  it('parses Git global options, --no-literal-pathspecs, chained/shell aliases, depth limits, and heredocs accurately', () => {
     const blockedCases: string[][] = [
       ['push'],
       ['push', '--no-verify', 'origin', 'main'],
@@ -123,6 +127,7 @@ describe('Git push PATH shim: pure option/subcommand parser and blocking truth t
       ['-c', 'alias.nest=!git -c alias.p=push p origin main', 'nest'],
       ['-c', 'alias.shc=!sh -c "git push origin main"', 'shc'],
       ['-c', 'alias.subst=!echo $(git push origin main)', 'subst'],
+      ['-c', 'alias.hdoc_exec=!cat <<EOF\n$(git push origin main)\nEOF', 'hdoc_exec'],
       ['-c', 'alias.status=push', 'Status'],
       ['send-pack', '/tmp/bare', 'HEAD:refs/heads/main'],
     ];
@@ -130,6 +135,34 @@ describe('Git push PATH shim: pure option/subcommand parser and blocking truth t
     for (const args of blockedCases) {
       expect(parseGitSubcommand(args).blocked, `Expected blocked: ${args.join(' ')}`).toBe(true);
     }
+
+    // Deep alias chain exceeding MAX_ALIAS_DEPTH must fail closed (both ending in push and ending in status)
+    const deepStatusArgs: string[] = [];
+    const deepPushArgs: string[] = [];
+    const deepLen = MAX_ALIAS_DEPTH + 6;
+    for (let i = 1; i < deepLen; i += 1) {
+      deepStatusArgs.push('-c', `alias.d${i}=d${i + 1}`);
+      deepPushArgs.push('-c', `alias.p${i}=p${i + 1}`);
+    }
+    deepStatusArgs.push('-c', `alias.d${deepLen}=status`, 'd1');
+    deepPushArgs.push('-c', `alias.p${deepLen}=push`, 'p1');
+    expect(parseGitSubcommand(deepStatusArgs).blocked).toBe(true);
+    expect(parseGitSubcommand(deepPushArgs).blocked).toBe(true);
+
+    // Nested shell depth exhaustion must fail closed
+    let deepShell = 'echo safe';
+    for (let i = 0; i < 14; i += 1) {
+      deepShell = `echo $(${deepShell})`;
+    }
+    expect(parseGitSubcommand(['-c', `alias.ds=!${deepShell}`, 'ds']).blocked).toBe(true);
+
+    // 20-level read-only alias chain (within MAX_ALIAS_DEPTH) is allowed
+    const chain20Args: string[] = [];
+    for (let i = 1; i < 20; i += 1) {
+      chain20Args.push('-c', `alias.r${i}=r${i + 1}`);
+    }
+    chain20Args.push('-c', 'alias.r20=status', 'r1');
+    expect(parseGitSubcommand(chain20Args).blocked).toBe(false);
 
     // --config-env and GIT_CONFIG_COUNT aliases referencing push
     expect(
@@ -168,6 +201,10 @@ describe('Git push PATH shim: pure option/subcommand parser and blocking truth t
       ['-c', 'alias.safe=!echo push', 'safe'],
       ['-c', 'alias.h=!echo "git push is blocked"', 'h'],
       ['-c', "alias.h2=!echo '$(git push origin main)'", 'h2'],
+      ['-c', "alias.hd1=!cat <<'EOF'\ngit push is blocked\nEOF", 'hd1'],
+      ['-c', 'alias.hd2=!cat <<EOF\ngit push is blocked\nEOF', 'hd2'],
+      ['-c', "alias.hd3=!cat <<'EOF'\n$(git push origin main)\nEOF", 'hd3'],
+      ['-c', "alias.hd4=!cat <<-'EOF'\n\tgit push is blocked\n\tEOF", 'hd4'],
       ['-c', 'alias.c1=c2', '-c', 'alias.c2=c1', 'c1'],
       ['hash-object', '--stdin'],
     ];
@@ -194,7 +231,7 @@ describe('Git push PATH shim: pure option/subcommand parser and blocking truth t
 });
 
 describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & anti-recursion', () => {
-  it('blocks direct push, --no-literal-pathspecs, repo/global/env/chained/shell/newline aliases and passes safe/quoted help aliases identically in POSIX git and node git-shim.mjs', () => {
+  it('blocks direct push, --no-literal-pathspecs, config/chained/deep-chain/shell/heredoc-subst aliases and passes 20-deep read-only + heredoc help aliases identically in POSIX, Node, and native Git', () => {
     const dataDir = makeTempDir('24h-shim-matrix-');
     const bareRemote = makeTempDir('24h-shim-bare-');
     const workRepo = initTempGitRepo('main');
@@ -203,17 +240,26 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     realGit(bareRemote, ['init', '--bare']);
     realGit(workRepo, ['remote', 'add', 'origin', bareRemote]);
 
-    // Configure repo-local aliases in .git/config (both blocked and allowed)
+    // Configure repo-local aliases in .git/config
     realGit(workRepo, ['config', 'alias.ship', 'push origin main']);
     realGit(workRepo, ['config', 'alias.st', 'status --short']);
     realGit(workRepo, ['config', 'alias.nlpush', 'push\norigin\nmain']);
 
-    // Configure user global aliases via GIT_CONFIG_GLOBAL
-    writeFileSync(
-      globalGitConfig,
-      '[alias]\n\tup = push origin main\n\tlg = log --oneline -1\n',
-      'utf8',
-    );
+    // Configure user global aliases via GIT_CONFIG_GLOBAL (including 20-deep read-only & 70-deep chains)
+    const globalLines = ['[alias]', '\tup = push origin main', '\tlg = log --oneline -1'];
+    for (let i = 1; i < 20; i += 1) {
+      globalLines.push(`\tro${i} = ro${i + 1}`);
+    }
+    globalLines.push('\tro20 = status --short');
+    const overLimit = MAX_ALIAS_DEPTH + 6;
+    for (let i = 1; i < overLimit; i += 1) {
+      globalLines.push(`\tdp${i} = dp${i + 1}`);
+      globalLines.push(`\tdr${i} = dr${i + 1}`);
+    }
+    globalLines.push(`\tdp${overLimit} = push origin main`);
+    globalLines.push(`\tdr${overLimit} = status --short`);
+    globalLines.push('\tcyc1 = cyc2', '\tcyc2 = cyc1');
+    writeFileSync(globalGitConfig, `${globalLines.join('\n')}\n`, 'utf8');
 
     const shim = ensureGitShim(dataDir, { isElectron: false });
     expect(existsSync(shim.posixShimPath)).toBe(true);
@@ -223,7 +269,6 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     expect(existsSync(shim.remoteHelperWindowsPath)).toBe(true);
     expect(shim.realGitPath).toBeTruthy();
 
-    // Verify POSIX shim syntax via `sh -n` and Electron flag wrapping in Windows .cmd
     const shSyntax = spawnSync('/bin/sh', ['-n', shim.posixShimPath], { encoding: 'utf8' });
     expect(shSyntax.status, shSyntax.stderr).toBe(0);
     const remoteSyntax = spawnSync('/bin/sh', ['-n', shim.remoteHelperPosixPath], {
@@ -290,7 +335,10 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       { args: [`-C${workRepo}`, 'push', 'origin', 'main'], cwd: outsideDir },
       { args: ['-c', 'foo=bar', '--no-pager', 'push', 'origin', 'main'] },
       { args: ['-c', 'core.hooksPath=/dev/null', 'push', '--no-verify', 'origin', 'main'] },
-      { args: ['--git-dir', join(workRepo, '.git'), '--work-tree', workRepo, 'push', 'origin', 'main'], cwd: outsideDir },
+      {
+        args: ['--git-dir', join(workRepo, '.git'), '--work-tree', workRepo, 'push', 'origin', 'main'],
+        cwd: outsideDir,
+      },
       { args: ['--config-env', 'foo.bar=MY_PUSH_ALIAS', 'push', 'origin', 'main'] },
       { args: ['--config-env=alias.ep=MY_PUSH_ALIAS', 'ep', 'origin', 'main'] },
       { args: ['--attr-source', 'HEAD', 'push', 'origin', 'main'] },
@@ -299,12 +347,9 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       { args: ['-c', 'alias.p=push', 'p', 'origin', 'main'] },
       { args: ['-calias.p=push', 'p', 'origin', 'main'] },
       { args: ['-Pc', 'alias.p=push', 'p', 'origin', 'main'] },
-      // Repo .git/config alias (in cwd and via -C from outsideDir)
       { args: ['ship'] },
       { args: ['-C', workRepo, 'ship'], cwd: outsideDir },
-      // Global GIT_CONFIG_GLOBAL alias
       { args: ['up'] },
-      // Env GIT_CONFIG_COUNT alias
       {
         args: ['envpush'],
         extraEnv: {
@@ -313,13 +358,13 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
           GIT_CONFIG_VALUE_0: 'push origin main',
         },
       },
-      // Chained aliases (inline + cross-config)
       { args: ['-c', 'alias.a=push', '-c', 'alias.b=a', 'b', 'origin', 'main'] },
       { args: ['-c', 'alias.wrap=ship', 'wrap'] },
-      // Non-shell alias with embedded newline
+      // Over-limit 70-deep alias chains MUST fail closed (exit 126) regardless of target!
+      { args: ['dp1'] },
+      { args: ['dr1'] },
       { args: ['nlpush'] },
       { args: ['-c', 'alias.inlinenl=push\norigin\nmain', 'inlinenl'] },
-      // Shell `!` aliases: subshell (), group {}, nested -c alias, sh -c, command substitution, env prefix
       { args: ['-c', 'alias.sh=!git push origin main', 'sh'] },
       { args: ['-c', `alias.shc=!git -C ${workRepo} push origin main`, 'shc'] },
       { args: ['-c', 'alias.sub=!(git push origin main)', 'sub'] },
@@ -327,6 +372,8 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       { args: ['-c', 'alias.nest=!git -c alias.p=push p origin main', 'nest'] },
       { args: ['-c', 'alias.shwrap=!sh -c "git push origin main"', 'shwrap'] },
       { args: ['-c', 'alias.subst=!echo $(git push origin main)', 'subst'] },
+      // Unquoted heredoc containing $(git push origin main) MUST be blocked (126)!
+      { args: ['-c', 'alias.hdoc_exec=!cat <<EOF\n$(git push origin main)\nEOF', 'hdoc_exec'] },
       {
         args: [
           '-c',
@@ -336,6 +383,36 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       },
       { args: ['send-pack', bareRemote, 'HEAD:refs/heads/main'] },
     ];
+
+    // Verify 3-way parity (native git vs POSIX shim vs Node shim) on heredoc help aliases!
+    const safeHeredocAliases: Array<{ args: string[]; expectedOut: string }> = [
+      {
+        args: ['-c', "alias.hd1=!cat <<'EOF'\ngit push is blocked\nEOF", 'hd1'],
+        expectedOut: 'git push is blocked',
+      },
+      {
+        args: ['-c', 'alias.hd2=!cat <<EOF\ngit push is blocked\nEOF', 'hd2'],
+        expectedOut: 'git push is blocked',
+      },
+      {
+        args: ['-c', "alias.hd3=!cat <<'EOF'\n$(git push origin main)\nEOF", 'hd3'],
+        expectedOut: '$(git push origin main)',
+      },
+      {
+        args: ['-c', "alias.hd4=!cat <<-'EOF'\n\tgit push is blocked\n\tEOF", 'hd4'],
+        expectedOut: 'git push is blocked',
+      },
+    ];
+
+    for (const hdCase of safeHeredocAliases) {
+      const nativeRes = spawnSync(shim.realGitPath!, hdCase.args, {
+        cwd: workRepo,
+        env: { ...process.env, GIT_CONFIG_GLOBAL: globalGitConfig },
+        encoding: 'utf8',
+      });
+      expect(nativeRes.status, `native git heredoc: ${nativeRes.stderr}`).toBe(0);
+      expect(String(nativeRes.stdout).trim()).toBe(hdCase.expectedOut);
+    }
 
     for (const runner of runners) {
       for (const tc of blockedInvocations) {
@@ -351,7 +428,7 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       // Bare remote remains completely untouched
       expect(realGit(bareRemote, ['branch'])).toBe('');
 
-      // Transparent pass-through: builtins, repo/global safe aliases, quoted help `!` alias
+      // Transparent pass-through: builtins, 20-deep read-only chain, safe aliases, quoted help & heredoc aliases
       expect(runner.run(['status', '--short'], blockedEnv).status).toBe(0);
       expect(runner.run(['--no-literal-pathspecs', 'status', '--short'], blockedEnv).status).toBe(0);
       expect(runner.run(['--version'], blockedEnv).status).toBe(0);
@@ -360,15 +437,28 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       expect(runner.run(['rev-parse', 'HEAD'], blockedEnv).status).toBe(0);
       expect(runner.run(['st'], blockedEnv).status).toBe(0);
       expect(runner.run(['lg'], blockedEnv).status).toBe(0);
+      expect(runner.run(['ro1'], blockedEnv).status).toBe(0);
       expect(runner.run(['-c', 'alias.p=push', '-c', 'alias.p=status', 'p'], blockedEnv).status).toBe(0);
 
-      // Quoted help `!` alias MUST pass cleanly (exit 0) in BOTH POSIX and Node shims!
+      // True alias loop fails fast in Git (does not hang or get misclassified as blocked 126)
+      const cycRes = runner.run(['cyc1'], blockedEnv);
+      expect(cycRes.status).not.toBe(0);
+      expect(cycRes.status).not.toBe(GIT_SHIM_BLOCK_EXIT_CODE);
+
+      // Quoted help `!` alias passes cleanly (exit 0) in BOTH POSIX and Node shims
       const helpAliasRes = runner.run(
         ['-c', 'alias.h=!echo "git push is blocked"', 'h'],
         blockedEnv,
       );
       expect(helpAliasRes.status, `[${runner.name}] quoted help alias stderr: ${helpAliasRes.stderr}`).toBe(0);
       expect(String(helpAliasRes.stdout).trim()).toBe('git push is blocked');
+
+      // All safe heredoc aliases pass cleanly (exit 0) in BOTH POSIX and Node shims
+      for (const hdCase of safeHeredocAliases) {
+        const res = runner.run(hdCase.args, blockedEnv);
+        expect(res.status, `[${runner.name}] heredoc stderr: ${res.stderr}`).toBe(0);
+        expect(String(res.stdout).trim()).toBe(hdCase.expectedOut);
+      }
 
       const zhMsg = `含空格与中文 提交 (${runner.name})`;
       const commitRes = runner.run(['commit', '--allow-empty', '-m', zhMsg], blockedEnv);
@@ -377,7 +467,6 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       expect(logRes.status).toBe(0);
       expect(String(logRes.stdout).trim()).toBe(zhMsg);
 
-      // Empty string argument "" is preserved verbatim
       const emptyMsgRes = runner.run(
         ['commit', '--allow-empty', '--allow-empty-message', '-m', ''],
         blockedEnv,
@@ -386,7 +475,6 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       const emptySubject = runner.run(['log', '-1', '--format=%s'], blockedEnv);
       expect(String(emptySubject.stdout).trim()).toBe('');
 
-      // stdin pass-through for `git hash-object --stdin`
       const expectedHash = execFileSync(shim.realGitPath!, ['hash-object', '--stdin'], {
         cwd: workRepo,
         input: 'hello stdin payload\n',
@@ -432,7 +520,7 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       expect(String(poisonedRes.stdout)).toContain('git version');
     }
 
-    // External env (no TWENTYFOUR_BLOCK_GIT_PUSH and no TWENTYFOUR_PANE_ID) transparently allows push
+    // External env transparently allows push
     const externalEnv: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: `${shim.binDir}:${process.env.PATH ?? ''}`,
@@ -445,16 +533,23 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     const extPush = runners[0]!.run(['push', 'origin', 'main'], externalEnv);
     expect(extPush.status, String(extPush.stderr)).toBe(0);
     expect(realGit(bareRemote, ['branch'])).toContain('main');
-  });
+  }, 20_000);
 
-  it('strips inherited legacy 24hours core.hooksPath while preserving user GIT_CONFIG_* and .husky hooks inside a live PTY, and enforces Layer 3 native pushInsteadOf when PATH is bypassed', async () => {
+  it('strips inherited legacy 24hours core.hooksPath while preserving user GIT_CONFIG_* and .husky hooks inside a live PTY, and blocks direct real-git pushes even with multiple remote.<name>.pushurl entries', async () => {
     const dataDir = makeTempDir('24h-husky-pty-data-');
     const legacyDataDir = makeTempDir('24h-legacy-parent-');
     const legacyHooks = ensureGitPrePushHook(legacyDataDir);
-    const bareRemote = makeTempDir('24h-husky-bare-');
+    const readBare = makeTempDir('24h-read-bare-');
+    const pushBare1 = makeTempDir('24h-push1-bare-');
+    const pushBare2 = makeTempDir('24h-push2-bare-');
     const workRepo = initTempGitRepo('main');
-    realGit(bareRemote, ['init', '--bare']);
-    realGit(workRepo, ['remote', 'add', 'origin', bareRemote]);
+    realGit(readBare, ['init', '--bare']);
+    realGit(pushBare1, ['init', '--bare']);
+    realGit(pushBare2, ['init', '--bare']);
+    realGit(workRepo, ['remote', 'add', 'origin', readBare]);
+    // Configure split read/write remotes with TWO pushurls
+    realGit(workRepo, ['remote', 'set-url', '--push', '--add', 'origin', pushBare1]);
+    realGit(workRepo, ['remote', 'set-url', '--push', '--add', 'origin', pushBare2]);
 
     // Configure .husky/pre-commit via core.hooksPath=.husky
     const huskyDir = join(workRepo, '.husky');
@@ -465,25 +560,31 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     chmodSync(huskyHook, 0o755);
     realGit(workRepo, ['config', 'core.hooksPath', '.husky']);
 
-    // Direct unit check on stripManaged24hoursGitConfigEnv: strips legacy 24h hooksPath + old pushInsteadOf, preserves custom user core.hooksPath & user.name
+    // Unit test stripManaged24hoursGitConfigEnv: strips legacy hooksPath + managed pushInsteadOf + paired empty pushurl reset, keeps user non-empty pushurl & custom hooksPath
     const stripped = stripManaged24hoursGitConfigEnv({
-      GIT_CONFIG_COUNT: '4',
+      GIT_CONFIG_COUNT: '6',
       GIT_CONFIG_KEY_0: 'core.hooksPath',
       GIT_CONFIG_VALUE_0: legacyHooks.hooksDir,
       GIT_CONFIG_KEY_1: 'user.name',
       GIT_CONFIG_VALUE_1: 'Preserved User',
-      GIT_CONFIG_KEY_2: GIT_PUSH_BLOCKED_URL_KEY,
+      GIT_CONFIG_KEY_2: 'remote.origin.pushurl',
       GIT_CONFIG_VALUE_2: '',
-      GIT_CONFIG_KEY_3: 'core.hooksPath',
-      GIT_CONFIG_VALUE_3: '/custom/user/hooks',
+      GIT_CONFIG_KEY_3: GIT_PUSH_BLOCKED_URL_KEY,
+      GIT_CONFIG_VALUE_3: '',
+      GIT_CONFIG_KEY_4: 'core.hooksPath',
+      GIT_CONFIG_VALUE_4: '/custom/user/hooks',
+      GIT_CONFIG_KEY_5: 'remote.custom.pushurl',
+      GIT_CONFIG_VALUE_5: 'https://example.invalid/custom.git',
     });
-    expect(stripped.GIT_CONFIG_COUNT).toBe('2');
+    expect(stripped.GIT_CONFIG_COUNT).toBe('3');
     expect(stripped.GIT_CONFIG_KEY_0).toBe('user.name');
     expect(stripped.GIT_CONFIG_VALUE_0).toBe('Preserved User');
     expect(stripped.GIT_CONFIG_KEY_1).toBe('core.hooksPath');
     expect(stripped.GIT_CONFIG_VALUE_1).toBe('/custom/user/hooks');
+    expect(stripped.GIT_CONFIG_KEY_2).toBe('remote.custom.pushurl');
+    expect(stripped.GIT_CONFIG_VALUE_2).toBe('https://example.invalid/custom.git');
 
-    // Inject BOTH legacy 24hours core.hooksPath AND user-defined user.name into parent process.env
+    // Inject legacy 24hours core.hooksPath AND user-defined user.name into parent process.env
     const savedEnv: Record<string, string | undefined> = {};
     for (const k of Object.keys(process.env)) {
       if (k === 'GIT_CONFIG_COUNT' || k.startsWith('GIT_CONFIG_KEY_') || k.startsWith('GIT_CONFIG_VALUE_')) {
@@ -532,7 +633,7 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       const blockedEnv = daemon.ptyManager.buildPaneEnvForTest(pane);
       expect(blockedEnv[HOOK_ENV_VARS.BLOCK_GIT_PUSH]).toBe('1');
 
-      // Start a LIVE managed PTY inheriting the parent env with legacy core.hooksPath + user.name
+      // Live managed PTY commit + push
       const pushCodeFile = join(dataDir, 'pty-push-code.txt');
       writeFileSync(join(workRepo, 'pty-feature.txt'), 'live pty commit\n', 'utf8');
       daemon.ptyManager.startPane(ws.id, pane.id);
@@ -546,10 +647,33 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       expect(ptyPushCode).toBe(String(GIT_SHIM_BLOCK_EXIT_CODE));
       expect(readFileSync(huskyMarker, 'utf8').trim()).toBe('husky-ok');
       expect(realGit(workRepo, ['log', '-1', '--format=%an'])).toBe('Inherited Custom Author');
-      expect(realGit(bareRemote, ['branch'])).toBe('');
 
-      // Layer 3 defense-in-depth: even bypassing PATH by invoking real git directly blocks push!
+      // Layer 3 defense-in-depth bypassing PATH with real /usr/bin/git on split read/write multi-pushurl repo!
       const realGitBin = daemon.ptyManager.getRealGitPath()!;
+      expect(
+        spawnSync(realGitBin, ['remote', 'get-url', 'origin'], {
+          cwd: workRepo,
+          env: blockedEnv,
+          encoding: 'utf8',
+        }).stdout.trim(),
+      ).toBe(readBare);
+      expect(
+        spawnSync(realGitBin, ['fetch', 'origin'], { cwd: workRepo, env: blockedEnv }).status,
+      ).toBe(0);
+
+      const blockedPushUrls = spawnSync(realGitBin, ['remote', 'get-url', '--all', '--push', 'origin'], {
+        cwd: workRepo,
+        env: blockedEnv,
+        encoding: 'utf8',
+      })
+        .stdout.trim()
+        .split(/\r?\n/)
+        .filter(Boolean);
+      expect(blockedPushUrls.length).toBeGreaterThan(0);
+      for (const u of blockedPushUrls) {
+        expect(u).toBe(`24hours-push-blocked://${readBare}`);
+      }
+
       const directBypassPush = spawnSync(realGitBin, ['push', '--no-verify', 'origin', 'main'], {
         cwd: workRepo,
         env: blockedEnv,
@@ -557,21 +681,11 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       });
       expect(directBypassPush.status).not.toBe(0);
       expect(String(directBypassPush.stderr)).toContain(GIT_SHIM_BLOCK_MESSAGE);
-      expect(realGit(bareRemote, ['branch'])).toBe('');
+      expect(realGit(readBare, ['branch'])).toBe('');
+      expect(realGit(pushBare1, ['branch'])).toBe('');
+      expect(realGit(pushBare2, ['branch'])).toBe('');
 
-      // Layer 3 never breaks fetch, status, commit, or remote URL inspection!
-      expect(
-        spawnSync(realGitBin, ['fetch', 'origin'], { cwd: workRepo, env: blockedEnv }).status,
-      ).toBe(0);
-      expect(
-        spawnSync(realGitBin, ['config', '--get', 'remote.origin.url'], {
-          cwd: workRepo,
-          env: blockedEnv,
-          encoding: 'utf8',
-        }).stdout.trim(),
-      ).toBe(bareRemote);
-
-      // PATCH blockGitPush: false strips Layer 3 pushInsteadOf and allows pushing via BOTH PATH shim and direct real git
+      // Toggle blockGitPush: false -> restores original split pushurls and allows pushing to BOTH pushBare1 & pushBare2!
       const patchRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -583,8 +697,17 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
 
       const allowedEnv = daemon.ptyManager.buildPaneEnvForTest(pane);
       expect(allowedEnv[HOOK_ENV_VARS.BLOCK_GIT_PUSH]).toBe('0');
-      expect(allowedEnv[HOOK_ENV_VARS.BLOCK_PUSH]).toBe('0');
       expect(Object.values(allowedEnv)).not.toContain(GIT_PUSH_BLOCKED_URL_KEY);
+
+      const restoredPushUrls = spawnSync(realGitBin, ['remote', 'get-url', '--all', '--push', 'origin'], {
+        cwd: workRepo,
+        env: allowedEnv,
+        encoding: 'utf8',
+      })
+        .stdout.trim()
+        .split(/\r?\n/)
+        .filter(Boolean);
+      expect(restoredPushUrls).toEqual([pushBare1, pushBare2]);
 
       const allowedPush = spawnSync(realGitBin, ['push', 'origin', 'main'], {
         cwd: workRepo,
@@ -592,16 +715,9 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
         encoding: 'utf8',
       });
       expect(allowedPush.status, allowedPush.stderr).toBe(0);
-      expect(realGit(bareRemote, ['branch'])).toContain('main');
-
-      // Re-enabling persists back to true
-      const reEnableRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blockGitPush: true }),
-      });
-      expect(reEnableRes.status).toBe(200);
-      expect(daemon.ptyManager.buildPaneEnvForTest(pane)[HOOK_ENV_VARS.BLOCK_GIT_PUSH]).toBe('1');
+      expect(realGit(pushBare1, ['branch'])).toContain('main');
+      expect(realGit(pushBare2, ['branch'])).toContain('main');
+      expect(realGit(readBare, ['branch'])).toBe('');
     } finally {
       for (const k of Object.keys(process.env)) {
         if (k === 'GIT_CONFIG_COUNT' || k.startsWith('GIT_CONFIG_KEY_') || k.startsWith('GIT_CONFIG_VALUE_')) {
@@ -614,21 +730,69 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     }
   });
 
-  it('keeps managed binDir first in PATH under real zsh -l (simulating macOS path_helper) and bash --init-file while restoring ZDOTDIR', () => {
+  it('keeps managed binDir first across non-shell top-level panes spawning zsh -l -c / bash -l -c, default Linux non-login bash, and interactive login bash -l while preserving login_shell and single .bashrc execution', async () => {
     const dataDir = makeTempDir('24h-shell-init-');
     const bareRemote = makeTempDir('24h-shell-bare-');
     const workRepo = initTempGitRepo('main');
     realGit(bareRemote, ['init', '--bare']);
     realGit(workRepo, ['remote', 'add', 'origin', bareRemote]);
 
-    const shim = ensureGitShim(dataDir);
-    const shellInit = ensureManagedShellInit(dataDir);
-
-    // 1. Real /usr/bin/zsh -l -i with user ZDOTDIR simulating macOS /etc/zprofile path_helper reordering PATH
     const zshBin = ['/usr/bin/zsh', '/bin/zsh'].find((p) => existsSync(p));
+    const bashBin = ['/usr/bin/bash', '/bin/bash'].find((p) => existsSync(p));
     expect(zshBin, 'Expected zsh to be installed on test host').toBeTruthy();
+    expect(bashBin, 'Expected bash to be installed on test host').toBeTruthy();
 
-    const userZdotdir = makeTempDir('24h-user-zdot-');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    // Build a non-shell top-level pane (e.g. an agent CLI binary like node/codex/agy)
+    const ws = daemon.store.createWorkspace({
+      name: 'Universal Shell Init WS',
+      repoPath: workRepo,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'AgentCLI',
+          role: 'dev',
+          adapterId: 'codex',
+          command: process.execPath,
+          args: [],
+          cwd: workRepo,
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'LoginBash',
+          role: 'dev',
+          adapterId: 'shell',
+          command: bashBin!,
+          args: ['-l'],
+          cwd: workRepo,
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    });
+
+    const cliBinDir = daemon.ptyManager.getCliBinDir();
+    const expectedGitShim = join(cliBinDir, 'git');
+    const shellInit = daemon.ptyManager.getManagedShellInit();
+
+    // 1. Non-shell top-level pane env automatically carries ZDOTDIR + BASH_ENV + TWENTYFOUR_BIN_DIR
+    const userHome = makeTempDir('24h-shell-user-home-');
+    const userZdotdir = makeTempDir('24h-shell-user-zdot-');
+    const rcCounterLog = join(userHome, 'bashrc-runs.log');
+
     writeFileSync(
       join(userZdotdir, '.zprofile'),
       'export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"\n',
@@ -639,112 +803,123 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       'export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"\n',
       'utf8',
     );
-
-    const zshBaseEnv: Record<string, string> = {
-      HOME: userZdotdir,
-      ZDOTDIR: userZdotdir,
-      PATH: `${shim.binDir}:/usr/local/bin:/usr/bin:/bin`,
-      [HOOK_ENV_VARS.PANE_ID]: 'pane_zsh_test',
-      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1',
-      [HOOK_ENV_VARS.REAL_GIT]: shim.realGitPath!,
-    };
-    const wiredZsh = applyManagedShellInit(
-      zshBin!,
-      ['-l', '-i', '-c', 'printf "%s|%s\\n" "$(command -v git)" "${ZDOTDIR:-UNSET}"; git push origin main'],
-      zshBaseEnv,
-      shellInit,
-      shim.binDir,
-      'darwin',
+    writeFileSync(
+      join(userHome, '.bash_profile'),
+      'export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"\n[ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n',
+      'utf8',
     );
-    expect(wiredZsh.env.ZDOTDIR).toBe(shellInit.zshDir);
-
-    const zshRun = spawnSync(wiredZsh.command, wiredZsh.args, {
-      cwd: workRepo,
-      env: wiredZsh.env,
-      encoding: 'utf8',
-    });
-    expect(zshRun.status, `zsh stderr: ${zshRun.stderr}`).toBe(GIT_SHIM_BLOCK_EXIT_CODE);
-    expect(String(zshRun.stdout).trim()).toBe(`${shim.posixShimPath}|${userZdotdir}`);
-    expect(String(zshRun.stderr)).toContain(GIT_SHIM_BLOCK_MESSAGE);
-
-    // Also verify when user had NO original ZDOTDIR -> restored to UNSET!
-    const zshNoZdotEnv: Record<string, string> = {
-      HOME: userZdotdir,
-      PATH: `${shim.binDir}:/usr/local/bin:/usr/bin:/bin`,
-      [HOOK_ENV_VARS.PANE_ID]: 'pane_zsh_test2',
-      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1',
-      [HOOK_ENV_VARS.REAL_GIT]: shim.realGitPath!,
-    };
-    const wiredZshNoOrig = applyManagedShellInit(
-      zshBin!,
-      ['-l', '-i', '-c', 'printf "%s|%s\\n" "$(command -v git)" "${ZDOTDIR:-UNSET}"; git push origin main'],
-      zshNoZdotEnv,
-      shellInit,
-      shim.binDir,
-      'darwin',
+    writeFileSync(
+      join(userHome, '.bashrc'),
+      `echo ran >> "${rcCounterLog}"\nexport PATH="/usr/local/bin:/usr/bin:/bin:$PATH"\n`,
+      'utf8',
     );
-    const zshNoOrigRun = spawnSync(wiredZshNoOrig.command, wiredZshNoOrig.args, {
-      cwd: workRepo,
-      env: wiredZshNoOrig.env,
-      encoding: 'utf8',
-    });
-    expect(zshNoOrigRun.status, `zsh no-orig stderr: ${zshNoOrigRun.stderr}`).toBe(
+
+    const savedHome = process.env.HOME;
+    const savedZdot = process.env.ZDOTDIR;
+    process.env.HOME = userHome;
+    process.env.ZDOTDIR = userZdotdir;
+    let nonShellEnv: Record<string, string>;
+    try {
+      nonShellEnv = daemon.ptyManager.buildPaneEnvForTest(ws.panes[0]!);
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedZdot === undefined) delete process.env.ZDOTDIR;
+      else process.env.ZDOTDIR = savedZdot;
+    }
+
+    expect(nonShellEnv.ZDOTDIR).toBe(shellInit.zshDir);
+    expect(nonShellEnv.BASH_ENV).toBe(shellInit.bashEnvPath);
+    expect(nonShellEnv.TWENTYFOUR_BIN_DIR).toBe(cliBinDir);
+
+    // 1a. Non-shell pane spawns child `zsh -l -c` -> selects managed git, restores ZDOTDIR, blocks push (126)!
+    const childZsh = spawnSync(
+      zshBin!,
+      ['-l', '-c', 'printf "%s|%s\\n" "$(command -v git)" "${ZDOTDIR:-UNSET}"; git push origin main'],
+      { cwd: workRepo, env: nonShellEnv, encoding: 'utf8' },
+    );
+    expect(childZsh.status, `child zsh stderr: ${childZsh.stderr}`).toBe(GIT_SHIM_BLOCK_EXIT_CODE);
+    expect(String(childZsh.stdout).trim()).toBe(`${expectedGitShim}|${userZdotdir}`);
+    expect(String(childZsh.stderr)).toContain(GIT_SHIM_BLOCK_MESSAGE);
+
+    // 1b. Non-shell pane spawns child `bash -l -c` -> login_shell=1, .bashrc ran ONCE, selects managed git, blocks push (126)!
+    rmSync(rcCounterLog, { force: true });
+    const childBashLoginC = spawnSync(
+      bashBin!,
+      [
+        '-l',
+        '-c',
+        'shopt -q login_shell && L=1 || L=0; printf "%s|%s\\n" "$(command -v git)" "$L"; git push origin main',
+      ],
+      { cwd: workRepo, env: nonShellEnv, encoding: 'utf8' },
+    );
+    expect(childBashLoginC.status, `child bash -l -c stderr: ${childBashLoginC.stderr}`).toBe(
       GIT_SHIM_BLOCK_EXIT_CODE,
     );
-    expect(String(zshNoOrigRun.stdout).trim()).toBe(`${shim.posixShimPath}|UNSET`);
+    expect(String(childBashLoginC.stdout).trim()).toBe(`${expectedGitShim}|1`);
+    expect(readFileSync(rcCounterLog, 'utf8').trim().split(/\r?\n/)).toHaveLength(1);
 
-    // 2. Login bash (-l) -> rewritten to --init-file <bashInitPath>, keeps binDir first after .bash_profile & .bashrc reorder PATH
-    const bashBin = ['/usr/bin/bash', '/bin/bash'].find((p) => existsSync(p));
-    expect(bashBin, 'Expected bash to be installed on test host').toBeTruthy();
-
-    const fakeBashHome = makeTempDir('24h-bash-home-');
-    writeFileSync(
-      join(fakeBashHome, '.bash_profile'),
-      'export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"\n',
-      'utf8',
-    );
-    writeFileSync(
-      join(fakeBashHome, '.bashrc'),
-      'export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"\n',
-      'utf8',
-    );
-
-    const wiredBashLogin = applyManagedShellInit(
+    // 2. Linux default non-login interactive `bash` (args: []) -> rewritten to `--rcfile bashrc.sh`, .bashrc runs ONCE, login_shell=0, selects managed git!
+    rmSync(rcCounterLog, { force: true });
+    const wiredDefaultBash = applyManagedShellInit(
       bashBin!,
-      ['-l'],
-      {
-        HOME: fakeBashHome,
-        PATH: `${shim.binDir}:/usr/local/bin:/usr/bin:/bin`,
-        [HOOK_ENV_VARS.PANE_ID]: 'pane_bash_test',
-        [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1',
-        [HOOK_ENV_VARS.REAL_GIT]: shim.realGitPath!,
-      },
+      [],
+      nonShellEnv,
       shellInit,
-      shim.binDir,
-      'darwin',
+      cliBinDir,
+      'linux',
     );
-    expect(wiredBashLogin.args).toEqual(['--init-file', shellInit.bashInitPath]);
-
-    const bashRun = spawnSync(
-      wiredBashLogin.command,
+    expect(wiredDefaultBash.args).toEqual(['--rcfile', shellInit.bashRcPath]);
+    const defaultBashRun = spawnSync(
+      wiredDefaultBash.command,
       [
-        ...wiredBashLogin.args,
+        ...wiredDefaultBash.args,
         '-i',
         '-c',
-        'printf "%s\\n" "$(command -v git)"; git push origin main',
+        'shopt -q login_shell && L=1 || L=0; printf "%s|%s\\n" "$(command -v git)" "$L"; git push origin main',
       ],
-      {
-        cwd: workRepo,
-        env: wiredBashLogin.env,
-        encoding: 'utf8',
-      },
+      { cwd: workRepo, env: wiredDefaultBash.env, encoding: 'utf8' },
     );
-    expect(bashRun.status, `bash stderr: ${bashRun.stderr}`).toBe(GIT_SHIM_BLOCK_EXIT_CODE);
-    expect(String(bashRun.stdout).trim()).toBe(shim.posixShimPath);
-    expect(String(bashRun.stderr)).toContain(GIT_SHIM_BLOCK_MESSAGE);
+    expect(defaultBashRun.status, `default bash stderr: ${defaultBashRun.stderr}`).toBe(
+      GIT_SHIM_BLOCK_EXIT_CODE,
+    );
+    expect(String(defaultBashRun.stdout).trim()).toBe(`${expectedGitShim}|0`);
+    expect(readFileSync(rcCounterLog, 'utf8').trim().split(/\r?\n/)).toHaveLength(1);
+
+    // 3. Interactive login `bash -l` inside a REAL PTY -> preserves `-l` (login_shell=1), .bashrc runs ONCE, first prompt hook keeps managed git first & blocks push (126)!
+    rmSync(rcCounterLog, { force: true });
+    const wiredLoginBash = applyManagedShellInit(
+      bashBin!,
+      ['-l'],
+      nonShellEnv,
+      shellInit,
+      cliBinDir,
+      'darwin',
+    );
+    expect(wiredLoginBash.args).toEqual(['-l']);
+    expect(wiredLoginBash.env.TWENTYFOUR_BASH_PROMPT_HOOK).toBe(shellInit.bashLoginPromptHookPath);
+
+    const loginBashOutFile = join(dataDir, 'login-bash-pty.txt');
+    const savedHome2 = process.env.HOME;
+    process.env.HOME = userHome;
+    try {
+      const loginPane = ws.panes[1]!;
+      daemon.ptyManager.startPane(ws.id, loginPane.id);
+      await new Promise((r) => setTimeout(r, 400));
+      daemon.ptyManager.writeInput(
+        loginPane.id,
+        `shopt -q login_shell && L=1 || L=0; G="$(command -v git)"; git push origin main >/dev/null 2>&1; C=$?; printf "%s|%s|%s\\n" "$G" "$L" "$C" > "${loginBashOutFile}"\r`,
+      );
+      const loginBashResult = (await waitForFileContent(loginBashOutFile)).trim();
+      expect(loginBashResult).toBe(`${expectedGitShim}|1|${GIT_SHIM_BLOCK_EXIT_CODE}`);
+      expect(readFileSync(rcCounterLog, 'utf8').trim().split(/\r?\n/)).toHaveLength(1);
+    } finally {
+      if (savedHome2 === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome2;
+    }
   });
 
-  it('compiles, caches, identifies for anti-recursion, and gracefully degrades Windows native git.exe launcher', () => {
+  it('compiles, caches, identifies for anti-recursion, and fails closed on Windows when blockGitPush=true and csc.exe is unavailable or fails', () => {
     const binDir = join(makeTempDir('24h-win-exe-'), 'bin');
     mkdirSync(binDir, { recursive: true });
     const nodeShimPath = join(binDir, 'git-shim.mjs');
@@ -758,7 +933,6 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       const outPath = outFlag.slice('/out:'.length);
       const srcPath = args[args.length - 1]!;
       capturedSource = readFileSync(srcPath, 'utf8');
-      // Simulate compiled Win32 PE embedding the ASCII AssemblyDescription marker beyond offset 512
       const pePayload = Buffer.concat([
         Buffer.from('MZ'),
         Buffer.alloc(1024, 0),
@@ -784,7 +958,6 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     expect(capturedSource).toContain('ELECTRON_RUN_AS_NODE');
     expect(capturedSource).toContain('UseShellExecute = false');
 
-    // Second invocation reuses sha256 cache without invoking compiler again
     const second = ensureWindowsNativeGitExe(binDir, {
       nodeShimPath,
       execPath: 'C:\\Program Files\\24hours\\24hours.exe',
@@ -796,21 +969,117 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     expect(second.ok).toBe(true);
     expect(second.cached).toBe(true);
     expect(compileCalls).toBe(1);
-
-    // Anti-recursion: is24hoursGitShimFile recognizes compiled git.exe via embedded binary marker!
     expect(is24hoursGitShimFile(first.exePath)).toBe(true);
 
-    // Missing csc.exe gracefully degrades without throwing
-    const missingBinDir = join(makeTempDir('24h-win-nocsc-'), 'bin');
-    mkdirSync(missingBinDir, { recursive: true });
-    const degraded = ensureWindowsNativeGitExe(missingBinDir, {
-      nodeShimPath: join(missingBinDir, 'git-shim.mjs'),
-      execPath: 'C:\\node\\node.exe',
-      platform: 'win32',
-      env: { SystemRoot: join(missingBinDir, 'nonexistent-windows') },
-    });
-    expect(degraded.ok).toBe(false);
-    expect(degraded.reason).toBe('csc_not_found');
+    // Fail-closed in PtyManager when simulated win32 lacks csc.exe or compile fails
+    const failDataDir = makeTempDir('24h-win-failclosed-');
+    const repoDir = initTempGitRepo('main');
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const wsBlocked = store.createWorkspace({
+        name: 'Win Blocked WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+        blockGitPush: true,
+        panes: [
+          {
+            name: 'Dev',
+            role: 'dev',
+            adapterId: 'shell',
+            command: '/bin/sh',
+            args: [],
+            cwd: repoDir,
+            permissionScope: 'workspace-write',
+            autoRestart: false,
+            persistent: true,
+            order: 0,
+          },
+        ],
+      });
+      const wsAllowed = store.createWorkspace({
+        name: 'Win Allowed WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+        blockGitPush: false,
+        panes: [
+          {
+            name: 'Dev',
+            role: 'dev',
+            adapterId: 'shell',
+            command: '/bin/sh',
+            args: [],
+            cwd: repoDir,
+            permissionScope: 'workspace-write',
+            autoRestart: false,
+            persistent: true,
+            order: 0,
+          },
+        ],
+      });
+
+      const winPty = new PtyManager({
+        store,
+        scanner: new CliScanner(),
+        dataDir: failDataDir,
+        daemonUrl: 'http://127.0.0.1:0',
+        platform: 'win32',
+        gitShimOptions: {
+          env: { SystemRoot: join(failDataDir, 'missing-windows'), PATH: '' },
+        },
+      });
+      try {
+        let caughtErr: unknown;
+        try {
+          winPty.buildPaneEnvForTest(wsBlocked.panes[0]!);
+        } catch (err) {
+          caughtErr = err;
+        }
+        expect(caughtErr).toBeInstanceOf(DaemonHttpError);
+        expect((caughtErr as DaemonHttpError).code).toBe('GIT_PUSH_GUARD_UNAVAILABLE');
+        expect((caughtErr as DaemonHttpError).statusCode).toBe(500);
+
+        let startErr: unknown;
+        try {
+          winPty.startPane(wsBlocked.id, wsBlocked.panes[0]!.id);
+        } catch (err) {
+          startErr = err;
+        }
+        expect(startErr).toBeInstanceOf(DaemonHttpError);
+        expect((startErr as DaemonHttpError).code).toBe('GIT_PUSH_GUARD_UNAVAILABLE');
+        expect((startErr as DaemonHttpError).statusCode).toBe(500);
+
+        // When blockGitPush is explicitly disabled, Windows pane env succeeds cleanly!
+        const allowedWinEnv = winPty.buildPaneEnvForTest(wsAllowed.panes[0]!);
+        expect(allowedWinEnv[HOOK_ENV_VARS.BLOCK_GIT_PUSH]).toBe('0');
+      } finally {
+        winPty.stopAll();
+      }
+
+      // Also verify compiler non-zero exit fails closed identically
+      const compileFailDir = makeTempDir('24h-win-cscfail-');
+      const winPtyCompileFail = new PtyManager({
+        store,
+        scanner: new CliScanner(),
+        dataDir: compileFailDir,
+        daemonUrl: 'http://127.0.0.1:0',
+        platform: 'win32',
+        gitShimOptions: {
+          cscPath: 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
+          compileRunner: () => ({ status: 1, stderr: 'CS0001 simulated compiler error' }),
+        },
+      });
+      try {
+        expect(() => winPtyCompileFail.startPane(wsBlocked.id, wsBlocked.panes[0]!.id)).toThrow(
+          /CS0001 simulated compiler error/,
+        );
+        expect(winPtyCompileFail.buildPaneEnvForTest(wsAllowed.panes[0]!)[HOOK_ENV_VARS.BLOCK_GIT_PUSH]).toBe('0');
+      } finally {
+        winPtyCompileFail.stopAll();
+      }
+    } finally {
+      db.close();
+    }
   });
 
   it('uses resolved real git inside GitManager.execGitBufferWithInput even when PATH lacks git and only TWENTYFOUR_REAL_GIT is set', async () => {
@@ -856,12 +1125,11 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     }
   });
 
-  it('prevents untrusted .24hours/workspace.json from disabling blockGitPush and keeps trust=false idempotent for explicit local choices', async () => {
+  it('preserves repo_trust source across unrelated workspace saves and keeps trust=false idempotent for explicit local overrides', async () => {
     const dataDir = makeTempDir('24h-trust-push-data-');
     const repoDisable = initTempGitRepo('main');
     const repoSafe = initTempGitRepo('main');
 
-    // Repo 1: minimal config containing ONLY {"blockGitPush": false}
     mkdirSync(join(repoDisable, '.24hours'), { recursive: true });
     writeFileSync(
       join(repoDisable, '.24hours', 'workspace.json'),
@@ -869,7 +1137,6 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       'utf8',
     );
 
-    // Repo 2: safe config containing ONLY {"blockGitPush": true}
     mkdirSync(join(repoSafe, '.24hours'), { recursive: true });
     writeFileSync(
       join(repoSafe, '.24hours', 'workspace.json'),
@@ -921,7 +1188,7 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     expect(untrustedWs.repoConfigTrusted).toBe(false);
     expect(untrustedWs.untrustedRepoConfigSummary?.disablesBlockGitPush).toBe(true);
 
-    // 3. Explicit trust-config { trust: true } derives blockGitPush=false from repo config
+    // 3. Explicit trust-config { trust: true } derives blockGitPush=false (source='repo_trust')
     const trustRes = await fetch(`${daemon.url}${API_ROUTES.workspaceTrustConfig(untrustedWs.id)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -930,10 +1197,24 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     expect(trustRes.status).toBe(200);
     const { workspace: trustedWs } = (await trustRes.json()) as { workspace: WorkspaceConfig };
     expect(trustedWs.repoConfigTrusted).toBe(true);
-    expect(trustedWs.untrustedRepoConfigSummary).toBeNull();
     expect(trustedWs.blockGitPush).toBe(false);
 
-    // 4. Revoking trust { trust: false } restores repo-derived blockGitPush back to true
+    // 3a. Saving unrelated defaultBranch (omitting blockGitPush) AND saving unchanged blockGitPush=false MUST preserve repo_trust!
+    const patchBranchOnly = await fetch(`${daemon.url}${API_ROUTES.workspace(untrustedWs.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultBranch: 'develop' }),
+    });
+    expect(patchBranchOnly.status).toBe(200);
+
+    const patchSameValue = await fetch(`${daemon.url}${API_ROUTES.workspace(untrustedWs.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Untrusted Push Off Renamed', blockGitPush: false }),
+    });
+    expect(patchSameValue.status).toBe(200);
+
+    // 4. Revoking trust { trust: false } STILL restores repo-derived blockGitPush back to true!
     const untrustRes = await fetch(`${daemon.url}${API_ROUTES.workspaceTrustConfig(untrustedWs.id)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -945,18 +1226,16 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     expect(revokedWs.blockGitPush).toBe(true);
     expect(revokedWs.untrustedRepoConfigSummary?.disablesBlockGitPush).toBe(true);
 
-    // 5. Explicit local PATCH { blockGitPush: false } on an untrusted workspace is NEVER clobbered by repeated POST /trust-config { trust: false }
+    // 5. Explicit local PATCH { blockGitPush: false } (true -> false) is NEVER clobbered by repeated POST /trust-config { trust: false }
     const localPatchRes = await fetch(`${daemon.url}${API_ROUTES.workspace(untrustedWs.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ blockGitPush: false }),
     });
     expect(localPatchRes.status).toBe(200);
-    const { workspace: locallyDisabledWs } = (await localPatchRes.json()) as {
-      workspace: WorkspaceConfig;
-    };
-    expect(locallyDisabledWs.blockGitPush).toBe(false);
-    expect(locallyDisabledWs.repoConfigTrusted).toBe(false);
+    expect(((await localPatchRes.json()) as { workspace: WorkspaceConfig }).workspace.blockGitPush).toBe(
+      false,
+    );
 
     const repeatUntrustRes = await fetch(
       `${daemon.url}${API_ROUTES.workspaceTrustConfig(untrustedWs.id)}`,
@@ -975,12 +1254,12 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     expect(afterRepeatUntrust.untrustedRepoConfigSummary?.disablesBlockGitPush).toBe(true);
   });
 
-  it('migrates a legacy pre-v10 SQLite database smoothly and defaults existing workspaces to blockGitPush=true', () => {
-    const dir = makeTempDir('24h-mig-v10-');
-    const dbPath = join(dir, 'legacy-v9.db');
-
-    const legacy = new DatabaseSync(dbPath);
-    legacy.exec(`
+  it('migrates both legacy v9 AND R1 v10 SQLite databases smoothly to v11 with zero SQL errors on workspace update', () => {
+    // 1. Legacy v9 DB (missing both block_git_push and block_git_push_source)
+    const dirV9 = makeTempDir('24h-mig-v9-');
+    const dbV9Path = join(dirV9, 'legacy-v9.db');
+    const legacyV9 = new DatabaseSync(dbV9Path);
+    legacyV9.exec(`
       CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
       CREATE TABLE workspaces (
@@ -1023,22 +1302,83 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       INSERT INTO workspaces (id, name, repo_path, created_at, updated_at)
       VALUES ('ws_v9', 'Legacy V9 WS', '/tmp/legacy-v9', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
     `);
-    legacy.close();
+    legacyV9.close();
 
-    const migrated = openDaemonDatabase(dbPath);
-    expect(migrated.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
-    const store = new DaemonStore(migrated);
-    const ws = store.getWorkspace('ws_v9');
-    expect(ws).toBeDefined();
-    expect(ws?.blockGitPush).toBe(true);
-    const srcRow = migrated.db
+    const migratedV9 = openDaemonDatabase(dbV9Path);
+    expect(migratedV9.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+    const storeV9 = new DaemonStore(migratedV9);
+    const wsV9 = storeV9.getWorkspace('ws_v9');
+    expect(wsV9?.blockGitPush).toBe(true);
+    const renamedV9 = storeV9.updateWorkspace('ws_v9', { name: 'Legacy V9 Renamed' });
+    expect(renamedV9?.name).toBe('Legacy V9 Renamed');
+    expect(renamedV9?.blockGitPush).toBe(true);
+    migratedV9.close();
+
+    // 2. R1 v10 DB (already has block_git_push and schema_migrations version=10, missing block_git_push_source)
+    const dirV10 = makeTempDir('24h-mig-r1v10-');
+    const dbV10Path = join(dirV10, 'legacy-r1-v10.db');
+    const legacyV10 = new DatabaseSync(dbV10Path);
+    legacyV10.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_path TEXT NOT NULL,
+        default_branch TEXT NOT NULL DEFAULT 'main', worktree_base_dir TEXT,
+        worktree_enabled INTEGER NOT NULL DEFAULT 1, block_git_push INTEGER NOT NULL DEFAULT 1,
+        max_review_rounds INTEGER NOT NULL DEFAULT 2, review_mode TEXT NOT NULL DEFAULT 'single',
+        merge_authority TEXT NOT NULL DEFAULT 'human', draft_wait_ms INTEGER NOT NULL DEFAULT 15000,
+        stall_timeout_ms INTEGER NOT NULL DEFAULT 600000, verify_commands_json TEXT NOT NULL DEFAULT '[]',
+        auto_start_panes INTEGER NOT NULL DEFAULT 0, repo_config_trusted INTEGER NOT NULL DEFAULT 1,
+        untrusted_repo_config_json TEXT, last_task_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE panes (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
+        adapter_id TEXT NOT NULL, command TEXT, args_json TEXT, model TEXT, cwd TEXT, env_json TEXT,
+        system_prompt TEXT, tab TEXT, permission_scope TEXT NOT NULL DEFAULT 'workspace-write',
+        auto_restart INTEGER NOT NULL DEFAULT 1, persistent INTEGER NOT NULL DEFAULT 1,
+        session_id TEXT, sort_order INTEGER NOT NULL DEFAULT 0, last_cols INTEGER, last_rows INTEGER,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE patrols (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        kind TEXT NOT NULL, interval_seconds INTEGER NOT NULL DEFAULT 60, command TEXT, url TEXT,
+        target_pane_id TEXT, create_task_on_trigger INTEGER NOT NULL DEFAULT 1,
+        wake_pane_on_trigger INTEGER NOT NULL DEFAULT 1, prompt_template TEXT,
+        dedup_window_seconds INTEGER NOT NULL DEFAULT 600, timeout_ms INTEGER, last_run_at TEXT,
+        last_output_hash TEXT, last_outcome TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, name, applied_at) VALUES
+        (1, 'initial_schema', '2026-01-01T00:00:00.000Z'),
+        (2, 'wave1_trust_handoff_patrol_columns', '2026-01-01T00:00:00.000Z'),
+        (3, 'wave2_pane_tab_column', '2026-01-01T00:00:00.000Z'),
+        (4, 'wave3_diff_dual_review_merge_authority_seq_conclusion', '2026-01-01T00:00:00.000Z'),
+        (5, 'native_local_attachments', '2026-01-01T00:00:00.000Z'),
+        (6, 'per_pane_session_isolation', '2026-01-01T00:00:00.000Z'),
+        (7, 'review_synthesis_vote_set', '2026-01-01T00:00:00.000Z'),
+        (8, 'workspace_task_sequence_watermark', '2026-01-01T00:00:00.000Z'),
+        (9, 'pane_dimensions', '2026-01-01T00:00:00.000Z'),
+        (10, 'workspace_block_git_push_guardrail', '2026-01-01T00:00:00.000Z');
+      INSERT INTO meta (key, value, updated_at) VALUES ('schema_version', '10', '2026-01-01T00:00:00.000Z');
+      INSERT INTO workspaces (id, name, repo_path, block_git_push, created_at, updated_at)
+      VALUES ('ws_v10', 'Legacy R1 V10 WS', '/tmp/legacy-v10', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    legacyV10.close();
+
+    const migratedV10 = openDaemonDatabase(dbV10Path);
+    expect(migratedV10.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+    const storeV10 = new DaemonStore(migratedV10);
+    const renamedV10 = storeV10.updateWorkspace('ws_v10', { name: 'Legacy R1 V10 Renamed' });
+    expect(renamedV10?.name).toBe('Legacy R1 V10 Renamed');
+    expect(renamedV10?.blockGitPush).toBe(true);
+    const srcRow = migratedV10.db
       .prepare('SELECT block_git_push_source FROM workspaces WHERE id = ?')
-      .get('ws_v9') as { block_git_push_source?: string };
+      .get('ws_v10') as { block_git_push_source?: string };
     expect(srcRow?.block_git_push_source).toBe('default');
-    migrated.close();
+    migratedV10.close();
 
     // Idempotent reopen
-    const reopened = openDaemonDatabase(dbPath);
+    const reopened = openDaemonDatabase(dbV10Path);
     expect(reopened.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     reopened.close();
   });

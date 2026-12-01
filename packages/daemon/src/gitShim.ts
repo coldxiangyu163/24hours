@@ -27,7 +27,7 @@ export const GIT_SHIM_BLOCK_EXIT_CODE = 126;
 export const GIT_SHIM_BLOCK_MESSAGE =
   '[24hours guardrail] git push is blocked inside 24hours-managed panes. Commit locally and merge via Merge Gate; push manually from an external terminal.';
 
-const MAX_ALIAS_DEPTH = 16;
+export const MAX_ALIAS_DEPTH = 64;
 const MAX_SHELL_DEPTH = 12;
 
 const BLOCKED_SUBCOMMANDS = new Set(['push', 'send-pack']);
@@ -241,6 +241,8 @@ export interface EnsureGitShimResult {
   binDir: string;
   posixShimPath: string;
   windowsShimPath: string;
+  windowsExePath?: string;
+  windowsExeError?: string;
   windowsNativeExePath?: string;
   windowsNativeExeResult?: EnsureWindowsNativeGitExeResult;
   nodeShimPath: string;
@@ -252,6 +254,9 @@ export interface EnsureGitShimResult {
 export interface EnsureManagedShellInitResult {
   shellInitDir: string;
   zshDir: string;
+  bashEnvPath: string;
+  bashRcPath: string;
+  bashLoginPromptHookPath: string;
   bashInitPath: string;
 }
 
@@ -571,14 +576,159 @@ function readBacktickSubstitution(input: string, openIdx: number): { body: strin
   return { body, endIdx: input.length - 1 };
 }
 
+interface PendingHeredoc {
+  delimiter: string;
+  quoted: boolean;
+  stripTabs: boolean;
+}
+
+function extractSubstitutionsFromHeredocBody(body: string, substitutions: string[]): void {
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!;
+    if (ch === '\\' && i + 1 < body.length) {
+      const next = body[i + 1]!;
+      if (next === '$' || next === '`' || next === '\\' || next === '\n') {
+        i += 1;
+        continue;
+      }
+    }
+    if (ch === '$' && body[i + 1] === '(') {
+      if (body[i + 2] === '(') {
+        i += 1;
+      } else {
+        const { body: subBody, endIdx } = readDollarCommandSubstitution(body, i + 1);
+        substitutions.push(subBody);
+        i = endIdx;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      const { body: subBody, endIdx } = readBacktickSubstitution(body, i);
+      substitutions.push(subBody);
+      i = endIdx;
+    }
+  }
+}
+
+function parseHeredocSpec(
+  input: string,
+  startIdx: number,
+): { spec: PendingHeredoc | null; nextIdx: number } {
+  let idx = startIdx;
+  let stripTabs = false;
+  if (input[idx] === '-') {
+    stripTabs = true;
+    idx += 1;
+  }
+  while (idx < input.length && (input[idx] === ' ' || input[idx] === '\t')) {
+    idx += 1;
+  }
+  let delimiter = '';
+  let quoted = false;
+  let q: '"' | "'" | null = null;
+  while (idx < input.length) {
+    const ch = input[idx]!;
+    if (q === "'") {
+      if (ch === "'") q = null;
+      else delimiter += ch;
+      idx += 1;
+      continue;
+    }
+    if (q === '"') {
+      if (ch === '"') {
+        q = null;
+      } else if (ch === '\\' && idx + 1 < input.length) {
+        const next = input[idx + 1]!;
+        if (next === '"' || next === '\\') {
+          delimiter += next;
+          idx += 2;
+          continue;
+        }
+        delimiter += ch;
+      } else {
+        delimiter += ch;
+      }
+      idx += 1;
+      continue;
+    }
+    if (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === '\r' ||
+      ch === '\n' ||
+      ch === ';' ||
+      ch === '&' ||
+      ch === '|' ||
+      ch === '(' ||
+      ch === ')' ||
+      ch === '<' ||
+      ch === '>'
+    ) {
+      break;
+    }
+    if (ch === "'" || ch === '"') {
+      quoted = true;
+      q = ch;
+      idx += 1;
+      continue;
+    }
+    if (ch === '\\' && idx + 1 < input.length) {
+      quoted = true;
+      delimiter += input[idx + 1]!;
+      idx += 2;
+      continue;
+    }
+    delimiter += ch;
+    idx += 1;
+  }
+  return {
+    spec: delimiter.length > 0 ? { delimiter, quoted, stripTabs } : null,
+    nextIdx: idx,
+  };
+}
+
+function consumePendingHeredocs(
+  input: string,
+  newlineIdx: number,
+  pendingHeredocs: PendingHeredoc[],
+  substitutions: string[],
+): number {
+  let pos = newlineIdx + 1;
+  while (pendingHeredocs.length > 0 && pos <= input.length) {
+    const hd = pendingHeredocs.shift()!;
+    const bodyLines: string[] = [];
+    while (pos <= input.length) {
+      if (pos >= input.length) {
+        pos = input.length;
+        break;
+      }
+      const nextNl = input.indexOf('\n', pos);
+      const rawLine = nextNl === -1 ? input.slice(pos) : input.slice(pos, nextNl);
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      const candidate = hd.stripTabs ? line.replace(/^\t+/, '') : line;
+      pos = nextNl === -1 ? input.length : nextNl + 1;
+      if (candidate === hd.delimiter) {
+        break;
+      }
+      bodyLines.push(line);
+    }
+    if (!hd.quoted && bodyLines.length > 0) {
+      extractSubstitutionsFromHeredocBody(bodyLines.join('\n'), substitutions);
+    }
+  }
+  return pos - 1;
+}
+
 /**
  * Quote-aware POSIX shell command lexer that splits simple commands across separators
- * (`;`, `&&`, `||`, `|`, `&`, `(`, `)`, `\n`) and extracts nested `$(...)` / `` `...` ``
- * command substitutions while keeping single/double quoted string arguments verbatim.
+ * (`;`, `&&`, `||`, `|`, `&`, `(`, `)`, `\n`), treats here-document bodies (`<<` / `<<-`)
+ * as data (still scanning unquoted heredoc bodies for `$(...)` / `` `...` ``), and extracts
+ * nested command substitutions while keeping quoted string arguments verbatim.
  */
 function lexShellCommands(input: string): ShellLexResult {
   const commands: string[][] = [];
   const substitutions: string[] = [];
+  const pendingHeredocs: PendingHeredoc[] = [];
   let currentCmd: string[] = [];
   let currentWord = '';
   let inWord = false;
@@ -655,9 +805,28 @@ function lexShellCommands(input: string): ShellLexResult {
     }
 
     if (ch === '#' && !inWord) {
-      // Shell comment runs until newline
+      // Shell comment runs until newline (leave newline to trigger pending heredocs)
       while (i < input.length && input[i] !== '\n') i += 1;
-      flushCmd();
+      if (i < input.length && input[i] === '\n') {
+        i -= 1;
+      } else {
+        flushCmd();
+      }
+      continue;
+    }
+
+    if (ch === '<' && input[i + 1] === '<') {
+      flushWord();
+      if (input[i + 2] === '<') {
+        // Here-string `<<<` (not a here-document)
+        i += 2;
+        continue;
+      }
+      const { spec, nextIdx } = parseHeredocSpec(input, i + 2);
+      if (spec) {
+        pendingHeredocs.push(spec);
+      }
+      i = nextIdx - 1;
       continue;
     }
 
@@ -688,12 +857,15 @@ function lexShellCommands(input: string): ShellLexResult {
       continue;
     }
 
-    if (ch === '\n' || ch === ';') {
+    if (ch === '\n') {
       flushCmd();
+      if (pendingHeredocs.length > 0) {
+        i = consumePendingHeredocs(input, i, pendingHeredocs, substitutions);
+      }
       continue;
     }
 
-    if (ch === '(' || ch === ')') {
+    if (ch === ';' || ch === '(' || ch === ')') {
       flushCmd();
       continue;
     }
@@ -950,17 +1122,21 @@ function scanGitArgs(
   };
 }
 
-function queryEffectiveGitAlias(
-  aliasLower: string,
+function queryEffectiveGitAliases(
   globalContextArgs: readonly string[],
   env: NodeJS.ProcessEnv,
   realGitPath: string | undefined,
   cwd: string | undefined,
-): string | undefined {
-  if (!realGitPath) return undefined;
+  cache: Map<string, Map<string, string> | null>,
+): Map<string, string> | null {
+  if (!realGitPath) return null;
+  const cacheKey = JSON.stringify([cwd ?? '', globalContextArgs]);
+  if (cache.has(cacheKey)) {
+    return cache.get(cacheKey) ?? null;
+  }
   const res = spawnSync(
     realGitPath,
-    [...globalContextArgs, 'config', '--get', '-z', `alias.${aliasLower}`],
+    [...globalContextArgs, 'config', '--get-regexp', '-z', '^alias\\.'],
     {
       cwd,
       env,
@@ -969,8 +1145,25 @@ function queryEffectiveGitAlias(
       windowsHide: true,
     },
   );
-  if (res.status !== 0 || typeof res.stdout !== 'string') return undefined;
-  return res.stdout.endsWith('\0') ? res.stdout.slice(0, -1) : res.stdout;
+  if (res.status !== 0 && res.status !== 1) {
+    cache.set(cacheKey, null);
+    return null;
+  }
+  const aliases = new Map<string, string>();
+  if (res.status === 0 && typeof res.stdout === 'string') {
+    for (const rec of res.stdout.split('\0')) {
+      if (!rec) continue;
+      const nl = rec.indexOf('\n');
+      const rawKey = nl >= 0 ? rec.slice(0, nl) : rec;
+      const value = nl >= 0 ? rec.slice(nl + 1) : '';
+      if (rawKey.toLowerCase().startsWith('alias.')) {
+        const aliasName = rawKey.slice('alias.'.length).toLowerCase();
+        if (aliasName) aliases.set(aliasName, value);
+      }
+    }
+  }
+  cache.set(cacheKey, aliases);
+  return aliases;
 }
 
 function isShellScriptBlocked(
@@ -982,8 +1175,9 @@ function isShellScriptBlocked(
   visitedAliases: ReadonlySet<string>,
   aliasDepth: number,
   shellDepth: number,
+  aliasCache: Map<string, Map<string, string> | null>,
 ): boolean {
-  if (shellDepth >= MAX_SHELL_DEPTH) return false;
+  if (shellDepth >= MAX_SHELL_DEPTH) return true;
   const { commands, substitutions } = lexShellCommands(script);
 
   for (const sub of substitutions) {
@@ -997,6 +1191,7 @@ function isShellScriptBlocked(
         visitedAliases,
         aliasDepth,
         shellDepth + 1,
+        aliasCache,
       )
     ) {
       return true;
@@ -1081,6 +1276,7 @@ function isShellScriptBlocked(
         visitedAliases,
         aliasDepth + 1,
         shellDepth + 1,
+        cmdEnv === env ? aliasCache : new Map(),
       );
       if (innerResult.blocked) return true;
       continue;
@@ -1098,11 +1294,12 @@ function isShellScriptBlocked(
               nestedScript,
               contextArgs,
               inlineAliases,
-              env,
+              cmdEnv,
               options,
               visitedAliases,
               aliasDepth,
               shellDepth + 1,
+              cmdEnv === env ? aliasCache : new Map(),
             )
           ) {
             return true;
@@ -1125,11 +1322,12 @@ function isShellScriptBlocked(
               nestedScript,
               contextArgs,
               inlineAliases,
-              env,
+              cmdEnv,
               options,
               visitedAliases,
               aliasDepth,
               shellDepth + 1,
+              cmdEnv === env ? aliasCache : new Map(),
             )
           ) {
             return true;
@@ -1152,6 +1350,7 @@ function evaluateGitArgsInternal(
   visitedAliases: ReadonlySet<string>,
   aliasDepth: number,
   shellDepth: number,
+  aliasCache: Map<string, Map<string, string> | null>,
 ): ParsedGitInvocation {
   const scanned = scanGitArgs(args, env, inheritedAliases);
   if (scanned.infoOnly || scanned.unknownGlobalOption || !scanned.subcommand) {
@@ -1170,19 +1369,28 @@ function evaluateGitArgsInternal(
     return { subcommand: sub, blocked: false };
   }
 
-  if (aliasDepth >= MAX_ALIAS_DEPTH || visitedAliases.has(lower)) {
+  // True alias cycles (a -> b -> a) cannot execute in Git (`fatal: alias loop`).
+  if (visitedAliases.has(lower)) {
     return { subcommand: sub, blocked: false };
   }
 
+  // Fail closed when alias recursion depth is exhausted before reaching a safe built-in.
+  if (aliasDepth >= MAX_ALIAS_DEPTH) {
+    return { subcommand: sub, blocked: true, matchedAlias: lower };
+  }
+
   const effectiveContextArgs = [...inheritedContextArgs, ...scanned.globalContextArgs];
-  const queriedValue = queryEffectiveGitAlias(
-    lower,
+  const effectiveAliases = queryEffectiveGitAliases(
     effectiveContextArgs,
     env,
     options.realGitPath,
     options.cwd,
+    aliasCache,
   );
-  const aliasValue = queriedValue !== undefined ? queriedValue : scanned.inlineAliases.get(lower);
+  const aliasValue =
+    effectiveAliases !== null
+      ? effectiveAliases.get(lower)
+      : scanned.inlineAliases.get(lower);
 
   if (aliasValue === undefined) {
     return { subcommand: sub, blocked: false };
@@ -1206,6 +1414,7 @@ function evaluateGitArgsInternal(
       nextVisited,
       aliasDepth + 1,
       shellDepth + 1,
+      aliasCache,
     );
     return blocked
       ? { subcommand: sub, blocked: true, matchedAlias: lower }
@@ -1226,6 +1435,7 @@ function evaluateGitArgsInternal(
     nextVisited,
     aliasDepth + 1,
     shellDepth,
+    aliasCache,
   );
   if (expandedResult.blocked) {
     return { subcommand: sub, blocked: true, matchedAlias: expandedResult.matchedAlias ?? lower };
@@ -1236,7 +1446,7 @@ function evaluateGitArgsInternal(
 /**
  * Resolves Git global options, effective `alias.*` definitions (inline `-c`, `--config-env`,
  * `GIT_CONFIG_COUNT`, and when `options.realGitPath` is provided, effective `.git/config` /
- * global / `-C` target config via `git config --get -z`), chained aliases, and quote-aware
+ * global / `-C` target config via `git config --get-regexp -z`), chained aliases, and quote-aware
  * `!` shell aliases.
  */
 export function parseGitSubcommand(
@@ -1244,7 +1454,17 @@ export function parseGitSubcommand(
   env: NodeJS.ProcessEnv = process.env,
   options: ParseGitSubcommandOptions = {},
 ): ParsedGitInvocation {
-  return evaluateGitArgsInternal(args, env, options, [], undefined, new Set<string>(), 0, 0);
+  return evaluateGitArgsInternal(
+    args,
+    env,
+    options,
+    [],
+    undefined,
+    new Set<string>(),
+    0,
+    0,
+    new Map(),
+  );
 }
 
 function findEnvKey(
@@ -1283,11 +1503,61 @@ function isLegacy24hoursHooksDir(
   return false;
 }
 
+function isRemotePushUrlConfigKey(key: string): boolean {
+  const lower = key.trim().toLowerCase();
+  return lower.startsWith('remote.') && lower.endsWith('.pushurl') && lower.length > 'remote..pushurl'.length;
+}
+
+/**
+ * Queries effective `remote.<name>.pushurl` config keys for a target directory using read-only
+ * `git config --name-only --get-regexp '^remote\..*\.pushurl$'` (with `GIT_NO_LAZY_FETCH=1`
+ * and bounded timeout). Returns deduplicated key names preserving remote subsection casing.
+ */
+export function queryRepoRemotePushUrlKeys(
+  realGitPath: string | undefined,
+  cwd: string | undefined,
+  env: Record<string, string> | NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (!realGitPath || !cwd || !existsSync(cwd)) return [];
+  try {
+    const res = spawnSync(
+      realGitPath,
+      ['--no-optional-locks', 'config', '--name-only', '--get-regexp', '^remote\\..*\\.pushurl$'],
+      {
+        cwd,
+        env: {
+          ...env,
+          GIT_NO_LAZY_FETCH: '1',
+          GIT_TERMINAL_PROMPT: '0',
+        },
+        encoding: 'utf8',
+        timeout: 2_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      },
+    );
+    if (res.status !== 0 || typeof res.stdout !== 'string') return [];
+    const seen = new Set<string>();
+    const keys: string[] = [];
+    for (const rawLine of res.stdout.split(/\r?\n/)) {
+      const key = rawLine.trim();
+      if (!key || !isRemotePushUrlConfigKey(key) || seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+    return keys;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Strips ONLY 24hours-managed `GIT_CONFIG_*` entries inherited from a parent process:
  * 1. Legacy `core.hooksPath` pointing at a 24hours pre-push hooks dir (`ownGitHooksDir` or
  *    containing `LEGACY_GIT_PRE_PUSH_HOOK_MARKER`);
- * 2. Previous 24hours native `url.24hours-push-blocked://.pushInsteadOf` entries.
+ * 2. Previous 24hours native `url.24hours-push-blocked://.pushInsteadOf` entries;
+ * 3. Accompanying empty `remote.<name>.pushurl = ""` reset entries injected alongside
+ *    `url.24hours-push-blocked://.pushInsteadOf` (while preserving non-empty user `pushurl`s).
  * Preserves all user `GIT_CONFIG_*` entries (e.g., `user.name`, custom `core.hooksPath`) intact
  * and compacts indices/count cleanly.
  */
@@ -1305,7 +1575,8 @@ export function stripManaged24hoursGitConfigEnv(
     return next;
   }
 
-  const kept: Array<{ key: string; value: string }> = [];
+  const rawEntries: Array<{ key: string; value: string; present: boolean }> = [];
+  let hadManagedPushInsteadOf = false;
   for (let i = 0; i < parsedCount; i += 1) {
     const kKey = findEnvKey(next, `GIT_CONFIG_KEY_${i}`, platform);
     const vKey = findEnvKey(next, `GIT_CONFIG_VALUE_${i}`, platform);
@@ -1314,16 +1585,29 @@ export function stripManaged24hoursGitConfigEnv(
     if (kKey) delete next[kKey];
     if (vKey) delete next[vKey];
 
-    const keyLower = keyVal.trim().toLowerCase();
-    if (keyLower === 'core.hookspath' && isLegacy24hoursHooksDir(valVal, ownGitHooksDir, platform)) {
+    if (keyVal.trim().toLowerCase() === GIT_PUSH_BLOCKED_URL_KEY.toLowerCase()) {
+      hadManagedPushInsteadOf = true;
+    }
+    rawEntries.push({ key: keyVal, value: valVal, present: kKey !== undefined });
+  }
+
+  const kept: Array<{ key: string; value: string }> = [];
+  for (const entry of rawEntries) {
+    if (!entry.present) continue;
+    const keyLower = entry.key.trim().toLowerCase();
+    if (
+      keyLower === 'core.hookspath' &&
+      isLegacy24hoursHooksDir(entry.value, ownGitHooksDir, platform)
+    ) {
       continue;
     }
     if (keyLower === GIT_PUSH_BLOCKED_URL_KEY.toLowerCase()) {
       continue;
     }
-    if (kKey !== undefined) {
-      kept.push({ key: keyVal, value: valVal });
+    if (hadManagedPushInsteadOf && isRemotePushUrlConfigKey(entry.key) && entry.value === '') {
+      continue;
     }
+    kept.push({ key: entry.key, value: entry.value });
   }
 
   delete next[countKey];
@@ -1338,21 +1622,36 @@ export function stripManaged24hoursGitConfigEnv(
 }
 
 /**
- * Appends Git's native `url.24hours-push-blocked://.pushInsteadOf=` defense-in-depth config entry
- * via `GIT_CONFIG_*` without modifying `.git/config`, `~/.gitconfig`, or `core.hooksPath`.
+ * Appends Git's native defense-in-depth config entries via `GIT_CONFIG_*` without modifying
+ * `.git/config`, `~/.gitconfig`, or `core.hooksPath`:
+ * - Optional empty resets `remote.<name>.pushurl = ""` for every configured `pushurl` in the repo
+ *   so Git falls back to `remote.<name>.url` (which `pushInsteadOf` rewrites);
+ * - `url.24hours-push-blocked://.pushInsteadOf = ""` to rewrite all push URLs to the blocked helper.
  */
 export function injectGitPushBlockedConfigEnv(
   env: Record<string, string>,
   platform: NodeJS.Platform = process.platform,
+  remotePushUrlKeys: readonly string[] = [],
 ): Record<string, string> {
   const next: Record<string, string> = { ...env };
   const countKey = findEnvKey(next, 'GIT_CONFIG_COUNT', platform) ?? 'GIT_CONFIG_COUNT';
   const parsedCount = Number.parseInt(next[countKey] ?? '0', 10);
-  const existingCount = Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 0;
+  let idx = Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 0;
 
-  next[`GIT_CONFIG_KEY_${existingCount}`] = GIT_PUSH_BLOCKED_URL_KEY;
-  next[`GIT_CONFIG_VALUE_${existingCount}`] = '';
-  next[countKey] = String(existingCount + 1);
+  const seenPushUrlKeys = new Set<string>();
+  for (const rawKey of remotePushUrlKeys) {
+    const key = rawKey.trim();
+    if (!key || !isRemotePushUrlConfigKey(key) || seenPushUrlKeys.has(key)) continue;
+    seenPushUrlKeys.add(key);
+    next[`GIT_CONFIG_KEY_${idx}`] = key;
+    next[`GIT_CONFIG_VALUE_${idx}`] = '';
+    idx += 1;
+  }
+
+  next[`GIT_CONFIG_KEY_${idx}`] = GIT_PUSH_BLOCKED_URL_KEY;
+  next[`GIT_CONFIG_VALUE_${idx}`] = '';
+  idx += 1;
+  next[countKey] = String(idx);
   return next;
 }
 
@@ -1494,8 +1793,16 @@ function findWindowsCscPath(env: NodeJS.ProcessEnv, explicitCscPath?: string): s
   const candidates = [
     join(sysRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
     join(sysRoot, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+    join(sysRoot, 'Microsoft.NET', 'Framework64', 'v3.5', 'csc.exe'),
   ];
   for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  const pathVal = getEnvPathValue(env, 'win32');
+  for (const rawDir of pathVal.split(';')) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, '$1');
+    if (!dir) continue;
+    const candidate = join(dir, 'csc.exe');
     if (existsSync(candidate)) return candidate;
   }
   return undefined;
@@ -2014,9 +2321,126 @@ function readBacktickSubstitution(input, openIdx) {
   return { body, endIdx: input.length - 1 };
 }
 
+function extractSubstitutionsFromHeredocBody(body, substitutions) {
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '\\\\' && i + 1 < body.length) {
+      const next = body[i + 1];
+      if (next === '$' || next === '\`' || next === '\\\\' || next === '\\n') {
+        i += 1;
+        continue;
+      }
+    }
+    if (ch === '$' && body[i + 1] === '(') {
+      if (body[i + 2] === '(') {
+        i += 1;
+      } else {
+        const { body: subBody, endIdx } = readDollarCommandSubstitution(body, i + 1);
+        substitutions.push(subBody);
+        i = endIdx;
+      }
+      continue;
+    }
+    if (ch === '\`') {
+      const { body: subBody, endIdx } = readBacktickSubstitution(body, i);
+      substitutions.push(subBody);
+      i = endIdx;
+    }
+  }
+}
+
+function parseHeredocSpec(input, startIdx) {
+  let idx = startIdx;
+  let stripTabs = false;
+  if (input[idx] === '-') {
+    stripTabs = true;
+    idx += 1;
+  }
+  while (idx < input.length && (input[idx] === ' ' || input[idx] === '\\t')) idx += 1;
+  let delimiter = '';
+  let quoted = false;
+  let q = null;
+  while (idx < input.length) {
+    const ch = input[idx];
+    if (q === "'") {
+      if (ch === "'") q = null;
+      else delimiter += ch;
+      idx += 1;
+      continue;
+    }
+    if (q === '"') {
+      if (ch === '"') q = null;
+      else if (ch === '\\\\' && idx + 1 < input.length) {
+        const next = input[idx + 1];
+        if (next === '"' || next === '\\\\') {
+          delimiter += next;
+          idx += 2;
+          continue;
+        }
+        delimiter += ch;
+      } else {
+        delimiter += ch;
+      }
+      idx += 1;
+      continue;
+    }
+    if (
+      ch === ' ' || ch === '\\t' || ch === '\\r' || ch === '\\n' ||
+      ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' ||
+      ch === '<' || ch === '>'
+    ) {
+      break;
+    }
+    if (ch === "'" || ch === '"') {
+      quoted = true;
+      q = ch;
+      idx += 1;
+      continue;
+    }
+    if (ch === '\\\\' && idx + 1 < input.length) {
+      quoted = true;
+      delimiter += input[idx + 1];
+      idx += 2;
+      continue;
+    }
+    delimiter += ch;
+    idx += 1;
+  }
+  return {
+    spec: delimiter.length > 0 ? { delimiter, quoted, stripTabs } : null,
+    nextIdx: idx,
+  };
+}
+
+function consumePendingHeredocs(input, newlineIdx, pendingHeredocs, substitutions) {
+  let pos = newlineIdx + 1;
+  while (pendingHeredocs.length > 0 && pos <= input.length) {
+    const hd = pendingHeredocs.shift();
+    const bodyLines = [];
+    while (pos <= input.length) {
+      if (pos >= input.length) {
+        pos = input.length;
+        break;
+      }
+      const nextNl = input.indexOf('\\n', pos);
+      const rawLine = nextNl === -1 ? input.slice(pos) : input.slice(pos, nextNl);
+      const line = rawLine.endsWith('\\r') ? rawLine.slice(0, -1) : rawLine;
+      const candidate = hd.stripTabs ? line.replace(/^\\t+/, '') : line;
+      pos = nextNl === -1 ? input.length : nextNl + 1;
+      if (candidate === hd.delimiter) break;
+      bodyLines.push(line);
+    }
+    if (!hd.quoted && bodyLines.length > 0) {
+      extractSubstitutionsFromHeredocBody(bodyLines.join('\\n'), substitutions);
+    }
+  }
+  return pos - 1;
+}
+
 function lexShellCommands(input) {
   const commands = [];
   const substitutions = [];
+  const pendingHeredocs = [];
   let currentCmd = [];
   let currentWord = '';
   let inWord = false;
@@ -2085,7 +2509,19 @@ function lexShellCommands(input) {
     }
     if (ch === '#' && !inWord) {
       while (i < input.length && input[i] !== '\\n') i += 1;
-      flushCmd();
+      if (i < input.length && input[i] === '\\n') i -= 1;
+      else flushCmd();
+      continue;
+    }
+    if (ch === '<' && input[i + 1] === '<') {
+      flushWord();
+      if (input[i + 2] === '<') {
+        i += 2;
+        continue;
+      }
+      const { spec, nextIdx } = parseHeredocSpec(input, i + 2);
+      if (spec) pendingHeredocs.push(spec);
+      i = nextIdx - 1;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -2112,7 +2548,14 @@ function lexShellCommands(input) {
       i = endIdx;
       continue;
     }
-    if (ch === '\\n' || ch === ';' || ch === '(' || ch === ')') {
+    if (ch === '\\n') {
+      flushCmd();
+      if (pendingHeredocs.length > 0) {
+        i = consumePendingHeredocs(input, i, pendingHeredocs, substitutions);
+      }
+      continue;
+    }
+    if (ch === ';' || ch === '(' || ch === ')') {
       flushCmd();
       continue;
     }
@@ -2277,24 +2720,43 @@ function scanGitArgs(args, env, inheritedAliases) {
   return { infoOnly: false, unknownGlobalOption: false, subcommand: null, subcommandArgs: [], globalContextArgs, inlineAliases };
 }
 
-function queryEffectiveGitAlias(aliasLower, globalContextArgs, env, realGit) {
-  if (!realGit) return undefined;
-  const res = spawnSync(realGit, [...globalContextArgs, 'config', '--get', '-z', 'alias.' + aliasLower], {
+function queryEffectiveGitAliases(globalContextArgs, env, realGit, cache) {
+  if (!realGit) return null;
+  const cacheKey = JSON.stringify(globalContextArgs);
+  if (cache.has(cacheKey)) return cache.get(cacheKey);
+  const res = spawnSync(realGit, [...globalContextArgs, 'config', '--get-regexp', '-z', '^alias\\\\.'], {
     env,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
     windowsHide: true,
   });
-  if (res.status !== 0 || typeof res.stdout !== 'string') return undefined;
-  return res.stdout.endsWith('\\u0000') ? res.stdout.slice(0, -1) : res.stdout;
+  if (res.status !== 0 && res.status !== 1) {
+    cache.set(cacheKey, null);
+    return null;
+  }
+  const aliases = new Map();
+  if (res.status === 0 && typeof res.stdout === 'string') {
+    for (const rec of res.stdout.split('\\u0000')) {
+      if (!rec) continue;
+      const nl = rec.indexOf('\\n');
+      const rawKey = nl >= 0 ? rec.slice(0, nl) : rec;
+      const value = nl >= 0 ? rec.slice(nl + 1) : '';
+      if (rawKey.toLowerCase().startsWith('alias.')) {
+        const aliasName = rawKey.slice('alias.'.length).toLowerCase();
+        if (aliasName) aliases.set(aliasName, value);
+      }
+    }
+  }
+  cache.set(cacheKey, aliases);
+  return aliases;
 }
 
-function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth) {
-  if (shellDepth >= MAX_SHELL_DEPTH) return false;
+function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth, aliasCache) {
+  if (shellDepth >= MAX_SHELL_DEPTH) return true;
   const { commands, substitutions } = lexShellCommands(script);
 
   for (const sub of substitutions) {
-    if (isShellScriptBlocked(sub, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth + 1)) {
+    if (isShellScriptBlocked(sub, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth + 1, aliasCache)) {
       return true;
     }
   }
@@ -2375,6 +2837,7 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
           visitedAliases,
           aliasDepth + 1,
           shellDepth + 1,
+          cmdEnv === env ? aliasCache : new Map(),
         )
       ) {
         return true;
@@ -2389,7 +2852,17 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
           const nested = cmdArgs[j + 1];
           if (
             typeof nested === 'string' &&
-            isShellScriptBlocked(nested, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth + 1)
+            isShellScriptBlocked(
+              nested,
+              contextArgs,
+              inlineAliases,
+              cmdEnv,
+              realGit,
+              visitedAliases,
+              aliasDepth,
+              shellDepth + 1,
+              cmdEnv === env ? aliasCache : new Map(),
+            )
           ) {
             return true;
           }
@@ -2406,7 +2879,17 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
           const nested = cmdArgs.slice(j + 1).join(' ');
           if (
             nested &&
-            isShellScriptBlocked(nested, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth + 1)
+            isShellScriptBlocked(
+              nested,
+              contextArgs,
+              inlineAliases,
+              cmdEnv,
+              realGit,
+              visitedAliases,
+              aliasDepth,
+              shellDepth + 1,
+              cmdEnv === env ? aliasCache : new Map(),
+            )
           ) {
             return true;
           }
@@ -2427,6 +2910,7 @@ function shouldBlockArgs(
   visitedAliases = new Set(),
   aliasDepth = 0,
   shellDepth = 0,
+  aliasCache = new Map(),
 ) {
   const scanned = scanGitArgs(args, env, inheritedAliases);
   if (scanned.infoOnly || scanned.unknownGlobalOption || !scanned.subcommand) return false;
@@ -2435,11 +2919,12 @@ function shouldBlockArgs(
   const lower = sub.toLowerCase();
   if (BLOCKED_SUBCOMMANDS.has(lower)) return true;
   if (SAFE_GIT_BUILTINS.has(sub)) return false;
-  if (aliasDepth >= MAX_ALIAS_DEPTH || visitedAliases.has(lower)) return false;
+  if (visitedAliases.has(lower)) return false;
+  if (aliasDepth >= MAX_ALIAS_DEPTH) return true;
 
   const effectiveContextArgs = [...inheritedContextArgs, ...scanned.globalContextArgs];
-  const queriedValue = queryEffectiveGitAlias(lower, effectiveContextArgs, env, realGit);
-  const aliasValue = queriedValue !== undefined ? queriedValue : scanned.inlineAliases.get(lower);
+  const effectiveAliases = queryEffectiveGitAliases(effectiveContextArgs, env, realGit, aliasCache);
+  const aliasValue = effectiveAliases !== null ? effectiveAliases.get(lower) : scanned.inlineAliases.get(lower);
   if (aliasValue === undefined) return false;
 
   const nextVisited = new Set(visitedAliases);
@@ -2457,6 +2942,7 @@ function shouldBlockArgs(
       nextVisited,
       aliasDepth + 1,
       shellDepth + 1,
+      aliasCache,
     );
   }
 
@@ -2472,6 +2958,7 @@ function shouldBlockArgs(
     nextVisited,
     aliasDepth + 1,
     shellDepth,
+    aliasCache,
   );
 }
 
@@ -2553,11 +3040,35 @@ function buildRemoteHelperWindowsScript(): string {
   ].join('\r\n');
 }
 
+const BASH_LOGIN_PROMPT_HOOK_EXPR =
+  'if [ -r "${TWENTYFOUR_BASH_PROMPT_HOOK:-}" ]; then . "$TWENTYFOUR_BASH_PROMPT_HOOK"; fi';
+
+const BASH_PREPEND_PATH_BLOCK = [
+  'if [ -n "${TWENTYFOUR_BIN_DIR:-}" ]; then',
+  '  _24h_had_noglob=0',
+  '  case "$-" in *f*) _24h_had_noglob=1 ;; esac',
+  '  set -f',
+  '  _24h_new_path="$TWENTYFOUR_BIN_DIR"',
+  '  _24h_old_ifs="$IFS"',
+  "  IFS=':'",
+  '  for _24h_entry in ${PATH:-}; do',
+  '    [ -n "$_24h_entry" ] || continue',
+  '    if [ "$_24h_entry" != "$TWENTYFOUR_BIN_DIR" ]; then',
+  '      _24h_new_path="${_24h_new_path}:${_24h_entry}"',
+  '    fi',
+  '  done',
+  '  IFS="$_24h_old_ifs"',
+  '  if [ "$_24h_had_noglob" = "0" ]; then set +f; fi',
+  '  export PATH="$_24h_new_path"',
+  '  unset _24h_had_noglob _24h_new_path _24h_old_ifs _24h_entry',
+  'fi',
+].join('\n');
+
 /**
- * Generates managed `zsh` (`ZDOTDIR`) and login `bash` (`--init-file`) initialization scripts
- * inside `<dataDir>/shell-init/` so macOS `/etc/zprofile` (`path_helper`) or user rc files
- * cannot demote `<dataDir>/bin` below system `/usr/bin` in `PATH`, while restoring the user's
- * original `ZDOTDIR` cleanly before user commands run.
+ * Generates managed `zsh` (`ZDOTDIR`) and `bash` (`BASH_ENV`, `--rcfile`, and one-shot login
+ * `PROMPT_COMMAND` hook) initialization scripts inside `<dataDir>/shell-init/` so `/etc/zprofile`
+ * (`path_helper`) or user rc files cannot demote `<dataDir>/bin` below system `/usr/bin` in `PATH`,
+ * while preserving native `shopt -q login_shell`, single `.bashrc` execution, and original `ZDOTDIR`.
  */
 export function ensureManagedShellInit(dataDir: string): EnsureManagedShellInitResult {
   const shellInitDir = join(resolve(dataDir), 'shell-init');
@@ -2609,6 +3120,8 @@ ${zshTrackUserZdotChange}
 ${zshPrependBlock}
 if [[ -o login || -o interactive ]] && [ -n "\${TWENTYFOUR_MANAGED_ZDOTDIR:-}" ]; then
   export ZDOTDIR="$TWENTYFOUR_MANAGED_ZDOTDIR"
+else
+  unset TWENTYFOUR_MANAGED_ZDOTDIR TWENTYFOUR_ORIG_ZDOTDIR TWENTYFOUR_HAS_ORIG_ZDOTDIR
 fi
 unset _24h_user_zdotdir
 `;
@@ -2655,51 +3168,133 @@ unset _24h_user_zdotdir TWENTYFOUR_MANAGED_ZDOTDIR TWENTYFOUR_ORIG_ZDOTDIR TWENT
   writeFileSync(join(zshDir, '.zshrc'), zshRcScript, 'utf8');
   writeFileSync(join(zshDir, '.zlogin'), zshLoginScript, 'utf8');
 
-  const bashInitPath = join(bashDir, 'init.sh');
-  const bashInitScript = `# 24hours managed login bash initialization
-if [ -r /etc/profile ]; then
-  . /etc/profile
+  const bashEnvPath = join(bashDir, 'env.sh');
+  const bashEnvScript = `# 24hours managed BASH_ENV hook (runs for bash -c and bash -l -c after profile/rc)
+_24h_orig_bash_env="\${TWENTYFOUR_ORIG_BASH_ENV:-}"
+_24h_has_orig_bash_env="\${TWENTYFOUR_HAS_ORIG_BASH_ENV:-0}"
+_24h_managed_bash_env="\${TWENTYFOUR_MANAGED_BASH_ENV:-}"
+if [ "$_24h_has_orig_bash_env" = "1" ]; then
+  export BASH_ENV="$_24h_orig_bash_env"
+else
+  unset BASH_ENV
 fi
-if [ -n "\${HOME:-}" ]; then
-  if [ -r "$HOME/.bash_profile" ]; then
-    . "$HOME/.bash_profile"
-  elif [ -r "$HOME/.bash_login" ]; then
-    . "$HOME/.bash_login"
-  elif [ -r "$HOME/.profile" ]; then
-    . "$HOME/.profile"
-  fi
-  if [ -r "$HOME/.bashrc" ]; then
-    . "$HOME/.bashrc"
-  fi
+unset TWENTYFOUR_ORIG_BASH_ENV TWENTYFOUR_HAS_ORIG_BASH_ENV TWENTYFOUR_MANAGED_BASH_ENV
+if [ "$_24h_has_orig_bash_env" = "1" ] && [ -n "$_24h_orig_bash_env" ] && [ "$_24h_orig_bash_env" != "$_24h_managed_bash_env" ] && [ -r "$_24h_orig_bash_env" ]; then
+  . "$_24h_orig_bash_env"
 fi
-if [ -n "\${TWENTYFOUR_BIN_DIR:-}" ]; then
-  _24h_had_noglob=0
-  case "$-" in *f*) _24h_had_noglob=1 ;; esac
-  set -f
-  _24h_new_path="$TWENTYFOUR_BIN_DIR"
-  _24h_old_ifs="$IFS"
-  IFS=':'
-  for _24h_entry in \${PATH:-}; do
-    [ -n "$_24h_entry" ] || continue
-    if [ "$_24h_entry" != "$TWENTYFOUR_BIN_DIR" ]; then
-      _24h_new_path="\${_24h_new_path}:\${_24h_entry}"
-    fi
-  done
-  IFS="$_24h_old_ifs"
-  if [ "$_24h_had_noglob" = "0" ]; then set +f; fi
-  export PATH="$_24h_new_path"
-  unset _24h_had_noglob _24h_new_path _24h_old_ifs _24h_entry
-fi
+${BASH_PREPEND_PATH_BLOCK}
+unset _24h_orig_bash_env _24h_has_orig_bash_env _24h_managed_bash_env
 `;
-  writeFileSync(bashInitPath, bashInitScript, 'utf8');
+  writeFileSync(bashEnvPath, bashEnvScript, 'utf8');
 
-  return { shellInitDir, zshDir, bashInitPath };
+  const bashRcPath = join(bashDir, 'bashrc.sh');
+  const bashRcScript = `# 24hours managed non-login interactive bash --rcfile (sources user .bashrc once, then prepends PATH)
+if [ -r /etc/bash.bashrc ]; then
+  . /etc/bash.bashrc
+elif [ -r /etc/bashrc ]; then
+  . /etc/bashrc
+fi
+if [ -n "\${HOME:-}" ] && [ -r "$HOME/.bashrc" ]; then
+  . "$HOME/.bashrc"
+fi
+${BASH_PREPEND_PATH_BLOCK}
+`;
+  writeFileSync(bashRcPath, bashRcScript, 'utf8');
+
+  const bashLoginPromptHookPath = join(bashDir, 'login-prompt-hook.sh');
+  const bashLoginPromptHookScript = `# 24hours managed one-shot login bash PROMPT_COMMAND hook
+${BASH_PREPEND_PATH_BLOCK}
+_24h_expected_pc='${escapePosixSingleQuotes(BASH_LOGIN_PROMPT_HOOK_EXPR)}'
+if [ "\${PROMPT_COMMAND:-}" = "$_24h_expected_pc" ]; then
+  if [ "\${TWENTYFOUR_HAS_ORIG_PROMPT_COMMAND:-0}" = "1" ]; then
+    PROMPT_COMMAND="\${TWENTYFOUR_ORIG_PROMPT_COMMAND:-}"
+  else
+    unset PROMPT_COMMAND
+  fi
+fi
+unset _24h_expected_pc TWENTYFOUR_ORIG_PROMPT_COMMAND TWENTYFOUR_HAS_ORIG_PROMPT_COMMAND TWENTYFOUR_BASH_PROMPT_HOOK
+`;
+  writeFileSync(bashLoginPromptHookPath, bashLoginPromptHookScript, 'utf8');
+
+  return {
+    shellInitDir,
+    zshDir,
+    bashEnvPath,
+    bashRcPath,
+    bashLoginPromptHookPath,
+    bashInitPath: bashRcPath,
+  };
+}
+
+function isManagedZdotdirPath(candidate: string | undefined, managedZshDir: string): boolean {
+  if (!candidate) return false;
+  if (candidate === managedZshDir) return true;
+  try {
+    const head = readHeadBytes(join(candidate, '.zshenv'), 64);
+    return Boolean(head && head.toString('utf8').includes('# 24hours managed zsh .zshenv'));
+  } catch {
+    return false;
+  }
+}
+
+function isManagedBashEnvPath(candidate: string | undefined, managedBashEnvPath: string): boolean {
+  if (!candidate) return false;
+  if (candidate === managedBashEnvPath) return true;
+  try {
+    const head = readHeadBytes(candidate, 64);
+    return Boolean(head && head.toString('utf8').includes('# 24hours managed BASH_ENV hook'));
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Applies managed `zsh` (`ZDOTDIR`) or login `bash` (`--init-file`) launch wiring so
- * `<dataDir>/bin` stays first in `PATH` after macOS `/etc/zprofile` (`path_helper`) or
- * user rc initialization.
+ * Injects universal POSIX managed shell environment hooks (`TWENTYFOUR_BIN_DIR`, managed
+ * `ZDOTDIR`, and managed `BASH_ENV`) into EVERY managed pane environment so even non-shell
+ * top-level panes (e.g. `node`, `claude`, `omp`, `agy`) keep `<dataDir>/bin` first in `PATH`
+ * whenever they spawn child `zsh -l` / `zsh -l -c` / `bash -l -c` / `bash -c` processes.
+ */
+export function injectManagedShellEnv(
+  env: Record<string, string>,
+  shellInit: EnsureManagedShellInitResult,
+  cliBinDir: string,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const nextEnv: Record<string, string> = { ...env };
+  if (platform === 'win32') return nextEnv;
+
+  nextEnv.TWENTYFOUR_BIN_DIR = cliBinDir;
+
+  // Managed ZDOTDIR (preserve true user original ZDOTDIR across nested launches)
+  if (!isManagedZdotdirPath(nextEnv.ZDOTDIR, shellInit.zshDir)) {
+    const hasOrigZdot = Object.prototype.hasOwnProperty.call(nextEnv, 'ZDOTDIR');
+    nextEnv.TWENTYFOUR_ORIG_ZDOTDIR = hasOrigZdot ? (nextEnv.ZDOTDIR ?? '') : '';
+    nextEnv.TWENTYFOUR_HAS_ORIG_ZDOTDIR = hasOrigZdot ? '1' : '0';
+  }
+  nextEnv.TWENTYFOUR_MANAGED_ZDOTDIR = shellInit.zshDir;
+  nextEnv.ZDOTDIR = shellInit.zshDir;
+
+  // Managed BASH_ENV (preserve true user original BASH_ENV across nested launches)
+  if (!isManagedBashEnvPath(nextEnv.BASH_ENV, shellInit.bashEnvPath)) {
+    const hasOrigBashEnv = Object.prototype.hasOwnProperty.call(nextEnv, 'BASH_ENV');
+    nextEnv.TWENTYFOUR_ORIG_BASH_ENV = hasOrigBashEnv ? (nextEnv.BASH_ENV ?? '') : '';
+    nextEnv.TWENTYFOUR_HAS_ORIG_BASH_ENV = hasOrigBashEnv ? '1' : '0';
+  }
+  nextEnv.TWENTYFOUR_MANAGED_BASH_ENV = shellInit.bashEnvPath;
+  nextEnv.BASH_ENV = shellInit.bashEnvPath;
+
+  return nextEnv;
+}
+
+/**
+ * Applies managed launch wiring for top-level POSIX shell panes while preserving native
+ * `login_shell` semantics and single `.bashrc` execution:
+ * - `zsh`: ensures managed `ZDOTDIR` unless `-f` / `--no-rcs` / `--no-globalrcs` was requested
+ *   (in which case original `ZDOTDIR` is restored);
+ * - non-login interactive `bash` (e.g. Linux default `args: []`): launches with `--rcfile bashrc.sh`;
+ * - login `bash -l` / `bash --login`: preserves `-l` / `--login` intact (`shopt -q login_shell`
+ *   stays true, `.bashrc` executes once via `.bash_profile`), ensures `BASH_ENV` (for `-l -c`),
+ *   and attaches a self-cleaning one-shot `PROMPT_COMMAND` hook for interactive login sessions.
  */
 export function applyManagedShellInit(
   command: string,
@@ -2710,44 +3305,51 @@ export function applyManagedShellInit(
   platform: NodeJS.Platform = process.platform,
 ): { command: string; args: string[]; env: Record<string, string> } {
   const nextArgs = [...args];
-  const nextEnv: Record<string, string> = { ...env };
   if (platform === 'win32') {
-    return { command, args: nextArgs, env: nextEnv };
+    return { command, args: nextArgs, env: { ...env } };
   }
 
+  const nextEnv = injectManagedShellEnv(env, shellInit, cliBinDir, platform);
   const base = basename(command).toLowerCase();
+
   if (base === 'zsh') {
     const skipsRcs = nextArgs.some((a) => a === '-f' || a === '--no-rcs' || a === '--no-globalrcs');
-    if (!skipsRcs) {
-      const hasOrig =
-        Object.prototype.hasOwnProperty.call(nextEnv, 'ZDOTDIR') &&
-        nextEnv.ZDOTDIR !== shellInit.zshDir;
-      const origZdotdir = hasOrig ? (nextEnv.ZDOTDIR ?? '') : '';
-      nextEnv.TWENTYFOUR_BIN_DIR = cliBinDir;
-      nextEnv.TWENTYFOUR_MANAGED_ZDOTDIR = shellInit.zshDir;
-      nextEnv.TWENTYFOUR_ORIG_ZDOTDIR = origZdotdir;
-      nextEnv.TWENTYFOUR_HAS_ORIG_ZDOTDIR = hasOrig ? '1' : '0';
-      nextEnv.ZDOTDIR = shellInit.zshDir;
+    if (skipsRcs) {
+      if (nextEnv.TWENTYFOUR_HAS_ORIG_ZDOTDIR === '1') {
+        nextEnv.ZDOTDIR = nextEnv.TWENTYFOUR_ORIG_ZDOTDIR ?? '';
+      } else {
+        delete nextEnv.ZDOTDIR;
+      }
+      delete nextEnv.TWENTYFOUR_MANAGED_ZDOTDIR;
+      delete nextEnv.TWENTYFOUR_ORIG_ZDOTDIR;
+      delete nextEnv.TWENTYFOUR_HAS_ORIG_ZDOTDIR;
     }
     return { command, args: nextArgs, env: nextEnv };
   }
 
   if (base === 'bash') {
     const isLogin = nextArgs.some((a) => a === '-l' || a === '--login');
-    const hasCustomInitOrCommand = nextArgs.some(
-      (a) =>
-        a === '-c' ||
-        a === '--init-file' ||
-        a === '--rcfile' ||
-        a === '--norc' ||
-        a === '--noprofile',
+    const hasCommandFlag = nextArgs.some((a) => a === '-c' || /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+    const hasCustomRc = nextArgs.some(
+      (a) => a === '--init-file' || a === '--rcfile' || a === '--norc',
     );
-    if (isLogin && !hasCustomInitOrCommand) {
-      const filtered = nextArgs.filter((a) => a !== '-l' && a !== '--login');
-      nextEnv.TWENTYFOUR_BIN_DIR = cliBinDir;
+
+    if (isLogin) {
+      // Preserve -l / --login so `shopt -q login_shell` remains true and `.bashrc` runs once.
+      if (!hasCommandFlag) {
+        const hasOrigPc = Object.prototype.hasOwnProperty.call(nextEnv, 'PROMPT_COMMAND');
+        nextEnv.TWENTYFOUR_ORIG_PROMPT_COMMAND = hasOrigPc ? (nextEnv.PROMPT_COMMAND ?? '') : '';
+        nextEnv.TWENTYFOUR_HAS_ORIG_PROMPT_COMMAND = hasOrigPc ? '1' : '0';
+        nextEnv.TWENTYFOUR_BASH_PROMPT_HOOK = shellInit.bashLoginPromptHookPath;
+        nextEnv.PROMPT_COMMAND = BASH_LOGIN_PROMPT_HOOK_EXPR;
+      }
+      return { command, args: nextArgs, env: nextEnv };
+    }
+
+    if (!hasCommandFlag && !hasCustomRc) {
       return {
         command,
-        args: ['--init-file', shellInit.bashInitPath, ...filtered],
+        args: ['--rcfile', shellInit.bashRcPath, ...nextArgs],
         env: nextEnv,
       };
     }
@@ -2828,11 +3430,19 @@ export function ensureGitShim(
     compileRunner: options.compileRunner,
   });
 
+  const windowsExePath = windowsNativeExeResult.ok ? windowsNativeExeResult.exePath : undefined;
+  const windowsExeError =
+    platform === 'win32' && !windowsNativeExeResult.ok
+      ? (windowsNativeExeResult.reason ?? 'windows_git_exe_build_failed')
+      : undefined;
+
   return {
     binDir,
     posixShimPath,
     windowsShimPath,
-    windowsNativeExePath: windowsNativeExeResult.ok ? windowsNativeExeResult.exePath : undefined,
+    windowsExePath,
+    windowsExeError,
+    windowsNativeExePath: windowsExePath,
     windowsNativeExeResult,
     nodeShimPath,
     remoteHelperPosixPath,

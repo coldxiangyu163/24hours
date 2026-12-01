@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 10 as const;
+export const LATEST_SCHEMA_VERSION = 11 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -417,6 +417,13 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     up: (db) => {
       if (!hasTable(db, 'workspaces')) return;
       addColumnIfMissing(db, 'workspaces', 'block_git_push', 'INTEGER NOT NULL DEFAULT 1');
+    },
+  },
+  {
+    version: 11,
+    name: 'workspace_block_git_push_source',
+    up: (db) => {
+      if (!hasTable(db, 'workspaces')) return;
       addColumnIfMissing(
         db,
         'workspaces',

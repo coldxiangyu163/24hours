@@ -51,7 +51,10 @@ import {
   ensureGitShim,
   ensureManagedShellInit,
   injectGitPushBlockedConfigEnv,
+  injectManagedShellEnv,
+  queryRepoRemotePushUrlKeys,
   stripManaged24hoursGitConfigEnv,
+  type EnsureGitShimOptions,
   type EnsureManagedShellInitResult,
 } from './gitShim.js';
 import type { CliScanner } from './scanner.js';
@@ -70,10 +73,13 @@ export {
   GIT_SHIM_POSIX_MARKER,
   GIT_SHIM_WINDOWS_MARKER,
   injectGitPushBlockedConfigEnv,
+  injectManagedShellEnv,
   is24hoursGitShimFile,
   isGitPushBlockingEnabled,
   LEGACY_GIT_PRE_PUSH_HOOK_MARKER,
+  MAX_ALIAS_DEPTH,
   parseGitSubcommand,
+  queryRepoRemotePushUrlKeys,
   resolveRealGitPath,
   SAFE_GIT_BUILTINS,
   splitGitAliasArgs,
@@ -743,6 +749,8 @@ export interface PtyManagerOptions {
   resizeRedrawGraceMs?: number;
   stallCheckIntervalMs?: number;
   restartBackoffBaseMs?: number;
+  platform?: NodeJS.Platform;
+  gitShimOptions?: EnsureGitShimOptions;
   callbacks?: PtyManagerCallbacks;
 }
 
@@ -1366,8 +1374,11 @@ export class PtyManager {
   private readonly dataDir: string;
   private daemonUrl: string;
   private readonly authToken?: string;
+  private readonly platform: NodeJS.Platform;
   private readonly cliBinDir: string;
   private readonly realGitPath?: string;
+  private readonly windowsNativeGitExePath?: string;
+  private readonly windowsNativeGitExeError?: string;
   private readonly gitHooksDir: string;
   private readonly managedShellInit: EnsureManagedShellInitResult;
   private readonly silenceIdleMs: number;
@@ -1386,6 +1397,7 @@ export class PtyManager {
     this.dataDir = options.dataDir;
     this.daemonUrl = options.daemonUrl;
     this.authToken = options.authToken;
+    this.platform = options.platform ?? process.platform;
     this.silenceIdleMs = options.silenceIdleMs ?? DEFAULT_SILENCE_IDLE_MS;
     this.resizeRedrawGraceMs = options.resizeRedrawGraceMs ?? RESIZE_REDRAW_GRACE_MS;
     this.restartBackoffBaseMs = options.restartBackoffBaseMs ?? DEFAULT_RESTART_BACKOFF_BASE_MS;
@@ -1394,8 +1406,13 @@ export class PtyManager {
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
     this.cliBinDir = shim.binDir;
 
-    const gitShim = ensureGitShim(this.dataDir);
+    const gitShim = ensureGitShim(this.dataDir, {
+      platform: this.platform,
+      ...options.gitShimOptions,
+    });
     this.realGitPath = gitShim.realGitPath;
+    this.windowsNativeGitExePath = gitShim.windowsExePath;
+    this.windowsNativeGitExeError = gitShim.windowsExeError;
 
     const gitHooks = ensureGitPrePushHook(this.dataDir);
     this.gitHooksDir = gitHooks.hooksDir;
@@ -2247,6 +2264,16 @@ export class PtyManager {
     return this.buildPaneEnv(pane, session, effectiveCwd);
   }
 
+  private assertGitPushGuardReady(blockGitPush: boolean): void {
+    if (this.platform === 'win32' && blockGitPush && !this.windowsNativeGitExePath) {
+      throw new DaemonHttpError(
+        500,
+        'GIT_PUSH_GUARD_UNAVAILABLE',
+        `Cannot start managed pane with blockGitPush enabled on Windows because the native git.exe guardrail launcher is unavailable (${this.windowsNativeGitExeError ?? 'csc_not_found'}). Ensure .NET Framework csc.exe is available or disable blockGitPush in Workspace Policy & Merge settings.`,
+      );
+    }
+  }
+
   private buildPaneEnv(
     pane: PaneConfig,
     session: PaneSession,
@@ -2255,6 +2282,7 @@ export class PtyManager {
     const preset = getAdapterPreset(pane.adapterId);
     const workspace = this.store.getWorkspace(pane.workspaceId);
     const blockGitPush = workspace?.blockGitPush !== false;
+    this.assertGitPushGuardReady(blockGitPush);
     const scopedEnv: Record<string, string | undefined> = {
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
@@ -2278,7 +2306,7 @@ export class PtyManager {
     const sanitizedPaneEnv = pane.env
       ? Object.fromEntries(
           Object.entries(pane.env).filter(([k]) => {
-            const normalized = process.platform === 'win32' ? k.toUpperCase() : k;
+            const normalized = this.platform === 'win32' ? k.toUpperCase() : k;
             return !PROTECTED_RUNTIME_ENV_KEYS.has(normalized);
           }),
         )
@@ -2288,12 +2316,30 @@ export class PtyManager {
       process.env,
       [preset?.env, sanitizedPaneEnv, scopedEnv],
       this.cliBinDir,
-      process.platform,
+      this.platform,
     );
-    const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, process.platform);
-    return blockGitPush
-      ? injectGitPushBlockedConfigEnv(cleaned, process.platform)
-      : cleaned;
+    const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, this.platform);
+    let withGitGuard = cleaned;
+    if (blockGitPush) {
+      const pushUrlKeys = new Set<string>(
+        queryRepoRemotePushUrlKeys(this.realGitPath, cwd, cleaned),
+      );
+      if (workspace?.repoPath && resolve(workspace.repoPath) !== resolve(cwd)) {
+        for (const key of queryRepoRemotePushUrlKeys(
+          this.realGitPath,
+          workspace.repoPath,
+          cleaned,
+        )) {
+          pushUrlKeys.add(key);
+        }
+      }
+      withGitGuard = injectGitPushBlockedConfigEnv(
+        cleaned,
+        this.platform,
+        Array.from(pushUrlKeys),
+      );
+    }
+    return injectManagedShellEnv(withGitGuard, this.managedShellInit, this.cliBinDir, this.platform);
   }
 
   private hasSiblingPaneInSameCwd(pane: PaneConfig, resolvedCwd: string): boolean {
@@ -2469,7 +2515,7 @@ export class PtyManager {
       baseEnv,
       this.managedShellInit,
       this.cliBinDir,
-      process.platform,
+      this.platform,
     );
     const env = shellWired.env;
     const spawnTarget = resolvePtySpawnCommand(

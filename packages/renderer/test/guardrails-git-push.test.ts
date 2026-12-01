@@ -113,6 +113,43 @@ describe('GuardrailsSection blockGitPush switch and SecurityBanners disablesBloc
     );
   });
 
+  it('omits blockGitPush from updateWorkspace payload when only unrelated settings like defaultBranch change', async () => {
+    const updateWorkspaceMock = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: makeWorkspace({ blockGitPush: false }),
+      updateWorkspace: updateWorkspaceMock,
+    });
+
+    await act(async () => root.render(createElement(GuardrailsSection)));
+
+    const branchInput = get<HTMLInputElement>('guardrails-branch-input');
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      valueSetter.call(branchInput, 'release');
+      branchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+    expect(updateWorkspaceMock).toHaveBeenCalledTimes(1);
+    const firstPayload = updateWorkspaceMock.mock.calls[0]![0] as Record<string, unknown>;
+    expect(firstPayload.defaultBranch).toBe('release');
+    expect('blockGitPush' in firstPayload).toBe(false);
+
+    // Toggling the switch explicitly includes blockGitPush in the next submit
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-block-git-push-switch').click();
+    });
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+    expect(updateWorkspaceMock).toHaveBeenCalledTimes(2);
+    const secondPayload = updateWorkspaceMock.mock.calls[1]![0] as Record<string, unknown>;
+    expect(secondPayload.blockGitPush).toBe(true);
+  });
+
   it('surfaces disablesBlockGitPush in formatPausedRepoConfigFields and UntrustedRepoConfigBanner (en & zh-CN)', async () => {
     const summary: RepoConfigTrustSummary = {
       hasVerifyCommands: false,

@@ -1089,8 +1089,10 @@ export class DaemonStore {
       trim: true,
     });
     const worktreeEnabled = req.worktreeEnabled ?? existing.worktreeEnabled;
-    const blockGitPush = req.blockGitPush ?? (existing.blockGitPush ?? true);
-    const updateBlockGitPushSource = req.blockGitPush !== undefined;
+    const existingBlockGitPush = existing.blockGitPush ?? true;
+    const blockGitPush = req.blockGitPush ?? existingBlockGitPush;
+    const hasExplicitBlockGitPush = req.blockGitPush !== undefined;
+    const blockGitPushChanged = hasExplicitBlockGitPush && blockGitPush !== existingBlockGitPush;
     const maxReviewRounds = req.maxReviewRounds ?? existing.maxReviewRounds;
     const reviewMode = req.reviewMode ?? existing.reviewMode ?? DEFAULT_REVIEW_MODE;
     const mergeAuthority = req.mergeAuthority ?? existing.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
@@ -1104,7 +1106,10 @@ export class DaemonStore {
         `UPDATE workspaces SET
           name = ?, default_branch = ?, worktree_base_dir = ?, worktree_enabled = ?,
           block_git_push = ?,
-          block_git_push_source = CASE WHEN ? = 1 THEN 'local' ELSE block_git_push_source END,
+          block_git_push_source = CASE
+            WHEN ? = 1 AND (? = 1 OR block_git_push_source != 'repo_trust') THEN 'local'
+            ELSE block_git_push_source
+          END,
           max_review_rounds = ?, review_mode = ?, merge_authority = ?,
           draft_wait_ms = ?, stall_timeout_ms = ?,
           verify_commands_json = ?, auto_start_panes = ?, updated_at = ?
@@ -1116,7 +1121,8 @@ export class DaemonStore {
         worktreeBaseDir ?? null,
         worktreeEnabled ? 1 : 0,
         blockGitPush ? 1 : 0,
-        updateBlockGitPushSource ? 1 : 0,
+        hasExplicitBlockGitPush ? 1 : 0,
+        blockGitPushChanged ? 1 : 0,
         maxReviewRounds,
         reviewMode,
         mergeAuthority,
