@@ -3,6 +3,10 @@ import {
   API_ROUTES,
   BRACKETED_PASTE,
   CLI_ADAPTER_LIST,
+  DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+  DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS,
   DEFAULT_CLI_ADAPTERS,
   DEFAULT_DIFF_MAX_BYTES,
   DEFAULT_DIFF_MAX_LINES,
@@ -14,10 +18,14 @@ import {
   DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
+  MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   MAX_WORKTREE_LINK_PATH_LENGTH,
   MAX_WORKTREE_LINK_PATHS,
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
   MERGE_AUTHORITIES,
+  MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   PANE_STATUSES,
   REVIEW_MODES,
   SQUAD_DUAL_REVIEW_TEMPLATE,
@@ -28,6 +36,8 @@ import {
   isDraftShieldActive,
   isMergeAuthority,
   isReviewMode,
+  isValidAdvisorWatchdogCooldownSeconds,
+  isValidAdvisorWatchdogIntervalSeconds,
   isWsClientMessage,
   isWsServerEvent,
   normalizeWorktreeLinkPaths,
@@ -1427,5 +1437,86 @@ describe('@24hours/shared contracts', () => {
     expect(validateUpdateWorkspaceRequest({ shortTmpDirEnabled: 1 as unknown as boolean }).ok).toBe(
       false,
     );
+  });
+
+  it('validates guarded Advisor idle auto-wake watchdog fields and bounds', () => {
+    expect(DEFAULT_ADVISOR_WATCHDOG_ENABLED).toBe(false);
+    expect(DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS).toBe(120);
+    expect(MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS).toBe(30);
+    expect(MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS).toBe(86_400);
+    expect(DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS).toBe(600);
+    expect(MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS).toBe(60);
+    expect(MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS).toBe(86_400);
+    expect(DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS).toBe(60_000);
+
+    expect(isValidAdvisorWatchdogIntervalSeconds(30)).toBe(true);
+    expect(isValidAdvisorWatchdogIntervalSeconds(120)).toBe(true);
+    expect(isValidAdvisorWatchdogIntervalSeconds(86_400)).toBe(true);
+    for (const bad of [29, 0, -1, 86_401, 120.5, Number.NaN, '120', null, undefined]) {
+      expect(isValidAdvisorWatchdogIntervalSeconds(bad)).toBe(false);
+    }
+
+    expect(isValidAdvisorWatchdogCooldownSeconds(60)).toBe(true);
+    expect(isValidAdvisorWatchdogCooldownSeconds(600)).toBe(true);
+    expect(isValidAdvisorWatchdogCooldownSeconds(86_400)).toBe(true);
+    for (const bad of [59, 0, -10, 86_401, 600.25, Number.NaN, '600', null, undefined]) {
+      expect(isValidAdvisorWatchdogCooldownSeconds(bad)).toBe(false);
+    }
+
+    // Valid create & update payloads (including exact min/max boundaries)
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'Watchdog Repo',
+        repoPath: '/tmp/watchdog-repo',
+        advisorWatchdogEnabled: true,
+        advisorWatchdogIntervalSeconds: 30,
+        advisorWatchdogCooldownSeconds: 60,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateUpdateWorkspaceRequest({
+        advisorWatchdogEnabled: false,
+        advisorWatchdogIntervalSeconds: 86_400,
+        advisorWatchdogCooldownSeconds: 86_400,
+      }).ok,
+    ).toBe(true);
+
+    // Invalid types and out-of-range bounds rejected on both create & update
+    for (const invalidEnabled of ['true', 1, 0, null, {}]) {
+      expect(
+        validateCreateWorkspaceRequest({
+          name: 'Watchdog Repo',
+          repoPath: '/tmp/watchdog-repo',
+          advisorWatchdogEnabled: invalidEnabled,
+        }).ok,
+      ).toBe(false);
+      expect(validateUpdateWorkspaceRequest({ advisorWatchdogEnabled: invalidEnabled }).ok).toBe(
+        false,
+      );
+    }
+    for (const invalidInterval of [29, 86_401, 45.5, '60', null]) {
+      expect(
+        validateCreateWorkspaceRequest({
+          name: 'Watchdog Repo',
+          repoPath: '/tmp/watchdog-repo',
+          advisorWatchdogIntervalSeconds: invalidInterval,
+        }).ok,
+      ).toBe(false);
+      expect(
+        validateUpdateWorkspaceRequest({ advisorWatchdogIntervalSeconds: invalidInterval }).ok,
+      ).toBe(false);
+    }
+    for (const invalidCooldown of [59, 86_401, 120.5, '600', null]) {
+      expect(
+        validateCreateWorkspaceRequest({
+          name: 'Watchdog Repo',
+          repoPath: '/tmp/watchdog-repo',
+          advisorWatchdogCooldownSeconds: invalidCooldown,
+        }).ok,
+      ).toBe(false);
+      expect(
+        validateUpdateWorkspaceRequest({ advisorWatchdogCooldownSeconds: invalidCooldown }).ok,
+      ).toBe(false);
+    }
   });
 });

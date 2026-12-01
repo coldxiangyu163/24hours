@@ -40,6 +40,9 @@ export function formatPausedRepoConfigFields(
   if (summary.hasWorktreeSetupCommand) {
     fields.push(translate(locale, 'banners.pausedWorktreeSetupCommand'));
   }
+  if (summary.enablesAdvisorWatchdog) {
+    fields.push(translate(locale, 'banners.pausedEnablesAdvisorWatchdog'));
+  }
   return fields;
 }
 

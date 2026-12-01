@@ -177,6 +177,9 @@ export interface CreateWorkspaceRequest {
   mergeAuthority?: MergeAuthority;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
+  advisorWatchdogEnabled?: boolean;
+  advisorWatchdogIntervalSeconds?: number;
+  advisorWatchdogCooldownSeconds?: number;
   verifyCommands?: VerifyCommandConfig[];
   squadTemplateId?: string;
   panes?: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
@@ -199,6 +202,9 @@ export interface UpdateWorkspaceRequest {
   mergeAuthority?: MergeAuthority;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
+  advisorWatchdogEnabled?: boolean;
+  advisorWatchdogIntervalSeconds?: number;
+  advisorWatchdogCooldownSeconds?: number;
   verifyCommands?: VerifyCommandConfig[];
   autoStartPanes?: boolean;
 }

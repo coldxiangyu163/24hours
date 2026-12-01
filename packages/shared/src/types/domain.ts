@@ -558,6 +558,8 @@ export interface RepoConfigTrustSummary {
   disablesBlockGitPush?: boolean;
   /** True when `.24hours/workspace.json` defines a `worktreeSetupCommand` hook. */
   hasWorktreeSetupCommand?: boolean;
+  /** True when `.24hours/workspace.json` attempts to enable the Advisor auto-wake watchdog. */
+  enablesAdvisorWatchdog?: boolean;
   sourcePath: string;
   verifyCommandCount?: number;
   customPaneCommandCount?: number;
@@ -590,6 +592,12 @@ export interface WorkspaceConfig {
   mergeAuthority?: MergeAuthority;
   draftWaitMs: number;
   stallTimeoutMs: number;
+  /** When true (default `false`), runs a guarded idle auto-wake watchdog for the workspace Advisor pane. */
+  advisorWatchdogEnabled?: boolean;
+  /** Guarded Advisor watchdog check interval in seconds (default `120`, range `30..86400`). */
+  advisorWatchdogIntervalSeconds?: number;
+  /** Minimum cooldown in seconds between guarded Advisor auto-wakes (default `600`, range `60..86400`). */
+  advisorWatchdogCooldownSeconds?: number;
   verifyCommands: VerifyCommandConfig[];
   panes: PaneConfig[];
   patrols: PatrolConfig[];

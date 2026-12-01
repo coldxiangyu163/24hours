@@ -2,6 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+  DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+  DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_MERGE_AUTHORITY,
@@ -15,6 +18,8 @@ import {
   isMergeAuthority,
   isReviewMode,
   isTaskStatus,
+  isValidAdvisorWatchdogCooldownSeconds,
+  isValidAdvisorWatchdogIntervalSeconds,
   sanitizeWorktreeLinkPaths,
   type Alert,
   type AlertKind,
@@ -151,6 +156,9 @@ export interface RepoWorkspaceFile {
   mergeAuthority?: MergeAuthority;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
+  advisorWatchdogEnabled?: boolean;
+  advisorWatchdogIntervalSeconds?: number;
+  advisorWatchdogCooldownSeconds?: number;
   verifyCommands?: VerifyCommandConfig[];
   autoStartPanes?: boolean;
   panes?: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
@@ -357,12 +365,14 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
   const hasWorktreeSetupCommand =
     typeof parsed.worktreeSetupCommand === 'string' &&
     parsed.worktreeSetupCommand.trim().length > 0;
+  const enablesAdvisorWatchdog = parsed.advisorWatchdogEnabled === true;
   const hasExecFields =
     hasVerifyCommands ||
     hasCustomPaneCommands ||
     hasPatrols ||
     disablesBlockGitPush ||
-    hasWorktreeSetupCommand;
+    hasWorktreeSetupCommand ||
+    enablesAdvisorWatchdog;
 
   const summary: RepoConfigTrustSummary | null = hasExecFields
     ? {
@@ -371,6 +381,7 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
         hasPatrols,
         ...(disablesBlockGitPush ? { disablesBlockGitPush: true } : {}),
         ...(hasWorktreeSetupCommand ? { hasWorktreeSetupCommand: true } : {}),
+        ...(enablesAdvisorWatchdog ? { enablesAdvisorWatchdog: true } : {}),
         sourcePath: filePath,
         verifyCommandCount,
         customPaneCommandCount,
@@ -532,6 +543,12 @@ export class DaemonStore {
         mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
         draftWaitMs: workspace.draftWaitMs,
         stallTimeoutMs: workspace.stallTimeoutMs,
+        advisorWatchdogEnabled:
+          workspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+        advisorWatchdogIntervalSeconds:
+          workspace.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+        advisorWatchdogCooldownSeconds:
+          workspace.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
         verifyCommands: workspace.verifyCommands,
         autoStartPanes: workspace.autoStartPanes,
         panes: workspace.panes.map(
@@ -636,6 +653,20 @@ export class DaemonStore {
       row.short_tmp_dir_enabled === undefined || row.short_tmp_dir_enabled === null
         ? true
         : toBool(row.short_tmp_dir_enabled);
+    const advisorWatchdogEnabled =
+      row.advisor_watchdog_enabled === undefined || row.advisor_watchdog_enabled === null
+        ? DEFAULT_ADVISOR_WATCHDOG_ENABLED
+        : toBool(row.advisor_watchdog_enabled);
+    const advisorWatchdogIntervalSeconds = isValidAdvisorWatchdogIntervalSeconds(
+      row.advisor_watchdog_interval_seconds,
+    )
+      ? row.advisor_watchdog_interval_seconds
+      : DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
+    const advisorWatchdogCooldownSeconds = isValidAdvisorWatchdogCooldownSeconds(
+      row.advisor_watchdog_cooldown_seconds,
+    )
+      ? row.advisor_watchdog_cooldown_seconds
+      : DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
 
     return {
       id,
@@ -653,6 +684,9 @@ export class DaemonStore {
       mergeAuthority,
       draftWaitMs: Number(row.draft_wait_ms),
       stallTimeoutMs: Number(row.stall_timeout_ms),
+      advisorWatchdogEnabled,
+      advisorWatchdogIntervalSeconds,
+      advisorWatchdogCooldownSeconds,
       verifyCommands: parseJson<VerifyCommandConfig[]>(row.verify_commands_json, []),
       panes: this.listPanes(id),
       patrols: this.listPatrols(id),
@@ -866,6 +900,35 @@ export class DaemonStore {
     const draftWaitMs = req.draftWaitMs ?? repoCfg?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
     const stallTimeoutMs =
       req.stallTimeoutMs ?? repoCfg?.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
+    // Never silently enable advisorWatchdogEnabled from an untrusted .24hours/workspace.json
+    const advisorWatchdogEnabled =
+      req.advisorWatchdogEnabled ??
+      (repoConfigTrusted && repoCfg?.advisorWatchdogEnabled === true ? true : undefined) ??
+      DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+    const advisorWatchdogEnabledSource: 'default' | 'local' | 'repo_trust' =
+      req.advisorWatchdogEnabled !== undefined
+        ? 'local'
+        : repoConfigTrusted && repoCfg?.advisorWatchdogEnabled === true
+          ? 'repo_trust'
+          : 'default';
+    const repoWatchdogInterval = isValidAdvisorWatchdogIntervalSeconds(
+      repoCfg?.advisorWatchdogIntervalSeconds,
+    )
+      ? repoCfg!.advisorWatchdogIntervalSeconds
+      : undefined;
+    const advisorWatchdogIntervalSeconds =
+      req.advisorWatchdogIntervalSeconds ??
+      repoWatchdogInterval ??
+      DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
+    const repoWatchdogCooldown = isValidAdvisorWatchdogCooldownSeconds(
+      repoCfg?.advisorWatchdogCooldownSeconds,
+    )
+      ? repoCfg!.advisorWatchdogCooldownSeconds
+      : undefined;
+    const advisorWatchdogCooldownSeconds =
+      req.advisorWatchdogCooldownSeconds ??
+      repoWatchdogCooldown ??
+      DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
 
     // Never silently adopt verifyCommands from an untrusted .24hours/workspace.json
     const verifyCommands =
@@ -930,9 +993,11 @@ export class DaemonStore {
             id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
             worktree_link_paths_json, worktree_setup_command, worktree_setup_command_source, short_tmp_dir_enabled,
             block_git_push, block_git_push_source, max_review_rounds, review_mode, merge_authority, draft_wait_ms,
-            stall_timeout_ms, verify_commands_json, auto_start_panes, repo_config_trusted,
+            stall_timeout_ms, advisor_watchdog_enabled, advisor_watchdog_enabled_source,
+            advisor_watchdog_interval_seconds, advisor_watchdog_cooldown_seconds,
+            verify_commands_json, auto_start_panes, repo_config_trusted,
             untrusted_repo_config_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -952,6 +1017,10 @@ export class DaemonStore {
           mergeAuthority,
           draftWaitMs,
           stallTimeoutMs,
+          advisorWatchdogEnabled ? 1 : 0,
+          advisorWatchdogEnabledSource,
+          advisorWatchdogIntervalSeconds,
+          advisorWatchdogCooldownSeconds,
           JSON.stringify(verifyCommands),
           autoStartPanes ? 1 : 0,
           repoConfigTrusted ? 1 : 0,
@@ -999,7 +1068,9 @@ export class DaemonStore {
     const appliedPatrols: PatrolConfig[] = [];
 
     const sourceRow = this.db
-      .prepare('SELECT block_git_push_source, worktree_setup_command_source FROM workspaces WHERE id = ?')
+      .prepare(
+        'SELECT block_git_push_source, worktree_setup_command_source, advisor_watchdog_enabled_source FROM workspaces WHERE id = ?',
+      )
       .get(workspaceId) as Row | undefined;
     const currentBlockGitPushSource: 'default' | 'local' | 'repo_trust' =
       sourceRow?.block_git_push_source === 'local' ||
@@ -1010,6 +1081,11 @@ export class DaemonStore {
       sourceRow?.worktree_setup_command_source === 'local' ||
       sourceRow?.worktree_setup_command_source === 'repo_trust'
         ? sourceRow.worktree_setup_command_source
+        : 'default';
+    const currentAdvisorWatchdogSource: 'default' | 'local' | 'repo_trust' =
+      sourceRow?.advisor_watchdog_enabled_source === 'local' ||
+      sourceRow?.advisor_watchdog_enabled_source === 'repo_trust'
+        ? sourceRow.advisor_watchdog_enabled_source
         : 'default';
     const repoWorktreeSetupCommand = sanitizeWorktreeSetupCommand(repoCfg?.worktreeSetupCommand);
 
@@ -1043,6 +1119,34 @@ export class DaemonStore {
           ? 'repo_trust'
           : currentWorktreeSetupCommandSource;
 
+        let nextAdvisorWatchdogEnabled =
+          existing.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+        let nextAdvisorWatchdogSource = currentAdvisorWatchdogSource;
+        let nextAdvisorWatchdogIntervalSeconds =
+          existing.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
+        let nextAdvisorWatchdogCooldownSeconds =
+          existing.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
+
+        if (currentAdvisorWatchdogSource !== 'local') {
+          if (repoCfg?.advisorWatchdogEnabled === true) {
+            nextAdvisorWatchdogEnabled = true;
+            nextAdvisorWatchdogSource = 'repo_trust';
+          } else if (
+            repoCfg?.advisorWatchdogEnabled === false ||
+            currentAdvisorWatchdogSource === 'repo_trust'
+          ) {
+            nextAdvisorWatchdogEnabled = false;
+            nextAdvisorWatchdogSource = 'default';
+          }
+
+          if (isValidAdvisorWatchdogIntervalSeconds(repoCfg?.advisorWatchdogIntervalSeconds)) {
+            nextAdvisorWatchdogIntervalSeconds = repoCfg.advisorWatchdogIntervalSeconds;
+          }
+          if (isValidAdvisorWatchdogCooldownSeconds(repoCfg?.advisorWatchdogCooldownSeconds)) {
+            nextAdvisorWatchdogCooldownSeconds = repoCfg.advisorWatchdogCooldownSeconds;
+          }
+        }
+
         this.db
           .prepare(
             `UPDATE workspaces
@@ -1054,6 +1158,10 @@ export class DaemonStore {
                  block_git_push_source = ?,
                  worktree_setup_command = ?,
                  worktree_setup_command_source = ?,
+                 advisor_watchdog_enabled = ?,
+                 advisor_watchdog_enabled_source = ?,
+                 advisor_watchdog_interval_seconds = ?,
+                 advisor_watchdog_cooldown_seconds = ?,
                  updated_at = ?
              WHERE id = ?`,
           )
@@ -1064,6 +1172,10 @@ export class DaemonStore {
             nextBlockGitPushSource,
             nextWorktreeSetupCommand ?? null,
             nextWorktreeSetupCommandSource,
+            nextAdvisorWatchdogEnabled ? 1 : 0,
+            nextAdvisorWatchdogSource,
+            nextAdvisorWatchdogIntervalSeconds,
+            nextAdvisorWatchdogCooldownSeconds,
             now,
             workspaceId,
           );
@@ -1159,6 +1271,14 @@ export class DaemonStore {
           ? 'default'
           : currentWorktreeSetupCommandSource;
 
+        const revertRepoAdvisorWatchdog = currentAdvisorWatchdogSource === 'repo_trust';
+        const nextAdvisorWatchdogEnabled = revertRepoAdvisorWatchdog
+          ? false
+          : (existing.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED);
+        const nextAdvisorWatchdogSource = revertRepoAdvisorWatchdog
+          ? 'default'
+          : currentAdvisorWatchdogSource;
+
         this.db
           .prepare(
             `UPDATE workspaces
@@ -1168,6 +1288,8 @@ export class DaemonStore {
                  block_git_push_source = ?,
                  worktree_setup_command = ?,
                  worktree_setup_command_source = ?,
+                 advisor_watchdog_enabled = ?,
+                 advisor_watchdog_enabled_source = ?,
                  updated_at = ?
              WHERE id = ?`,
           )
@@ -1177,6 +1299,8 @@ export class DaemonStore {
             nextBlockGitPushSource,
             nextWorktreeSetupCommand ?? null,
             nextWorktreeSetupCommandSource,
+            nextAdvisorWatchdogEnabled ? 1 : 0,
+            nextAdvisorWatchdogSource,
             now,
             workspaceId,
           );
@@ -1221,6 +1345,22 @@ export class DaemonStore {
     const mergeAuthority = req.mergeAuthority ?? existing.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
     const draftWaitMs = req.draftWaitMs ?? existing.draftWaitMs;
     const stallTimeoutMs = req.stallTimeoutMs ?? existing.stallTimeoutMs;
+    const existingAdvisorWatchdogEnabled =
+      existing.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+    const advisorWatchdogEnabled =
+      req.advisorWatchdogEnabled ?? existingAdvisorWatchdogEnabled;
+    const hasExplicitAdvisorWatchdogEnabled = req.advisorWatchdogEnabled !== undefined;
+    const advisorWatchdogEnabledChanged =
+      hasExplicitAdvisorWatchdogEnabled &&
+      advisorWatchdogEnabled !== existingAdvisorWatchdogEnabled;
+    const advisorWatchdogIntervalSeconds =
+      req.advisorWatchdogIntervalSeconds ??
+      existing.advisorWatchdogIntervalSeconds ??
+      DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
+    const advisorWatchdogCooldownSeconds =
+      req.advisorWatchdogCooldownSeconds ??
+      existing.advisorWatchdogCooldownSeconds ??
+      DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
     const verifyCommands = req.verifyCommands ?? existing.verifyCommands;
     const autoStartPanes = req.autoStartPanes ?? existing.autoStartPanes;
 
@@ -1242,6 +1382,13 @@ export class DaemonStore {
           END,
           max_review_rounds = ?, review_mode = ?, merge_authority = ?,
           draft_wait_ms = ?, stall_timeout_ms = ?,
+          advisor_watchdog_enabled = ?,
+          advisor_watchdog_enabled_source = CASE
+            WHEN ? = 1 AND (? = 1 OR advisor_watchdog_enabled_source != 'repo_trust') THEN 'local'
+            ELSE advisor_watchdog_enabled_source
+          END,
+          advisor_watchdog_interval_seconds = ?,
+          advisor_watchdog_cooldown_seconds = ?,
           verify_commands_json = ?, auto_start_panes = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -1263,6 +1410,11 @@ export class DaemonStore {
         mergeAuthority,
         draftWaitMs,
         stallTimeoutMs,
+        advisorWatchdogEnabled ? 1 : 0,
+        hasExplicitAdvisorWatchdogEnabled ? 1 : 0,
+        advisorWatchdogEnabledChanged ? 1 : 0,
+        advisorWatchdogIntervalSeconds,
+        advisorWatchdogCooldownSeconds,
         JSON.stringify(verifyCommands),
         autoStartPanes ? 1 : 0,
         now,
@@ -2032,6 +2184,33 @@ export class DaemonStore {
     return rows.map((row) => this.mapHandoff(row));
   }
 
+  /**
+   * Queries the timestamp of the most recent delivered Advisor watchdog wake in a workspace
+   * directly in SQLite so ordinary handoff volume never truncates cooldown persistence.
+   */
+  getLatestAdvisorWatchdogWakeAt(
+    workspaceId: string,
+    messagePrefix: string,
+  ): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(delivered_at, created_at) AS wake_at
+         FROM handoffs
+         WHERE workspace_id = ?
+           AND from_role = 'daemon'
+           AND kind = 'patrol_wake'
+           AND to_role = 'advisor'
+           AND delivery_status = 'delivered'
+           AND substr(message, 1, ?) = ?
+         ORDER BY COALESCE(delivered_at, created_at) DESC
+         LIMIT 1`,
+      )
+      .get(workspaceId, messagePrefix.length, messagePrefix) as
+      | { wake_at: string | null }
+      | undefined;
+    return row?.wake_at ?? undefined;
+  }
+
   // --- Patrols & Patrol Runs ---
 
   private insertPatrolRow(workspaceId: string, req: CreatePatrolRequest): PatrolConfig {
@@ -2310,6 +2489,17 @@ export class DaemonStore {
       : 'SELECT * FROM alerts WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?';
     const rows = this.db.prepare(sql).all(workspaceId, limit) as Row[];
     return rows.map((row) => this.mapAlert(row));
+  }
+
+  hasUnacknowledgedAlertKinds(workspaceId: string, kinds: readonly AlertKind[]): boolean {
+    if (kinds.length === 0) return false;
+    const placeholders = kinds.map(() => '?').join(', ');
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS found FROM alerts WHERE workspace_id = ? AND acknowledged = 0 AND kind IN (${placeholders}) LIMIT 1`,
+      )
+      .get(workspaceId, ...kinds) as { found: number } | undefined;
+    return Boolean(row);
   }
 
   acknowledgeAlert(workspaceId: string, alertId: string): Alert | undefined {

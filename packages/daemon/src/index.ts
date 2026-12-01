@@ -116,6 +116,15 @@ export { Orchestrator } from './orchestrator.js';
 export { formatAttachmentsBlock } from './handoffMessage.js';
 export { PatrolEngine } from './patrolEngine.js';
 export {
+  ADVISOR_WATCHDOG_BLOCKING_ALERT_KINDS,
+  ADVISOR_WATCHDOG_MESSAGE_PREFIX,
+  AdvisorWatchdog,
+  isTaskActionableForAdvisor,
+  type AdvisorWatchdogOptions,
+  type AdvisorWatchdogSkipReason,
+  type AdvisorWatchdogTickResult,
+} from './advisorWatchdog.js';
+export {
   startDaemonServer,
   isLoopbackHost,
   normalizeInternalDaemonUrl,

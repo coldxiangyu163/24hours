@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, ChevronRight, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { AlertTriangle, ChevronRight, Info, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
+  DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+  DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
+  MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
+  MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  isValidAdvisorWatchdogCooldownSeconds,
+  isValidAdvisorWatchdogIntervalSeconds,
   normalizeWorktreeLinkPaths,
   type MergeAuthority,
   type ReviewMode,
@@ -60,6 +69,13 @@ function parseRawWorktreeLinkPaths(raw: string): string[] {
     .filter((item) => item.length > 0);
 }
 
+function parseStrictIntegerInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 export function GuardrailsSection() {
   const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
@@ -107,6 +123,21 @@ export function GuardrailsSection() {
   const [autoStartPanes, setAutoStartPanes] = useState(
     () => activeWorkspace?.autoStartPanes ?? true,
   );
+  const [advisorWatchdogEnabled, setAdvisorWatchdogEnabled] = useState(
+    () => activeWorkspace?.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+  );
+  const [advisorWatchdogIntervalText, setAdvisorWatchdogIntervalText] = useState(() =>
+    String(
+      activeWorkspace?.advisorWatchdogIntervalSeconds ??
+        DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+    ),
+  );
+  const [advisorWatchdogCooldownText, setAdvisorWatchdogCooldownText] = useState(() =>
+    String(
+      activeWorkspace?.advisorWatchdogCooldownSeconds ??
+        DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+    ),
+  );
   const [verifyCommands, setVerifyCommands] = useState<VerifyCommandConfig[]>(
     () => activeWorkspace?.verifyCommands.map((v) => ({ ...v })) ?? [],
   );
@@ -134,6 +165,13 @@ export function GuardrailsSection() {
     setStallTimeoutMinutes(formatInitialStallMinutes(ws.stallTimeoutMs));
     setStallTimeoutDirty(false);
     setAutoStartPanes(ws.autoStartPanes);
+    setAdvisorWatchdogEnabled(ws.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED);
+    setAdvisorWatchdogIntervalText(
+      String(ws.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS),
+    );
+    setAdvisorWatchdogCooldownText(
+      String(ws.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS),
+    );
     setVerifyCommands(ws.verifyCommands.map((v) => ({ ...v })));
     setDeleteDialogOpen(false);
   }, []);
@@ -148,8 +186,26 @@ export function GuardrailsSection() {
     [worktreeLinkPathsText],
   );
 
+  const parsedAdvisorWatchdogInterval = useMemo(
+    () => parseStrictIntegerInput(advisorWatchdogIntervalText),
+    [advisorWatchdogIntervalText],
+  );
+  const advisorWatchdogIntervalValid =
+    parsedAdvisorWatchdogInterval !== null &&
+    isValidAdvisorWatchdogIntervalSeconds(parsedAdvisorWatchdogInterval);
+
+  const parsedAdvisorWatchdogCooldown = useMemo(
+    () => parseStrictIntegerInput(advisorWatchdogCooldownText),
+    [advisorWatchdogCooldownText],
+  );
+  const advisorWatchdogCooldownValid =
+    parsedAdvisorWatchdogCooldown !== null &&
+    isValidAdvisorWatchdogCooldownSeconds(parsedAdvisorWatchdogCooldown);
+
   const setupCommandTooLong = worktreeSetupCommand.length > MAX_WORKTREE_SETUP_COMMAND_LENGTH;
-  const hasValidationErrors = worktreeEnabled && (!linkPathsValidation.ok || setupCommandTooLong);
+  const hasValidationErrors =
+    (worktreeEnabled && (!linkPathsValidation.ok || setupCommandTooLong)) ||
+    (advisorWatchdogEnabled && (!advisorWatchdogIntervalValid || !advisorWatchdogCooldownValid));
 
   const isDirty = useMemo(() => {
     if (!activeWorkspace) return false;
@@ -161,10 +217,24 @@ export function GuardrailsSection() {
     const initialShortTmpDir = activeWorkspace.shortTmpDirEnabled ?? true;
     const initialLinkPaths = activeWorkspace.worktreeLinkPaths ?? [];
     const initialSetupCommand = activeWorkspace.worktreeSetupCommand ?? '';
+    const initialAdvisorWatchdogEnabled =
+      activeWorkspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+    const initialAdvisorWatchdogInterval =
+      activeWorkspace.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
+    const initialAdvisorWatchdogCooldown =
+      activeWorkspace.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
 
     const linkPathsChanged =
       !linkPathsValidation.ok ||
       !areStringArraysEqual(linkPathsValidation.data, initialLinkPaths);
+    const advisorWatchdogIntervalChanged =
+      advisorWatchdogEnabled &&
+      (!advisorWatchdogIntervalValid ||
+        parsedAdvisorWatchdogInterval !== initialAdvisorWatchdogInterval);
+    const advisorWatchdogCooldownChanged =
+      advisorWatchdogEnabled &&
+      (!advisorWatchdogCooldownValid ||
+        parsedAdvisorWatchdogCooldown !== initialAdvisorWatchdogCooldown);
 
     return (
       name !== activeWorkspace.name ||
@@ -176,6 +246,9 @@ export function GuardrailsSection() {
       blockGitPush !== initialBlockGitPush ||
       worktreeBaseDir !== (activeWorkspace.worktreeBaseDir ?? '') ||
       autoStartPanes !== activeWorkspace.autoStartPanes ||
+      advisorWatchdogEnabled !== initialAdvisorWatchdogEnabled ||
+      advisorWatchdogIntervalChanged ||
+      advisorWatchdogCooldownChanged ||
       reviewMode !== initialReviewMode ||
       mergeAuthority !== initialMergeAuthority ||
       maxReviewRounds !== activeWorkspace.maxReviewRounds ||
@@ -195,6 +268,11 @@ export function GuardrailsSection() {
     blockGitPush,
     worktreeBaseDir,
     autoStartPanes,
+    advisorWatchdogEnabled,
+    advisorWatchdogIntervalValid,
+    parsedAdvisorWatchdogInterval,
+    advisorWatchdogCooldownValid,
+    parsedAdvisorWatchdogCooldown,
     reviewMode,
     mergeAuthority,
     maxReviewRounds,
@@ -268,6 +346,15 @@ export function GuardrailsSection() {
           ? 0
           : Math.max(1_000, Math.round(parsedStallMinutes * 60_000));
 
+      const initialAdvisorWatchdogEnabled =
+        activeWorkspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+      const advisorWatchdogEnabledChanged =
+        advisorWatchdogEnabled !== initialAdvisorWatchdogEnabled;
+      const initialAdvisorWatchdogInterval =
+        activeWorkspace.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
+      const initialAdvisorWatchdogCooldown =
+        activeWorkspace.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
+
       await updateWorkspace({
         name: name.trim() || activeWorkspace.name,
         defaultBranch: defaultBranch.trim() || 'main',
@@ -278,6 +365,21 @@ export function GuardrailsSection() {
           : {}),
         shortTmpDirEnabled,
         ...(blockGitPushDirty ? { blockGitPush } : {}),
+        ...(advisorWatchdogEnabledChanged ? { advisorWatchdogEnabled } : {}),
+        ...(advisorWatchdogEnabled &&
+        advisorWatchdogIntervalValid &&
+        parsedAdvisorWatchdogInterval !== null &&
+        (advisorWatchdogEnabledChanged ||
+          parsedAdvisorWatchdogInterval !== initialAdvisorWatchdogInterval)
+          ? { advisorWatchdogIntervalSeconds: parsedAdvisorWatchdogInterval }
+          : {}),
+        ...(advisorWatchdogEnabled &&
+        advisorWatchdogCooldownValid &&
+        parsedAdvisorWatchdogCooldown !== null &&
+        (advisorWatchdogEnabledChanged ||
+          parsedAdvisorWatchdogCooldown !== initialAdvisorWatchdogCooldown)
+          ? { advisorWatchdogCooldownSeconds: parsedAdvisorWatchdogCooldown }
+          : {}),
         worktreeBaseDir: worktreeBaseDir.trim() || null,
         maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
         reviewMode,
@@ -667,7 +769,147 @@ export function GuardrailsSection() {
           </div>
         </div>
 
-        {/* Collapsible Card 3: Advanced Safeguards (collapsed by default) */}
+        {/* Card 3: Advisor Idle Auto-Wake Watchdog */}
+        <div className="space-y-2">
+          <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+            {t('settings.policy.advisorWatchdogSection')}
+          </h4>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            <div className="space-y-3.5 px-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {t('settings.policy.advisorWatchdog')}
+                  </div>
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.policy.advisorWatchdogHint')}
+                  </p>
+                </div>
+                <Switch
+                  data-testid="guardrails-advisor-watchdog-switch"
+                  checked={advisorWatchdogEnabled}
+                  onChange={setAdvisorWatchdogEnabled}
+                  aria-label={t('settings.policy.advisorWatchdog')}
+                />
+              </div>
+
+              <div
+                data-testid="guardrails-advisor-watchdog-boundary"
+                className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40 px-3 py-2 text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]"
+              >
+                <Info
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                  aria-hidden="true"
+                />
+                <span>{t('settings.policy.advisorWatchdogBoundary')}</span>
+              </div>
+
+              {advisorWatchdogEnabled && (
+                <div className="grid grid-cols-1 gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40 p-3 @[25rem]:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="guardrails-advisor-watchdog-interval-input"
+                      className="mb-1 block text-xs font-medium text-[var(--text-primary)]"
+                    >
+                      {t('settings.policy.advisorWatchdogInterval')}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="guardrails-advisor-watchdog-interval-input"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS}
+                        max={MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS}
+                        step={1}
+                        data-testid="guardrails-advisor-watchdog-interval"
+                        value={advisorWatchdogIntervalText}
+                        onChange={(e) => setAdvisorWatchdogIntervalText(e.target.value)}
+                        aria-invalid={!advisorWatchdogIntervalValid}
+                        className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS} ${
+                          !advisorWatchdogIntervalValid
+                            ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
+                            : ''
+                        }`}
+                      />
+                      <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
+                        {t('settings.policy.advisorWatchdogIntervalUnit')}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                      {t('settings.policy.advisorWatchdogIntervalHint', {
+                        min: MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+                        max: MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+                      })}
+                    </p>
+                    {!advisorWatchdogIntervalValid && (
+                      <p
+                        data-testid="guardrails-advisor-watchdog-interval-error"
+                        role="alert"
+                        className="mt-1 text-[0.6875rem] leading-relaxed text-rose-600 dark:text-rose-400"
+                      >
+                        {t('settings.policy.advisorWatchdogIntervalError', {
+                          min: MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+                          max: MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+                        })}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="guardrails-advisor-watchdog-cooldown-input"
+                      className="mb-1 block text-xs font-medium text-[var(--text-primary)]"
+                    >
+                      {t('settings.policy.advisorWatchdogCooldown')}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="guardrails-advisor-watchdog-cooldown-input"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS}
+                        max={MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS}
+                        step={1}
+                        data-testid="guardrails-advisor-watchdog-cooldown"
+                        value={advisorWatchdogCooldownText}
+                        onChange={(e) => setAdvisorWatchdogCooldownText(e.target.value)}
+                        aria-invalid={!advisorWatchdogCooldownValid}
+                        className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS} ${
+                          !advisorWatchdogCooldownValid
+                            ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
+                            : ''
+                        }`}
+                      />
+                      <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
+                        {t('settings.policy.advisorWatchdogCooldownUnit')}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                      {t('settings.policy.advisorWatchdogCooldownHint', {
+                        min: MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+                        max: MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+                      })}
+                    </p>
+                    {!advisorWatchdogCooldownValid && (
+                      <p
+                        data-testid="guardrails-advisor-watchdog-cooldown-error"
+                        role="alert"
+                        className="mt-1 text-[0.6875rem] leading-relaxed text-rose-600 dark:text-rose-400"
+                      >
+                        {t('settings.policy.advisorWatchdogCooldownError', {
+                          min: MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+                          max: MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+                        })}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible Card 4: Advanced Safeguards (collapsed by default) */}
         <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <button
             type="button"

@@ -823,6 +823,7 @@ interface PaneSession {
   lastPromptSubmitAtMs: number;
   lastResizeAtMs: number;
   lastDraftStatusBroadcastAt: number;
+  idleSinceMs?: number;
   recentCleanText: string;
   trustPromptAlerted: boolean;
   logFilePath?: string;
@@ -1790,6 +1791,32 @@ export class PtyManager {
     return panes.map((pane) => this.getPaneState(pane));
   }
 
+  /** Returns true only when this pane currently has an attached, live PTY process. */
+  isPaneRunning(paneId: string): boolean {
+    const session = this.sessions.get(paneId);
+    return Boolean(session && session.ptyProcess && session.state.status !== 'exited');
+  }
+
+  /** Returns true when this pane has any queued/deferred automated deliveries or an in-flight submit timer. */
+  hasPendingAutomatedDeliveries(paneId: string): boolean {
+    const session = this.sessions.get(paneId);
+    if (!session) return false;
+    return (
+      session.pendingDeliveries.size > 0 ||
+      session.submitQueue.size > 0 ||
+      session.stoppedQueue.length > 0 ||
+      Boolean(session.submitTimer)
+    );
+  }
+
+  /** Returns epoch ms when a live pane most recently entered `idle` or `done` status. */
+  getPaneIdleSinceMs(paneId: string): number | undefined {
+    const session = this.sessions.get(paneId);
+    if (!session || !session.ptyProcess) return undefined;
+    if (session.state.status !== 'idle' && session.state.status !== 'done') return undefined;
+    return session.idleSinceMs;
+  }
+
   /**
    * Returns pane scrollback tail. Strips ANSI control sequences by default (`lines`, `cleanLines`);
    * includes raw ANSI lines and `raw` string when `options.raw` is true.
@@ -2191,8 +2218,9 @@ export class PtyManager {
     source: StatusSignalSource,
     detail?: string,
   ): void {
+    const prevStatus = session.state.status;
     const changed =
-      session.state.status !== status ||
+      prevStatus !== status ||
       session.state.statusSource !== source ||
       (detail !== undefined && session.state.statusDetail !== detail) ||
       session.state.stalled;
@@ -2201,6 +2229,13 @@ export class PtyManager {
     session.state.statusSource = source;
     if (detail !== undefined) {
       session.state.statusDetail = detail;
+    }
+    if (status === 'idle' || status === 'done') {
+      if (prevStatus !== status || session.idleSinceMs === undefined) {
+        session.idleSinceMs = Date.now();
+      }
+    } else {
+      session.idleSinceMs = undefined;
     }
     if (status !== 'working') {
       session.state.stalled = false;
@@ -2811,8 +2846,10 @@ export class PtyManager {
     session.hasLaunchedBefore = true;
     session.lastLaunch = { seq: launchSeq, cwd };
 
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     session.ptyProcess = proc;
+    session.idleSinceMs = nowMs;
     session.state = {
       ...session.state,
       name: pane.name,
@@ -3045,6 +3082,7 @@ export class PtyManager {
     }
 
     session.ptyProcess = undefined;
+    session.idleSinceMs = undefined;
     this.flushPaneSize(session);
     session.bracketedPaste.reset();
     session.lastDraftStatusBroadcastAt = 0;
@@ -3132,6 +3170,7 @@ export class PtyManager {
 
     const proc = session.ptyProcess;
     session.ptyProcess = undefined;
+    session.idleSinceMs = undefined;
     session.bracketedPaste.reset();
     session.recentCleanText = '';
     session.trustPromptAlerted = false;
