@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -89,14 +89,23 @@ afterEach(async () => {
   }
 });
 
-async function createRawPtyProbe(adapterId: 'omp' | 'pi', draftWaitMs?: number) {
+async function createRawPtyProbe(
+  adapterId: 'omp' | 'pi',
+  draftWaitMs?: number,
+  options?: { startupDelayMs?: number },
+) {
   const dataDir = makeTempDir('24h-bp-pty-');
   const probeScript = join(dataDir, 'bp-probe.mjs');
   const capturePrefix = join(dataDir, 'captured-stdin-');
+  const startupDelayMs = Math.max(0, Math.floor(options?.startupDelayMs ?? 0));
   writeFileSync(
     probeScript,
     `
 import { renameSync, writeFileSync } from 'node:fs';
+const startupDelayMs = ${startupDelayMs};
+if (startupDelayMs > 0) {
+  await new Promise((resolve) => setTimeout(resolve, startupDelayMs));
+}
 const captureFile = ${JSON.stringify(capturePrefix)} + process.pid + '.json';
 process.stdin.setRawMode(true);
 process.stdin.setEncoding('utf8');
@@ -741,7 +750,7 @@ describe('PTY worktree occupancy', () => {
           if (file === 'ps' && args[0] === '-ax') {
             return { exitCode: 0, stdout: `${process.pid} ${process.ppid}\n${exitedPid} ${process.pid}\n`, stderr: '' };
           }
-          if (file === 'lsof' && args[2] === String(process.pid)) {
+          if (basename(file) === 'lsof' && args[2] === String(process.pid)) {
             return { exitCode: 0, stdout: `n${process.cwd()}\n`, stderr: '' };
           }
           return failedProbe;
@@ -1242,48 +1251,88 @@ setTimeout(() => { clearInterval(timer); process.exit(0); }, 5000);
   });
 });
 
+function deferPreReadyStoppedQueueFlush(
+  daemon: DaemonServerHandle,
+  paneId: string,
+  preReadyFallbackMs = 6_000,
+) {
+  const internals = daemon.ptyManager as unknown as {
+    scheduleStoppedQueueFlush: (session: { paneId?: string }, delayMs: number) => void;
+  };
+  const original = internals.scheduleStoppedQueueFlush.bind(daemon.ptyManager);
+  return vi
+    .spyOn(internals, 'scheduleStoppedQueueFlush')
+    .mockImplementation((session, delayMs) => {
+      // Protect against slow cold starts (e.g. ~2.1s macOS Node ESM startup) so the pre-output
+      // 250ms fallback never writes 12KB before the probe enters raw mode and enables bracketed
+      // paste; once probe output enables bracketed paste, preserve the real 60ms flush delay.
+      const effectiveDelayMs =
+        session.paneId === paneId && !daemon.ptyManager.isBracketedPasteEnabled(paneId)
+          ? Math.max(delayMs, preReadyFallbackMs)
+          : delayMs;
+      original(session, effectiveDelayMs);
+    });
+}
+
+async function runStoppedPromptReplayCase(
+  arrival: 'before the startup flush' | 'during the first submit delay',
+  options?: { startupDelayMs?: number },
+) {
+  const { daemon, workspaceId, paneId, waitForReady, readInput } = await createRawPtyProbe(
+    'omp',
+    undefined,
+    options,
+  );
+  const first = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+    text: `A\n${'a'.repeat(12 * 1024)}`,
+    queueIfStopped: true,
+    respectDraftShield: false,
+  });
+  const second = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+    text: 'B',
+    queueIfStopped: true,
+    respectDraftShield: false,
+  });
+  expect([first.deliveryStatus, second.deliveryStatus]).toEqual(['queued', 'queued']);
+
+  const flushSpy = deferPreReadyStoppedQueueFlush(daemon, paneId);
+  try {
+    daemon.ptyManager.startPane(workspaceId, paneId);
+    const paste = `${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`;
+    let probePid: number | undefined;
+    if (arrival === 'during the first submit delay') {
+      const pid = await waitForReady();
+      probePid = pid;
+      expect(await waitFor(() => readInput(pid), (input) => input === paste, 2_000, 10)).toBe(paste);
+      await delay(110);
+    }
+    const third = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
+      text: 'C',
+      respectDraftShield: false,
+    });
+    expect(third.deliveryStatus).toBe('queued');
+
+    const pid = probePid ?? (await waitForReady());
+    const expected = `${paste}\r${second.message}\r${third.message}\r`;
+    expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
+    for (const handoff of [first, second, third]) {
+      expect(daemon.store.getHandoff(handoff.id)).toMatchObject({
+        deliveryStatus: 'delivered',
+        deliveredAt: expect.any(String),
+      });
+    }
+  } finally {
+    flushSpy.mockRestore();
+  }
+}
+
 describe('Wave 1 Stopped-pane delivery & autoStartPanes daemon startup', () => {
   it.each(['before the startup flush', 'during the first submit delay'] as const)(
     'replays stopped prompts in order when a live prompt arrives %s',
     async (arrival) => {
-      const { daemon, workspaceId, paneId, waitForReady, readInput } = await createRawPtyProbe('omp');
-      const first = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
-        text: `A\n${'a'.repeat(12 * 1024)}`,
-        queueIfStopped: true,
-        respectDraftShield: false,
-      });
-      const second = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
-        text: 'B',
-        queueIfStopped: true,
-        respectDraftShield: false,
-      });
-      expect([first.deliveryStatus, second.deliveryStatus]).toEqual(['queued', 'queued']);
-
-      daemon.ptyManager.startPane(workspaceId, paneId);
-      const paste = `${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`;
-      let probePid: number | undefined;
-      if (arrival === 'during the first submit delay') {
-        const pid = await waitForReady();
-        probePid = pid;
-        expect(await waitFor(() => readInput(pid), (input) => input === paste, 2_000, 10)).toBe(paste);
-        await delay(110);
-      }
-      const third = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
-        text: 'C',
-        respectDraftShield: false,
-      });
-      expect(third.deliveryStatus).toBe('queued');
-
-      const pid = probePid ?? (await waitForReady());
-      const expected = `${paste}\r${second.message}\r${third.message}\r`;
-      expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
-      for (const handoff of [first, second, third]) {
-        expect(daemon.store.getHandoff(handoff.id)).toMatchObject({
-          deliveryStatus: 'delivered',
-          deliveredAt: expect.any(String),
-        });
-      }
+      await runStoppedPromptReplayCase(arrival);
     },
+    10_000,
   );
 
   it('returns explicit failed + deliveryError when pane is stopped by default, and queues + auto-flushes when queueIfStopped is true', async () => {
@@ -1550,4 +1599,72 @@ describe('macOS node-pty spawn-helper permission repair and lsof path resolution
       }),
     ).toBe('lsof');
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'uses the resolved darwin lsof path during findOccupiedWorktree while distinguishing live parent from exited child',
+    async () => {
+    const binDir = makeTempDir('24h-darwin-lsof-live-');
+    const execLsof = join(binDir, 'lsof');
+    writeFileSync(execLsof, '#!/bin/sh\n', { mode: 0o755 });
+    chmodSync(execLsof, 0o755);
+
+    const { ptyManager, createWorkspace, attachPty, close } = createPtyManagerFixture();
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const originalPath = process.env.PATH;
+    const failedProbe = { exitCode: 1, stdout: '', stderr: '' };
+    const lsofInvocations: string[] = [];
+    const probe = vi.spyOn(execUtil, 'execFileCapture');
+
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    process.env.PATH = binDir;
+    try {
+      const workspace = createWorkspace('darwin-lsof-source', 'Dev');
+      attachPty(workspace.panes[0]);
+      const worktree = join(workspace.repoPath, 'task-worktree');
+      const exitedPid = 2_147_483_647;
+
+      // Live parent outside worktree + exited child fails lsof -> not occupied
+      probe.mockImplementation(async (file, args) => {
+        if (file === 'ps' && args[0] === '-ax') {
+          return { exitCode: 0, stdout: `${process.pid} ${process.ppid}\n${exitedPid} ${process.pid}\n`, stderr: '' };
+        }
+        if (basename(file) === 'lsof') {
+          lsofInvocations.push(file);
+          if (args[2] === String(process.pid)) {
+            return { exitCode: 0, stdout: `n${process.cwd()}\n`, stderr: '' };
+          }
+        }
+        return failedProbe;
+      });
+      await expect(ptyManager.findOccupiedWorktree([worktree])).resolves.toBeUndefined();
+      expect(lsofInvocations.length).toBeGreaterThanOrEqual(2);
+      expect(lsofInvocations.every((file) => file === execLsof)).toBe(true);
+
+      // Live parent inside worktree -> reported as occupied
+      probe.mockImplementation(async (file, args) => {
+        if (file === 'ps' && args[0] === '-ax') {
+          return { exitCode: 0, stdout: `${process.pid} ${process.ppid}\n`, stderr: '' };
+        }
+        if (basename(file) === 'lsof' && args[2] === String(process.pid)) {
+          return { exitCode: 0, stdout: `n${worktree}\n`, stderr: '' };
+        }
+        return failedProbe;
+      });
+      await expect(ptyManager.findOccupiedWorktree([worktree])).resolves.toBe(worktree);
+    } finally {
+      probe.mockRestore();
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      Object.defineProperty(process, 'platform', originalPlatform);
+      close();
+    }
+  });
+
+  it.each(['before the startup flush', 'during the first submit delay'] as const)(
+    'preserves bracketed paste wrapping and replay order under a 2.1s cold start when a live prompt arrives %s',
+    async (arrival) => {
+      await runStoppedPromptReplayCase(arrival, { startupDelayMs: 2_100 });
+    },
+    10_000,
+  );
 });
