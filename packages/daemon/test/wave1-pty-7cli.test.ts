@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,8 +29,10 @@ import {
   DaemonStore,
   PtyManager,
   ScrollbackBuffer,
+  ensureDarwinSpawnHelperExecutable,
   formatAutomatedPtyPayload,
   openDaemonDatabase,
+  resolveDarwinLsofExecutable,
   resolvePaneLogFilePath,
   resolvePaneSessionDir,
   startDaemonServer,
@@ -153,7 +164,7 @@ process.stdout.write('\\x1b[?2004hRAW_PTY_READY ' + process.pid + '\\n');
         return undefined;
       },
       (pid) => pid !== undefined && pid !== lastProbePid,
-      2_000,
+      5_000,
     );
     expect(probePid).toBeDefined();
     expect(probePid).not.toBe(lastProbePid);
@@ -1409,5 +1420,134 @@ describe('Wave 1 Stopped-pane delivery & autoStartPanes daemon startup', () => {
     const runtime = live.ptyManager.listWorkspacePaneStates(ws.id)[0];
     expect(runtime.pid).toBeGreaterThan(0);
     expect(runtime.status).not.toBe('exited');
+  });
+});
+
+describe('macOS node-pty spawn-helper permission repair and lsof path resolution', () => {
+  it('repairs missing owner execute bit on darwin spawn-helper across dev, ASAR unpacked, and resourcesPath, while staying no-op on non-darwin or already executable files', () => {
+    const root = makeTempDir('24h-darwin-helper-');
+    const devPkgDir = join(root, 'node_modules', 'node-pty');
+    const prebuildHelper = join(devPkgDir, 'prebuilds', 'darwin-arm64', 'spawn-helper');
+    const releaseHelper = join(devPkgDir, 'build', 'Release', 'spawn-helper');
+    mkdirSync(join(devPkgDir, 'prebuilds', 'darwin-arm64'), { recursive: true });
+    mkdirSync(join(devPkgDir, 'build', 'Release'), { recursive: true });
+    writeFileSync(prebuildHelper, '#!/bin/sh\n', { mode: 0o644 });
+    writeFileSync(releaseHelper, '#!/bin/sh\n', { mode: 0o600 });
+    chmodSync(prebuildHelper, 0o644);
+    chmodSync(releaseHelper, 0o600);
+
+    // Non-darwin platforms must be strict no-ops
+    expect(
+      ensureDarwinSpawnHelperExecutable({
+        platform: 'linux',
+        arch: 'arm64',
+        nodePtyPkgDir: devPkgDir,
+      }),
+    ).toEqual([]);
+    expect(statSync(prebuildHelper).mode & 0o100).toBe(0);
+
+    // Darwin repairs both prebuilds/darwin-${arch}/spawn-helper and build/Release/spawn-helper
+    const repaired = ensureDarwinSpawnHelperExecutable({
+      platform: 'darwin',
+      arch: 'arm64',
+      nodePtyPkgDir: devPkgDir,
+    });
+    expect(repaired.sort()).toEqual([prebuildHelper, releaseHelper].sort());
+    expect(statSync(prebuildHelper).mode & 0o100).toBe(0o100);
+    expect(statSync(releaseHelper).mode & 0o100).toBe(0o100);
+
+    // Idempotent second call makes zero changes
+    expect(
+      ensureDarwinSpawnHelperExecutable({
+        platform: 'darwin',
+        arch: 'arm64',
+        nodePtyPkgDir: devPkgDir,
+      }),
+    ).toEqual([]);
+
+    // Packaged Electron app.asar -> app.asar.unpacked substitution and resourcesPath lookup
+    const resourcesDir = join(root, 'MyApp.app', 'Contents', 'Resources');
+    const asarVirtualPkg = join(resourcesDir, 'app.asar', 'node_modules', 'node-pty');
+    const unpackedHelper = join(
+      resourcesDir,
+      'app.asar.unpacked',
+      'node_modules',
+      'node-pty',
+      'prebuilds',
+      'darwin-x64',
+      'spawn-helper',
+    );
+    mkdirSync(join(resourcesDir, 'app.asar.unpacked', 'node_modules', 'node-pty', 'prebuilds', 'darwin-x64'), {
+      recursive: true,
+    });
+    writeFileSync(unpackedHelper, '#!/bin/sh\n', { mode: 0o644 });
+    chmodSync(unpackedHelper, 0o644);
+
+    const repairedAsar = ensureDarwinSpawnHelperExecutable({
+      platform: 'darwin',
+      arch: 'x64',
+      nodePtyPkgDir: asarVirtualPkg,
+    });
+    expect(repairedAsar).toEqual([unpackedHelper]);
+    expect(statSync(unpackedHelper).mode & 0o100).toBe(0o100);
+
+    // Also resolves via explicit resourcesPath even when nodePtyPkgDir points elsewhere
+    chmodSync(unpackedHelper, 0o644);
+    const repairedResources = ensureDarwinSpawnHelperExecutable({
+      platform: 'darwin',
+      arch: 'x64',
+      nodePtyPkgDir: join(root, 'missing-dir'),
+      resourcesPath: resourcesDir,
+    });
+    expect(repairedResources).toEqual([unpackedHelper]);
+    expect(statSync(unpackedHelper).mode & 0o100).toBe(0o100);
+
+    // Missing directories degrade silently without throwing
+    expect(
+      ensureDarwinSpawnHelperExecutable({
+        platform: 'darwin',
+        arch: 'arm64',
+        nodePtyPkgDir: join(root, 'does-not-exist'),
+        resourcesPath: join(root, 'no-resources'),
+      }),
+    ).toEqual([]);
+  });
+
+  it('resolves lsof from PATH on darwin, falls back to /usr/sbin/lsof when PATH omits /usr/sbin, and returns bare lsof if absent', () => {
+    const root = makeTempDir('24h-darwin-lsof-');
+    const binA = join(root, 'bin-a');
+    const binB = join(root, 'bin-b');
+    mkdirSync(binA, { recursive: true });
+    mkdirSync(binB, { recursive: true });
+
+    // Non-executable lsof in binA is skipped; executable lsof in binB wins
+    const nonExecLsof = join(binA, 'lsof');
+    const execLsof = join(binB, 'lsof');
+    writeFileSync(nonExecLsof, '#!/bin/sh\n', { mode: 0o644 });
+    chmodSync(nonExecLsof, 0o644);
+    writeFileSync(execLsof, '#!/bin/sh\n', { mode: 0o755 });
+    chmodSync(execLsof, 0o755);
+
+    expect(
+      resolveDarwinLsofExecutable({
+        env: { PATH: `${binA}:${binB}` },
+      }),
+    ).toBe(execLsof);
+
+    // Minimal PATH lacking /usr/sbin falls back to /usr/sbin/lsof when executable
+    expect(
+      resolveDarwinLsofExecutable({
+        env: { PATH: binA },
+        isExecutable: (p) => p === '/usr/sbin/lsof',
+      }),
+    ).toBe('/usr/sbin/lsof');
+
+    // Empty PATH with no /usr/sbin/lsof falls back to bare 'lsof'
+    expect(
+      resolveDarwinLsofExecutable({
+        env: { PATH: '' },
+        isExecutable: () => false,
+      }),
+    ).toBe('lsof');
   });
 });

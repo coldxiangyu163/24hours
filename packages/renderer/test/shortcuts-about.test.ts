@@ -42,6 +42,7 @@ import {
 import {
   buildShortcutSections,
   handleShortcutsModalKeyDown,
+  resolveIsMacPlatform,
   ShortcutsAboutModal,
 } from '../src/components/layout/ShortcutsAboutModal';
 import { SidebarRail } from '../src/components/layout/SidebarRail';
@@ -263,12 +264,92 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).not.toContain('底部指令坞');
     expect(zhElectronHtml).toContain('系统托盘');
 
-    // Desktop-only mode always renders Electron Desktop subtitle, Desktop Window section & tray footer
+    // bridge.platform takes precedence over host navigator.platform (e.g. macOS host testing platform: 'linux')
+    expect(resolveIsMacPlatform('linux', 'MacIntel')).toBe(false);
+    expect(resolveIsMacPlatform('win32', 'MacIntel')).toBe(false);
+    expect(resolveIsMacPlatform('darwin', 'Linux x86_64')).toBe(true);
+    expect(resolveIsMacPlatform(undefined, 'MacIntel')).toBe(true);
+    expect(resolveIsMacPlatform(undefined, 'Linux x86_64')).toBe(false);
+
+    // Simulate macOS host navigator.platform while bridge explicitly reports 'linux'
+    const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { platform: 'MacIntel' },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          twentyFourHours: {
+            isElectron: true,
+            platform: 'linux',
+            version: APP_VERSION,
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+      useAppStore.setState({ locale: 'en' });
+      const macHostLinuxBridgeHtml = renderToStaticMarkup(
+        createElement(ShortcutsAboutModal, { open: true }),
+      );
+      expect(macHostLinuxBridgeHtml).toContain('Ctrl+K');
+      expect(macHostLinuxBridgeHtml).toContain('Ctrl+,');
+      expect(macHostLinuxBridgeHtml).toContain('Ctrl+Shift+C');
+      expect(macHostLinuxBridgeHtml).not.toContain('⌘K');
+
+      // Without bridge on simulated macOS host, falls back to macOS shortcuts
+      Object.defineProperty(globalThis, 'window', {
+        value: {},
+        configurable: true,
+        writable: true,
+      });
+      const macHostNoBridgeHtml = renderToStaticMarkup(
+        createElement(ShortcutsAboutModal, { open: true }),
+      );
+      expect(macHostNoBridgeHtml).toContain('⌘K');
+      expect(macHostNoBridgeHtml).toContain('⌘,');
+      expect(macHostNoBridgeHtml).toContain('⌘C');
+    } finally {
+      if (navDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', navDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+
+    // Open in Electron macOS (darwin) environment
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        twentyFourHours: {
+          isElectron: true,
+          platform: 'darwin',
+          version: APP_VERSION,
+          versions: { electron: '45.4.1', chrome: '136.0.0', node: '24.21.0' },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    useAppStore.setState({ locale: 'en' });
+    const macElectronHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
+    expect(macElectronHtml).toContain('⌘K');
+    expect(macElectronHtml).toContain('⌘,');
+    expect(macElectronHtml).toContain('⌘C');
+    expect(macElectronHtml).toContain('⌃⌘F');
+    expect(macElectronHtml).toContain('⌥⌘I');
+    expect(macElectronHtml).not.toContain('Ctrl+Shift+C');
+    expect(macElectronHtml).not.toContain('F11');
+
+    // Desktop-only mode without bridge falls back to host navigator.platform accurately
     Object.defineProperty(globalThis, 'window', {
       value: {},
       configurable: true,
       writable: true,
     });
+    const hostIsMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+    useAppStore.setState({ locale: 'zh-CN' });
     const zhFallbackHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
     expect(zhFallbackHtml).toContain('Electron 桌面端');
     expect(zhFallbackHtml).toContain('桌面窗口');
@@ -278,6 +359,15 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     const enFallbackHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
     expect(enFallbackHtml).toContain('Electron Desktop');
     expect(enFallbackHtml).toContain('Desktop Window');
+    if (hostIsMac) {
+      expect(enFallbackHtml).toContain('⌘K');
+      expect(enFallbackHtml).toContain('⌘,');
+      expect(enFallbackHtml).toContain('⌘C');
+    } else {
+      expect(enFallbackHtml).toContain('Ctrl+K');
+      expect(enFallbackHtml).toContain('Ctrl+,');
+      expect(enFallbackHtml).toContain('Ctrl+Shift+C');
+    }
 
     // macOS & Linux shortcut grouping helper
     const macSections = buildShortcutSections({ isMac: true, locale: 'en' });

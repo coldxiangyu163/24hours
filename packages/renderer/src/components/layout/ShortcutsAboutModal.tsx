@@ -104,6 +104,16 @@ export interface ShortcutsAboutModalProps {
   onClose?: () => void;
 }
 
+export function resolveIsMacPlatform(
+  bridgePlatform?: string,
+  navigatorPlatform?: string,
+): boolean {
+  if (typeof bridgePlatform === 'string' && bridgePlatform.trim().length > 0) {
+    return bridgePlatform.trim() === 'darwin';
+  }
+  return typeof navigatorPlatform === 'string' && /Mac|iPhone|iPad/i.test(navigatorPlatform);
+}
+
 export function ShortcutsAboutModal({
   open: openProp,
   onClose,
@@ -126,9 +136,10 @@ export function ShortcutsAboutModal({
   if (!open) return null;
 
   const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
-  const isMac =
-    bridge?.platform === 'darwin' ||
-    (typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform));
+  const isMac = resolveIsMacPlatform(
+    bridge?.platform,
+    typeof navigator !== 'undefined' ? navigator.platform : undefined,
+  );
   const versionLabel = bridge?.version || APP_VERSION;
 
   const runtimeVersions = [

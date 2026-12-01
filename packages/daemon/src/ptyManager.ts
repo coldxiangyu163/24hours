@@ -1,6 +1,8 @@
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   openSync,
@@ -98,6 +100,141 @@ export {
 
 const require = createRequire(import.meta.url);
 const pty = require('node-pty') as typeof NodePty;
+
+export interface EnsureDarwinSpawnHelperOptions {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  /** Override `node-pty` package directory (defaults to resolving `node-pty/package.json`). */
+  nodePtyPkgDir?: string;
+  /** Override Electron `process.resourcesPath` for packaged `app.asar.unpacked` resolution. */
+  resourcesPath?: string;
+}
+
+/**
+ * Ensures `node-pty`'s macOS `spawn-helper` binary has owner-execute permission (`0o100`).
+ * Some tarballs / unpackers on macOS drop the executable bit on prebuilt `spawn-helper`,
+ * causing `posix_spawnp failed`. Checks both dev `node_modules` and packaged
+ * `app.asar.unpacked` locations; failures degrade silently and never block pane startup.
+ */
+export function ensureDarwinSpawnHelperExecutable(
+  options: EnsureDarwinSpawnHelperOptions = {},
+): string[] {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'darwin') return [];
+
+  const arch = options.arch ?? process.arch;
+  const pkgDirs = new Set<string>();
+
+  const addPkgDir = (dir: string | undefined) => {
+    if (!dir) return;
+    pkgDirs.add(dir);
+    // When running from an Electron ASAR archive, native helpers live in `app.asar.unpacked`.
+    const asarToken = `.asar${sep}`;
+    const unpackedToken = `.asar.unpacked${sep}`;
+    if (dir.includes(asarToken) && !dir.includes(unpackedToken)) {
+      pkgDirs.add(dir.replace(asarToken, unpackedToken));
+    }
+  };
+
+  if (options.nodePtyPkgDir) {
+    addPkgDir(options.nodePtyPkgDir);
+  } else {
+    try {
+      addPkgDir(dirname(require.resolve('node-pty/package.json')));
+    } catch {
+      // ignore if node-pty package.json cannot be resolved
+    }
+  }
+
+  const resourcesPath =
+    options.resourcesPath !== undefined
+      ? options.resourcesPath
+      : options.nodePtyPkgDir
+        ? undefined
+        : (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    pkgDirs.add(join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'node-pty'));
+  }
+
+  const candidates = new Set<string>();
+  for (const pkgDir of pkgDirs) {
+    candidates.add(join(pkgDir, 'prebuilds', `darwin-${arch}`, 'spawn-helper'));
+    candidates.add(join(pkgDir, 'build', 'Release', 'spawn-helper'));
+  }
+
+  const repaired: string[] = [];
+  for (const candidate of candidates) {
+    try {
+      const st = statSync(candidate);
+      if (!st.isFile()) continue;
+      if ((st.mode & 0o100) === 0) {
+        chmodSync(candidate, (st.mode & 0o777) | 0o755);
+        repaired.push(candidate);
+      }
+    } catch {
+      // Silent fallback on missing file, ASAR virtual path, or read-only filesystem
+    }
+  }
+
+  return repaired;
+}
+
+let darwinSpawnHelperChecked = false;
+
+function ensureDarwinSpawnHelperExecutableOnce(): void {
+  if (darwinSpawnHelperChecked) return;
+  darwinSpawnHelperChecked = true;
+  ensureDarwinSpawnHelperExecutable();
+}
+
+export interface ResolveDarwinLsofOptions {
+  env?: NodeJS.ProcessEnv;
+  isExecutable?: (filePath: string) => boolean;
+}
+
+function defaultIsExecutableFile(filePath: string): boolean {
+  try {
+    if (!statSync(filePath).isFile()) return false;
+    accessSync(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves `lsof` on macOS from `PATH`, falling back to `/usr/sbin/lsof` when `PATH`
+ * omits `/usr/sbin` (common under GUI-launched Electron apps and minimal launchd envs).
+ */
+export function resolveDarwinLsofExecutable(options: ResolveDarwinLsofOptions = {}): string {
+  const env = options.env ?? process.env;
+  const isExecutable = options.isExecutable ?? defaultIsExecutableFile;
+
+  let pathValue = '';
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === 'path' && typeof v === 'string') {
+      pathValue = v;
+      break;
+    }
+  }
+
+  if (pathValue) {
+    for (const rawDir of pathValue.split(':')) {
+      const dir = rawDir.trim();
+      if (!dir) continue;
+      const candidate = join(dir, 'lsof');
+      if (isExecutable(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  if (isExecutable('/usr/sbin/lsof')) {
+    return '/usr/sbin/lsof';
+  }
+
+  return 'lsof';
+}
 
 const DEFAULT_MAX_SCROLLBACK_BYTES = 512 * 1024;
 const PANE_SIZE_SAVE_DELAY_MS = 1_000;
@@ -1294,7 +1431,8 @@ async function readProcessCwd(pid: number): Promise<string | undefined> {
     }
   }
   if (process.platform === 'darwin') {
-    const { exitCode, stdout } = await execFileCapture('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+    const lsofBin = resolveDarwinLsofExecutable();
+    const { exitCode, stdout } = await execFileCapture(lsofBin, ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
       timeoutMs: 1000,
     });
     if (exitCode === 0) return stdout.split('\n').find((field) => field.startsWith('n/'))?.slice(1);
@@ -2653,6 +2791,7 @@ export class PtyManager {
     const mirror = new TerminalMirror(session.paneId, cols, rows, session.seq);
     let proc: NodePty.IPty;
     try {
+      ensureDarwinSpawnHelperExecutableOnce();
       proc = pty.spawn(spawnTarget.file, spawnTarget.args, { name: 'xterm-256color', cols, rows, cwd, env });
     } catch (error) {
       mirror.dispose();
