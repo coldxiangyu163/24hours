@@ -14,6 +14,7 @@ import {
   type CliInstallStatusResponse,
   type InstallCliAndSkillsRequest,
   type InstallConflictDetail,
+  type InstallTarget,
 } from '@24hours/shared';
 import { ApiClientError, apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
@@ -110,6 +111,7 @@ export function CliInstallCard() {
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setLoadError(null);
+    setPendingConflict(null);
     try {
       const next = await apiClient.getCliInstallStatus();
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
@@ -152,8 +154,9 @@ export function CliInstallCard() {
             if (parsed.status) {
               setStatus(parsed.status);
             }
+            const { force: _ignoredForce, forcePaths: _ignoredPaths, ...baseRequest } = request;
             setPendingConflict({
-              request: { ...request, force: false },
+              request: baseRequest,
               conflicts: parsed.conflicts,
             });
             return;
@@ -175,7 +178,14 @@ export function CliInstallCard() {
 
   const handleConfirmOverwrite = useCallback(() => {
     if (!pendingConflict) return;
-    void runInstall({ ...pendingConflict.request, force: true }, 'confirm-overwrite');
+    const confirmedPaths = Array.from(
+      new Set(pendingConflict.conflicts.map((c) => c.target.trim()).filter(Boolean)),
+    );
+    const nextRequest: InstallCliAndSkillsRequest =
+      confirmedPaths.length > 0
+        ? { ...pendingConflict.request, forcePaths: confirmedPaths }
+        : { ...pendingConflict.request, force: true };
+    void runInstall(nextRequest, 'confirm-overwrite');
   }, [pendingConflict, runInstall]);
 
   const isBusy = busyKey !== null;
@@ -185,17 +195,25 @@ export function CliInstallCard() {
   const allSynced = Boolean(
     status &&
       status.cli.status === 'installed' &&
+      status.skillSourceAvailable &&
       status.skills.length > 0 &&
       status.skills.every((s) => s.status === 'installed'),
+  );
+  const cliActionable = Boolean(
+    status && status.cli.status !== 'installed' && status.cli.status !== 'unavailable',
   );
   const skillsNeedAction = Boolean(
     status && status.skillSourceAvailable && status.skills.some((s) => s.status !== 'installed'),
   );
-  const canInstallAll = Boolean(
-    status &&
-      !allSynced &&
-      (status.cli.status !== 'unavailable' || status.skillSourceAvailable),
-  );
+  const installAllTarget: InstallTarget | null =
+    cliActionable && skillsNeedAction
+      ? 'both'
+      : cliActionable
+        ? 'cli'
+        : skillsNeedAction
+          ? 'skill'
+          : null;
+  const canInstallAll = installAllTarget !== null;
 
   const cliTone = status ? getStatusTone(status.cli.status) : getStatusTone('not-installed');
 
@@ -250,7 +268,11 @@ export function CliInstallCard() {
             type="button"
             data-testid="cli-install-all-btn"
             disabled={loading || isBusy || !canInstallAll}
-            onClick={() => void runInstall({ target: 'both' }, 'all')}
+            onClick={() => {
+              if (installAllTarget) {
+                void runInstall({ target: installAllTarget }, 'all');
+              }
+            }}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {allSynced ? (
@@ -284,6 +306,7 @@ export function CliInstallCard() {
         {!status && !loading && loadError !== null && (
           <div
             data-testid="cli-install-error"
+            role="alert"
             className="flex flex-wrap items-center justify-between gap-3 px-4 py-4"
           >
             <div className="min-w-0">
@@ -296,8 +319,40 @@ export function CliInstallCard() {
             </div>
             <button
               type="button"
+              data-testid="cli-install-retry-btn"
               onClick={() => void fetchStatus()}
               className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
+            >
+              {t('settings.cliInstall.retry')}
+            </button>
+          </div>
+        )}
+
+        {status && !loading && loadError !== null && (
+          <div
+            data-testid="cli-install-refresh-error"
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 bg-rose-500/10 px-4 py-2.5"
+          >
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertTriangle
+                aria-hidden="true"
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  {t('settings.cliInstall.loadError')}
+                </div>
+                {loadError && (
+                  <p className="text-[0.6875rem] text-[var(--text-muted)]">{loadError}</p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="cli-install-retry-btn"
+              onClick={() => void fetchStatus()}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
             >
               {t('settings.cliInstall.retry')}
             </button>
@@ -427,9 +482,14 @@ export function CliInstallCard() {
                         data-testid="cli-install-not-on-path-hint"
                         className="text-[0.6875rem] text-amber-700 dark:text-amber-300"
                       >
-                        {t('settings.cliInstall.notOnPath', {
-                          dir: formatCompactPath(status.cli.dir),
-                        })}
+                        {t(
+                          status.platform === 'win32'
+                            ? 'settings.cliInstall.notOnPathPowerShell'
+                            : 'settings.cliInstall.notOnPath',
+                          {
+                            dir: formatCompactPath(status.cli.dir),
+                          },
+                        )}
                       </p>
                     )}
 
@@ -616,8 +676,13 @@ export function CliInstallCard() {
                 {status.commands.addToPath && (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-[var(--bg-surface)] px-2.5 py-1.5">
                     <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <span className="w-9 shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-amber-700 dark:text-amber-300">
-                        {t('settings.cliInstall.cmdPathLabel')}
+                      <span
+                        data-testid="cli-install-cmd-path-label"
+                        className="shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-amber-700 dark:text-amber-300"
+                      >
+                        {status.platform === 'win32'
+                          ? t('settings.cliInstall.cmdPathPowerShellLabel')
+                          : t('settings.cliInstall.cmdPathLabel')}
                       </span>
                       <code
                         data-testid="cli-install-cmd-path"

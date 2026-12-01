@@ -225,6 +225,8 @@ export interface CliInstallStatusResponse {
 export interface InstallCliAndSkillsRequest {
   target: InstallTarget;
   force?: boolean;
+  /** Optional explicit allowlist of conflict target paths confirmed for overwrite. */
+  forcePaths?: string[];
   copy?: boolean;
   skillTargets?: string[];
   binDir?: string;

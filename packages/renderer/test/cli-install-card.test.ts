@@ -250,13 +250,16 @@ describe('CliInstallCard & AdaptersSection CLI/Skill installer UI', () => {
     expect(confirmBanner.textContent).toContain('Existing files detected');
     expect(confirmBanner.textContent).toContain('~/.local/bin/24h');
 
-    // Clicking Confirm Overwrite sends force: true and clears banner
+    // Clicking Confirm Overwrite sends scoped forcePaths (NOT blanket force: true) and clears banner
     await act(async () => {
       get<HTMLButtonElement>('cli-install-conflict-confirm-btn').click();
     });
 
     expect(installSpy).toHaveBeenCalledTimes(2);
-    expect(installSpy).toHaveBeenLastCalledWith({ target: 'cli', force: true });
+    expect(installSpy).toHaveBeenLastCalledWith({
+      target: 'cli',
+      forcePaths: ['/home/tester/.local/bin/24h'],
+    });
     expect(query('cli-install-conflict-confirm')).toBeNull();
     expect(get('cli-install-bin-status').getAttribute('data-status')).toBe('installed');
 
@@ -265,5 +268,69 @@ describe('CliInstallCard & AdaptersSection CLI/Skill installer UI', () => {
       get<HTMLButtonElement>('cli-install-copy-cli-cmd').click();
     });
     expect(writeTextMock).toHaveBeenCalledWith(resolvedStatus.commands.installCli);
+  });
+
+  it('clears stale pendingConflict on refresh, surfaces refresh errors, scopes Install All to available target, and labels Windows PowerShell PATH', async () => {
+    const partialWinStatus = makeStatus({
+      platform: 'win32',
+      cli: {
+        ...makeStatus().cli,
+        status: 'unavailable',
+        target: 'C:\\Users\\dev\\AppData\\Local\\24hours\\bin\\24h.cmd',
+        dir: 'C:\\Users\\dev\\AppData\\Local\\24hours\\bin',
+        onPath: false,
+      },
+      commands: {
+        installCli: '24h install-bin',
+        installSkill: '24h skill install --copy',
+        addToPath:
+          "$d = 'C:\\Users\\dev\\AppData\\Local\\24hours\\bin'; $p = [Environment]::GetEnvironmentVariable('Path', 'User')",
+      },
+    });
+
+    const getStatusSpy = vi
+      .spyOn(apiClient, 'getCliInstallStatus')
+      .mockResolvedValueOnce(partialWinStatus)
+      .mockRejectedValueOnce(new Error('Daemon offline'));
+
+    const installSpy = vi
+      .spyOn(apiClient, 'installCliAndSkills')
+      .mockRejectedValueOnce(
+        new ApiClientError(409, INSTALL_CONFLICT_ERROR_CODE, 'Skill conflict', {
+          conflicts: [
+            {
+              kind: 'skill',
+              target: '/home/tester/.claude/skills/24hours',
+              reason: 'Existing directory.',
+            },
+          ],
+          status: partialWinStatus,
+        }),
+      );
+
+    useAppStore.setState({ locale: 'en', pushToast: vi.fn() });
+
+    await act(async () => {
+      root.render(createElement(CliInstallCard));
+    });
+
+    // Windows PowerShell PATH label & hint
+    expect(get('cli-install-cmd-path-label').textContent).toBe('PowerShell');
+    expect(get('cli-install-not-on-path-hint').textContent).toContain('PowerShell');
+
+    // When CLI is unavailable, Install All sends only { target: 'skill' } (not 'both')
+    await act(async () => {
+      get<HTMLButtonElement>('cli-install-all-btn').click();
+    });
+    expect(installSpy).toHaveBeenCalledWith({ target: 'skill' });
+    expect(get('cli-install-conflict-confirm')).toBeTruthy();
+
+    // Clicking Refresh clears stale pendingConflict and surfaces refresh error banner
+    await act(async () => {
+      get<HTMLButtonElement>('cli-install-refresh-btn').click();
+    });
+    expect(getStatusSpy).toHaveBeenCalledTimes(2);
+    expect(query('cli-install-conflict-confirm')).toBeNull();
+    expect(get('cli-install-refresh-error').textContent).toContain('Daemon offline');
   });
 });

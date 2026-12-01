@@ -283,6 +283,8 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.cliInstall.onPath': '已在 PATH 中',
   'settings.cliInstall.notOnPath':
     '{dir} 尚未加入 PATH — 请添加到 Shell 配置以便在任意终端运行 24h。',
+  'settings.cliInstall.notOnPathPowerShell':
+    '{dir} 尚未加入用户级 PATH — 请在 PowerShell 中运行下方命令安全追加。',
   'settings.cliInstall.skillsTitle': 'Agent Skills',
   'settings.cliInstall.skillsCount': '已同步 {installed}/{total}',
   'settings.cliInstall.installSkills': '安装 Skills',
@@ -309,6 +311,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.cliInstall.cmdCliLabel': 'CLI',
   'settings.cliInstall.cmdSkillLabel': 'Skill',
   'settings.cliInstall.cmdPathLabel': 'PATH',
+  'settings.cliInstall.cmdPathPowerShellLabel': 'PowerShell',
   'settings.cliInstall.toastSuccess': 'CLI 与 Agent Skills 已更新',
   'settings.cliInstall.toastError': '安装失败',
 

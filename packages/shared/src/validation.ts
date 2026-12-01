@@ -1366,6 +1366,15 @@ export function validateInstallCliAndSkillsRequest(
   if (input.force !== undefined && typeof input.force !== 'boolean') {
     errors.push('force must be a boolean.');
   }
+  if (input.forcePaths !== undefined) {
+    if (
+      !Array.isArray(input.forcePaths) ||
+      input.forcePaths.length === 0 ||
+      input.forcePaths.some((p) => !isNonEmptyString(p) || p.includes('\0'))
+    ) {
+      errors.push('forcePaths must be a non-empty array of valid path strings.');
+    }
+  }
   if (input.copy !== undefined && typeof input.copy !== 'boolean') {
     errors.push('copy must be a boolean.');
   }
@@ -1389,6 +1398,9 @@ export function validateInstallCliAndSkillsRequest(
   const data: InstallCliAndSkillsRequest = {
     target: input.target as InstallTarget,
     ...(input.force !== undefined ? { force: input.force as boolean } : {}),
+    ...(input.forcePaths !== undefined
+      ? { forcePaths: (input.forcePaths as string[]).map((p) => p.trim()) }
+      : {}),
     ...(input.copy !== undefined ? { copy: input.copy as boolean } : {}),
     ...(input.skillTargets !== undefined
       ? { skillTargets: (input.skillTargets as string[]).map((s) => s.trim()) }

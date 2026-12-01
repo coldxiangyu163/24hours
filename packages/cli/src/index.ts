@@ -110,6 +110,7 @@ import {
   DEFAULT_AGENT_SKILL_ROOTS,
   InstallConflictError,
   InstallSourceUnavailableError,
+  buildWindowsAddToPathCommand,
   collectInstallConflicts,
   ensureCliShim,
   executeCliAndSkillsInstall,
@@ -118,10 +119,12 @@ import {
   inspectSkillTargetsStatus,
   installCliBin,
   installSkill,
+  isManagedCliShimContent,
   isPackagedOrEphemeralPath,
   readSkillMarkdown,
   resolveSkillDir,
   resolveSkillFilePath,
+  syncDurableCliRuntime,
 } from './install.js';
 
 export { parseCliArgs, CliUsageError } from './args.js';
@@ -141,6 +144,7 @@ export {
   DEFAULT_AGENT_SKILL_ROOTS,
   InstallConflictError,
   InstallSourceUnavailableError,
+  buildWindowsAddToPathCommand,
   collectInstallConflicts,
   ensureCliShim,
   executeCliAndSkillsInstall,
@@ -149,10 +153,12 @@ export {
   inspectSkillTargetsStatus,
   installCliBin,
   installSkill,
+  isManagedCliShimContent,
   isPackagedOrEphemeralPath,
   readSkillMarkdown,
   resolveSkillDir,
   resolveSkillFilePath,
+  syncDurableCliRuntime,
 } from './install.js';
 
 export interface CliRuntimeOptions {

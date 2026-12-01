@@ -249,13 +249,36 @@ describe('Daemon CLI & Agent Skill status / install API', () => {
     expect(readFileSync(existingBin, 'utf8')).toContain('custom-user-script');
     expect(readFileSync(existingSkillMarker, 'utf8')).toBe('do-not-overwrite-silently');
 
-    // POST /api/install { target: 'both', force: true } overwrites cleanly with stable shim + safe copy
+    // Partial forcePaths only confirms CLI -> still returns 409 for unconfirmed skill and mutates ZERO files
+    const partialForceRes = await requestJson<ApiErrorResponse>(
+      `${daemon.url}${API_ROUTES.CLI_INSTALL}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'both', forcePaths: [existingBin] }),
+      },
+    );
+    expect(partialForceRes.status).toBe(409);
+    expect(partialForceRes.body.error.code).toBe(INSTALL_CONFLICT_ERROR_CODE);
+    const partialDetails = partialForceRes.body.error.details as {
+      conflicts: InstallConflictDetail[];
+    };
+    expect(partialDetails.conflicts).toHaveLength(1);
+    expect(partialDetails.conflicts[0]?.target).toBe(join(claudeSkills, '24hours'));
+    // Even the confirmed CLI file must remain untouched until all conflicts are confirmed
+    expect(readFileSync(existingBin, 'utf8')).toContain('custom-user-script');
+    expect(readFileSync(existingSkillMarker, 'utf8')).toBe('do-not-overwrite-silently');
+
+    // Exact forcePaths covering both conflicts overwrites cleanly with durable runtime + stable shim + safe copy
     const forcedRes = await requestJson<InstallCliAndSkillsResponse>(
       `${daemon.url}${API_ROUTES.CLI_INSTALL}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: 'both', force: true }),
+        body: JSON.stringify({
+          target: 'both',
+          forcePaths: [existingBin, join(claudeSkills, '24hours')],
+        }),
       },
     );
     expect(forcedRes.status).toBe(200);
@@ -268,8 +291,82 @@ describe('Daemon CLI & Agent Skill status / install API', () => {
     expect(readFileSync(join(dataDir, 'bin', '24h'), 'utf8')).toContain(
       'export ELECTRON_RUN_AS_NODE=1',
     );
+    expect(readFileSync(join(dataDir, 'bin', '24h'), 'utf8')).toContain(
+      join(dataDir, 'cli', 'dist', 'index.js'),
+    );
     expect(lstatSync(join(claudeSkills, '24hours')).isSymbolicLink()).toBe(false);
     expect(readFileSync(join(claudeSkills, '24hours', 'SKILL.md'), 'utf8')).toContain('# Bundled');
     expect(existsSync(existingSkillMarker)).toBe(false);
+  });
+
+  it('pre-checks non-24hours files at <dataDir>/bin/24h.cmd before installing and requires explicit forcePaths confirmation', async () => {
+    const root = makeTempDir('24h-daemon-shim-conflict-');
+    const dataDir = join(root, 'data');
+    const homeDir = join(root, 'home');
+    const binDir = join(homeDir, '.local', 'bin');
+    const skillSourceDir = join(root, 'repo', 'skills', '24hours');
+    const cliEntry = join(root, 'repo', 'packages', 'cli', 'dist', 'index.js');
+
+    mkdirSync(skillSourceDir, { recursive: true });
+    mkdirSync(join(root, 'repo', 'packages', 'cli', 'dist'), { recursive: true });
+    writeFileSync(join(skillSourceDir, 'SKILL.md'), '---\nname: 24hours\n---\n# Skill\n');
+    writeFileSync(cliEntry, '#!/usr/bin/env node\nconsole.log("ok");\n');
+
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      dataDir,
+      cliEntryPath: cliEntry,
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+      installOptions: {
+        homeDir,
+        binDir,
+        pathEnv: `${binDir}:/usr/bin`,
+        skillSourceDir,
+        env: {},
+        isElectron: false,
+      },
+    });
+    servers.push(daemon);
+
+    // Replace <dataDir>/bin/24h.cmd with an unrelated user batch script
+    const foreignCmdShim = join(dataDir, 'bin', '24h.cmd');
+    writeFileSync(foreignCmdShim, '@echo off\r\necho unrelated-user-batch\r\n', 'utf8');
+
+    const statusRes = await requestJson<CliInstallStatusResponse>(
+      `${daemon.url}${API_ROUTES.CLI_INSTALL_STATUS}`,
+    );
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body.cli.status).toBe('conflict');
+    expect(statusRes.body.cli.conflictReason).toContain(foreignCmdShim);
+
+    const conflictRes = await requestJson<ApiErrorResponse>(
+      `${daemon.url}${API_ROUTES.CLI_INSTALL}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'cli' }),
+      },
+    );
+    expect(conflictRes.status).toBe(409);
+    const details = conflictRes.body.error.details as { conflicts: InstallConflictDetail[] };
+    expect(details.conflicts.map((c) => c.target)).toContain(foreignCmdShim);
+    expect(readFileSync(foreignCmdShim, 'utf8')).toContain('unrelated-user-batch');
+    expect(existsSync(join(binDir, '24h'))).toBe(false);
+
+    const confirmedRes = await requestJson<InstallCliAndSkillsResponse>(
+      `${daemon.url}${API_ROUTES.CLI_INSTALL}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'cli', forcePaths: [foreignCmdShim] }),
+      },
+    );
+    expect(confirmedRes.status).toBe(200);
+    expect(confirmedRes.body.status.cli.status).toBe('installed');
+    expect(readFileSync(foreignCmdShim, 'utf8')).toContain(':: 24hours-cli-shim');
   });
 });

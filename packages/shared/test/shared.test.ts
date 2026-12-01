@@ -1658,6 +1658,7 @@ describe('@24hours/shared contracts', () => {
     const rich = validateInstallCliAndSkillsRequest({
       target: 'both',
       force: true,
+      forcePaths: [' ~/.local/bin/24h '],
       copy: false,
       skillTargets: [' ~/.claude/skills '],
       binDir: ' ~/.local/bin ',
@@ -1667,6 +1668,7 @@ describe('@24hours/shared contracts', () => {
       data: {
         target: 'both',
         force: true,
+        forcePaths: ['~/.local/bin/24h'],
         copy: false,
         skillTargets: ['~/.claude/skills'],
         binDir: '~/.local/bin',
@@ -1677,6 +1679,10 @@ describe('@24hours/shared contracts', () => {
     expect(validateInstallCliAndSkillsRequest(null).ok).toBe(false);
     expect(validateInstallCliAndSkillsRequest({ target: 'all' }).ok).toBe(false);
     expect(validateInstallCliAndSkillsRequest({ target: 'cli', force: 'yes' }).ok).toBe(false);
+    expect(validateInstallCliAndSkillsRequest({ target: 'cli', forcePaths: [] }).ok).toBe(false);
+    expect(
+      validateInstallCliAndSkillsRequest({ target: 'cli', forcePaths: ['bad\0path'] }).ok,
+    ).toBe(false);
     expect(validateInstallCliAndSkillsRequest({ target: 'skill', copy: 1 }).ok).toBe(false);
     expect(validateInstallCliAndSkillsRequest({ target: 'skill', skillTargets: [] }).ok).toBe(false);
     expect(

@@ -299,6 +299,8 @@ export const SETTINGS_EN = {
   'settings.cliInstall.onPath': 'On PATH',
   'settings.cliInstall.notOnPath':
     '{dir} is not on PATH — add it to your shell profile to run 24h anywhere.',
+  'settings.cliInstall.notOnPathPowerShell':
+    '{dir} is not on User PATH — run the PowerShell command below to append it safely.',
   'settings.cliInstall.skillsTitle': 'Agent Skills',
   'settings.cliInstall.skillsCount': '{installed}/{total} synced',
   'settings.cliInstall.installSkills': 'Install Skills',
@@ -325,6 +327,7 @@ export const SETTINGS_EN = {
   'settings.cliInstall.cmdCliLabel': 'CLI',
   'settings.cliInstall.cmdSkillLabel': 'Skill',
   'settings.cliInstall.cmdPathLabel': 'PATH',
+  'settings.cliInstall.cmdPathPowerShellLabel': 'PowerShell',
   'settings.cliInstall.toastSuccess': 'CLI & Agent Skills updated',
   'settings.cliInstall.toastError': 'Installation failed',
 
