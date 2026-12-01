@@ -331,6 +331,8 @@ describe('@24hours/shared contracts', () => {
   it('exports Wave 1 security/hook env constants, bracketed paste markers, and routes', () => {
     expect(HOOK_ENV_VARS.PANE_ID).toBe('TWENTYFOUR_PANE_ID');
     expect(HOOK_ENV_VARS.BLOCK_PUSH).toBe('TWENTYFOUR_BLOCK_PUSH');
+    expect(HOOK_ENV_VARS.BLOCK_GIT_PUSH).toBe('TWENTYFOUR_BLOCK_GIT_PUSH');
+    expect(HOOK_ENV_VARS.REAL_GIT).toBe('TWENTYFOUR_REAL_GIT');
     expect(HOOK_ENV_VARS.PERMISSION_SCOPE).toBe('TWENTYFOUR_PERMISSION_SCOPE');
     expect(BRACKETED_PASTE.ENABLE).toBe('\x1b[?2004h');
     expect(BRACKETED_PASTE.DISABLE).toBe('\x1b[?2004l');
@@ -370,6 +372,7 @@ describe('@24hours/shared contracts', () => {
         defaultBranch: 'main',
         worktreeBaseDir: null,
         worktreeEnabled: true,
+        blockGitPush: false,
         maxReviewRounds: 3,
         draftWaitMs: 0,
         stallTimeoutMs: 1000,
@@ -377,6 +380,31 @@ describe('@24hours/shared contracts', () => {
         verifyCommands: [{ id: 'v1', name: 'Test', command: 'pnpm test', timeoutMs: 5000 }],
       }).ok,
     ).toBe(true);
+
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'New Repo',
+        repoPath: '/tmp/repo',
+        blockGitPush: false,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreateWorkspaceRequest({
+        name: 'New Repo',
+        repoPath: '/tmp/repo',
+        blockGitPush: true,
+      }).ok,
+    ).toBe(true);
+    for (const invalid of ['false', 0, 1, null, {}]) {
+      expect(
+        validateCreateWorkspaceRequest({
+          name: 'New Repo',
+          repoPath: '/tmp/repo',
+          blockGitPush: invalid,
+        }).ok,
+      ).toBe(false);
+      expect(validateUpdateWorkspaceRequest({ blockGitPush: invalid }).ok).toBe(false);
+    }
 
     expect(validateUpdateWorkspaceRequest(null).ok).toBe(false);
     expect(validateUpdateWorkspaceRequest({ name: '   ' }).ok).toBe(false);

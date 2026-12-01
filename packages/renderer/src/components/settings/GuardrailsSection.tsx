@@ -54,6 +54,9 @@ export function GuardrailsSection() {
   const [worktreeEnabled, setWorktreeEnabled] = useState(
     () => activeWorkspace?.worktreeEnabled ?? true,
   );
+  const [blockGitPush, setBlockGitPush] = useState(
+    () => activeWorkspace?.blockGitPush ?? true,
+  );
   const [worktreeBaseDir, setWorktreeBaseDir] = useState(
     () => activeWorkspace?.worktreeBaseDir ?? '',
   );
@@ -89,6 +92,7 @@ export function GuardrailsSection() {
     setName(ws.name);
     setDefaultBranch(ws.defaultBranch);
     setWorktreeEnabled(ws.worktreeEnabled);
+    setBlockGitPush(ws.blockGitPush ?? true);
     setWorktreeBaseDir(ws.worktreeBaseDir ?? '');
     setMaxReviewRounds(ws.maxReviewRounds);
     setReviewMode(ws.reviewMode ?? DEFAULT_REVIEW_MODE);
@@ -112,11 +116,13 @@ export function GuardrailsSection() {
     const initialStallMinutes = formatInitialStallMinutes(activeWorkspace.stallTimeoutMs);
     const initialReviewMode = activeWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE;
     const initialMergeAuthority = activeWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+    const initialBlockGitPush = activeWorkspace.blockGitPush ?? true;
 
     return (
       name !== activeWorkspace.name ||
       defaultBranch !== activeWorkspace.defaultBranch ||
       worktreeEnabled !== activeWorkspace.worktreeEnabled ||
+      blockGitPush !== initialBlockGitPush ||
       worktreeBaseDir !== (activeWorkspace.worktreeBaseDir ?? '') ||
       autoStartPanes !== activeWorkspace.autoStartPanes ||
       reviewMode !== initialReviewMode ||
@@ -131,6 +137,7 @@ export function GuardrailsSection() {
     name,
     defaultBranch,
     worktreeEnabled,
+    blockGitPush,
     worktreeBaseDir,
     autoStartPanes,
     reviewMode,
@@ -209,6 +216,7 @@ export function GuardrailsSection() {
         name: name.trim() || activeWorkspace.name,
         defaultBranch: defaultBranch.trim() || 'main',
         worktreeEnabled,
+        blockGitPush,
         worktreeBaseDir: worktreeBaseDir.trim() || null,
         maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
         reviewMode,
@@ -294,7 +302,41 @@ export function GuardrailsSection() {
               />
             </div>
 
-            {/* Row 3: Auto-start Squad Panes */}
+            {/* Row 3: Block git push in managed panes */}
+            <div className="space-y-3 px-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {t('settings.policy.blockGitPush')}
+                  </div>
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.policy.blockGitPushHint')}
+                  </p>
+                </div>
+                <Switch
+                  data-testid="guardrails-block-git-push-switch"
+                  checked={blockGitPush}
+                  onChange={setBlockGitPush}
+                  aria-label={t('settings.policy.blockGitPush')}
+                />
+              </div>
+
+              {!blockGitPush && (
+                <div
+                  data-testid="guardrails-block-git-push-warning"
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[0.6875rem] leading-relaxed text-amber-800 dark:text-amber-200"
+                >
+                  <AlertTriangle
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                    aria-hidden="true"
+                  />
+                  <span>{t('settings.policy.blockGitPushDisabledWarning')}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Row 4: Auto-start Squad Panes */}
             <div className="flex items-center justify-between gap-4 px-4 py-3.5">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-[var(--text-primary)]">

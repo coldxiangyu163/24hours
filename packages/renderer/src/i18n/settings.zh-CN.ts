@@ -113,6 +113,11 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.defaultBranch': '默认目标分支',
   'settings.policy.worktreeIsolation': 'Worktree 隔离',
   'settings.policy.worktreeIsolationHint': '为每个任务分支创建独立 Git Worktree，隔离开发窗格改动。',
+  'settings.policy.blockGitPush': '禁止托管终端执行 git push',
+  'settings.policy.blockGitPushHint':
+    '在托管终端环境级拦截 git push 与 send-pack，不修改仓库 .git/hooks/ 或 Husky 钩子。更改后对新启动或重启的窗格生效。',
+  'settings.policy.blockGitPushDisabledWarning':
+    '托管终端 git push 护栏已关闭。重启窗格后，托管终端内的 Agent 将可以直接执行 git push。',
   'settings.policy.worktreeBaseDir': 'Worktree 根目录（可选）',
   'settings.policy.worktreeBaseDirHint': '自定义任务 Worktree 存放目录，默认为 .24hours/worktrees。',
   'settings.policy.autoStartPanes': '启动时自动拉起终端',

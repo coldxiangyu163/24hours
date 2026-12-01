@@ -271,6 +271,7 @@ export const SHELL_EN = {
   'banners.pausedCustomPanes': 'custom pane configs (command/args/env/systemPrompt/cwd)',
   'banners.pausedPatrolsCount': 'patrols ({count})',
   'banners.pausedPatrols': 'patrols',
+  'banners.pausedDisablesBlockGitPush': 'blockGitPush: false (disables managed git push guardrail)',
   'banners.nonLoopbackHostFallback': 'a non-loopback host',
   'banners.insecureTitlePrefix': 'HIGH SECURITY RISK: Daemon is exposed on ',
   'banners.insecureTitleMiddle': ' without ',

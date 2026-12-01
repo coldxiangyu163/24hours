@@ -120,6 +120,11 @@ export const SETTINGS_EN = {
   'settings.policy.worktreeIsolation': 'Worktree Isolation',
   'settings.policy.worktreeIsolationHint':
     'Isolate coding panes in a dedicated Git worktree per task branch.',
+  'settings.policy.blockGitPush': 'Block git push in managed panes',
+  'settings.policy.blockGitPushHint':
+    'Intercepts git push and send-pack at the managed PTY environment level without touching .git/hooks/ or Husky. Applies to newly started or restarted panes.',
+  'settings.policy.blockGitPushDisabledWarning':
+    'Managed push guardrail is disabled. After restarting panes, agents running inside managed terminals will be able to execute git push directly.',
   'settings.policy.worktreeBaseDir': 'Worktree Base Directory (optional)',
   'settings.policy.worktreeBaseDirHint':
     'Custom parent folder for task worktrees; defaults to .24hours/worktrees.',

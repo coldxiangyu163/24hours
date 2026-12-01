@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 9 as const;
+export const LATEST_SCHEMA_VERSION = 10 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   default_branch TEXT NOT NULL DEFAULT 'main',
   worktree_base_dir TEXT,
   worktree_enabled INTEGER NOT NULL DEFAULT 1,
+  block_git_push INTEGER NOT NULL DEFAULT 1,
   max_review_rounds INTEGER NOT NULL DEFAULT 2,
   draft_wait_ms INTEGER NOT NULL DEFAULT 15000,
   stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
@@ -407,6 +408,14 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       if (!hasTable(db, 'panes')) return;
       addColumnIfMissing(db, 'panes', 'last_cols', 'INTEGER');
       addColumnIfMissing(db, 'panes', 'last_rows', 'INTEGER');
+    },
+  },
+  {
+    version: 10,
+    name: 'workspace_block_git_push_guardrail',
+    up: (db) => {
+      if (!hasTable(db, 'workspaces')) return;
+      addColumnIfMissing(db, 'workspaces', 'block_git_push', 'INTEGER NOT NULL DEFAULT 1');
     },
   },
 ];

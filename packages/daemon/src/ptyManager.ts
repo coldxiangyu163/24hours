@@ -46,9 +46,25 @@ import {
 import { DaemonHttpError } from './errors.js';
 import { execFileCapture, randomToken } from './execUtil.js';
 import type { WorktreeCleanupCheckResult } from './gitManager.js';
+import { ensureGitShim } from './gitShim.js';
 import type { CliScanner } from './scanner.js';
 import type { DaemonStore } from './store.js';
 import { TerminalMirror, type PaneSnapshot } from './terminalMirror.js';
+
+export {
+  ensureGitShim,
+  GIT_SHIM_BLOCK_EXIT_CODE,
+  GIT_SHIM_BLOCK_MESSAGE,
+  GIT_SHIM_POSIX_MARKER,
+  GIT_SHIM_WINDOWS_MARKER,
+  is24hoursGitShimFile,
+  isGitPushBlockingEnabled,
+  parseGitSubcommand,
+  resolveRealGitPath,
+  type EnsureGitShimOptions,
+  type EnsureGitShimResult,
+  type ParsedGitInvocation,
+} from './gitShim.js';
 
 const require = createRequire(import.meta.url);
 const pty = require('node-pty') as typeof NodePty;
@@ -1329,6 +1345,7 @@ export class PtyManager {
   private daemonUrl: string;
   private readonly authToken?: string;
   private readonly cliBinDir: string;
+  private readonly realGitPath?: string;
   private readonly gitHooksDir: string;
   private readonly silenceIdleMs: number;
   private readonly resizeRedrawGraceMs: number;
@@ -1354,6 +1371,9 @@ export class PtyManager {
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
     this.cliBinDir = shim.binDir;
 
+    const gitShim = ensureGitShim(this.dataDir);
+    this.realGitPath = gitShim.realGitPath;
+
     const gitHooks = ensureGitPrePushHook(this.dataDir);
     this.gitHooksDir = gitHooks.hooksDir;
 
@@ -1372,6 +1392,10 @@ export class PtyManager {
 
   getCliBinDir(): string {
     return this.cliBinDir;
+  }
+
+  getRealGitPath(): string | undefined {
+    return this.realGitPath;
   }
 
   getGitHooksDir(): string {
@@ -2200,6 +2224,8 @@ export class PtyManager {
     cwd: string,
   ): Record<string, string> {
     const preset = getAdapterPreset(pane.adapterId);
+    const workspace = this.store.getWorkspace(pane.workspaceId);
+    const blockGitPush = workspace?.blockGitPush !== false;
     const scopedEnv: Record<string, string | undefined> = {
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
@@ -2210,7 +2236,9 @@ export class PtyManager {
       [HOOK_ENV_VARS.PANE_ROLE]: pane.role,
       [HOOK_ENV_VARS.HOOK_TOKEN]: session.hookToken,
       [HOOK_ENV_VARS.WORKTREE_PATH]: session.worktreePath ?? cwd,
-      [HOOK_ENV_VARS.BLOCK_PUSH]: '1',
+      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: blockGitPush ? '1' : '0',
+      [HOOK_ENV_VARS.BLOCK_PUSH]: blockGitPush ? '1' : '0',
+      ...(this.realGitPath ? { [HOOK_ENV_VARS.REAL_GIT]: this.realGitPath } : {}),
       [HOOK_ENV_VARS.PERMISSION_SCOPE]: pane.permissionScope,
       [HOOK_ENV_VARS.ADAPTER_ID]: pane.adapterId,
       ...(session.state.activeTaskId ? { [HOOK_ENV_VARS.TASK_ID]: session.state.activeTaskId } : {}),
@@ -2227,14 +2255,12 @@ export class PtyManager {
         )
       : undefined;
 
-    const merged = mergeEnvWithPrependedPath(
+    return mergeEnvWithPrependedPath(
       process.env,
       [preset?.env, sanitizedPaneEnv, scopedEnv],
       this.cliBinDir,
       process.platform,
     );
-
-    return injectGitHooksPathEnv(merged, this.gitHooksDir, process.platform);
   }
 
   private hasSiblingPaneInSameCwd(pane: PaneConfig, resolvedCwd: string): boolean {

@@ -35,8 +35,17 @@ export {
   detectInteractivePromptWaiting,
   collapseCarriageReturns,
   ensureCliShim,
+  ensureGitShim,
   ensureGitPrePushHook,
   ensureClaudeScopedHookSettings,
+  GIT_SHIM_BLOCK_EXIT_CODE,
+  GIT_SHIM_BLOCK_MESSAGE,
+  GIT_SHIM_POSIX_MARKER,
+  GIT_SHIM_WINDOWS_MARKER,
+  is24hoursGitShimFile,
+  isGitPushBlockingEnabled,
+  parseGitSubcommand,
+  resolveRealGitPath,
   resolvePaneSessionDir,
   resolvePaneLogFilePath,
   hasSavedSessionFiles,
@@ -54,6 +63,9 @@ export {
   type OscStatusSignal,
   type ResolvedPaneSpawnSpec,
   type ResolveSpawnSpecOptions,
+  type EnsureGitShimOptions,
+  type EnsureGitShimResult,
+  type ParsedGitInvocation,
 } from './ptyManager.js';
 export type { PaneSnapshot } from './terminalMirror.js';
 export {
