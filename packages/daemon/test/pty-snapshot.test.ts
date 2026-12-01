@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from '@24hours/shared';
 import xtermHeadless, { type Terminal } from '@xterm/headless';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listSchemaMigrations, openDaemonDatabase } from '../src/db.js';
+import { LATEST_SCHEMA_VERSION, listSchemaMigrations, openDaemonDatabase } from '../src/db.js';
 import { PtyManager } from '../src/ptyManager.js';
 import { CliScanner } from '../src/scanner.js';
 import { DaemonStore } from '../src/store.js';
@@ -404,14 +404,14 @@ describe('stable pane dimensions', () => {
     try {
       legacy.exec(`ALTER TABLE panes DROP COLUMN last_cols;
         ALTER TABLE panes DROP COLUMN last_rows;
-        DELETE FROM schema_migrations WHERE version = 9;
+        DELETE FROM schema_migrations WHERE version >= 9;
         UPDATE meta SET value = '8' WHERE key = 'schema_version';`);
     } finally {
       legacy.close();
     }
     const migrated = openFixture(dbPath);
-    expect(migrated.database.schemaVersion).toBe(9);
-    expect(listSchemaMigrations(migrated.database.db).at(-1)?.version).toBe(9);
+    expect(migrated.database.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+    expect(listSchemaMigrations(migrated.database.db).at(-1)?.version).toBe(LATEST_SCHEMA_VERSION);
     expect(migrated.store.getPane(pane.id)).toEqual(pane);
     expect(migrated.database.db.prepare('SELECT last_cols, last_rows FROM panes WHERE id = ?').get(pane.id))
       .toEqual({ last_cols: null, last_rows: null });

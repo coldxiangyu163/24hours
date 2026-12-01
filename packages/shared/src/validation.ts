@@ -407,6 +407,9 @@ export function validateCreateWorkspaceRequest(
   if (input.worktreeEnabled !== undefined && typeof input.worktreeEnabled !== 'boolean') {
     errors.push('worktreeEnabled must be a boolean.');
   }
+  if (input.blockGitPush !== undefined && typeof input.blockGitPush !== 'boolean') {
+    errors.push('blockGitPush must be a boolean.');
+  }
   if (input.autoStartPanes !== undefined && typeof input.autoStartPanes !== 'boolean') {
     errors.push('autoStartPanes must be a boolean.');
   }
@@ -449,6 +452,9 @@ export function validateUpdateWorkspaceRequest(
   }
   if (input.worktreeEnabled !== undefined && typeof input.worktreeEnabled !== 'boolean') {
     errors.push('worktreeEnabled must be a boolean.');
+  }
+  if (input.blockGitPush !== undefined && typeof input.blockGitPush !== 'boolean') {
+    errors.push('blockGitPush must be a boolean.');
   }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');

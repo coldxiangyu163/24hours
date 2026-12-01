@@ -34,6 +34,9 @@ export function formatPausedRepoConfigFields(
         : translate(locale, 'banners.pausedPatrols'),
     );
   }
+  if (summary.disablesBlockGitPush) {
+    fields.push(translate(locale, 'banners.pausedDisablesBlockGitPush'));
+  }
   return fields;
 }
 

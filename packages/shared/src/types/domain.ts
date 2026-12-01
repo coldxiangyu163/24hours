@@ -554,6 +554,8 @@ export interface RepoConfigTrustSummary {
   hasVerifyCommands: boolean;
   hasCustomPaneCommands: boolean;
   hasPatrols: boolean;
+  /** True when `.24hours/workspace.json` attempts to disable the managed `git push` guardrail. */
+  disablesBlockGitPush?: boolean;
   sourcePath: string;
   verifyCommandCount?: number;
   customPaneCommandCount?: number;
@@ -571,6 +573,8 @@ export interface WorkspaceConfig {
   defaultBranch: string;
   worktreeBaseDir?: string;
   worktreeEnabled: boolean;
+  /** When true (default), 24hours blocks `git push` / `git send-pack` inside managed PTY panes via PATH shim. */
+  blockGitPush?: boolean;
   maxReviewRounds: number;
   /** Multi-reviewer orchestration mode (defaults to `'single'`). */
   reviewMode?: ReviewMode;

@@ -168,6 +168,7 @@ export interface CreateWorkspaceRequest {
   defaultBranch?: string;
   worktreeBaseDir?: string;
   worktreeEnabled?: boolean;
+  blockGitPush?: boolean;
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;
   mergeAuthority?: MergeAuthority;
@@ -186,6 +187,7 @@ export interface UpdateWorkspaceRequest {
   defaultBranch?: string;
   worktreeBaseDir?: string | null;
   worktreeEnabled?: boolean;
+  blockGitPush?: boolean;
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;
   mergeAuthority?: MergeAuthority;

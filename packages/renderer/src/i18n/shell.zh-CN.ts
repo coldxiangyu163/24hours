@@ -265,6 +265,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'banners.pausedCustomPanes': '自定义终端配置（command/args/env/systemPrompt/cwd）',
   'banners.pausedPatrolsCount': '巡检 ({count})',
   'banners.pausedPatrols': '巡检',
+  'banners.pausedDisablesBlockGitPush': '关闭托管终端 git push 护栏（blockGitPush: false）',
   'banners.nonLoopbackHostFallback': '非回环地址',
   'banners.insecureTitlePrefix': '高安全风险：Daemon 暴露在 ',
   'banners.insecureTitleMiddle': ' 且未配置 ',

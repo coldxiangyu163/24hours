@@ -50,6 +50,7 @@ import {
   slugify,
   type ExecFileCaptureResult,
 } from './execUtil.js';
+import { resolveRealGitPath } from './gitShim.js';
 import type { PtyManager } from './ptyManager.js';
 import { inspectRepoWorkspaceConfig, type DaemonStore } from './store.js';
 import { TASK_COMPLETION_ALERT_KINDS } from './taskAlerts.js';
@@ -911,17 +912,19 @@ export class GitManager {
   private readonly store: DaemonStore;
   private readonly callbacks: GitManagerCallbacks;
   private readonly pendingMergeFinalizations = new Map<string, CompletedGitMerge>();
+  private readonly gitExecutable: string;
   private gitRunner: GitCommandRunner;
   private usingCustomGitRunner: boolean;
 
   constructor(store: DaemonStore, callbacks: GitManagerCallbacks = {}) {
     this.store = store;
     this.callbacks = callbacks;
+    this.gitExecutable = resolveRealGitPath(undefined, undefined, process.env) ?? 'git';
     this.usingCustomGitRunner = Boolean(callbacks.gitRunner);
     this.gitRunner =
       callbacks.gitRunner ??
       ((cwd, args, timeoutMs = 30_000, extraEnv) =>
-        execFileCapture('git', args, {
+        execFileCapture(this.gitExecutable, args, {
           cwd,
           timeoutMs,
           ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
@@ -938,7 +941,7 @@ export class GitManager {
     this.gitRunner =
       active ??
       ((cwd, args, timeoutMs = 30_000, extraEnv) =>
-        execFileCapture('git', args, {
+        execFileCapture(this.gitExecutable, args, {
           cwd,
           timeoutMs,
           ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
@@ -966,7 +969,7 @@ export class GitManager {
   ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
     return new Promise((resolveRun) => {
       const child = spawn(
-        'git',
+        this.gitExecutable,
         ['--no-optional-locks', '-c', 'core.quotepath=false', ...args],
         {
           cwd,
@@ -1882,7 +1885,7 @@ export class GitManager {
     const { maxBytes, maxLines, timeoutMs = 30_000, env } = opts;
 
     return new Promise((resolveRun) => {
-      const child = spawn('git', args, {
+      const child = spawn(this.gitExecutable, args, {
         cwd,
         ...(env ? { env: { ...process.env, ...env } } : {}),
         windowsHide: true,

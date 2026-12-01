@@ -46,9 +46,53 @@ import {
 import { DaemonHttpError } from './errors.js';
 import { execFileCapture, randomToken } from './execUtil.js';
 import type { WorktreeCleanupCheckResult } from './gitManager.js';
+import {
+  applyManagedShellInit,
+  ensureGitShim,
+  ensureManagedShellInit,
+  injectGitPushBlockedConfigEnv,
+  injectManagedShellEnv,
+  queryRepoRemotePushUrlKeys,
+  stripManaged24hoursGitConfigEnv,
+  type EnsureGitShimOptions,
+  type EnsureManagedShellInitResult,
+} from './gitShim.js';
 import type { CliScanner } from './scanner.js';
 import type { DaemonStore } from './store.js';
 import { TerminalMirror, type PaneSnapshot } from './terminalMirror.js';
+
+export {
+  applyManagedShellInit,
+  ensureGitShim,
+  ensureManagedShellInit,
+  ensureWindowsNativeGitExe,
+  GIT_PUSH_BLOCKED_URL_KEY,
+  GIT_SHIM_BINARY_MARKER,
+  GIT_SHIM_BLOCK_EXIT_CODE,
+  GIT_SHIM_BLOCK_MESSAGE,
+  GIT_SHIM_POSIX_MARKER,
+  GIT_SHIM_WINDOWS_MARKER,
+  injectGitPushBlockedConfigEnv,
+  injectManagedShellEnv,
+  is24hoursGitShimFile,
+  isGitPushBlockingEnabled,
+  LEGACY_GIT_PRE_PUSH_HOOK_MARKER,
+  MAX_ALIAS_DEPTH,
+  parseGitSubcommand,
+  queryRepoRemotePushUrlKeys,
+  resolveRealGitPath,
+  SAFE_GIT_BUILTINS,
+  splitGitAliasArgs,
+  stripManaged24hoursGitConfigEnv,
+  type EnsureGitShimOptions,
+  type EnsureGitShimResult,
+  type EnsureManagedShellInitResult,
+  type EnsureWindowsNativeGitExeOptions,
+  type EnsureWindowsNativeGitExeResult,
+  type ParsedGitInvocation,
+  type ParseGitSubcommandOptions,
+  type WindowsNativeExeCompileRunner,
+} from './gitShim.js';
 
 const require = createRequire(import.meta.url);
 const pty = require('node-pty') as typeof NodePty;
@@ -705,6 +749,8 @@ export interface PtyManagerOptions {
   resizeRedrawGraceMs?: number;
   stallCheckIntervalMs?: number;
   restartBackoffBaseMs?: number;
+  platform?: NodeJS.Platform;
+  gitShimOptions?: EnsureGitShimOptions;
   callbacks?: PtyManagerCallbacks;
 }
 
@@ -1328,8 +1374,13 @@ export class PtyManager {
   private readonly dataDir: string;
   private daemonUrl: string;
   private readonly authToken?: string;
+  private readonly platform: NodeJS.Platform;
   private readonly cliBinDir: string;
+  private readonly realGitPath?: string;
+  private readonly windowsNativeGitExePath?: string;
+  private readonly windowsNativeGitExeError?: string;
   private readonly gitHooksDir: string;
+  private readonly managedShellInit: EnsureManagedShellInitResult;
   private readonly silenceIdleMs: number;
   private readonly resizeRedrawGraceMs: number;
   private readonly restartBackoffBaseMs: number;
@@ -1346,6 +1397,7 @@ export class PtyManager {
     this.dataDir = options.dataDir;
     this.daemonUrl = options.daemonUrl;
     this.authToken = options.authToken;
+    this.platform = options.platform ?? process.platform;
     this.silenceIdleMs = options.silenceIdleMs ?? DEFAULT_SILENCE_IDLE_MS;
     this.resizeRedrawGraceMs = options.resizeRedrawGraceMs ?? RESIZE_REDRAW_GRACE_MS;
     this.restartBackoffBaseMs = options.restartBackoffBaseMs ?? DEFAULT_RESTART_BACKOFF_BASE_MS;
@@ -1354,8 +1406,18 @@ export class PtyManager {
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
     this.cliBinDir = shim.binDir;
 
+    const gitShim = ensureGitShim(this.dataDir, {
+      platform: this.platform,
+      ...options.gitShimOptions,
+    });
+    this.realGitPath = gitShim.realGitPath;
+    this.windowsNativeGitExePath = gitShim.windowsExePath;
+    this.windowsNativeGitExeError = gitShim.windowsExeError;
+
     const gitHooks = ensureGitPrePushHook(this.dataDir);
     this.gitHooksDir = gitHooks.hooksDir;
+
+    this.managedShellInit = ensureManagedShellInit(this.dataDir);
 
     const stallInterval = options.stallCheckIntervalMs ?? DEFAULT_STALL_CHECK_INTERVAL_MS;
     this.stallWatchdogTimer = setInterval(() => this.checkStalledPanes(), stallInterval);
@@ -1374,8 +1436,16 @@ export class PtyManager {
     return this.cliBinDir;
   }
 
+  getRealGitPath(): string | undefined {
+    return this.realGitPath;
+  }
+
   getGitHooksDir(): string {
     return this.gitHooksDir;
+  }
+
+  getManagedShellInit(): EnsureManagedShellInitResult {
+    return this.managedShellInit;
   }
 
   getActivePaneCount(): number {
@@ -2194,12 +2264,25 @@ export class PtyManager {
     return this.buildPaneEnv(pane, session, effectiveCwd);
   }
 
+  private assertGitPushGuardReady(blockGitPush: boolean): void {
+    if (this.platform === 'win32' && blockGitPush && !this.windowsNativeGitExePath) {
+      throw new DaemonHttpError(
+        500,
+        'GIT_PUSH_GUARD_UNAVAILABLE',
+        `Cannot start managed pane with blockGitPush enabled on Windows because the native git.exe guardrail launcher is unavailable (${this.windowsNativeGitExeError ?? 'csc_not_found'}). Ensure .NET Framework csc.exe is available or disable blockGitPush in Workspace Policy & Merge settings.`,
+      );
+    }
+  }
+
   private buildPaneEnv(
     pane: PaneConfig,
     session: PaneSession,
     cwd: string,
   ): Record<string, string> {
     const preset = getAdapterPreset(pane.adapterId);
+    const workspace = this.store.getWorkspace(pane.workspaceId);
+    const blockGitPush = workspace?.blockGitPush !== false;
+    this.assertGitPushGuardReady(blockGitPush);
     const scopedEnv: Record<string, string | undefined> = {
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
@@ -2210,7 +2293,9 @@ export class PtyManager {
       [HOOK_ENV_VARS.PANE_ROLE]: pane.role,
       [HOOK_ENV_VARS.HOOK_TOKEN]: session.hookToken,
       [HOOK_ENV_VARS.WORKTREE_PATH]: session.worktreePath ?? cwd,
-      [HOOK_ENV_VARS.BLOCK_PUSH]: '1',
+      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: blockGitPush ? '1' : '0',
+      [HOOK_ENV_VARS.BLOCK_PUSH]: blockGitPush ? '1' : '0',
+      ...(this.realGitPath ? { [HOOK_ENV_VARS.REAL_GIT]: this.realGitPath } : {}),
       [HOOK_ENV_VARS.PERMISSION_SCOPE]: pane.permissionScope,
       [HOOK_ENV_VARS.ADAPTER_ID]: pane.adapterId,
       ...(session.state.activeTaskId ? { [HOOK_ENV_VARS.TASK_ID]: session.state.activeTaskId } : {}),
@@ -2221,7 +2306,7 @@ export class PtyManager {
     const sanitizedPaneEnv = pane.env
       ? Object.fromEntries(
           Object.entries(pane.env).filter(([k]) => {
-            const normalized = process.platform === 'win32' ? k.toUpperCase() : k;
+            const normalized = this.platform === 'win32' ? k.toUpperCase() : k;
             return !PROTECTED_RUNTIME_ENV_KEYS.has(normalized);
           }),
         )
@@ -2231,10 +2316,30 @@ export class PtyManager {
       process.env,
       [preset?.env, sanitizedPaneEnv, scopedEnv],
       this.cliBinDir,
-      process.platform,
+      this.platform,
     );
-
-    return injectGitHooksPathEnv(merged, this.gitHooksDir, process.platform);
+    const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, this.platform);
+    let withGitGuard = cleaned;
+    if (blockGitPush) {
+      const pushUrlKeys = new Set<string>(
+        queryRepoRemotePushUrlKeys(this.realGitPath, cwd, cleaned),
+      );
+      if (workspace?.repoPath && resolve(workspace.repoPath) !== resolve(cwd)) {
+        for (const key of queryRepoRemotePushUrlKeys(
+          this.realGitPath,
+          workspace.repoPath,
+          cleaned,
+        )) {
+          pushUrlKeys.add(key);
+        }
+      }
+      withGitGuard = injectGitPushBlockedConfigEnv(
+        cleaned,
+        this.platform,
+        Array.from(pushUrlKeys),
+      );
+    }
+    return injectManagedShellEnv(withGitGuard, this.managedShellInit, this.cliBinDir, this.platform);
   }
 
   private hasSiblingPaneInSameCwd(pane: PaneConfig, resolvedCwd: string): boolean {
@@ -2403,10 +2508,19 @@ export class PtyManager {
       session.logFilePath = undefined;
     }
 
-    const env = this.buildPaneEnv(pane, session, cwd);
-    const spawnTarget = resolvePtySpawnCommand(
+    const baseEnv = this.buildPaneEnv(pane, session, cwd);
+    const shellWired = applyManagedShellInit(
       spawnSpec.command,
       spawnSpec.args,
+      baseEnv,
+      this.managedShellInit,
+      this.cliBinDir,
+      this.platform,
+    );
+    const env = shellWired.env;
+    const spawnTarget = resolvePtySpawnCommand(
+      shellWired.command,
+      shellWired.args,
       process.platform,
       env,
     );
