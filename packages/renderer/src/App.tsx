@@ -29,6 +29,7 @@ import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
 import { PatrolsView } from './components/patrols/PatrolsView';
 import { SettingsView } from './components/settings/SettingsView';
+import { applyRendererPlatformAttribute } from './utils/platform';
 import {
   isImeComposingEvent,
   resolveGlobalAppShortcut,
@@ -102,6 +103,7 @@ export function App() {
 
   // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {
+    applyRendererPlatformAttribute();
     const bridge = window.twentyFourHours;
     if (!bridge) return;
 

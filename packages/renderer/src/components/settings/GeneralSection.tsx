@@ -4,9 +4,11 @@ import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_TERMINAL_RENDERER,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
   useAppStore,
+  type TerminalRendererMode,
 } from '../../store/appStore';
 import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { Switch } from '../common/Switch';
@@ -103,6 +105,8 @@ export function GeneralSection() {
   const terminalFontSize = useAppStore((s) => s.terminalFontSize);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
   const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
+  const terminalRenderer = useAppStore((s) => s.terminalRenderer ?? DEFAULT_TERMINAL_RENDERER);
+  const setTerminalRenderer = useAppStore((s) => s.setTerminalRenderer);
   const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -372,6 +376,48 @@ export function GeneralSection() {
             adjust={adjustTerminalFontSize}
             reset={resetTerminalFontSize}
           />
+
+          {/* Terminal Renderer */}
+          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.general.terminalRenderer')}
+              </div>
+              <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                {t('settings.general.terminalRendererHint')}
+              </p>
+            </div>
+            <div
+              className={segmentedTrackClass}
+              role="group"
+              aria-label={t('settings.general.terminalRenderer')}
+            >
+              {(
+                [
+                  { value: 'auto', labelKey: 'settings.general.terminalRendererAuto' },
+                  { value: 'webgl', labelKey: 'settings.general.terminalRendererWebgl' },
+                  { value: 'dom', labelKey: 'settings.general.terminalRendererDom' },
+                ] as const satisfies readonly {
+                  value: TerminalRendererMode;
+                  labelKey:
+                    | 'settings.general.terminalRendererAuto'
+                    | 'settings.general.terminalRendererWebgl'
+                    | 'settings.general.terminalRendererDom';
+                }[]
+              ).map(({ value, labelKey }) => (
+                <button
+                  key={value}
+                  type="button"
+                  data-testid={`terminal-renderer-${value}`}
+                  aria-pressed={terminalRenderer === value}
+                  onClick={() => setTerminalRenderer(value)}
+                  className={getSegmentClass(terminalRenderer === value)}
+                >
+                  {t(labelKey)}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 

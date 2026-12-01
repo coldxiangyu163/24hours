@@ -92,6 +92,12 @@ export const SETTINGS_EN = {
   'settings.general.decreaseFontSize': 'Decrease terminal font size',
   'settings.general.increaseFontSize': 'Increase terminal font size',
   'settings.general.resetFontSize': 'Reset',
+  'settings.general.terminalRenderer': 'Terminal Renderer',
+  'settings.general.terminalRendererHint':
+    'Choose how terminal text is drawn. Auto uses WebGL on macOS/Linux and prefers sharp ClearType DOM rendering on Windows low-DPI or fractional scaling.',
+  'settings.general.terminalRendererAuto': 'Auto',
+  'settings.general.terminalRendererWebgl': 'WebGL',
+  'settings.general.terminalRendererDom': 'DOM',
   'settings.general.desktopShortcuts': 'Desktop & Shortcuts',
   'settings.general.minimizeToTray': 'Minimize to tray on close',
   'settings.general.minimizeToTrayHint':

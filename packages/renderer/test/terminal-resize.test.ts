@@ -44,6 +44,9 @@ afterEach(() => {
 
 function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHidden = false) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // Pin a non-Windows platform so WebGL auto-mode tests remain deterministic on Windows hosts (jsdom dpr=1).
+  const prevBridge = window.twentyFourHours;
+  window.twentyFourHours = { ...prevBridge, isElectron: true, platform: 'linux' };
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   const initialPanes = useAppStore.getState().panes;
@@ -126,6 +129,8 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHi
   disposeFixture = () => {
     unmount();
     host.remove();
+    if (prevBridge === undefined) delete window.twentyFourHours;
+    else window.twentyFourHours = prevBridge;
     if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
     else Reflect.deleteProperty(document, 'fonts');
     useAppStore.setState({ panes: initialPanes });

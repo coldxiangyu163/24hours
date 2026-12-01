@@ -14,9 +14,20 @@ import {
 } from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import {
+  DEFAULT_TERMINAL_RENDERER,
+  useAppStore,
+  type TerminalRendererMode,
+} from '../../store/appStore';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
+import {
+  DEFAULT_TERMINAL_FONT_FAMILY,
+  WINDOWS_TERMINAL_FONT_FAMILY,
+  detectRendererPlatform,
+  resolveTerminalFontFamily,
+  type RendererPlatform,
+} from '../../utils/platform';
 import {
   isImeComposingEvent,
   resolveGlobalAppShortcut,
@@ -81,16 +92,48 @@ export function decideTerminalKeyEvent(
   return 'passthrough';
 }
 
-const TERMINAL_FONT_FAMILY = "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace";
+export { DEFAULT_TERMINAL_FONT_FAMILY, WINDOWS_TERMINAL_FONT_FAMILY, resolveTerminalFontFamily };
+
 const FIRST_FIT_STABLE_MS = 150;
 const FIRST_FIT_LIMIT_MS = 600;
 
-export function shouldAttachWebgl(ctx: {
+export interface ShouldAttachWebglContext {
   isPaneVisible: boolean;
   isDocumentVisible: boolean;
   webglUnsupported: boolean;
-}): boolean {
-  return ctx.isPaneVisible && ctx.isDocumentVisible && !ctx.webglUnsupported;
+  rendererMode?: TerminalRendererMode;
+  platform?: RendererPlatform;
+  devicePixelRatio?: number;
+}
+
+function readDevicePixelRatio(): number {
+  if (typeof window === 'undefined') return 1;
+  const dpr = window.devicePixelRatio;
+  return typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+}
+
+export function shouldAttachWebgl(ctx: ShouldAttachWebglContext): boolean {
+  if (!ctx.isPaneVisible || !ctx.isDocumentVisible || ctx.webglUnsupported) {
+    return false;
+  }
+
+  const mode = ctx.rendererMode ?? DEFAULT_TERMINAL_RENDERER;
+  if (mode === 'dom') {
+    return false;
+  }
+  if (mode === 'webgl') {
+    return true;
+  }
+
+  // 'auto': keep WebGL on macOS/Linux; on Windows prefer DOM ClearType sharpness at
+  // low DPI (< 2) or non-integer scaling (e.g. 1.25 / 1.5 / 1.75 / 2.25).
+  const platform = ctx.platform ?? detectRendererPlatform();
+  if (platform === 'win32') {
+    const rawDpr = ctx.devicePixelRatio ?? readDevicePixelRatio();
+    const dpr = typeof rawDpr === 'number' && Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+    return dpr >= 2 && Math.abs(dpr - Math.round(dpr)) < 1e-6;
+  }
+  return true;
 }
 
 function isMacPlatform(): boolean {
@@ -138,12 +181,14 @@ export function TerminalView({
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
+  const terminalRenderer = useAppStore((s) => s.terminalRenderer ?? DEFAULT_TERMINAL_RENDERER);
   const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
   const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
   const previousPaneRef = useRef<{ pid: number | null; status: string | null; running: boolean } | null>(null);
 
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
+  const [devicePixelRatio, setDevicePixelRatio] = useState<number>(readDevicePixelRatio);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
 
@@ -255,10 +300,13 @@ export function TerminalView({
     if (!container) return;
 
     const initialState = useAppStore.getState();
+    const rendererPlatform = detectRendererPlatform();
+    const terminalFontFamily = resolveTerminalFontFamily(rendererPlatform);
     const term = new Terminal({
-      fontFamily: TERMINAL_FONT_FAMILY,
+      fontFamily: terminalFontFamily,
       fontSize: initialState.terminalFontSize ?? 13,
       lineHeight: 1.32,
+      ...(rendererPlatform === 'win32' ? { rescaleOverlappingGlyphs: true } : {}),
       cursorBlink: effectivelyVisibleRef.current,
       cursorStyle: 'bar',
       scrollback: DEFAULT_TERMINAL_SCROLLBACK,
@@ -451,10 +499,11 @@ export function TerminalView({
       if (!container.offsetWidth || !container.offsetHeight) return;
       try {
         if (refreshMetrics) {
-          // An equivalent font value triggers xterm's public font-option remeasurement.
-          term.options.fontFamily = term.options.fontFamily === TERMINAL_FONT_FAMILY
-            ? `${TERMINAL_FONT_FAMILY} `
-            : TERMINAL_FONT_FAMILY;
+          // An equivalent font value triggers xterm's public font-option remeasurement
+          // while preserving the resolved platform font stack.
+          term.options.fontFamily = term.options.fontFamily === terminalFontFamily
+            ? `${terminalFontFamily} `
+            : terminalFontFamily;
           term.clearTextureAtlas?.();
         }
         const size = fitAddon.proposeDimensions();
@@ -657,6 +706,10 @@ export function TerminalView({
     const onDprChange = () => {
       if (cancelled) return;
       bindDpr();
+      if (detectRendererPlatform() === 'win32') {
+        const nextDpr = readDevicePixelRatio();
+        setDevicePixelRatio((prev) => (prev === nextDpr ? prev : nextDpr));
+      }
       fitWithFreshMetrics();
     };
     bindDpr();
@@ -816,7 +869,7 @@ export function TerminalView({
 
     term.options.cursorBlink = effectivelyVisible;
 
-    const detachWebgl = () => {
+    const detachWebgl = (triggerFit: boolean) => {
       const active = webglAddonRef.current;
       if (!active) return;
       webglAddonRef.current = null;
@@ -825,6 +878,14 @@ export function TerminalView({
       } catch {
         // ignore dispose races
       }
+      if (triggerFit && effectivelyVisibleRef.current) {
+        try {
+          term.refresh(0, Math.max(0, term.rows - 1));
+        } catch {
+          // ignore
+        }
+        scheduleFitRef.current?.();
+      }
     };
 
     if (
@@ -832,9 +893,11 @@ export function TerminalView({
         isPaneVisible,
         isDocumentVisible,
         webglUnsupported: webglUnsupportedRef.current,
+        rendererMode: terminalRenderer,
+        devicePixelRatio,
       })
     ) {
-      detachWebgl();
+      detachWebgl(true);
       return;
     }
 
@@ -873,7 +936,14 @@ export function TerminalView({
       cancelled = true;
       window.cancelAnimationFrame(rafId);
     };
-  }, [paneId, isPaneVisible, isDocumentVisible, effectivelyVisible]);
+  }, [
+    paneId,
+    isPaneVisible,
+    isDocumentVisible,
+    effectivelyVisible,
+    terminalRenderer,
+    devicePixelRatio,
+  ]);
 
   const refreshSearchDecorations = useEffectEvent((term: Terminal) => {
     const addon = searchAddonRef.current;

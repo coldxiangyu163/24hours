@@ -89,6 +89,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.general.decreaseFontSize': '减小终端字号',
   'settings.general.increaseFontSize': '增大终端字号',
   'settings.general.resetFontSize': '重置',
+  'settings.general.terminalRenderer': '终端渲染器',
+  'settings.general.terminalRendererHint':
+    '选择终端文字渲染方式。自动模式在 macOS/Linux 使用 WebGL，在 Windows 低 DPI 或非整数缩放下优先采用 ClearType DOM 以获得更锐利的字形。',
+  'settings.general.terminalRendererAuto': '自动',
+  'settings.general.terminalRendererWebgl': 'WebGL',
+  'settings.general.terminalRendererDom': 'DOM',
   'settings.general.desktopShortcuts': '桌面端与快捷键',
   'settings.general.minimizeToTray': '关闭窗口时最小化到托盘',
   'settings.general.minimizeToTrayHint': '关闭窗口后在系统托盘继续运行服务、巡检与实时终端。',

@@ -45,6 +45,24 @@
         root.dataset.uiFontSize = String(size);
         root.style.setProperty('--ui-font-scale', String(size / 12));
       })();
+      (function () {
+        var platform =
+          window.twentyFourHours && window.twentyFourHours.platform;
+        if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
+          var combined =
+            ((typeof navigator !== 'undefined' && navigator.platform) || '') +
+            ' ' +
+            ((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+          if (/\bWin(?:32|64|dows|CE)\b/i.test(combined)) {
+            platform = 'win32';
+          } else if (/Mac|iPhone|iPad|iPod|Darwin/i.test(combined)) {
+            platform = 'darwin';
+          } else {
+            platform = 'linux';
+          }
+        }
+        document.documentElement.dataset.platform = platform;
+      })();
     </script>
   </head>
   <body class="antialiased">
