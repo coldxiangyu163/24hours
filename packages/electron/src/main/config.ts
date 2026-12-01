@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app, screen, type Rectangle } from 'electron';
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@24hours/shared';
-import type { DaemonTargetConfig, DesktopLocale } from '../shared/ipc.js';
+import type { DaemonTargetConfig, DesktopLocale, DesktopPreferences } from '../shared/ipc.js';
 
 export interface WindowBoundsState {
   x?: number;
@@ -17,6 +17,7 @@ export interface DesktopConfig {
   window: WindowBoundsState;
   minimizeToTrayOnClose: boolean;
   suspendWindowInTray: boolean;
+  launchAtLogin: boolean;
   locale?: DesktopLocale;
 }
 
@@ -35,6 +36,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   window: { ...DEFAULT_WINDOW_STATE },
   minimizeToTrayOnClose: true,
   suspendWindowInTray: true,
+  launchAtLogin: false,
 };
 
 export function getDesktopConfigPath(): string {
@@ -143,6 +145,99 @@ export function normalizeDaemonTargetConfig(
   };
 }
 
+export interface ApplyDesktopPreferencesResult {
+  config: DesktopConfig;
+  changed: boolean;
+  nextLocale?: DesktopLocale;
+}
+
+/**
+ * Applies a `PREFS_SET` patch to `DesktopConfig`, saving non-autostart preferences before
+ * touching the OS login-item / autostart entry so an OS autostart write failure throws a
+ * clear error without losing or corrupting other preferences.
+ */
+export function applyDesktopPreferencesPatch(
+  current: DesktopConfig,
+  patch: Partial<DesktopPreferences> | undefined,
+  deps: {
+    saveConfig: (next: DesktopConfig) => void;
+    applyLaunchAtLogin: (enabled: boolean) => void;
+  },
+): ApplyDesktopPreferencesResult {
+  let nextConfig = current;
+  let changed = false;
+  let nextLocale: DesktopLocale | undefined;
+
+  if (patch && typeof patch.minimizeToTrayOnClose === 'boolean') {
+    if (nextConfig.minimizeToTrayOnClose !== patch.minimizeToTrayOnClose) {
+      nextConfig = {
+        ...nextConfig,
+        minimizeToTrayOnClose: patch.minimizeToTrayOnClose,
+      };
+      changed = true;
+    }
+  }
+
+  if (patch && typeof patch.suspendWindowInTray === 'boolean') {
+    if (nextConfig.suspendWindowInTray !== patch.suspendWindowInTray) {
+      nextConfig = {
+        ...nextConfig,
+        suspendWindowInTray: patch.suspendWindowInTray,
+      };
+      changed = true;
+    }
+  }
+
+  if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
+    nextLocale = patch.locale;
+    if (nextConfig.locale !== patch.locale) {
+      nextConfig = {
+        ...nextConfig,
+        locale: patch.locale,
+      };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    deps.saveConfig(nextConfig);
+  }
+
+  if (patch && typeof patch.launchAtLogin === 'boolean') {
+    const prevLaunchAtLogin = nextConfig.launchAtLogin;
+    deps.applyLaunchAtLogin(patch.launchAtLogin);
+    if (prevLaunchAtLogin !== patch.launchAtLogin) {
+      const updatedWithAutoLaunch: DesktopConfig = {
+        ...nextConfig,
+        launchAtLogin: patch.launchAtLogin,
+      };
+      try {
+        deps.saveConfig(updatedWithAutoLaunch);
+      } catch (saveErr) {
+        let rollbackError: unknown;
+        try {
+          deps.applyLaunchAtLogin(prevLaunchAtLogin);
+        } catch (err) {
+          rollbackError = err;
+        }
+        if (rollbackError) {
+          const saveDetail = saveErr instanceof Error ? saveErr.message : String(saveErr);
+          const rollbackDetail =
+            rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          throw new Error(
+            `${saveDetail} (failed to roll back system login item: ${rollbackDetail})`,
+          );
+        }
+        throw saveErr;
+      }
+      nextConfig = updatedWithAutoLaunch;
+      changed = true;
+    }
+  }
+
+  return { config: nextConfig, changed, nextLocale };
+}
+
 export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): DesktopConfig {
   try {
     if (!existsSync(configPath)) {
@@ -198,6 +293,11 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
         ? parsed.suspendWindowInTray
         : DEFAULT_DESKTOP_CONFIG.suspendWindowInTray;
 
+    const launchAtLogin =
+      typeof parsed.launchAtLogin === 'boolean'
+        ? parsed.launchAtLogin
+        : DEFAULT_DESKTOP_CONFIG.launchAtLogin;
+
     const locale: DesktopLocale | undefined =
       parsed.locale === 'en' || parsed.locale === 'zh-CN' ? parsed.locale : undefined;
 
@@ -206,6 +306,7 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
       window,
       minimizeToTrayOnClose,
       suspendWindowInTray,
+      launchAtLogin,
       ...(locale !== undefined ? { locale } : {}),
     };
   } catch {
@@ -213,14 +314,19 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
   }
 }
 
+export interface SaveDesktopConfigOptions {
+  throwOnError?: boolean;
+}
+
 export function saveDesktopConfig(
   config: DesktopConfig,
   configPath: string = getDesktopConfigPath(),
+  options?: SaveDesktopConfigOptions,
 ): void {
+  const tmpPath = `${configPath}.tmp`;
   try {
     mkdirSync(dirname(configPath), { recursive: true });
     const serialized = `${JSON.stringify(config, null, 2)}\n`;
-    const tmpPath = `${configPath}.tmp`;
     const isPosix = process.platform !== 'win32';
     writeFileSync(
       tmpPath,
@@ -244,10 +350,25 @@ export function saveDesktopConfig(
       );
     }
     if (isPosix) {
-      chmodSync(configPath, 0o600);
+      try {
+        chmodSync(configPath, 0o600);
+      } catch {
+        // Best-effort permission tighten on filesystems supporting POSIX chmod
+      }
     }
-  } catch {
-    // Non-fatal: do not crash app if userData is read-only
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) {
+        rmSync(tmpPath, { force: true });
+      }
+    } catch {
+      // Ignore temp cleanup errors
+    }
+    if (options?.throwOnError) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to save desktop preferences (${configPath}): ${detail}`);
+    }
+    // Non-fatal by default: do not crash app if userData is read-only
   }
 }
 

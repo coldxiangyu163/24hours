@@ -126,6 +126,9 @@ const bridge: TwentyFourHoursBridge = {
     if (patch && typeof patch.suspendWindowInTray === 'boolean') {
       payload.suspendWindowInTray = patch.suspendWindowInTray;
     }
+    if (patch && typeof patch.launchAtLogin === 'boolean') {
+      payload.launchAtLogin = patch.launchAtLogin;
+    }
     if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
       payload.locale = patch.locale;
     }

@@ -32,8 +32,10 @@ import {
   readClipboardAttachments,
 } from './attachments.js';
 import { BackgroundAlertWatcher } from './backgroundAlerts.js';
+import { applyLaunchAtLoginSetting, hasHiddenLaunchArg, shouldStartHidden } from './autoLaunch.js';
 import {
   DEFAULT_DESKTOP_CONFIG,
+  applyDesktopPreferencesPatch,
   getDesktopConfigPath,
   loadDesktopConfig,
   normalizeDaemonTargetConfig,
@@ -41,6 +43,7 @@ import {
   saveDesktopConfig,
   type DesktopConfig,
 } from './config.js';
+import { RendererCrashRecovery } from './crashRecovery.js';
 import { DaemonBridge } from './daemonBridge.js';
 import { isHeadlessSession, shouldSkipQuitConfirmation } from './headless.js';
 import {
@@ -90,8 +93,11 @@ let pendingSecondInstanceFocus = false;
 let flushMainWindowState: (() => void) | null = null;
 let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowSuspendedInTray = false;
+let isRecoveringMainWindow = false;
 let backgroundAlertWatcher: BackgroundAlertWatcher | null = null;
 let currentWindowBackgroundColor = DEFAULT_WINDOW_BACKGROUND_COLORS.dark;
+const rendererCrashRecovery = new RendererCrashRecovery();
+const crashedWindows = new WeakSet<BrowserWindow>();
 
 const quitController = createQuitController({
   shouldSkipConfirmation: () => shouldSkipQuitConfirmation({ commandLine: app.commandLine }),
@@ -227,10 +233,22 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
   }, TRAY_SUSPEND_GRACE_MS);
 }
 
-function createMainWindow(): BrowserWindow {
+type WindowShowMode = 'show' | 'hidden' | 'minimized';
+
+function isMainWindowCrashed(win: BrowserWindow): boolean {
+  if (crashedWindows.has(win)) return true;
+  try {
+    return Boolean(typeof win.webContents?.isCrashed === 'function' && win.webContents.isCrashed());
+  } catch {
+    return false;
+  }
+}
+
+function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) {
     return mainWindow;
   }
+  const initialShowMode: WindowShowMode = options?.showMode ?? 'show';
   cancelTrayWindowSuspend();
   isWindowSuspendedInTray = false;
   stopBackgroundAlertWatcher();
@@ -263,8 +281,17 @@ function createMainWindow(): BrowserWindow {
   mainWindow = win;
 
   let revealed = false;
+  let pendingInitialMaximize = Boolean(restored.isMaximized);
   let fullscreenBlocksPersistence = false;
   let saveBoundsTimer: NodeJS.Timeout | null = null;
+
+  const applyPendingInitialMaximize = () => {
+    if (!pendingInitialMaximize || mainWindow !== win || win.isDestroyed()) return;
+    pendingInitialMaximize = false;
+    if (!win.isMaximized()) {
+      win.maximize();
+    }
+  };
 
   const cancelWindowStateSave = () => {
     if (saveBoundsTimer === null) return;
@@ -337,11 +364,20 @@ function createMainWindow(): BrowserWindow {
   const revealWindow = () => {
     if (revealed || mainWindow !== win || win.isDestroyed()) return;
     clearTimeout(revealTimer);
-    revealed = true;
-    if (restored.isMaximized) {
-      win.maximize();
+    if (initialShowMode === 'hidden') {
+      revealed = true;
+      scheduleTrayWindowSuspend(win);
+      return;
     }
+    if (initialShowMode === 'minimized') {
+      revealed = true;
+      win.minimize();
+      return;
+    }
+    applyPendingInitialMaximize();
+    revealed = true;
     win.show();
+    win.focus();
     scheduleSaveWindowState();
   };
   const revealTimer = setTimeout(revealWindow, 1500);
@@ -352,7 +388,10 @@ function createMainWindow(): BrowserWindow {
   win.on('maximize', scheduleSaveWindowState);
   win.on('unmaximize', scheduleSaveWindowState);
   win.on('minimize', cancelWindowStateSave);
-  win.on('restore', scheduleSaveWindowState);
+  win.on('restore', () => {
+    applyPendingInitialMaximize();
+    scheduleSaveWindowState();
+  });
   win.on('enter-full-screen', () => {
     suspendFullscreenPersistence();
     notifyWindowFullScreenChange(win, true);
@@ -367,9 +406,12 @@ function createMainWindow(): BrowserWindow {
     scheduleTrayWindowSuspend(win);
   });
   win.on('show', () => {
+    clearTimeout(revealTimer);
     cancelTrayWindowSuspend();
     isWindowSuspendedInTray = false;
     stopBackgroundAlertWatcher();
+    applyPendingInitialMaximize();
+    revealed = true;
     scheduleSaveWindowState();
   });
   win.on('close', (event) => {
@@ -393,6 +435,67 @@ function createMainWindow(): BrowserWindow {
       cancelTrayWindowSuspend();
       flushMainWindowState = null;
       mainWindow = null;
+    }
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (mainWindow !== win) return;
+    const decision = rendererCrashRecovery.evaluate({
+      reason: details.reason,
+      exitCode: details.exitCode,
+      isQuitting: quitController.isQuitting,
+    });
+    if (decision.action === 'ignore') return;
+    crashedWindows.add(win);
+
+    console.error(
+      `[24hours-electron] Renderer process gone (reason=${details.reason}, exitCode=${details.exitCode})`,
+    );
+
+    if (decision.action === 'give_up') {
+      console.error(
+        `[24hours-electron] Renderer auto-recovery limit reached (${decision.maxAttempts} attempts within ${Math.round(decision.windowMs / 60_000)}m); stopping automatic window recreation. Background daemon and agent panes remain running.`,
+      );
+      const hasTray = Boolean(appTray && !appTray.isDestroyed());
+      if (hasTray || process.platform === 'darwin') {
+        clearTimeout(revealTimer);
+        cancelWindowStateSave();
+        cancelTrayWindowSuspend();
+        mainWindow = null;
+        flushMainWindowState = null;
+        isWindowSuspendedInTray = true;
+        if (!win.isDestroyed()) {
+          win.destroy();
+        }
+        startBackgroundAlertWatcher();
+      }
+      return;
+    }
+
+    const recoveryShowMode: WindowShowMode = win.isMinimized()
+      ? 'minimized'
+      : (revealed ? !win.isVisible() : initialShowMode === 'hidden')
+        ? 'hidden'
+        : !revealed && initialShowMode === 'minimized'
+          ? 'minimized'
+          : 'show';
+
+    console.error(
+      `[24hours-electron] Automatically recreating main window (recovery ${decision.attempt}/${decision.maxAttempts}, mode=${recoveryShowMode}) to reconnect to the running daemon.`,
+    );
+    isRecoveringMainWindow = true;
+    try {
+      clearTimeout(revealTimer);
+      cancelWindowStateSave();
+      cancelTrayWindowSuspend();
+      mainWindow = null;
+      flushMainWindowState = null;
+      createMainWindow({ showMode: recoveryShowMode });
+      if (!win.isDestroyed()) {
+        win.destroy();
+      }
+    } finally {
+      isRecoveringMainWindow = false;
     }
   });
 
@@ -426,7 +529,22 @@ function createMainWindow(): BrowserWindow {
 
 function ensureMainWindow(): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    return mainWindow;
+    if (!isMainWindowCrashed(mainWindow)) {
+      return mainWindow;
+    }
+    const deadWin = mainWindow;
+    isRecoveringMainWindow = true;
+    try {
+      mainWindow = null;
+      flushMainWindowState = null;
+      const nextWin = createMainWindow();
+      if (!deadWin.isDestroyed()) {
+        deadWin.destroy();
+      }
+      return nextWin;
+    } finally {
+      isRecoveringMainWindow = false;
+    }
   }
   return createMainWindow();
 }
@@ -555,6 +673,7 @@ function registerIpcHandlers(): void {
     async (): Promise<DesktopPreferences> => ({
       minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
       suspendWindowInTray: desktopConfig.suspendWindowInTray,
+      launchAtLogin: desktopConfig.launchAtLogin,
       locale: desktopConfig.locale,
     }),
   );
@@ -562,56 +681,33 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.PREFS_SET,
     async (_event, patch?: Partial<DesktopPreferences>): Promise<DesktopPreferences> => {
-      let changed = false;
-      let nextLocale: DesktopLocale | undefined;
+      const result = applyDesktopPreferencesPatch(desktopConfig, patch, {
+        saveConfig: (next) => {
+          saveDesktopConfig(next, undefined, { throwOnError: true });
+          desktopConfig = next;
+          if (!desktopConfig.minimizeToTrayOnClose || !desktopConfig.suspendWindowInTray) {
+            cancelTrayWindowSuspend();
+          } else if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+            scheduleTrayWindowSuspend(mainWindow);
+          }
+          if (next.locale && appTray && !appTray.isDestroyed()) {
+            appTray.setLocale(next.locale);
+          }
+        },
+        applyLaunchAtLogin: (enabled) => {
+          applyLaunchAtLoginSetting(enabled);
+        },
+      });
+      desktopConfig = result.config;
 
-      if (patch && typeof patch.minimizeToTrayOnClose === 'boolean') {
-        if (desktopConfig.minimizeToTrayOnClose !== patch.minimizeToTrayOnClose) {
-          desktopConfig = {
-            ...desktopConfig,
-            minimizeToTrayOnClose: patch.minimizeToTrayOnClose,
-          };
-          changed = true;
-        }
-      }
-
-      if (patch && typeof patch.suspendWindowInTray === 'boolean') {
-        if (desktopConfig.suspendWindowInTray !== patch.suspendWindowInTray) {
-          desktopConfig = {
-            ...desktopConfig,
-            suspendWindowInTray: patch.suspendWindowInTray,
-          };
-          changed = true;
-        }
-      }
-
-      if (patch && (patch.locale === 'en' || patch.locale === 'zh-CN')) {
-        nextLocale = patch.locale;
-        if (desktopConfig.locale !== patch.locale) {
-          desktopConfig = {
-            ...desktopConfig,
-            locale: patch.locale,
-          };
-          changed = true;
-        }
-      }
-
-      if (changed) {
-        saveDesktopConfig(desktopConfig);
-        if (!desktopConfig.minimizeToTrayOnClose || !desktopConfig.suspendWindowInTray) {
-          cancelTrayWindowSuspend();
-        } else if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-          scheduleTrayWindowSuspend(mainWindow);
-        }
-      }
-
-      if (nextLocale && appTray && !appTray.isDestroyed()) {
-        appTray.setLocale(nextLocale);
+      if (result.nextLocale && appTray && !appTray.isDestroyed()) {
+        appTray.setLocale(result.nextLocale);
       }
 
       return {
         minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
         suspendWindowInTray: desktopConfig.suspendWindowInTray,
+        launchAtLogin: desktopConfig.launchAtLogin,
         locale: desktopConfig.locale,
       };
     },
@@ -714,7 +810,10 @@ async function confirmQuit(activePaneCount: number): Promise<boolean> {
 }
 
 if (gotSingleInstanceLock) {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
+    if (hasHiddenLaunchArg(commandLine)) {
+      return;
+    }
     // Never create a BrowserWindow before app.whenReady() finishes daemonBridge & IPC setup
     if (!isAppInitialized) {
       pendingSecondInstanceFocus = true;
@@ -741,6 +840,7 @@ if (gotSingleInstanceLock) {
         isQuitting: quitController.isQuitting,
         hasTray,
         isWindowSuspendedInTray,
+        isRecoveringWindow: isRecoveringMainWindow,
       })
     ) {
       app.quit();
@@ -766,15 +866,6 @@ if (gotSingleInstanceLock) {
       Menu.setApplicationMenu(null);
     }
 
-    const win = ensureMainWindow();
-    isAppInitialized = true;
-    if (pendingSecondInstanceFocus) {
-      pendingSecondInstanceFocus = false;
-      if (!win.isVisible()) win.show();
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
-
     appTray = createAppTray({
       mainDir,
       locale: getActiveLocale(),
@@ -786,9 +877,30 @@ if (gotSingleInstanceLock) {
       },
     });
 
+    const hasTray = Boolean(appTray && !appTray.isDestroyed());
+    const canStayHidden = hasTray || process.platform === 'darwin';
+    const startHidden =
+      !headlessSession && !pendingSecondInstanceFocus && canStayHidden && shouldStartHidden();
+
+    if (startHidden) {
+      isWindowSuspendedInTray = true;
+      startBackgroundAlertWatcher();
+      isAppInitialized = true;
+    } else {
+      const win = ensureMainWindow();
+      isAppInitialized = true;
+      if (pendingSecondInstanceFocus) {
+        pendingSecondInstanceFocus = false;
+        if (!win.isVisible()) win.show();
+        if (win.isMinimized()) win.restore();
+        win.focus();
+      }
+    }
+
     app.on('activate', () => {
       const win = ensureMainWindow();
       if (!win.isVisible()) win.show();
+      if (win.isMinimized()) win.restore();
       win.focus();
     });
   });

@@ -101,6 +101,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.general.suspendEnabledToast': '已开启托盘低内存休眠（隐藏 30 秒后释放 UI 内存）',
   'settings.general.suspendDisabledToast': '已关闭托盘低内存休眠（后台保持窗口常驻）',
   'settings.general.suspendErrorToast': '更新托盘低内存休眠设置失败',
+  'settings.general.launchAtLogin': '开机自动启动（静默驻留托盘）',
+  'settings.general.launchAtLoginHint':
+    '系统登录时自动启动 24hours，并静默驻留在系统托盘运行后台服务与窗格。',
+  'settings.general.launchAtLoginEnabledToast': '已开启开机自动启动（登录时静默驻留托盘）',
+  'settings.general.launchAtLoginDisabledToast': '已关闭开机自动启动',
+  'settings.general.launchAtLoginErrorToast': '更新开机自动启动设置失败',
   'settings.general.shortcutsAndVersion': '快捷键与版本',
   'settings.general.shortcutsHint': '查看全局快捷键、终端按键绑定与运行环境版本。',
   'settings.general.keyboardShortcuts': '快捷键',
