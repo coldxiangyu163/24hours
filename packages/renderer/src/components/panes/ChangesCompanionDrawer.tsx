@@ -140,13 +140,13 @@ export function ChangesCompanionDrawer() {
   };
 
   const toggleFileExpand = async (file: WorkspaceGitChangeFile) => {
-    const nextOpen = !expandedFiles[file.path];
+    const nextOpen = !(Object.hasOwn(expandedFiles, file.path) && expandedFiles[file.path]);
     setExpandedFiles((prev) => ({ ...prev, [file.path]: nextOpen }));
     if (
       nextOpen &&
       !file.isBinary &&
       (!file.hunks || file.hunks.length === 0) &&
-      !fileDetails[file.path]
+      !Object.hasOwn(fileDetails, file.path)
     ) {
       setLoadingFile(file.path);
       try {

@@ -11,6 +11,7 @@ import {
   DEFAULT_GIT_COMMITS_LIMIT,
   type WorkspaceGitChangeFile,
   type WorkspaceGitCommitDetailResponse,
+  type WorkspaceGitCommitDiffUnavailableReason,
   type WorkspaceGitCommitsResponse,
   type WorkspaceGitCommitsScope,
   type WorkspaceGitCommitSummary,
@@ -101,9 +102,13 @@ function WorkspaceCommitsScope({
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
   const [fileTruncated, setFileTruncated] = useState<Record<string, boolean>>({});
+  const [fileUnavailable, setFileUnavailable] = useState<
+    Record<string, WorkspaceGitCommitDiffUnavailableReason>
+  >({});
 
   const listAbortRef = useRef<AbortController | null>(null);
   const listSeqRef = useRef(0);
+  const baselineHeadShaRef = useRef<string>('');
   const detailAbortRef = useRef<AbortController | null>(null);
   const detailSeqRef = useRef(0);
   const fileAbortsRef = useRef(new Map<string, AbortController>());
@@ -137,9 +142,13 @@ function WorkspaceCommitsScope({
   }, [abortList, abortDetail]);
 
   const loadCommits = useCallback(
-    async (targetScope: WorkspaceGitCommitsScope, opts: { append?: boolean; skip?: number } = {}) => {
+    async (
+      targetScope: WorkspaceGitCommitsScope,
+      opts: { append?: boolean; skip?: number; expectedHeadSha?: string } = {},
+    ) => {
       const append = Boolean(opts.append);
       const skip = opts.skip ?? 0;
+      const expectedHeadSha = opts.expectedHeadSha ?? baselineHeadShaRef.current;
 
       abortList();
       const controller = new AbortController();
@@ -156,6 +165,7 @@ function WorkspaceCommitsScope({
         setLoadMoreError(null);
       } else {
         setListLoading(true);
+        setLoadingMore(false);
         setListError(null);
         setLoadMoreError(null);
       }
@@ -174,7 +184,22 @@ function WorkspaceCommitsScope({
           else setListError(t('panes.commits.loadError'));
           return;
         }
+
+        // If HEAD changed (branch switched or new commits landed) during pagination,
+        // never splice the old and new histories — reload cleanly from skip = 0.
+        if (append && expectedHeadSha && res.headSha !== expectedHeadSha) {
+          baselineHeadShaRef.current = res.headSha;
+          setLoadingMore(false);
+          setCommits([]);
+          setCommitsMeta(null);
+          void loadCommits(targetScope, { append: false, skip: 0 });
+          return;
+        }
+
         const { commits: pageCommits, ...meta } = res;
+        if (!append) {
+          baselineHeadShaRef.current = res.headSha;
+        }
         setCommitsMeta(meta);
         setCommits((prev) => (append ? mergeUniqueCommits(prev, pageCommits) : pageCommits));
       } catch (err) {
@@ -223,6 +248,7 @@ function WorkspaceCommitsScope({
       setLoadingFiles(new Set());
       setFileErrors({});
       setFileTruncated({});
+      setFileUnavailable({});
 
       try {
         const res = await apiClient.getWorkspaceGitCommitDetail(workspaceId, commit.sha, {
@@ -275,6 +301,7 @@ function WorkspaceCommitsScope({
     setLoadingFiles(new Set());
     setFileErrors({});
     setFileTruncated({});
+    setFileUnavailable({});
   }, [abortDetail]);
 
   const selectedSha = selectedCommit?.sha;
@@ -302,7 +329,13 @@ function WorkspaceCommitsScope({
 
       setLoadingFiles((prev) => new Set(prev).add(filePath));
       setFileErrors((prev) => {
-        if (!(filePath in prev)) return prev;
+        if (!Object.hasOwn(prev, filePath)) return prev;
+        const next = { ...prev };
+        delete next[filePath];
+        return next;
+      });
+      setFileUnavailable((prev) => {
+        if (!Object.hasOwn(prev, filePath)) return prev;
         const next = { ...prev };
         delete next[filePath];
         return next;
@@ -325,6 +358,17 @@ function WorkspaceCommitsScope({
           if (res.truncated) {
             setFileTruncated((prev) => ({ ...prev, [filePath]: true }));
           }
+          if (res.diffUnavailable && (!matched.hunks || matched.hunks.length === 0)) {
+            setFileUnavailable((prev) => ({
+              ...prev,
+              [filePath]: res.diffUnavailableReason ?? 'missing_objects',
+            }));
+          }
+        } else if (res.diffUnavailable) {
+          setFileUnavailable((prev) => ({
+            ...prev,
+            [filePath]: res.diffUnavailableReason ?? 'missing_objects',
+          }));
         }
       } catch (err) {
         if (!isCurrent() || isAbortError(err)) return;
@@ -347,7 +391,8 @@ function WorkspaceCommitsScope({
   const handleToggleFile = useCallback(
     (file: WorkspaceGitChangeFile) => {
       if (!selectedCommit) return;
-      const nextOpen = !expandedFiles[file.path];
+      const currentlyOpen = Object.hasOwn(expandedFiles, file.path) && Boolean(expandedFiles[file.path]);
+      const nextOpen = !currentlyOpen;
       setExpandedFiles((prev) => ({ ...prev, [file.path]: nextOpen }));
 
       const hasMissingHunks =
@@ -356,14 +401,15 @@ function WorkspaceCommitsScope({
       const needsFetch =
         nextOpen &&
         !file.isBinary &&
-        !fileDetails[file.path] &&
-        (hasMissingHunks || Boolean(detail?.truncated));
+        !Object.hasOwn(fileDetails, file.path) &&
+        !Object.hasOwn(fileUnavailable, file.path) &&
+        (hasMissingHunks || Boolean(detail?.truncated) || Boolean(detail?.diffUnavailable));
 
       if (needsFetch) {
         void fetchSingleFileDiff(selectedCommit.sha, file.path);
       }
     },
-    [detail?.truncated, expandedFiles, fetchSingleFileDiff, fileDetails, selectedCommit],
+    [detail?.diffUnavailable, detail?.truncated, expandedFiles, fetchSingleFileDiff, fileDetails, fileUnavailable, selectedCommit],
   );
 
   const handleRetryFile = useCallback(
@@ -377,6 +423,7 @@ function WorkspaceCommitsScope({
   const handleScopeChange = (nextScope: WorkspaceGitCommitsScope) => {
     if (nextScope === scope) return;
     closeDetail();
+    baselineHeadShaRef.current = '';
     setCommits([]);
     setCommitsMeta(null);
     setListError(null);
@@ -389,9 +436,13 @@ function WorkspaceCommitsScope({
   };
 
   const handleLoadMore = () => {
-    if (loadingMore || !commitsMeta?.hasMore) return;
+    if (listLoading || loadingMore || !commitsMeta?.hasMore) return;
     const nextSkip = commitsMeta.nextSkip ?? commits.length;
-    void loadCommits(scope, { append: true, skip: nextSkip });
+    void loadCommits(scope, {
+      append: true,
+      skip: nextSkip,
+      expectedHeadSha: commitsMeta.headSha || baselineHeadShaRef.current,
+    });
   };
 
   const displayBranch = commitsMeta?.branch || (scope === 'default' ? defaultBranch : defaultBranch);
@@ -444,7 +495,7 @@ function WorkspaceCommitsScope({
               aria-pressed={scope === 'head'}
               title={t('panes.commits.scopeHeadTitle')}
               onClick={() => handleScopeChange('head')}
-              className={`min-h-5 cursor-pointer rounded-xs px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[36px] ${FOCUS} ${
+              className={`min-h-5 cursor-pointer rounded-xs px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${FOCUS} ${
                 scope === 'head'
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -458,7 +509,7 @@ function WorkspaceCommitsScope({
               aria-pressed={scope === 'default'}
               title={t('panes.commits.scopeDefaultTitle', { branch: defaultBranch })}
               onClick={() => handleScopeChange('default')}
-              className={`min-h-5 cursor-pointer rounded-xs px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[36px] ${FOCUS} ${
+              className={`min-h-5 cursor-pointer rounded-xs px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${FOCUS} ${
                 scope === 'default'
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -538,6 +589,15 @@ function WorkspaceCommitsScope({
             </div>
           ) : (
             <div className="space-y-1.5">
+              {commitsMeta?.statsUnavailable && (
+                <div
+                  data-testid="commits-stats-unavailable"
+                  className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                >
+                  {t('panes.commits.statsUnavailableNotice')}
+                </div>
+              )}
+
               {listError && (
                 <div
                   role="alert"
@@ -666,7 +726,7 @@ function WorkspaceCommitsScope({
                   <button
                     type="button"
                     data-testid="commits-load-more"
-                    disabled={loadingMore}
+                    disabled={listLoading || loadingMore}
                     onClick={handleLoadMore}
                     className={`flex min-h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-[44px] ${FOCUS}`}
                   >
@@ -810,21 +870,23 @@ function WorkspaceCommitsScope({
                 )}
               </div>
 
-              {detail && (
+              {detail && (!detail.diffUnavailable || detail.files.length > 0) && (
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-[0.6875rem]">
                   <span className="text-[var(--text-secondary)]">
                     {detail.files.length === 1
                       ? t('panes.commits.oneFile')
                       : t('panes.commits.filesCount', { count: detail.files.length })}
                   </span>
-                  <div className="font-mono-code tabular-nums flex items-center gap-1.5">
-                    <span className="text-emerald-700 dark:text-emerald-300">
-                      +{detail.totalAdditions}
-                    </span>
-                    <span className="text-rose-700 dark:text-rose-300">
-                      -{detail.totalDeletions}
-                    </span>
-                  </div>
+                  {!detail.diffUnavailable && (
+                    <div className="font-mono-code tabular-nums flex items-center gap-1.5">
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        +{detail.totalAdditions}
+                      </span>
+                      <span className="text-rose-700 dark:text-rose-300">
+                        -{detail.totalDeletions}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -855,36 +917,53 @@ function WorkspaceCommitsScope({
                   </button>
                 </div>
               ) : detail ? (
-                detail.files.length === 0 ? (
-                  <p
-                    data-testid="commit-detail-no-files"
-                    className="py-6 text-center text-[0.6875rem] text-[var(--text-muted)]"
-                  >
-                    {t('panes.commits.noFiles')}
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {detail.truncated && (
-                      <div
-                        data-testid="commit-detail-truncated"
-                        className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                <div className="space-y-2">
+                  {detail.diffUnavailable && (
+                    <div
+                      data-testid="commit-detail-diff-unavailable"
+                      data-reason={detail.diffUnavailableReason ?? 'missing_objects'}
+                      className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-2 text-[0.6875rem] leading-relaxed text-amber-700 dark:text-amber-300"
+                    >
+                      {detail.diffUnavailableReason === 'shallow_boundary'
+                        ? t('panes.commits.diffUnavailableShallow')
+                        : t('panes.commits.diffUnavailableMissingObjects')}
+                    </div>
+                  )}
+
+                  {detail.files.length === 0 ? (
+                    !detail.diffUnavailable && (
+                      <p
+                        data-testid="commit-detail-no-files"
+                        className="py-6 text-center text-[0.6875rem] text-[var(--text-muted)]"
                       >
-                        {t('panes.commits.truncatedNotice')}
-                      </div>
-                    )}
-                    <GitDiffFileList
-                      files={detail.files}
-                      fileDetails={fileDetails}
-                      expandedFiles={expandedFiles}
-                      loadingFiles={loadingFiles}
-                      fileErrors={fileErrors}
-                      fileTruncated={fileTruncated}
-                      onToggleFile={handleToggleFile}
-                      onRetryFile={handleRetryFile}
-                      testIdPrefix="commit-file"
-                    />
-                  </div>
-                )
+                        {t('panes.commits.noFiles')}
+                      </p>
+                    )
+                  ) : (
+                    <>
+                      {detail.truncated && (
+                        <div
+                          data-testid="commit-detail-truncated"
+                          className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                        >
+                          {t('panes.commits.truncatedNotice')}
+                        </div>
+                      )}
+                      <GitDiffFileList
+                        files={detail.files}
+                        fileDetails={fileDetails}
+                        expandedFiles={expandedFiles}
+                        loadingFiles={loadingFiles}
+                        fileErrors={fileErrors}
+                        fileTruncated={fileTruncated}
+                        fileUnavailable={fileUnavailable}
+                        onToggleFile={handleToggleFile}
+                        onRetryFile={handleRetryFile}
+                        testIdPrefix="commit-file"
+                      />
+                    </>
+                  )}
+                </div>
               ) : null}
             </div>
           </div>

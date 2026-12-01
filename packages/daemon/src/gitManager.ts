@@ -58,7 +58,20 @@ export type GitCommandRunner = (
   cwd: string,
   args: string[],
   timeoutMs?: number,
+  extraEnv?: NodeJS.ProcessEnv,
 ) => Promise<ExecFileCaptureResult>;
+
+const READ_ONLY_GIT_ENV: NodeJS.ProcessEnv = {
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_TERMINAL_PROMPT: '0',
+};
+
+const MISSING_GIT_OBJECT_PATTERN =
+  /could not fetch|promisor|lazy fetch|bad object|unable to read|missing (?:blob|tree|object)|invalid object|did not send all necessary objects/i;
+
+function isMissingGitObjectError(stderr: string): boolean {
+  return MISSING_GIT_OBJECT_PATTERN.test(stderr);
+}
 
 export interface ConflictCheckResult {
   conflicts: string[];
@@ -121,17 +134,66 @@ export interface ParsedGitNameStatusEntry {
   oldPath?: string;
 }
 
-const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
 
 export function validateCommitSha(rawSha: string): string {
   if (!COMMIT_SHA_PATTERN.test(rawSha)) {
     throw new DaemonHttpError(
       400,
       'INVALID_COMMIT_SHA',
-      'Commit SHA must be a 7 to 40 character hexadecimal string.',
+      'Commit SHA must be a 7 to 64 character hexadecimal string.',
     );
   }
   return rawSha.toLowerCase();
+}
+
+export function parseRawCommitHeaderParents(rawCommitObject: string): string[] {
+  const parents: string[] = [];
+  const normalized = rawCommitObject.replace(/\r\n/g, '\n');
+  for (const line of normalized.split('\n')) {
+    if (line === '') break;
+    if (line.startsWith('parent ')) {
+      const oid = line.slice('parent '.length).trim().toLowerCase();
+      if (FULL_GIT_OID.test(oid)) {
+        parents.push(oid);
+      }
+    }
+  }
+  return parents;
+}
+
+export function parseCatFileCommitParentsBatch(buf: Buffer): Map<string, string[]> {
+  const parentsBySha = new Map<string, string[]>();
+  let offset = 0;
+
+  while (offset < buf.length) {
+    const nlIdx = buf.indexOf(0x0a, offset);
+    if (nlIdx === -1) break;
+    const headerLine = buf.subarray(offset, nlIdx).toString('utf8').replace(/\r$/, '');
+    offset = nlIdx + 1;
+
+    const match = headerLine.match(/^([0-9a-f]{40}|[0-9a-f]{64}) commit (\d+)$/i);
+    if (!match) {
+      // Missing or non-commit entry (`<oid> missing`) has no payload body.
+      continue;
+    }
+
+    const oid = match[1]!.toLowerCase();
+    const byteSize = Number.parseInt(match[2]!, 10);
+    if (!Number.isSafeInteger(byteSize) || byteSize < 0 || offset + byteSize > buf.length) {
+      break;
+    }
+
+    const payload = buf.subarray(offset, offset + byteSize).toString('utf8');
+    parentsBySha.set(oid, parseRawCommitHeaderParents(payload));
+    offset += byteSize;
+    // Skip trailing newline after object payload
+    if (offset < buf.length && buf[offset] === 0x0a) {
+      offset += 1;
+    }
+  }
+
+  return parentsBySha;
 }
 
 /**
@@ -280,9 +342,13 @@ function parseCommitMetadataFields(rawMeta: string): WorkspaceGitCommitSummary |
  * Parses `git log --diff-merges=first-parent --numstat -z --format='%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b%x1f'`
  * without breaking on newlines, quotes, tabs, or special characters in commit messages or filenames.
  */
-export function parseGitLogWithNumstatZ(rawStdout: string): WorkspaceGitCommitSummary[] {
+export function parseGitLogWithNumstatZ(
+  rawStdout: string,
+  options: { includeStats?: boolean } = {},
+): WorkspaceGitCommitSummary[] {
+  const includeStats = options.includeStats !== false;
   if (!rawStdout) return [];
-  const records = rawStdout.split(/(?:^|\0)\x1e(?=[0-9a-f]{40,64}\x1f)/i);
+  const records = rawStdout.split(/(?:^|\0)\x1e(?=(?:[0-9a-f]{40}|[0-9a-f]{64})\x1f)/i);
   const commits: WorkspaceGitCommitSummary[] = [];
 
   for (const record of records) {
@@ -293,6 +359,11 @@ export function parseGitLogWithNumstatZ(rawStdout: string): WorkspaceGitCommitSu
 
     const summary = parseCommitMetadataFields(metaPart);
     if (!summary) continue;
+
+    if (!includeStats) {
+      commits.push(summary);
+      continue;
+    }
 
     const stats = parseGitNumstatZ(numstatPart);
     let additions = 0;
@@ -538,9 +609,9 @@ export interface GitManagerCallbacks {
 }
 
 function unquoteGitPath(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    const inner = trimmed.slice(1, -1);
+  const cleaned = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+  if (cleaned.length >= 2 && cleaned.startsWith('"') && cleaned.endsWith('"')) {
+    const inner = cleaned.slice(1, -1);
     return inner.replace(/\\(["\\tnr])/g, (_m, ch: string) => {
       switch (ch) {
         case 't':
@@ -554,13 +625,13 @@ function unquoteGitPath(raw: string): string {
       }
     });
   }
-  return trimmed;
+  return cleaned;
 }
 
 function parseDiffGitHeaderPaths(line: string): { oldPath: string; newPath: string } | null {
   const prefix = 'diff --git ';
   if (!line.startsWith(prefix)) return null;
-  const rest = line.slice(prefix.length).trim();
+  const rest = line.slice(prefix.length).replace(/\r$/, '');
 
   // Quoted paths: "a/..." "b/..."
   const quotedMatch = rest.match(/^"a\/((?:[^"\\]|\\.)+)"\s+"b\/((?:[^"\\]|\\.)+)"$/);
@@ -761,7 +832,7 @@ export function parseUnifiedDiff(rawDiff: string): TaskDiffFile[] {
     ) {
       currentFile.isBinary = true;
     } else if (line.startsWith('--- ')) {
-      const oldSpec = line.slice(4).trim();
+      const oldSpec = line.slice(4).replace(/\t$/, '');
       if (oldSpec === '/dev/null') {
         currentFile.status = 'added';
       } else {
@@ -771,7 +842,7 @@ export function parseUnifiedDiff(rawDiff: string): TaskDiffFile[] {
         }
       }
     } else if (line.startsWith('+++ ')) {
-      const newSpec = line.slice(4).trim();
+      const newSpec = line.slice(4).replace(/\t$/, '');
       if (newSpec === '/dev/null') {
         currentFile.status = 'deleted';
       } else {
@@ -791,11 +862,14 @@ function validateDiffFilePath(rawFile: string): string {
   if (rawFile.includes('\0')) {
     throw new DaemonHttpError(400, 'INVALID_FILE_PATH', 'Diff file path must not contain null bytes.');
   }
-  const normalized = rawFile.trim().replace(/\\/g, '/');
-  if (!normalized) {
+  if (rawFile.trim().length === 0) {
     throw new DaemonHttpError(400, 'INVALID_FILE_PATH', 'Diff file path must not be empty.');
   }
-  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+  const normalized = process.platform === 'win32' ? rawFile.replace(/\\/g, '/') : rawFile;
+  if (
+    normalized.startsWith('/') ||
+    (process.platform === 'win32' && normalized.includes(':'))
+  ) {
     throw new DaemonHttpError(
       400,
       'INVALID_FILE_PATH',
@@ -834,12 +908,20 @@ export class GitManager {
   private readonly callbacks: GitManagerCallbacks;
   private readonly pendingMergeFinalizations = new Map<string, CompletedGitMerge>();
   private gitRunner: GitCommandRunner;
+  private usingCustomGitRunner: boolean;
 
   constructor(store: DaemonStore, callbacks: GitManagerCallbacks = {}) {
     this.store = store;
     this.callbacks = callbacks;
+    this.usingCustomGitRunner = Boolean(callbacks.gitRunner);
     this.gitRunner =
-      callbacks.gitRunner ?? ((cwd, args, timeoutMs = 30_000) => execFileCapture('git', args, { cwd, timeoutMs }));
+      callbacks.gitRunner ??
+      ((cwd, args, timeoutMs = 30_000, extraEnv) =>
+        execFileCapture('git', args, {
+          cwd,
+          timeoutMs,
+          ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
+        }));
   }
 
   /**
@@ -847,10 +929,16 @@ export class GitManager {
    * to simulate Git <2.38 or unexpected `git merge-tree` failures deterministically.
    */
   setGitRunner(runner?: GitCommandRunner): void {
+    const active = runner ?? this.callbacks.gitRunner;
+    this.usingCustomGitRunner = Boolean(active);
     this.gitRunner =
-      runner ??
-      this.callbacks.gitRunner ??
-      ((cwd, args, timeoutMs = 30_000) => execFileCapture('git', args, { cwd, timeoutMs }));
+      active ??
+      ((cwd, args, timeoutMs = 30_000, extraEnv) =>
+        execFileCapture('git', args, {
+          cwd,
+          timeoutMs,
+          ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
+        }));
   }
 
   private async git(cwd: string, args: string[], timeoutMs = 30_000) {
@@ -858,7 +946,149 @@ export class GitManager {
   }
 
   private async gitRead(cwd: string, args: string[], timeoutMs = 30_000) {
-    return this.gitRunner(cwd, ['--no-optional-locks', '-c', 'core.quotepath=false', ...args], timeoutMs);
+    return this.gitRunner(
+      cwd,
+      ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.quotepath=false', ...args],
+      timeoutMs,
+      READ_ONLY_GIT_ENV,
+    );
+  }
+
+  private execGitBufferWithInput(
+    cwd: string,
+    args: string[],
+    stdinText: string,
+    timeoutMs = 30_000,
+  ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
+    return new Promise((resolveRun) => {
+      const child = spawn(
+        'git',
+        ['--no-optional-locks', '-c', 'core.quotepath=false', ...args],
+        {
+          cwd,
+          env: { ...process.env, ...READ_ONLY_GIT_ENV },
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        },
+      );
+
+      const stdoutChunks: Buffer[] = [];
+      let stderr = '';
+      let settled = false;
+
+      const finish = (exitCode: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveRun({
+          stdout: Buffer.concat(stdoutChunks),
+          stderr,
+          exitCode,
+        });
+      };
+
+      const timer = setTimeout(() => {
+        stderr += '\ngit command timed out.';
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        finish(124);
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        if (stderr.length < 16_384) {
+          stderr += chunk.toString();
+        }
+      });
+      child.on('error', (err) => {
+        stderr += err.message;
+        finish(1);
+      });
+      child.on('close', (code) => {
+        finish(code ?? 0);
+      });
+
+      child.stdin?.on('error', () => {
+        // Ignore EPIPE if git exits early
+      });
+      child.stdin?.end(stdinText, 'utf8');
+    });
+  }
+
+  private async resolveGitWorktreeRoot(targetDir: string): Promise<string> {
+    const topRes = await this.gitRead(targetDir, ['rev-parse', '--show-toplevel']);
+    if (topRes.exitCode === 0 && topRes.stdout.trim()) {
+      return resolve(topRes.stdout.trim());
+    }
+    return targetDir;
+  }
+
+  private async readRealCommitParentsBatch(
+    gitRoot: string,
+    shas: readonly string[],
+  ): Promise<Map<string, string[]>> {
+    if (shas.length === 0) return new Map();
+    if (this.usingCustomGitRunner) {
+      const map = new Map<string, string[]>();
+      for (const sha of shas) {
+        const res = await this.gitRead(gitRoot, ['cat-file', 'commit', '--end-of-options', sha]);
+        if (res.exitCode === 0) {
+          map.set(sha, parseRawCommitHeaderParents(res.stdout));
+        }
+      }
+      return map;
+    }
+
+    const res = await this.execGitBufferWithInput(
+      gitRoot,
+      ['cat-file', '--batch'],
+      `${shas.join('\n')}\n`,
+    );
+    if (res.exitCode !== 0 && res.stdout.length === 0) {
+      return new Map();
+    }
+    return parseCatFileCommitParentsBatch(res.stdout);
+  }
+
+  private async findLocalCommits(
+    gitRoot: string,
+    oids: readonly string[],
+  ): Promise<Set<string>> {
+    const unique = [...new Set(oids)];
+    const existing = new Set<string>();
+    if (unique.length === 0) return existing;
+
+    if (this.usingCustomGitRunner) {
+      for (const oid of unique) {
+        const res = await this.gitRead(gitRoot, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          '--end-of-options',
+          `${oid}^{commit}`,
+        ]);
+        if (res.exitCode === 0) existing.add(oid.toLowerCase());
+      }
+      return existing;
+    }
+
+    const res = await this.execGitBufferWithInput(
+      gitRoot,
+      ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
+      `${unique.join('\n')}\n`,
+    );
+    for (const line of res.stdout.toString('utf8').split(/\r?\n/)) {
+      const match = line.match(/^([0-9a-f]{40}|[0-9a-f]{64}) commit$/i);
+      if (match) {
+        existing.add(match[1]!.toLowerCase());
+      }
+    }
+    return existing;
   }
 
   private async isGitRepoReadOnly(dir: string): Promise<boolean> {
@@ -1617,7 +1847,7 @@ export class GitManager {
   private execGitDiffBounded(
     cwd: string,
     args: string[],
-    opts: { maxBytes: number; maxLines: number; timeoutMs?: number },
+    opts: { maxBytes: number; maxLines: number; timeoutMs?: number; env?: NodeJS.ProcessEnv },
   ): Promise<{
     diffText: string;
     truncated: boolean;
@@ -1627,11 +1857,12 @@ export class GitManager {
     exitCode: number;
     stderr: string;
   }> {
-    const { maxBytes, maxLines, timeoutMs = 30_000 } = opts;
+    const { maxBytes, maxLines, timeoutMs = 30_000, env } = opts;
 
     return new Promise((resolveRun) => {
       const child = spawn('git', args, {
         cwd,
+        ...(env ? { env: { ...process.env, ...env } } : {}),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -2148,7 +2379,11 @@ export class GitManager {
       branch = symBranch || 'HEAD';
     }
 
-    const logRes = await this.gitRead(targetDir, [
+    const gitRoot = await this.resolveGitWorktreeRoot(targetDir);
+    const logFormat = '--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b%x1f';
+
+    let statsUnavailable = false;
+    let logRes = await this.gitRead(gitRoot, [
       'log',
       '--no-color',
       '-M',
@@ -2157,10 +2392,24 @@ export class GitManager {
       '-z',
       `--skip=${skip}`,
       `--max-count=${limit + 1}`,
-      '--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b%x1f',
+      logFormat,
       '--end-of-options',
       headSha,
     ]);
+
+    if (logRes.exitCode !== 0 && isMissingGitObjectError(logRes.stderr)) {
+      statsUnavailable = true;
+      logRes = await this.gitRead(gitRoot, [
+        'log',
+        '--no-color',
+        '-z',
+        `--skip=${skip}`,
+        `--max-count=${limit + 1}`,
+        logFormat,
+        '--end-of-options',
+        headSha,
+      ]);
+    }
 
     if (logRes.exitCode !== 0) {
       throw new DaemonHttpError(
@@ -2170,10 +2419,48 @@ export class GitManager {
       );
     }
 
-    const parsed = parseGitLogWithNumstatZ(logRes.stdout);
+    const parsed = parseGitLogWithNumstatZ(logRes.stdout, { includeStats: !statsUnavailable });
     const hasMore = parsed.length > limit;
-    const commits = hasMore ? parsed.slice(0, limit) : parsed;
-    const nextSkip = hasMore ? skip + commits.length : undefined;
+    const pageCommits = hasMore ? parsed.slice(0, limit) : parsed;
+    const nextSkip = hasMore ? skip + pageCommits.length : undefined;
+
+    // Inspect raw commit headers so shallow grafts never disguise real parent commits as roots.
+    const realParentsMap = await this.readRealCommitParentsBatch(
+      gitRoot,
+      pageCommits.map((c) => c.sha),
+    );
+    const firstParentsToCheck: string[] = [];
+    for (const commit of pageCommits) {
+      const realParents = realParentsMap.get(commit.sha) ?? commit.parents;
+      if (realParents.length > 0) {
+        firstParentsToCheck.push(realParents[0]!);
+      }
+    }
+    const existingFirstParents = await this.findLocalCommits(gitRoot, firstParentsToCheck);
+
+    const commits: WorkspaceGitCommitSummary[] = pageCommits.map((commit) => {
+      const realParents = realParentsMap.get(commit.sha) ?? commit.parents;
+      const isShallowBoundary =
+        realParents.length > 0 && !existingFirstParents.has(realParents[0]!);
+      if (isShallowBoundary) {
+        const {
+          filesChanged: _fc,
+          additions: _add,
+          deletions: _del,
+          ...rest
+        } = commit;
+        return {
+          ...rest,
+          parents: realParents,
+          isMerge: realParents.length > 1,
+        };
+      }
+      return {
+        ...commit,
+        parents: realParents,
+        isMerge: realParents.length > 1,
+      };
+    });
 
     return {
       workspaceId: workspace.id,
@@ -2185,13 +2472,14 @@ export class GitManager {
       commits,
       hasMore,
       ...(nextSkip !== undefined ? { nextSkip } : {}),
+      ...(statsUnavailable ? { statsUnavailable: true } : {}),
       generatedAt,
     };
   }
 
   /**
    * Read-only single-commit metadata & bounded unified diff (`--first-parent` net diff for merges,
-   * `--root` for root commits) with optional single-file filtering (`opts.file`).
+   * `--root` for genuine root commits) with optional single-file filtering (`opts.file`).
    */
   async getWorkspaceCommitDetail(
     workspace: WorkspaceConfig,
@@ -2200,15 +2488,16 @@ export class GitManager {
   ): Promise<WorkspaceGitCommitDetailResponse> {
     const normalizedSha = validateCommitSha(rawSha);
     const validatedFile =
-      opts.file !== undefined && opts.file.trim().length > 0
+      opts.file !== undefined && opts.file.length > 0
         ? validateDiffFilePath(opts.file)
         : undefined;
     const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES));
     const maxLines = Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES));
 
     const targetDir = await this.resolveGitTargetDir(workspace, opts.cwd);
+    const gitRoot = await this.resolveGitWorktreeRoot(targetDir);
 
-    const revRes = await this.gitRead(targetDir, [
+    const revRes = await this.gitRead(gitRoot, [
       'rev-parse',
       '--verify',
       '--quiet',
@@ -2224,8 +2513,8 @@ export class GitManager {
           `Commit SHA prefix "${normalizedSha}" is ambiguous.`,
         );
       }
-      if (normalizedSha.length < 40) {
-        const probeRes = await this.gitRead(targetDir, [
+      if (normalizedSha.length < 64) {
+        const probeRes = await this.gitRead(gitRoot, [
           'rev-parse',
           '--verify',
           '--end-of-options',
@@ -2255,13 +2544,16 @@ export class GitManager {
       );
     }
 
-    const showRes = await this.gitRead(targetDir, [
-      'show',
-      '-s',
-      '--no-color',
-      '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b',
-      '--end-of-options',
-      resolvedSha,
+    const [showRes, rawCommitRes] = await Promise.all([
+      this.gitRead(gitRoot, [
+        'show',
+        '-s',
+        '--no-color',
+        '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b',
+        '--end-of-options',
+        resolvedSha,
+      ]),
+      this.gitRead(gitRoot, ['cat-file', 'commit', '--end-of-options', resolvedSha]),
     ]);
 
     if (showRes.exitCode !== 0) {
@@ -2272,8 +2564,8 @@ export class GitManager {
       );
     }
 
-    const commitMeta = parseCommitMetadataFields(showRes.stdout);
-    if (!commitMeta) {
+    const parsedMeta = parseCommitMetadataFields(showRes.stdout);
+    if (!parsedMeta) {
       throw new DaemonHttpError(
         409,
         'GIT_SHOW_FAILED',
@@ -2281,12 +2573,56 @@ export class GitManager {
       );
     }
 
-    const isRoot = commitMeta.parents.length === 0;
-    const revArgs = isRoot ? [resolvedSha] : [commitMeta.parents[0]!, resolvedSha];
-    const buildDiffTreeArgs = (extraFlags: string[], pathspecs?: string[]): string[] => [
+    const realParents =
+      rawCommitRes.exitCode === 0
+        ? parseRawCommitHeaderParents(rawCommitRes.stdout)
+        : parsedMeta.parents;
+
+    const commitMeta: WorkspaceGitCommitSummary = {
+      ...parsedMeta,
+      sha: resolvedSha,
+      parents: realParents,
+      isMerge: realParents.length > 1,
+    };
+
+    const generatedAt = new Date().toISOString();
+    const isRoot = realParents.length === 0;
+
+    // Never treat a shallow-clone boundary commit (real parent missing locally) as a root commit.
+    if (!isRoot) {
+      const parentCheck = await this.gitRead(gitRoot, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        '--end-of-options',
+        `${realParents[0]!}^{commit}`,
+      ]);
+      if (parentCheck.exitCode !== 0) {
+        return {
+          workspaceId: workspace.id,
+          ...(opts.paneId ? { paneId: opts.paneId } : {}),
+          cwd: targetDir,
+          commit: commitMeta,
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+          truncated: false,
+          diffUnavailable: true,
+          diffUnavailableReason: 'shallow_boundary',
+          generatedAt,
+        };
+      }
+    }
+
+    const revArgs = isRoot ? [resolvedSha] : [realParents[0]!, resolvedSha];
+    const buildDiffTreeArgs = (
+      extraFlags: string[],
+      pathspecs?: string[],
+      detectRenames = true,
+    ): string[] => [
       'diff-tree',
       ...(isRoot ? ['--root'] : []),
-      '-M',
+      detectRenames ? '-M' : '--no-renames',
       '--no-commit-id',
       '-r',
       ...extraFlags,
@@ -2294,10 +2630,35 @@ export class GitManager {
       ...(pathspecs && pathspecs.length > 0 ? ['--', ...pathspecs] : []),
     ];
 
-    const [nameStatusRes, numstatRes] = await Promise.all([
-      this.gitRead(targetDir, buildDiffTreeArgs(['--name-status', '-z'])),
-      this.gitRead(targetDir, buildDiffTreeArgs(['--numstat', '-z'])),
+    let [nameStatusRes, numstatRes] = await Promise.all([
+      this.gitRead(gitRoot, buildDiffTreeArgs(['--name-status', '-z'])),
+      this.gitRead(gitRoot, buildDiffTreeArgs(['--numstat', '-z'])),
     ]);
+
+    let missingObjects = false;
+    if (nameStatusRes.exitCode !== 0 && isMissingGitObjectError(nameStatusRes.stderr)) {
+      missingObjects = true;
+      // Retry without rename detection (tree-only) so partial blob:none clones still keep file list
+      nameStatusRes = await this.gitRead(
+        gitRoot,
+        buildDiffTreeArgs(['--name-status', '-z'], undefined, false),
+      );
+      if (nameStatusRes.exitCode !== 0 && isMissingGitObjectError(nameStatusRes.stderr)) {
+        return {
+          workspaceId: workspace.id,
+          ...(opts.paneId ? { paneId: opts.paneId } : {}),
+          cwd: targetDir,
+          commit: commitMeta,
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+          truncated: false,
+          diffUnavailable: true,
+          diffUnavailableReason: 'missing_objects',
+          generatedAt,
+        };
+      }
+    }
 
     if (nameStatusRes.exitCode !== 0) {
       throw new DaemonHttpError(
@@ -2305,6 +2666,12 @@ export class GitManager {
         'GIT_DIFF_FAILED',
         `Failed to inspect changed files for commit ${resolvedSha}: ${nameStatusRes.stderr.trim() || `exit code ${nameStatusRes.exitCode}`}`,
       );
+    }
+
+    const numstatMissingObjects =
+      numstatRes.exitCode !== 0 && isMissingGitObjectError(numstatRes.stderr);
+    if (numstatMissingObjects) {
+      missingObjects = true;
     }
 
     const nameStatusEntries = parseGitNameStatusZ(nameStatusRes.stdout);
@@ -2338,13 +2705,12 @@ export class GitManager {
 
     const commit: WorkspaceGitCommitSummary = {
       ...commitMeta,
-      sha: resolvedSha,
       filesChanged: allMetaFiles.length,
-      additions: commitAdditions,
-      deletions: commitDeletions,
+      ...(!numstatMissingObjects
+        ? { additions: commitAdditions, deletions: commitDeletions }
+        : {}),
     };
 
-    const generatedAt = new Date().toISOString();
     const targetMeta = validatedFile
       ? allMetaFiles.filter(
           (entry) => entry.path === validatedFile || entry.oldPath === validatedFile,
@@ -2361,6 +2727,9 @@ export class GitManager {
         totalAdditions: 0,
         totalDeletions: 0,
         truncated: false,
+        ...(missingObjects
+          ? { diffUnavailable: true, diffUnavailableReason: 'missing_objects' as const }
+          : {}),
         generatedAt,
       };
     }
@@ -2371,6 +2740,7 @@ export class GitManager {
 
     const patchArgs = [
       '--no-optional-locks',
+      '--literal-pathspecs',
       '-c',
       'core.quotepath=false',
       ...buildDiffTreeArgs(
@@ -2386,12 +2756,28 @@ export class GitManager {
       ),
     ];
 
-    const captured = await this.execGitDiffBounded(targetDir, patchArgs, {
+    const captured = await this.execGitDiffBounded(gitRoot, patchArgs, {
       maxBytes,
       maxLines,
+      env: READ_ONLY_GIT_ENV,
     });
 
     if (captured.exitCode !== 0 && !captured.truncated) {
+      if (isMissingGitObjectError(captured.stderr) || missingObjects) {
+        return {
+          workspaceId: workspace.id,
+          ...(opts.paneId ? { paneId: opts.paneId } : {}),
+          cwd: targetDir,
+          commit,
+          files: targetMeta,
+          totalAdditions: 0,
+          totalDeletions: 0,
+          truncated: false,
+          diffUnavailable: true,
+          diffUnavailableReason: 'missing_objects',
+          generatedAt,
+        };
+      }
       throw new DaemonHttpError(
         409,
         'GIT_DIFF_FAILED',
@@ -2419,10 +2805,13 @@ export class GitManager {
       if (matched) {
         return {
           ...meta,
+          ...(numstatMissingObjects
+            ? { additions: matched.additions, deletions: matched.deletions }
+            : {}),
           hunks: matched.hunks,
         };
       }
-      if (!captured.truncated) {
+      if (!captured.truncated && !missingObjects) {
         return {
           ...meta,
           hunks: [],
@@ -2444,6 +2833,9 @@ export class GitManager {
       totalDeletions,
       truncated: captured.truncated,
       ...(captured.truncatedReason ? { truncatedReason: captured.truncatedReason } : {}),
+      ...(missingObjects
+        ? { diffUnavailable: true, diffUnavailableReason: 'missing_objects' as const }
+        : {}),
       generatedAt,
     };
   }

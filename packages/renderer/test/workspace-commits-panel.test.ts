@@ -221,8 +221,8 @@ describe('WorkspaceCommitsPanel', () => {
         makeCommitsPage([mergeCommit, normalCommit], { hasMore: true, nextSkip: 2 }),
       )
       .mockResolvedValueOnce(
-        // Overlapping normalCommit tests SHA deduplication
-        makeCommitsPage([normalCommit, rootCommit], { hasMore: false }),
+        // Overlapping normalCommit tests SHA deduplication on the same HEAD
+        makeCommitsPage([normalCommit, rootCommit], { headSha: sha1, hasMore: false }),
       );
 
     try {
@@ -421,5 +421,249 @@ describe('WorkspaceCommitsPanel', () => {
     expect(getDetail.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
     expect(query('workspace-commit-detail')).toBeNull();
     expect(get(`commit-item-${sha3}`).textContent).toContain('工作区 B 提交');
+  });
+
+  it('resets and reloads from skip=0 instead of splicing histories when HEAD changes before Load More', async () => {
+    const mainHead = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const mainOlder = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const otherHead = 'cccccccccccccccccccccccccccccccccccccccc';
+    const otherOlder = 'dddddddddddddddddddddddddddddddddddddddd';
+
+    const mainC1 = makeCommit({ sha: mainHead, subject: 'Main commit 1', parents: [mainOlder] });
+    const mainC2 = makeCommit({ sha: mainOlder, subject: 'Main commit 2', parents: [] });
+    const otherC1 = makeCommit({ sha: otherHead, subject: 'Other branch head', parents: [otherOlder] });
+    const otherC2 = makeCommit({ sha: otherOlder, subject: 'Other branch base', parents: [] });
+
+    const page2Deferred = Promise.withResolvers<WorkspaceGitCommitsResponse>();
+    listCommits
+      .mockResolvedValueOnce(
+        makeCommitsPage([mainC1, mainC2], {
+          branch: 'main',
+          headSha: mainHead,
+          hasMore: true,
+          nextSkip: 2,
+        }),
+      )
+      .mockReturnValueOnce(page2Deferred.promise)
+      .mockResolvedValueOnce(
+        makeCommitsPage([otherC1, otherC2], {
+          branch: 'feature/other',
+          headSha: otherHead,
+          hasMore: false,
+        }),
+      );
+
+    await render();
+    expect(get('commits-branch-name').textContent).toBe('main');
+    expect(get('commits-head-sha').textContent).toBe(mainHead.slice(0, 7));
+
+    // Trigger Load More and assert button is disabled while in-flight
+    await click('commits-load-more');
+    expect(get<HTMLButtonElement>('commits-load-more').disabled).toBe(true);
+
+    // Resolve append response with a different headSha (branch was switched in git)
+    await act(async () => {
+      page2Deferred.resolve(
+        makeCommitsPage([otherC2], {
+          branch: 'feature/other',
+          headSha: otherHead,
+          hasMore: false,
+        }),
+      );
+    });
+
+    // Panel must have triggered a fresh skip=0 load and never spliced main + feature/other commits
+    expect(listCommits).toHaveBeenCalledTimes(3);
+    expect(listCommits).toHaveBeenLastCalledWith(panel.workspaceId, {
+      paneId: panel.paneId,
+      limit: 30,
+      skip: 0,
+      scope: 'head',
+      signal: expect.any(AbortSignal),
+    });
+    expect(get('commits-branch-name').textContent).toBe('feature/other');
+    expect(get('commits-head-sha').textContent).toBe(otherHead.slice(0, 7));
+    const renderedShas = [...host.querySelectorAll('[data-commit-sha]')].map((el) =>
+      el.getAttribute('data-commit-sha'),
+    );
+    expect(renderedShas).toEqual([otherHead, otherOlder]);
+    expect(host.textContent).not.toContain('Main commit 1');
+    expect(host.textContent).not.toContain('Main commit 2');
+  });
+
+  it('renders shallow_boundary, missing_objects, and statsUnavailable notices in en and zh-CN', async () => {
+    const boundaryCommit = makeCommit({
+      sha: sha1,
+      subject: 'Shallow tip commit',
+      parents: [sha2],
+      filesChanged: undefined,
+      additions: undefined,
+      deletions: undefined,
+    });
+    const partialCommit = makeCommit({
+      sha: sha2,
+      subject: 'Partial clone commit',
+      parents: [sha3],
+      filesChanged: undefined,
+      additions: undefined,
+      deletions: undefined,
+    });
+    const missingBlobFile: WorkspaceGitChangeFile = {
+      path: 'src/app.ts',
+      indexStatus: 'M',
+      worktreeStatus: ' ',
+      status: 'modified',
+      staged: false,
+      unstaged: false,
+      additions: 0,
+      deletions: 0,
+      isBinary: false,
+    };
+
+    listCommits.mockResolvedValue(
+      makeCommitsPage([boundaryCommit, partialCommit], { statsUnavailable: true }),
+    );
+    getDetail
+      .mockResolvedValueOnce(
+        makeDetail(boundaryCommit, [], {
+          diffUnavailable: true,
+          diffUnavailableReason: 'shallow_boundary',
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeDetail(partialCommit, [missingBlobFile], {
+          diffUnavailable: true,
+          diffUnavailableReason: 'missing_objects',
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeDetail(partialCommit, [missingBlobFile], {
+          diffUnavailable: true,
+          diffUnavailableReason: 'missing_objects',
+        }),
+      );
+
+    await render();
+    expect(get('commits-stats-unavailable').textContent).toContain('partial clone');
+
+    // Verify mobile 44px touch-target classes on scope toggles
+    expect(get('commits-scope-head').className).toContain('max-lg:min-h-[44px]');
+    expect(get('commits-scope-default').className).toContain('max-lg:min-h-[44px]');
+
+    // Open shallow boundary commit -> shows shallow_boundary banner, suppresses "No changed files"
+    await click(`commit-item-${sha1}`);
+    const shallowBanner = get('commit-detail-diff-unavailable');
+    expect(shallowBanner.getAttribute('data-reason')).toBe('shallow_boundary');
+    expect(shallowBanner.textContent).toContain('shallow clone boundary');
+    expect(query('commit-detail-no-files')).toBeNull();
+    expect(get('commit-detail-parents').textContent).toContain(sha2.slice(0, 7));
+
+    // Switch to zh-CN and verify localized copy
+    await act(async () => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
+    expect(get('commit-detail-diff-unavailable').textContent).toContain('浅克隆边界');
+
+    // Back and open partial-clone commit with missing_objects
+    await click('commit-detail-back');
+    expect(get('commits-stats-unavailable').textContent).toContain('部分克隆');
+    await click(`commit-item-${sha2}`);
+    const partialBanner = get('commit-detail-diff-unavailable');
+    expect(partialBanner.getAttribute('data-reason')).toBe('missing_objects');
+    expect(partialBanner.textContent).toContain('未在本地检出');
+
+    // Expand file in partial clone -> displays per-file missing_objects notice
+    await act(async () => {
+      get('commit-file-src/app.ts').querySelector('button')!.click();
+    });
+    expect(get('commit-file-diff-unavailable').textContent).toContain('未在本地检出');
+  });
+
+  it('handles prototype-property filenames (constructor, toString) and prioritizes single-file truncated notice over empty hunks', async () => {
+    const commit = makeCommit({ sha: sha1, subject: 'Special filenames & huge single file' });
+    const ctorFile: WorkspaceGitChangeFile = {
+      path: 'constructor',
+      indexStatus: 'A',
+      worktreeStatus: ' ',
+      status: 'added',
+      staged: false,
+      unstaged: false,
+      additions: 2,
+      deletions: 0,
+      isBinary: false,
+    };
+    const toStringFile: WorkspaceGitChangeFile = {
+      path: 'toString',
+      indexStatus: 'M',
+      worktreeStatus: ' ',
+      status: 'modified',
+      staged: false,
+      unstaged: false,
+      additions: 1,
+      deletions: 1,
+      isBinary: false,
+    };
+    const hugeSingleFile: WorkspaceGitChangeFile = {
+      path: 'huge.json',
+      indexStatus: 'M',
+      worktreeStatus: ' ',
+      status: 'modified',
+      staged: false,
+      unstaged: false,
+      additions: 5000,
+      deletions: 0,
+      isBinary: false,
+    };
+
+    const loadedCtorFile: WorkspaceGitChangeFile = {
+      ...ctorFile,
+      hunks: [
+        {
+          header: '@@ -0,0 +1,1 @@',
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 1,
+          newLines: 1,
+          lines: [{ kind: 'add', content: 'ctor body line', oldLineNumber: null, newLineNumber: 1 }],
+        },
+      ],
+    };
+
+    listCommits.mockResolvedValueOnce(makeCommitsPage([commit]));
+    getDetail
+      .mockResolvedValueOnce(makeDetail(commit, [ctorFile, toStringFile, hugeSingleFile], { truncated: true }))
+      .mockResolvedValueOnce(makeDetail(commit, [loadedCtorFile]))
+      .mockResolvedValueOnce(
+        makeDetail(commit, [{ ...hugeSingleFile, hunks: [] }], {
+          truncated: true,
+          truncatedReason: 'Diff exceeded maxBytes',
+        }),
+      );
+
+    await render();
+    await click(`commit-item-${sha1}`);
+
+    // Both prototype-property filenames must render with exact paths (never "undefined")
+    expect(get('commit-file-constructor').textContent).toContain('constructor');
+    expect(get('commit-file-toString').textContent).toContain('toString');
+    expect(query('commit-file-undefined')).toBeNull();
+
+    // Expanding "constructor" fetches its single-file diff and renders hunks
+    await act(async () => {
+      get('commit-file-constructor').querySelector('button')!.click();
+    });
+    expect(getDetail).toHaveBeenCalledWith(panel.workspaceId, sha1, {
+      paneId: panel.paneId,
+      file: 'constructor',
+      signal: expect.any(AbortSignal),
+    });
+    expect(get('commit-file-constructor').textContent).toContain('ctor body line');
+
+    // Expanding huge single-file truncated with empty hunks shows truncated notice, NOT "No diff hunks"
+    await act(async () => {
+      get('commit-file-huge.json').querySelector('button')!.click();
+    });
+    expect(get('commit-file-truncated-only').textContent).toContain('truncated');
+    expect(get('commit-file-huge.json').textContent).not.toContain('No diff hunks');
   });
 });

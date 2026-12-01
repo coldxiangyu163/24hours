@@ -250,6 +250,7 @@ export interface WorkspaceGitChangesResponse {
 }
 
 export type WorkspaceGitCommitsScope = 'head' | 'default';
+export type WorkspaceGitCommitDiffUnavailableReason = 'missing_objects' | 'shallow_boundary';
 
 export interface WorkspaceGitCommitsQuery {
   paneId?: string;
@@ -283,6 +284,7 @@ export interface WorkspaceGitCommitsResponse {
   commits: WorkspaceGitCommitSummary[];
   hasMore: boolean;
   nextSkip?: number;
+  statsUnavailable?: boolean;
   generatedAt: string;
 }
 
@@ -303,6 +305,8 @@ export interface WorkspaceGitCommitDetailResponse {
   totalDeletions: number;
   truncated: boolean;
   truncatedReason?: string;
+  diffUnavailable?: boolean;
+  diffUnavailableReason?: WorkspaceGitCommitDiffUnavailableReason;
   generatedAt: string;
 }
 

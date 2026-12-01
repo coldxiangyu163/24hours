@@ -1,6 +1,14 @@
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
-import type { GitChangeFileStatus, WorkspaceGitChangeFile } from '@24hours/shared';
+import type {
+  GitChangeFileStatus,
+  WorkspaceGitChangeFile,
+  WorkspaceGitCommitDiffUnavailableReason,
+} from '@24hours/shared';
 import { useI18n } from '../../i18n';
+
+function ownGet<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
 
 export const FILE_STATUS_BADGE: Record<
   GitChangeFileStatus,
@@ -39,6 +47,7 @@ export interface GitDiffFileListProps {
   loadingFiles: ReadonlySet<string> | string | null;
   fileErrors?: Record<string, string>;
   fileTruncated?: Record<string, boolean>;
+  fileUnavailable?: Record<string, WorkspaceGitCommitDiffUnavailableReason>;
   onToggleFile: (file: WorkspaceGitChangeFile) => void;
   onRetryFile?: (file: WorkspaceGitChangeFile) => void;
   testIdPrefix: string;
@@ -52,6 +61,7 @@ export function GitDiffFileList({
   loadingFiles,
   fileErrors,
   fileTruncated,
+  fileUnavailable,
   onToggleFile,
   onRetryFile,
   testIdPrefix,
@@ -68,12 +78,13 @@ export function GitDiffFileList({
   return (
     <div className="space-y-1.5">
       {files.map((baseFile) => {
-        const file = fileDetails[baseFile.path] ?? baseFile;
-        const badge = FILE_STATUS_BADGE[file.status] ?? FILE_STATUS_BADGE.modified;
-        const isOpen = Boolean(expandedFiles[file.path]);
+        const file = ownGet(fileDetails, baseFile.path) ?? baseFile;
+        const badge = ownGet(FILE_STATUS_BADGE, file.status) ?? FILE_STATUS_BADGE.modified;
+        const isOpen = Boolean(ownGet(expandedFiles, file.path));
         const isLoadingThis = isFileLoading(file.path);
-        const fileError = fileErrors?.[file.path];
-        const isSingleFileTruncated = Boolean(fileTruncated?.[file.path]);
+        const fileError = ownGet(fileErrors, file.path);
+        const isSingleFileTruncated = Boolean(ownGet(fileTruncated, file.path));
+        const unavailableReason = ownGet(fileUnavailable, file.path);
 
         return (
           <div
@@ -164,6 +175,22 @@ export function GitDiffFileList({
                 ) : file.isBinary ? (
                   <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('panes.changes.binaryFile')}
+                  </div>
+                ) : unavailableReason ? (
+                  <div
+                    data-testid="commit-file-diff-unavailable"
+                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                  >
+                    {unavailableReason === 'shallow_boundary'
+                      ? t('panes.commits.diffUnavailableShallow')
+                      : t('panes.commits.diffUnavailableMissingObjects')}
+                  </div>
+                ) : isSingleFileTruncated && (!file.hunks || file.hunks.length === 0) ? (
+                  <div
+                    data-testid="commit-file-truncated-only"
+                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                  >
+                    {t('panes.commits.fileTruncatedNotice')}
                   </div>
                 ) : !file.hunks || file.hunks.length === 0 ? (
                   <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">

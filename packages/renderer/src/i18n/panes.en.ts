@@ -175,4 +175,7 @@ export const PANES_EN = {
   'panes.commits.fileLoadError': 'Unable to load diff for this file.',
   'panes.commits.renamedFrom': 'Renamed from {oldPath}',
   'panes.commits.binaryTag': 'BIN',
+  'panes.commits.statsUnavailableNotice': 'Line stats are unavailable because some Git objects are missing locally (partial clone).',
+  'panes.commits.diffUnavailableShallow': 'Diff is unavailable at the shallow clone boundary because the parent commit is not present locally.',
+  'panes.commits.diffUnavailableMissingObjects': 'Diff is unavailable because some Git objects are missing locally (partial clone). Read-only inspection will not fetch remote objects.',
 } as const;

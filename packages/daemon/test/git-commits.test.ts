@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
@@ -476,8 +477,8 @@ describe('Read-only workspace Git commits & single-commit diff endpoints', () =>
     expect(badScope.status).toBe(400);
     expect(((await badScope.json()) as ApiErrorResponse).error.code).toBe('INVALID_SCOPE');
 
-    // Invalid limit / skip -> 400 VALIDATION_ERROR
-    for (const qs of ['limit=0', 'limit=-5', 'limit=abc', 'skip=-1', 'skip=1.5']) {
+    // Invalid limit / skip (including > 2^31-1 overflow) -> 400 VALIDATION_ERROR
+    for (const qs of ['limit=0', 'limit=-5', 'limit=abc', 'skip=-1', 'skip=1.5', 'skip=2147483648']) {
       const res = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?${qs}`);
       expect(res.status).toBe(400);
       expect(((await res.json()) as ApiErrorResponse).error.code).toBe('VALIDATION_ERROR');
@@ -488,7 +489,7 @@ describe('Read-only workspace Git commits & single-commit diff endpoints', () =>
       '-p',
       '--help',
       '123456',
-      '0'.repeat(41),
+      '0'.repeat(65),
       'zzzzzzz',
       '1234567..890abcd',
       '..abcdef',
@@ -550,5 +551,309 @@ describe('Read-only workspace Git commits & single-commit diff endpoints', () =>
     } finally {
       originalRunner.setGitRunner();
     }
+  });
+
+  it('never triggers lazy fetch on blob:none partial clones and degrades stats/diff cleanly', async () => {
+    const originDir = initGitRepo('main');
+    git(originDir, ['config', 'uploadpack.allowfilter', 'true']);
+
+    writeFileSync(join(originDir, 'history.txt'), 'v1 line 1\nv1 line 2\n', 'utf8');
+    writeFileSync(join(originDir, 'ephemeral.txt'), 'only in v1 and v2\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Initial commit']);
+    const c1Sha = git(originDir, ['rev-parse', 'HEAD']);
+    const c1HistoryBlob = git(originDir, ['rev-parse', `${c1Sha}:history.txt`]);
+
+    writeFileSync(join(originDir, 'history.txt'), 'v2 line 1\nv2 line 2\nv2 line 3\n', 'utf8');
+    writeFileSync(join(originDir, 'ephemeral.txt'), 'updated in v2\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Modify history and ephemeral']);
+    const c2Sha = git(originDir, ['rev-parse', 'HEAD']);
+    const c2EphemeralBlob = git(originDir, ['rev-parse', `${c2Sha}:ephemeral.txt`]);
+
+    git(originDir, ['rm', 'ephemeral.txt']);
+    writeFileSync(join(originDir, 'history.txt'), 'v3 final\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Finalize history and remove ephemeral']);
+    const c3Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    const cloneParent = makeTempDir('24h-partial-clone-');
+    const cloneDir = join(cloneParent, 'repo');
+    git(cloneParent, ['clone', '--filter=blob:none', pathToFileURL(originDir).href, cloneDir]);
+
+    const packDir = join(cloneDir, '.git', 'objects', 'pack');
+    const listPacks = () => readdirSync(packDir).sort();
+    const isBlobLocal = (oid: string): boolean => {
+      try {
+        execFileSync('git', ['cat-file', '-e', oid], {
+          cwd: cloneDir,
+          env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+          stdio: 'ignore',
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const packsBefore = listPacks();
+    expect(isBlobLocal(c1HistoryBlob)).toBe(false);
+    expect(isBlobLocal(c2EphemeralBlob)).toBe(false);
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'Partial Clone Repo',
+      repoPath: cloneDir,
+      defaultBranch: 'main',
+    });
+
+    // 1. GET /git/commits degrades cleanly to metadata-only without fetching missing blobs
+    const listRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=10`);
+    expect(listRes.status).toBe(200);
+    const list = (await listRes.json()) as WorkspaceGitCommitsResponse;
+    expect(list.statsUnavailable).toBe(true);
+    expect(list.commits.map((c) => c.sha)).toEqual([c3Sha, c2Sha, c1Sha]);
+    for (const c of list.commits) {
+      expect(c.additions).toBeUndefined();
+      expect(c.deletions).toBeUndefined();
+      expect(c.filesChanged).toBeUndefined();
+    }
+    expect(listPacks()).toEqual(packsBefore);
+    expect(isBlobLocal(c1HistoryBlob)).toBe(false);
+    expect(isBlobLocal(c2EphemeralBlob)).toBe(false);
+
+    // 2. GET /git/commits/:sha preserves commit metadata & tree-readable file list with diffUnavailable
+    const detailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}`,
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(detail.commit.sha).toBe(c2Sha);
+    expect(detail.commit.parents).toEqual([c1Sha]);
+    expect(detail.diffUnavailable).toBe(true);
+    expect(detail.diffUnavailableReason).toBe('missing_objects');
+    expect(detail.files.map((f) => f.path).sort()).toEqual(['ephemeral.txt', 'history.txt']);
+    expect(listPacks()).toEqual(packsBefore);
+    expect(isBlobLocal(c1HistoryBlob)).toBe(false);
+    expect(isBlobLocal(c2EphemeralBlob)).toBe(false);
+
+    // 3. Single-file fetch on missing-blob commit also avoids lazy fetch
+    const fileRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}?file=ephemeral.txt`,
+    );
+    expect(fileRes.status).toBe(200);
+    const fileDetail = (await fileRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(fileDetail.diffUnavailable).toBe(true);
+    expect(fileDetail.diffUnavailableReason).toBe('missing_objects');
+    expect(listPacks()).toEqual(packsBefore);
+    expect(isBlobLocal(c2EphemeralBlob)).toBe(false);
+  });
+
+  it('fetches single-file diffs from repo root for subdirectory panes with literal pathspecs and POSIX special names', async () => {
+    const repoDir = initGitRepo('main');
+    mkdirSync(join(repoDir, 'pkg', 'inner'), { recursive: true });
+    writeFileSync(join(repoDir, 'root.txt'), 'root line 1\n', 'utf8');
+    writeFileSync(join(repoDir, 'pkg', 'inner', 'source.ts'), 'export const v = 1;\n', 'utf8');
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Base structure']);
+
+    const bigLines = Array.from({ length: 120 }, (_, i) => `filler-${i + 1}`).join('\n') + '\n';
+    writeFileSync(join(repoDir, '000-big.txt'), bigLines, 'utf8');
+    writeFileSync(join(repoDir, 'root.txt'), 'root line 1\nroot line 2\n', 'utf8');
+    writeFileSync(join(repoDir, 'pkg', 'inner', 'source.ts'), 'export const v = 2;\n', 'utf8');
+    writeFileSync(join(repoDir, '[id].ts'), 'export const bracket = true;\n', 'utf8');
+    writeFileSync(join(repoDir, ' leading.txt'), 'leading space file\n', 'utf8');
+    const includeColonFile = process.platform !== 'win32';
+    if (includeColonFile) {
+      writeFileSync(join(repoDir, 'a:agenda.md'), '# Colon agenda\n', 'utf8');
+    }
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Touch subdir, root, and special filenames']);
+    const targetSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    const pkgSubdir = join(repoDir, 'pkg');
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'Subdir Pane Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      panes: [
+        {
+          name: 'Pkg Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          cwd: pkgSubdir,
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    const pkgPane = ws.panes[0]!;
+
+    // Truncated full detail still reports pane cwd as pkgSubdir
+    const truncRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, targetSha)}?paneId=${pkgPane.id}&maxLines=10`,
+    );
+    expect(truncRes.status).toBe(200);
+    const trunc = (await truncRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(realpathSync(trunc.cwd)).toBe(realpathSync(pkgSubdir));
+    expect(trunc.truncated).toBe(true);
+
+    // Every single-file fetch from the subdirectory pane resolves from repo root literally with non-empty hunks
+    const checks: Array<{ file: string; expectedLine: string }> = [
+      { file: 'pkg/inner/source.ts', expectedLine: 'export const v = 2;' },
+      { file: 'root.txt', expectedLine: 'root line 2' },
+      { file: '[id].ts', expectedLine: 'export const bracket = true;' },
+      { file: ' leading.txt', expectedLine: 'leading space file' },
+    ];
+    if (includeColonFile) {
+      checks.push({ file: 'a:agenda.md', expectedLine: '# Colon agenda' });
+    }
+
+    for (const check of checks) {
+      const res = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, targetSha)}?paneId=${pkgPane.id}&file=${encodeURIComponent(check.file)}`,
+      );
+      expect(res.status, `Expected 200 for file "${check.file}"`).toBe(200);
+      const body = (await res.json()) as WorkspaceGitCommitDetailResponse;
+      expect(realpathSync(body.cwd)).toBe(realpathSync(pkgSubdir));
+      expect(body.files).toHaveLength(1);
+      expect(body.files[0]?.path).toBe(check.file);
+      expect(body.files[0]?.hunks?.length).toBeGreaterThan(0);
+      const allLines = body.files[0]!.hunks!.flatMap((h) => h.lines.map((l) => l.content));
+      expect(allLines).toContain(check.expectedLine);
+    }
+  });
+
+  it('preserves real parents and reports shallow_boundary on depth=1 and depth=2 shallow clones', async () => {
+    const originDir = initGitRepo('main');
+    writeFileSync(join(originDir, 'unchanged.txt'), 'line 1\nline 2\nline 3\nline 4\nline 5\n', 'utf8');
+    writeFileSync(join(originDir, 'notes.txt'), 'note v1\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Commit 1 base']);
+    const c1Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    writeFileSync(join(originDir, 'notes.txt'), 'note v1\nnote v2\n', 'utf8');
+    git(originDir, ['add', 'notes.txt']);
+    git(originDir, ['commit', '-m', 'Commit 2 note update']);
+    const c2Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    writeFileSync(join(originDir, 'notes.txt'), 'note v1\nnote v2\nnote v3\n', 'utf8');
+    git(originDir, ['add', 'notes.txt']);
+    git(originDir, ['commit', '-m', 'Commit 3 latest']);
+    const c3Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    // depth=1 shallow clone
+    const shallow1Parent = makeTempDir('24h-shallow1-');
+    const shallow1Dir = join(shallow1Parent, 'repo');
+    git(shallow1Parent, ['clone', '--depth=1', pathToFileURL(originDir).href, shallow1Dir]);
+
+    // depth=2 shallow clone (c3 has local parent c2, while c2 is shallow boundary whose parent c1 is absent)
+    const shallow2Parent = makeTempDir('24h-shallow2-');
+    const shallow2Dir = join(shallow2Parent, 'repo');
+    git(shallow2Parent, ['clone', '--depth=2', pathToFileURL(originDir).href, shallow2Dir]);
+
+    const daemon = await createIsolatedDaemon();
+    const ws1 = daemon.store.createWorkspace({
+      name: 'Shallow Depth 1',
+      repoPath: shallow1Dir,
+      defaultBranch: 'main',
+    });
+    const ws2 = daemon.store.createWorkspace({
+      name: 'Shallow Depth 2',
+      repoPath: shallow2Dir,
+      defaultBranch: 'main',
+    });
+
+    // depth=1 list preserves real parent [c2Sha] and omits fake full-tree addition stats
+    const s1ListRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws1.id)}`);
+    expect(s1ListRes.status).toBe(200);
+    const s1List = (await s1ListRes.json()) as WorkspaceGitCommitsResponse;
+    expect(s1List.commits).toHaveLength(1);
+    expect(s1List.commits[0]?.sha).toBe(c3Sha);
+    expect(s1List.commits[0]?.parents).toEqual([c2Sha]);
+    expect(s1List.commits[0]?.isMerge).toBe(false);
+    expect(s1List.commits[0]?.filesChanged).toBeUndefined();
+    expect(s1List.commits[0]?.additions).toBeUndefined();
+    expect(s1List.commits[0]?.deletions).toBeUndefined();
+
+    // depth=1 detail NEVER diffs against empty tree; reports shallow_boundary with real parent
+    const s1DetailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws1.id, c3Sha)}`,
+    );
+    expect(s1DetailRes.status).toBe(200);
+    const s1Detail = (await s1DetailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(s1Detail.commit.sha).toBe(c3Sha);
+    expect(s1Detail.commit.parents).toEqual([c2Sha]);
+    expect(s1Detail.files).toEqual([]);
+    expect(s1Detail.totalAdditions).toBe(0);
+    expect(s1Detail.totalDeletions).toBe(0);
+    expect(s1Detail.diffUnavailable).toBe(true);
+    expect(s1Detail.diffUnavailableReason).toBe('shallow_boundary');
+
+    // depth=2: HEAD c3 has accurate stats & diff, boundary c2 preserves [c1Sha] & reports shallow_boundary
+    const s2ListRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws2.id)}`);
+    expect(s2ListRes.status).toBe(200);
+    const s2List = (await s2ListRes.json()) as WorkspaceGitCommitsResponse;
+    expect(s2List.commits.map((c) => c.sha)).toEqual([c3Sha, c2Sha]);
+    expect(s2List.commits[0]).toMatchObject({
+      sha: c3Sha,
+      parents: [c2Sha],
+      filesChanged: 1,
+      additions: 1,
+      deletions: 0,
+    });
+    expect(s2List.commits[1]?.parents).toEqual([c1Sha]);
+    expect(s2List.commits[1]?.additions).toBeUndefined();
+
+    const s2BoundaryRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws2.id, c2Sha)}`,
+    );
+    expect(s2BoundaryRes.status).toBe(200);
+    const s2Boundary = (await s2BoundaryRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(s2Boundary.commit.parents).toEqual([c1Sha]);
+    expect(s2Boundary.diffUnavailable).toBe(true);
+    expect(s2Boundary.diffUnavailableReason).toBe('shallow_boundary');
+    expect(s2Boundary.files).toEqual([]);
+  });
+
+  it('supports SHA-256 repositories with 64-character commit OIDs', async () => {
+    const repoDir = makeTempDir('24h-sha256-repo-');
+    git(repoDir, ['init', '--object-format=sha256', '-b', 'main']);
+    git(repoDir, ['config', 'user.email', 'dev@24hours.local']);
+    git(repoDir, ['config', 'user.name', '24hours Dev']);
+
+    writeFileSync(join(repoDir, 'sha256.txt'), 'hello sha256\n', 'utf8');
+    git(repoDir, ['add', 'sha256.txt']);
+    git(repoDir, ['commit', '-m', 'Initial SHA-256 commit']);
+    const sha256Head = git(repoDir, ['rev-parse', 'HEAD']);
+    expect(sha256Head).toMatch(/^[0-9a-f]{64}$/);
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'SHA256 Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+    });
+
+    const listRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}`);
+    expect(listRes.status).toBe(200);
+    const list = (await listRes.json()) as WorkspaceGitCommitsResponse;
+    expect(list.headSha).toBe(sha256Head);
+    expect(list.commits[0]?.sha).toBe(sha256Head);
+    expect(list.commits[0]?.filesChanged).toBe(1);
+    expect(list.commits[0]?.additions).toBe(1);
+
+    const detailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, sha256Head)}`,
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(detail.commit.sha).toBe(sha256Head);
+    expect(detail.files).toHaveLength(1);
+    expect(detail.files[0]?.path).toBe('sha256.txt');
+    expect(detail.files[0]?.hunks?.[0]?.lines.map((l) => l.content)).toContain('hello sha256');
   });
 });

@@ -1098,7 +1098,8 @@ export async function startDaemonServer(
           return Math.min(parsed, maxVal);
         };
 
-        const parseNonNegativeIntParam = (name: string): number | undefined => {
+        const MAX_SAFE_GIT_SKIP = 2_147_483_647;
+        const parseNonNegativeIntParam = (name: string, maxVal?: number): number | undefined => {
           const rawVal = url.searchParams.get(name);
           if (rawVal === null || rawVal.trim() === '') return undefined;
           const trimmed = rawVal.trim();
@@ -1110,11 +1111,17 @@ export async function startDaemonServer(
             );
           }
           const parsed = Number.parseInt(trimmed, 10);
-          if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          if (
+            !Number.isSafeInteger(parsed) ||
+            parsed < 0 ||
+            (maxVal !== undefined && parsed > maxVal)
+          ) {
             throw new DaemonHttpError(
               400,
               'VALIDATION_ERROR',
-              `Query parameter "${name}" must be a non-negative integer.`,
+              maxVal !== undefined
+                ? `Query parameter "${name}" must be a non-negative integer <= ${maxVal}.`
+                : `Query parameter "${name}" must be a non-negative integer.`,
             );
           }
           return parsed;
@@ -1122,7 +1129,7 @@ export async function startDaemonServer(
 
         if (parts.length === 5) {
           const limit = parsePositiveIntParam('limit', MAX_GIT_COMMITS_LIMIT);
-          const skip = parseNonNegativeIntParam('skip');
+          const skip = parseNonNegativeIntParam('skip', MAX_SAFE_GIT_SKIP);
           const rawScope = url.searchParams.get('scope');
           let scope: WorkspaceGitCommitsScope = 'head';
           if (rawScope !== null && rawScope.trim() !== '') {

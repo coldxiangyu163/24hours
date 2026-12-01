@@ -175,4 +175,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.commits.fileLoadError': '无法加载该文件的 Diff。',
   'panes.commits.renamedFrom': '重命名自 {oldPath}',
   'panes.commits.binaryTag': '二进制',
+  'panes.commits.statsUnavailableNotice': '部分 Git 对象未在本地检出（部分克隆），暂无法显示行变更统计。',
+  'panes.commits.diffUnavailableShallow': '浅克隆边界暂无法查看 Diff：父提交对象不在本地仓库中。',
+  'panes.commits.diffUnavailableMissingObjects': '部分 Git 对象未在本地检出（部分克隆），暂无法查看 Diff（只读浏览不会自动抓取远端对象）。',
 };
