@@ -68,6 +68,7 @@ import { AdvisorWatchdog } from './advisorWatchdog.js';
 import { DaemonHttpError } from './errors.js';
 import { GitManager } from './gitManager.js';
 import { Orchestrator } from './orchestrator.js';
+import { PaneResizeArbitrator } from './paneResizeArbitrator.js';
 import { PatrolEngine } from './patrolEngine.js';
 import { PtyManager } from './ptyManager.js';
 import { CliScanner } from './scanner.js';
@@ -132,6 +133,7 @@ interface PendingPtyReplay {
 }
 
 interface WsClientState {
+  id: string;
   ws: WebSocket;
   workspaceSubs: Set<string>;
   paneSubs: Map<string, PendingPtyReplay | null>; // null marks a live subscription
@@ -445,6 +447,8 @@ export async function startDaemonServer(
   const scanner = new CliScanner();
 
   const clients = new Set<WsClientState>();
+  const resizeArbitrator = new PaneResizeArbitrator();
+  let nextWsClientSeq = 0;
 
   const broadcastWorkspace = (workspaceId: string, event: WsServerEvent): void => {
     for (const client of clients) {
@@ -1111,9 +1115,13 @@ export async function startDaemonServer(
           return;
         }
         if (method === 'DELETE') {
+          const existingWorkspace = store.getWorkspace(workspaceId);
           patrolEngine.removeWorkspacePatrols(workspaceId);
           advisorWatchdog.removeWorkspace(workspaceId);
           ptyManager.stopWorkspacePanes(workspaceId);
+          for (const existingPane of existingWorkspace?.panes ?? []) {
+            resizeArbitrator.removePane(existingPane.id);
+          }
           shortTmpDirManager.cleanupWorkspaceTmpDirs(workspaceId);
           const deleted = store.deleteWorkspace(workspaceId);
           if (deleted) {
@@ -1442,6 +1450,7 @@ export async function startDaemonServer(
           }
           if (method === 'DELETE') {
             ptyManager.removePaneSession(workspaceId, paneId);
+            resizeArbitrator.removePane(paneId);
             const deleted = store.deletePane(workspaceId, paneId);
             if (deleted) {
               broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
@@ -2215,6 +2224,7 @@ export async function startDaemonServer(
 
   wss.on('connection', (ws) => {
     const clientState: WsClientState = {
+      id: `ws_${++nextWsClientSeq}`,
       ws,
       workspaceSubs: new Set(),
       paneSubs: new Map(),
@@ -2226,6 +2236,9 @@ export async function startDaemonServer(
         discardPtySubscription(clientState, paneId);
       }
       clients.delete(clientState);
+      for (const { paneId, size } of resizeArbitrator.removeClient(clientState.id)) {
+        ptyManager.resize(paneId, size.cols, size.rows);
+      }
     });
 
     ws.on('message', (raw) => {
@@ -2265,6 +2278,14 @@ export async function startDaemonServer(
 
         case 'pty:subscribe': {
           discardPtySubscription(clientState, msg.paneId);
+          const nextSize = resizeArbitrator.handleSubscribe(
+            msg.paneId,
+            clientState.id,
+            msg.active !== false,
+          );
+          if (nextSize) {
+            ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          }
           const pane = store.getPane(msg.paneId);
           if (!pane) {
             clientState.paneSubs.set(msg.paneId, null);
@@ -2287,17 +2308,52 @@ export async function startDaemonServer(
           break;
         }
 
-        case 'pty:unsubscribe':
+        case 'pty:unsubscribe': {
           discardPtySubscription(clientState, msg.paneId);
+          const nextSize = resizeArbitrator.handleUnsubscribe(msg.paneId, clientState.id);
+          if (nextSize) {
+            ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          }
           break;
+        }
 
-        case 'pty:input':
-          ptyManager.writeInput(msg.paneId, msg.data, msg.fromHuman !== false);
+        case 'pty:visibility': {
+          const nextSize = resizeArbitrator.handleVisibility(
+            msg.paneId,
+            clientState.id,
+            msg.active,
+            msg.cols,
+            msg.rows,
+          );
+          if (nextSize) {
+            ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          }
           break;
+        }
 
-        case 'pty:resize':
-          ptyManager.resize(msg.paneId, msg.cols, msg.rows);
+        case 'pty:input': {
+          const fromHuman = msg.fromHuman !== false;
+          const nextSize = resizeArbitrator.handleInput(msg.paneId, clientState.id, fromHuman);
+          if (nextSize) {
+            ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          }
+          ptyManager.writeInput(msg.paneId, msg.data, fromHuman);
           break;
+        }
+
+        case 'pty:resize': {
+          const nextSize = resizeArbitrator.handleResize(
+            msg.paneId,
+            clientState.id,
+            msg.cols,
+            msg.rows,
+            msg.active !== false,
+          );
+          if (nextSize) {
+            ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
+          }
+          break;
+        }
       }
     });
   });

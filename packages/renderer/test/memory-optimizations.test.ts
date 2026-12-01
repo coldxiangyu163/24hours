@@ -468,11 +468,99 @@ describe('DaemonWsClient memory cleanup & background PTY pause/resume', () => {
     unsubscribeC();
     client.disconnect();
   });
+
+  it('blocks pty:resize for hidden panes, reports pty:visibility, and reconnects hidden panes with active: false', () => {
+    const client = new DaemonWsClient();
+    const paneId = 'pane-hidden';
+    client.connect('http://daemon.test');
+    const first = MockWebSocket.instances[0]!;
+    first.emitOpen();
+
+    expect(client.sendResize(paneId, 110, 32)).toBe(true);
+    const unsub = client.subscribePane(paneId, vi.fn());
+    expect(client.setPaneVisibility(paneId, false)).toBe(true);
+    // While hidden, resize attempts must be suppressed without sending pty:resize
+    expect(client.sendResize(paneId, 80, 24)).toBe(false);
+    expect(first.ptyMessages()).toEqual([
+      { type: 'pty:resize', paneId, cols: 110, rows: 32 },
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
+      { type: 'pty:visibility', paneId, active: false },
+    ]);
+
+    // Reconnect while pane is still hidden must NOT push pty:resize and must subscribe with active: false
+    client.disconnect();
+    client.connect('http://daemon.test');
+    const second = MockWebSocket.instances[1]!;
+    second.emitOpen();
+    expect(second.ptyMessages()).toEqual([
+      { type: 'pty:subscribe', paneId, includeBuffer: true, active: false },
+    ]);
+
+    // Returning visible re-enables pty:visibility / pty:resize
+    expect(client.setPaneVisibility(paneId, true, { size: { cols: 110, rows: 32 } })).toBe(true);
+    expect(second.ptyMessages().slice(-1)).toEqual([
+      { type: 'pty:visibility', paneId, active: true, cols: 110, rows: 32 },
+    ]);
+
+    unsub();
+    client.disconnect();
+  });
+
+  it('requests a fresh snapshot on sequence gap (seq > lastSeq + 1) and ignores discontinuous chunks until replay arrives', () => {
+    const client = new DaemonWsClient();
+    const paneId = 'pane-gap';
+    const received: Array<{ data: string; seq: number; isReplay: boolean }> = [];
+    client.connect('http://daemon.test');
+    const sock = MockWebSocket.instances[0]!;
+    sock.emitOpen();
+
+    const unsub = client.subscribePane(paneId, (data, seq, isReplay) => {
+      received.push({ data, seq, isReplay });
+    });
+    const emitData = (data: string, seq: number, snapshotSeq?: number) => {
+      sock.emitMessage({
+        type: 'pty:data',
+        workspaceId: 'ws-1',
+        paneId,
+        data,
+        seq,
+        ...(snapshotSeq !== undefined ? { snapshotSeq } : {}),
+        ts: '2026-11-26T00:00:00.000Z',
+      });
+    };
+
+    emitData('snap-1', 0, 10);
+    emitData('live-11', 11);
+    // Gap: seq 12 was lost; seq 13 and seq 14 must NOT be forwarded before resync snapshot
+    emitData('gapped-13', 13);
+    emitData('gapped-14', 14);
+    expect(sock.ptyMessages()).toEqual([
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
+      { type: 'pty:subscribe', paneId, includeBuffer: true },
+    ]);
+    expect(received).toEqual([
+      { data: 'snap-1', seq: 0, isReplay: true },
+      { data: 'live-11', seq: 11, isReplay: false },
+    ]);
+
+    // Fresh snapshot closes the gap and resumes live streaming from snapshotSeq + 1
+    emitData('snap-recovered', 0, 14);
+    emitData('live-15', 15);
+    expect(received).toEqual([
+      { data: 'snap-1', seq: 0, isReplay: true },
+      { data: 'live-11', seq: 11, isReplay: false },
+      { data: 'snap-recovered', seq: 0, isReplay: true },
+      { data: 'live-15', seq: 15, isReplay: false },
+    ]);
+
+    unsub();
+    client.disconnect();
+  });
 });
 
 describe('TerminalView visibility-bound WebGL & scrollback defaults', () => {
-  it('uses tightened default scrollback (3000) and attaches WebGL ONLY when both pane and document are visible', () => {
-    expect(DEFAULT_TERMINAL_SCROLLBACK).toBe(3000);
+  it('aligns default scrollback to 5000 and attaches WebGL ONLY when both pane and document are visible', () => {
+    expect(DEFAULT_TERMINAL_SCROLLBACK).toBe(5000);
 
     expect(
       shouldAttachWebgl({

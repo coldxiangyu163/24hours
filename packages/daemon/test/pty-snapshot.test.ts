@@ -9,7 +9,7 @@ import { LATEST_SCHEMA_VERSION, listSchemaMigrations, openDaemonDatabase } from 
 import { PtyManager } from '../src/ptyManager.js';
 import { CliScanner } from '../src/scanner.js';
 import { DaemonStore } from '../src/store.js';
-import { TerminalMirror } from '../src/terminalMirror.js';
+import { MIRROR_SCROLLBACK_LINES, TerminalMirror } from '../src/terminalMirror.js';
 
 let root: string;
 let close: (() => void) | undefined;
@@ -234,7 +234,7 @@ describe('mirror parser sequence', () => {
   });
 
   it.each([
-    { buffer: 'normal', rows: 42, smallerRows: 23, before: '\n'.repeat(1_041) + '\x1b7\x1b[H' },
+    { buffer: 'normal', rows: 42, smallerRows: 23, before: '\n'.repeat(MIRROR_SCROLLBACK_LINES + 41) + '\x1b7\x1b[H' },
     { buffer: 'alternate', rows: 6, smallerRows: 4, before: '\x1b[?1047h\x1b[6;1H\x1b7\x1b[?1047l' },
   ])('falls back when a saved $buffer row exceeds buffer capacity', async ({ rows, smallerRows, before }) => {
     const mirror = new TerminalMirror('test-pane', 24, rows, 0);

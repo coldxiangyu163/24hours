@@ -103,6 +103,8 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHi
   const clearAtlas = vi.spyOn(Terminal.prototype, 'clearTextureAtlas').mockImplementation(() => {});
   const refresh = vi.spyOn(Terminal.prototype, 'refresh').mockImplementation(() => {});
   const sendResize = vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+  const setPaneVisibility = vi.spyOn(wsClient, 'setPaneVisibility').mockReturnValue(true);
+  const resyncPane = vi.spyOn(wsClient, 'resyncPane').mockReturnValue(true);
   let receive!: Parameters<typeof wsClient.subscribePane>[1];
   const unsubscribe = vi.fn();
   const subscribe = vi.spyOn(wsClient, 'subscribePane').mockImplementation((_paneId, listener) => {
@@ -131,7 +133,7 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHi
   render();
 
   return {
-    terminal, fit, clearAtlas, refresh, sendResize, frame, frames, settle, render, unmount, fonts, resolveFonts, queries,
+    terminal, fit, clearAtlas, refresh, sendResize, setPaneVisibility, resyncPane, frame, frames, settle, render, unmount, fonts, resolveFonts, queries,
     subscribe, unsubscribe,
     setGrid: (cols: number, rows: number) => { grid = { cols, rows }; },
     clearGrid: () => { grid = undefined; },
@@ -369,7 +371,7 @@ it('ignores zero-size boxes and waits for a second frame after visibility or lay
   expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 81, 29);
 });
 
-it.each(['pane', 'document'] as const)('clears the size while the %s is hidden and refits on return', async (source) => {
+it.each(['pane', 'document'] as const)('keeps local buffer and live stream while %s is hidden, sends zero resize while hidden, and avoids redundant resize or reset on return', async (source) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const view = mountTerminal();
   const setVisible = (visible: boolean) => {
@@ -379,23 +381,28 @@ it.each(['pane', 'document'] as const)('clears the size while the %s is hidden a
   view.setGrid(119, 28);
   view.settle();
   expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28]]);
-  const oldReceive = view.receive;
+  const receive = view.receive;
   const measureCount = view.fit.mock.calls.length;
+  const reset = vi.spyOn(view.terminal, 'reset');
+  const write = vi.spyOn(view.terminal, 'write');
 
   view.resizeWindow();
   view.resizeContainer();
   setVisible(false);
   expect(view.frames.size).toBe(0);
-  expect(view.unsubscribe).toHaveBeenCalledTimes(1);
+  // Tab switch MUST keep WS subscription and local xterm buffer intact (no unsubscribe, no reset).
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  expect(reset).not.toHaveBeenCalled();
+  expect(view.setPaneVisibility).toHaveBeenLastCalledWith(paneId, false);
 
-  // A hidden surface can still have a box, for example when the whole document is hidden.
+  // While hidden, layout/window/font/DPR events must NEVER measure or send pty:resize,
+  // while incremental PTY chunks continue appending directly to local xterm.
   view.setGrid(149, 35);
   view.resolveFonts();
   await view.fonts.ready;
   view.fonts.dispatchEvent(new Event('loadingdone'));
   view.queries[0]!.dispatchEvent(new Event('change'));
-  const write = vi.spyOn(view.terminal, 'write');
-  oldReceive('in-flight output', 1, false);
+  receive('in-flight background output', 1, false);
   view.resizeWindow();
   view.resizeContainer();
   vi.advanceTimersByTime(45);
@@ -403,22 +410,30 @@ it.each(['pane', 'document'] as const)('clears the size while the %s is hidden a
   view.frame();
   expect(view.fit).toHaveBeenCalledTimes(measureCount);
   expect(view.subscribe).toHaveBeenCalledTimes(1);
-  expect(write).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledExactlyOnceWith('in-flight background output');
   expect(view.sendResize).toHaveBeenCalledTimes(1);
+  expect(reset).not.toHaveBeenCalled();
 
   setVisible(true);
   view.frame();
   expect(view.sendResize).toHaveBeenCalledTimes(1);
-  // Both a newly measured grid and the same grid as before hiding must be sent.
+  // Returning to the same grid sends zero extra pty:resize (only pty:visibility);
+  // returning to a changed grid sends a single pty:resize without re-subscribing or resetting xterm.
   const grid = source === 'pane' ? [124, 30] as const : [119, 28] as const;
   view.setGrid(...grid);
   view.frame();
-  view.frame(150);
-  expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28], [paneId, ...grid]]);
+  if (source === 'pane') {
+    expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28], [paneId, 124, 30]]);
+  } else {
+    expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28]]);
+    expect(view.setPaneVisibility).toHaveBeenLastCalledWith(paneId, true, {
+      size: { cols: 119, rows: 28 },
+    });
+  }
   expect(view.clearAtlas).toHaveBeenCalledTimes(1);
-  expect(view.subscribe).toHaveBeenCalledTimes(2);
-  oldReceive('late output from the previous subscription', 1, false);
-  expect(write).not.toHaveBeenCalled();
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  expect(reset).not.toHaveBeenCalled();
 });
 
 it('fits on window resize and rebinds the DPR listener after each change', () => {
@@ -526,7 +541,7 @@ it('replaces live buffer contents and cancels a partial escape before parsing a 
   expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe('');
 });
 
-it.each(['hiding', 'unmounting'] as const)('discards a pending replay tail after %s', (action) => {
+it('discards a pending replay tail after unmounting', () => {
   const view = mountTerminal();
   view.settle();
   let finishReplay: (() => void) | undefined;
@@ -538,31 +553,62 @@ it.each(['hiding', 'unmounting'] as const)('discards a pending replay tail after
   view.receive('queued live output', 11, false);
   expect(write).toHaveBeenCalledTimes(2);
 
-  if (action === 'hiding') view.render({ isPaneVisible: false });
-  else view.unmount();
+  view.unmount();
   expect(view.unsubscribe).toHaveBeenCalledTimes(1);
   act(() => finishReplay?.());
   expect(view.frames.size).toBe(0);
   expect(write).toHaveBeenCalledTimes(2);
 });
 
-it('re-sends an unchanged grid for a starting or restarted PTY', () => {
+it('flushes a pending replay tail without resizing when hidden mid-replay', () => {
   const view = mountTerminal();
   view.settle();
+  let finishReplay: (() => void) | undefined;
+  const write = vi.spyOn(view.terminal, 'write').mockImplementation((text, done) => {
+    if (text === '\x18') done?.();
+    else if (text === 'snapshot') finishReplay = done;
+  });
+  view.receive('snapshot', 0, true, { cols: 43, rows: 20 });
+  view.receive('queued live output', 11, false);
+  expect(write).toHaveBeenCalledTimes(2);
+
+  view.render({ isPaneVisible: false });
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  act(() => finishReplay?.());
+  expect(view.frames.size).toBe(0);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith('queued live output');
+});
+
+it('re-sends an unchanged grid for a starting or restarted PTY and triggers snapshot resync only on genuine restart', () => {
+  const view = mountTerminal();
+  view.settle();
+  // Initial hydration into store is NOT a restart -> no resyncPane
   view.setPane(runtime);
   view.frame();
+  expect(view.resyncPane).not.toHaveBeenCalled();
+
+  // PID change -> genuine process restart -> resyncPane + resize
   view.setPane({ ...runtime, pid: 102 });
   view.frame();
+  expect(view.resyncPane).toHaveBeenCalledTimes(1);
   expect(view.sendResize.mock.calls).toEqual(Array.from({ length: 3 }, () => [paneId, 100, 30]));
 
   view.setPane({ ...runtime, pid: undefined, status: 'exited' });
   view.frame();
   expect(view.sendResize).toHaveBeenCalledTimes(3);
+  expect(view.resyncPane).toHaveBeenCalledTimes(1);
+
+  // Transition exited -> idle -> genuine restart -> resyncPane + resize
   view.setPane({ ...runtime, pid: undefined });
   view.frame();
+  expect(view.resyncPane).toHaveBeenCalledTimes(2);
   expect(view.sendResize).toHaveBeenCalledTimes(4);
+
   view.setPane({ ...runtime, pid: undefined, status: 'working' });
   view.frame();
+  expect(view.resyncPane).toHaveBeenCalledTimes(2);
   expect(view.sendResize).toHaveBeenCalledTimes(4);
 });
 

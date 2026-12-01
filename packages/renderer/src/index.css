@@ -286,11 +286,6 @@ body,
 
 .xterm .xterm-viewport {
   background-color: var(--bg-terminal) !important;
-  overflow-y: auto !important;
-}
-
-.xterm-screen {
-  width: 100% !important;
 }
 
 @keyframes pulse-ring {

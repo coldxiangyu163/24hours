@@ -790,6 +790,95 @@ export class ScrollbackBuffer {
   }
 }
 
+const MAX_ERASE_SAVED_LINES_LEADING_ZEROS = 8;
+
+/**
+ * Streaming filter that strips CSI `ESC [ 3 J` (Erase Saved Lines, including
+ * leading-zero forms such as `ESC [ 03 J` and sequences split across PTY chunks)
+ * while preserving visible-screen clears (`ESC [ 2 J`) and all other ANSI/CSI
+ * sequences intact.
+ */
+export class EraseSavedLinesFilter {
+  private pending = '';
+
+  filter(chunk: string): string {
+    if (!chunk.length) return '';
+    if (this.pending.length === 0 && chunk.indexOf('\x1b') === -1) {
+      return chunk;
+    }
+
+    let out = '';
+    let i = 0;
+    const len = chunk.length;
+
+    while (i < len) {
+      if (this.pending.length === 0) {
+        const escIndex = chunk.indexOf('\x1b', i);
+        if (escIndex === -1) {
+          out += chunk.slice(i);
+          break;
+        }
+        if (escIndex > i) {
+          out += chunk.slice(i, escIndex);
+        }
+        this.pending = '\x1b';
+        i = escIndex + 1;
+        continue;
+      }
+
+      const ch = chunk[i];
+      if (this.pending === '\x1b') {
+        if (ch === '[') {
+          this.pending = '\x1b[';
+          i += 1;
+          continue;
+        }
+        out += this.pending;
+        this.pending = '';
+        continue;
+      }
+
+      if (this.pending.endsWith('3')) {
+        if (ch === 'J') {
+          this.pending = '';
+          i += 1;
+          continue;
+        }
+        out += this.pending;
+        this.pending = '';
+        continue;
+      }
+
+      if (ch === '3') {
+        this.pending += '3';
+        i += 1;
+        continue;
+      }
+      if (ch === '0' && this.pending.length < 2 + MAX_ERASE_SAVED_LINES_LEADING_ZEROS) {
+        this.pending += '0';
+        i += 1;
+        continue;
+      }
+
+      out += this.pending;
+      this.pending = '';
+    }
+
+    return out;
+  }
+
+  flush(): string {
+    if (!this.pending) return '';
+    const remainder = this.pending;
+    this.pending = '';
+    return remainder;
+  }
+
+  reset(): void {
+    this.pending = '';
+  }
+}
+
 export interface AutomatedSendUpdate {
   deliveryStatus: HandoffDeliveryStatus;
   deliveredAt?: string;
@@ -831,6 +920,7 @@ interface PaneSession {
   sizeSaveTimer?: NodeJS.Timeout;
   oscParser: OscStreamParser;
   bracketedPaste: BracketedPasteTracker;
+  eraseSavedLinesFilter: EraseSavedLinesFilter;
   hookToken: string;
   seq: number;
   manualStop: boolean;
@@ -1734,6 +1824,7 @@ export class PtyManager {
         savedSize,
         oscParser: new OscStreamParser(),
         bracketedPaste: new BracketedPasteTracker(),
+        eraseSavedLinesFilter: new EraseSavedLinesFilter(),
         hookToken: randomToken(24),
         seq: 0,
         manualStop: false,
@@ -2852,6 +2943,7 @@ export class PtyManager {
     session.manualStop = false;
     session.oscParser.reset();
     session.bracketedPaste.reset();
+    session.eraseSavedLinesFilter.reset();
     session.recentCleanText = '';
     session.trustPromptAlerted = false;
     session.lastPromptSubmitAtMs = 0;
@@ -2967,8 +3059,14 @@ export class PtyManager {
     this.drainPendingDeliveries(session);
   }
 
-  private handlePtyOutput(session: PaneSession, chunk: string): void {
+  private handlePtyOutput(session: PaneSession, rawChunk: string): void {
+    if (!rawChunk.length) return;
+    const chunk = session.eraseSavedLinesFilter.filter(rawChunk);
     if (!chunk.length) return;
+    this.processFilteredPtyOutput(session, chunk);
+  }
+
+  private processFilteredPtyOutput(session: PaneSession, chunk: string): void {
     const nowIso = new Date().toISOString();
     const seq = ++session.seq;
     session.scrollback.append(chunk);
@@ -3109,6 +3207,10 @@ export class PtyManager {
   }
 
   private handlePtyExit(session: PaneSession, exitCode: number): void {
+    const trailingOutput = session.eraseSavedLinesFilter.flush();
+    if (trailingOutput.length > 0) {
+      this.processFilteredPtyOutput(session, trailingOutput);
+    }
     this.capturePaneSessionFromLog(session);
     this.clearSessionCaptureTimer(session);
     if (session.silenceTimer) {

@@ -5,7 +5,12 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { MAX_PTY_COLS, MAX_PTY_ROWS, MIN_PTY_DIMENSION } from '@24hours/shared';
+import {
+  DEFAULT_SCROLLBACK_LINES,
+  MAX_PTY_COLS,
+  MAX_PTY_ROWS,
+  MIN_PTY_DIMENSION,
+} from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -17,7 +22,7 @@ import {
   type ShortcutKeyEventLike,
 } from '../../utils/shortcuts';
 
-export const DEFAULT_TERMINAL_SCROLLBACK = 3000;
+export const DEFAULT_TERMINAL_SCROLLBACK = DEFAULT_SCROLLBACK_LINES;
 
 export type TerminalKeyEventDecision =
   | 'passthrough'
@@ -121,6 +126,7 @@ export function TerminalView({
   const webglUnsupportedRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
+  const pauseForHideRef = useRef<(() => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<PtySize | null>(null);
 
@@ -130,14 +136,15 @@ export function TerminalView({
   const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
   const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
-  const previousPaneRef = useRef<{ pid: number | null; running: boolean } | null>(null);
+  const previousPaneRef = useRef<{ pid: number | null; status: string | null; running: boolean } | null>(null);
 
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
 
   useLayoutEffect(() => {
-    // Update at commit and on the visibility event itself, before a socket can replay a hidden pane's size.
+    // Update at commit and on the visibility event itself so hidden panes never send pty:resize,
+    // while keeping the local xterm buffer and live WS stream alive across tab switches.
     if (typeof document === 'undefined') return;
     const onVisibilityChange = () => {
       const documentVisible = readDocumentVisible();
@@ -145,10 +152,14 @@ export function TerminalView({
       if (effectivelyVisibleRef.current !== visible) {
         effectivelyVisibleRef.current = visible;
         if (visible) {
+          wsClient.setPaneVisibility(paneId, true, { send: false });
           scheduleFitRef.current?.(true);
         } else {
-          stopStreamingRef.current?.();
+          pauseForHideRef.current?.();
+          wsClient.setPaneVisibility(paneId, false);
         }
+      } else {
+        wsClient.setPaneVisibility(paneId, visible, { send: false });
       }
       setIsDocumentVisible(documentVisible);
     };
@@ -321,7 +332,7 @@ export function TerminalView({
         const current = replay;
         if (!current) {
           replayParsing = false;
-          scheduleFit();
+          if (effectivelyVisibleRef.current) scheduleFit();
           return;
         }
 
@@ -330,9 +341,20 @@ export function TerminalView({
 
         const finishReplay = () => {
           replayParsing = false;
-          if (cancelled || !effectivelyVisibleRef.current) return;
-          if (replay && replay !== current) writeReplay();
-          else scheduleFit();
+          if (cancelled) return;
+          if (replay && replay !== current) {
+            writeReplay();
+            return;
+          }
+          if (!effectivelyVisibleRef.current) {
+            const completedReplay = replay;
+            replay = null;
+            if (completedReplay) {
+              for (const chunk of completedReplay.tail) term.write(chunk);
+            }
+            return;
+          }
+          scheduleFit();
         };
         if (current.chunk) term.write(current.chunk, finishReplay);
         else finishReplay();
@@ -342,6 +364,7 @@ export function TerminalView({
     let pendingRaf: number | null = null;
     let resizeTimer: number | null = null;
     let waitForLayout = false;
+    let needsVisibilityRestore = false;
     let firstFitDeadline: number | null = null;
     let firstFitSample: { size: PtySize; since: number } | null = null;
     const fitFrame = (now: number) => {
@@ -354,13 +377,29 @@ export function TerminalView({
       }
       if (replayParsing) return;
 
+      const didRefreshMetrics = refreshMetrics;
       const size = doFit();
       if (unsubscribePty) {
         const lastSize = lastSizeRef.current;
-        if (size && (resizePending || !lastSize || size.cols !== lastSize.cols || size.rows !== lastSize.rows)) {
-          // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
-          resizePending = !wsClient.sendResize(paneId, size.cols, size.rows);
-          if (!resizePending) lastSizeRef.current = size;
+        if (size) {
+          const sizeChanged =
+            resizePending ||
+            !lastSize ||
+            size.cols !== lastSize.cols ||
+            size.rows !== lastSize.rows;
+          if (sizeChanged) {
+            // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
+            resizePending = !wsClient.sendResize(paneId, size.cols, size.rows);
+            if (!resizePending) lastSizeRef.current = size;
+            if (needsVisibilityRestore) {
+              needsVisibilityRestore = false;
+              if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
+            }
+          } else if (needsVisibilityRestore) {
+            needsVisibilityRestore = false;
+            wsClient.setPaneVisibility(paneId, true, { size });
+            if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
+          }
         }
         const completedReplay = replay;
         replay = null;
@@ -390,7 +429,7 @@ export function TerminalView({
       lastSizeRef.current = size;
       const generation = ++subscriptionGeneration;
       unsubscribePty = wsClient.subscribePane(paneId, (chunk, _seq, isReplay, replaySize) => {
-        if (generation !== subscriptionGeneration || cancelled || !effectivelyVisibleRef.current) return;
+        if (generation !== subscriptionGeneration || cancelled) return;
         if (isReplay) {
           replay = { chunk, size: replaySize, tail: [] };
           writeReplay();
@@ -405,12 +444,26 @@ export function TerminalView({
       waitForLayout ||= settleLayout;
       pendingRaf ??= window.requestAnimationFrame(fitFrame);
     };
+    const pauseForHide = () => {
+      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      pendingRaf = null;
+      resizeTimer = null;
+      waitForLayout = false;
+      if (!unsubscribePty) {
+        firstFitDeadline = null;
+        firstFitSample = null;
+      } else {
+        needsVisibilityRestore = true;
+      }
+    };
     const stopStreaming = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
+      needsVisibilityRestore = false;
       resizePending = false;
       firstFitDeadline = null;
       firstFitSample = null;
@@ -421,6 +474,7 @@ export function TerminalView({
       unsubscribePty = null;
     };
     scheduleFitRef.current = scheduleFit;
+    pauseForHideRef.current = pauseForHide;
     stopStreamingRef.current = stopStreaming;
     scheduleFit(true);
 
@@ -552,6 +606,7 @@ export function TerminalView({
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
       scheduleFitRef.current = null;
+      pauseForHideRef.current = null;
       stopStreamingRef.current = null;
       observer.disconnect();
       searchResultsDisposable.dispose();
@@ -679,13 +734,22 @@ export function TerminalView({
 
   useEffect(() => {
     const previous = previousPaneRef.current;
-    previousPaneRef.current = { pid: panePid, running: paneRunning };
+    previousPaneRef.current = { pid: panePid, status: paneStatus, running: paneRunning };
     if (!previous) return;
+    const isProcessRestart =
+      (previous.pid !== null && panePid !== null && panePid !== previous.pid) ||
+      (previous.status === 'exited' && paneRunning);
+    if (isProcessRestart) {
+      lastSizeRef.current = null;
+      wsClient.resyncPane(paneId);
+      scheduleFitRef.current?.();
+      return;
+    }
     if ((panePid !== null && panePid !== previous.pid) || (paneRunning && !previous.running)) {
       lastSizeRef.current = null;
       scheduleFitRef.current?.();
     }
-  }, [panePid, paneRunning]);
+  }, [paneId, panePid, paneStatus, paneRunning]);
 
   // Focus terminal when focused externally (e.g. clicking top status pill)
   useEffect(() => {
