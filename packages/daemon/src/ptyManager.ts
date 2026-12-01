@@ -739,7 +739,10 @@ export class ScrollbackBuffer {
     return `${completed}\n${this.partial}`;
   }
 
-  getTail(lineCount?: number): { lines: string[]; cleanLines: string[]; raw: string } {
+  getTail(
+    lineCount?: number,
+    options: { omitEmptyTrailingPartial?: boolean } = {},
+  ): { lines: string[]; cleanLines: string[]; raw: string } {
     const active = this.activeLineCount();
     if (active === 0 && this.partial.length === 0) {
       return { lines: [], cleanLines: [], raw: '' };
@@ -750,8 +753,14 @@ export class ScrollbackBuffer {
         ? Math.min(Math.floor(lineCount), this.maxLines)
         : this.maxLines;
 
-    // Total logical lines mirrors `raw.replace(/\r\n/g, '\n').split('\n')`
-    const allLinesCount = active + 1;
+    // Total logical lines mirrors `raw.replace(/\r\n/g, '\n').split('\n')`,
+    // unless `omitEmptyTrailingPartial` excludes the empty slot after a trailing `\n`.
+    const includePartial = !(
+      options.omitEmptyTrailingPartial === true &&
+      active > 0 &&
+      this.partial.length === 0
+    );
+    const allLinesCount = includePartial ? active + 1 : active;
     const sliceStartOffset = Math.max(0, allLinesCount - limit);
 
     const rawLines: string[] = [];
@@ -1897,9 +1906,15 @@ export class PtyManager {
       }
     }
 
+    if (!session) {
+      return { paneId, mode: 'raw', lines: [], cleanLines: [] };
+    }
+    const tail = session.scrollback.getTail(lines, { omitEmptyTrailingPartial: true });
     return {
-      ...this.getPaneBuffer(paneId, lines, { raw: false }),
+      paneId,
       mode: 'raw',
+      lines: tail.cleanLines,
+      cleanLines: tail.cleanLines,
     };
   }
 

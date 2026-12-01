@@ -1,6 +1,11 @@
 import type { PaneBufferReadMode } from '@24hours/shared';
 import { SerializeAddon } from '@xterm/addon-serialize';
-import xtermHeadless, { type IBuffer, type IBufferLine, type Terminal } from '@xterm/headless';
+import xtermHeadless, {
+  type IBuffer,
+  type IBufferCell,
+  type IBufferLine,
+  type Terminal,
+} from '@xterm/headless';
 import { TerminalEscapeTail } from './terminalEscapeTail.js';
 import { TerminalSnapshotState } from './terminalSnapshotState.js';
 
@@ -50,6 +55,20 @@ function findLastOccupiedRow(buffer: IBuffer): number {
     }
   }
   return -1;
+}
+
+function lineHasNonDefaultStyle(
+  line: IBufferLine | undefined,
+  reusableCell: IBufferCell,
+): boolean {
+  if (!line) return false;
+  for (let x = 0; x < line.length; x += 1) {
+    const cell = line.getCell(x, reusableCell);
+    if (cell && !cell.isAttributeDefault()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readNonFinalWrappedSegment(
@@ -309,12 +328,25 @@ export class TerminalMirror {
         const startY = buffer.baseY;
         const endY = Math.min(buffer.length, buffer.baseY + instance.rows);
         const viewport: string[] = [];
+        const reusableCell = buffer.getNullCell();
+        let lastActiveRow = -1;
         for (let y = startY; y < endY; y += 1) {
-          viewport.push((buffer.getLine(y)?.translateToString(true) ?? '').trimEnd());
+          const line = buffer.getLine(y);
+          const text = (line?.translateToString(true) ?? '').trimEnd();
+          const rowIndex = viewport.length;
+          viewport.push(text);
+          if (text.length > 0 || lineHasNonDefaultStyle(line, reusableCell)) {
+            lastActiveRow = rowIndex;
+          }
         }
-        while (viewport.length > 0 && viewport[viewport.length - 1] === '') {
-          viewport.pop();
+        const hasActivity =
+          lastActiveRow >= 0 || buffer.baseY > 0 || buffer.cursorY > 0 || buffer.cursorX > 0;
+        if (!hasActivity || viewport.length === 0) {
+          return [];
         }
+        const cursorRow = Math.max(0, Math.min(viewport.length - 1, buffer.cursorY));
+        const retainedEnd = Math.max(lastActiveRow, cursorRow);
+        viewport.length = retainedEnd + 1;
         return viewport;
       }
 
@@ -340,8 +372,23 @@ export class TerminalMirror {
         while (startY > 0 && buffer.getLine(startY)?.isWrapped) {
           startY -= 1;
         }
+        // If row 0 is itself a wrapped continuation, this logical line's head was evicted from
+        // xterm's finite scrollback. Return null so callers fall back to ScrollbackBuffer
+        // (`mode: 'raw'`) rather than returning a silently head-truncated logical line.
+        if (startY === 0 && buffer.getLine(0)?.isWrapped) {
+          return null;
+        }
         logicalLines.push(joinWrappedLogicalLine(buffer, startY, endY));
         endY = startY - 1;
+      }
+      // Also detect exact-multiple eviction where scrollback hit its row cap and fewer logical
+      // lines remain in the mirror than requested.
+      if (
+        limit !== undefined &&
+        logicalLines.length < limit &&
+        buffer.baseY >= MIRROR_SCROLLBACK_LINES
+      ) {
+        return null;
       }
       logicalLines.reverse();
       return logicalLines;

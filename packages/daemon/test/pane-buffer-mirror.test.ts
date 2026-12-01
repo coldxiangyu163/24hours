@@ -128,7 +128,7 @@ describe('Task #29: TerminalMirror text export (visible, recent, unwrapped)', ()
       const visibleViewport = await mirror.readLines(1, { mode: 'visible' });
       expect(visibleViewport).not.toBeNull();
       expect(visibleViewport!.length).toBeLessThanOrEqual(6);
-      expect(visibleViewport!.at(-1)).toBe('TAIL_OK');
+      expect(visibleViewport!.slice(-2)).toEqual(['TAIL_OK', '']);
       expect(visibleViewport!.join('\n')).not.toContain('hist-01');
     } finally {
       mirror.dispose();
@@ -189,6 +189,68 @@ describe('Task #29: TerminalMirror text export (visible, recent, unwrapped)', ()
       await expect(timedOut).resolves.toBeNull();
     } finally {
       stalled.dispose();
+    }
+  });
+
+  it('returns null from unwrapped when a requested logical line head was evicted, while still serving intact recent tails', async () => {
+    // 1. Single ~103 KiB JSON line exceeds 80x(1000+24) mirror capacity -> row 0 isWrapped === true -> null
+    const singleMirror = new TerminalMirror('pane-big-json', 80, 24, 0);
+    try {
+      const bigJson = JSON.stringify({ kind: 'big', payload: 'A'.repeat(103_200) });
+      singleMirror.write(`${bigJson}\r\n`, 1);
+      await expect(singleMirror.readLines(1, { mode: 'unwrapped', lines: 1 })).resolves.toBeNull();
+    } finally {
+      singleMirror.dispose();
+    }
+
+    // 2. 80 lines of ~1 KiB valid JSON (~1040 physical rows > 1024 mirror capacity):
+    //    - requesting all 80 reaches evicted row 0 -> returns null (triggers fallback)
+    //    - requesting only the last 5 stays within intact mirror rows -> returns 5 unwrapped lines
+    const listMirror = new TerminalMirror('pane-json-list', 80, 24, 0);
+    try {
+      const records = Array.from({ length: 80 }, (_, index) =>
+        JSON.stringify({ index, pad: 'B'.repeat(990) }),
+      );
+      listMirror.write(`${records.join('\r\n')}\r\n`, 1);
+
+      await expect(listMirror.readLines(1, { mode: 'unwrapped', lines: 80 })).resolves.toBeNull();
+      const tailFive = await listMirror.readLines(1, { mode: 'unwrapped', lines: 5 });
+      expect(tailFive).toEqual(records.slice(-5));
+    } finally {
+      listMirror.dispose();
+    }
+  });
+
+  it('retains active cursor rows and painted/styled bottom rows in visible mode without keeping untouched blank screens', async () => {
+    // Untouched fresh mirror returns []
+    const emptyMirror = new TerminalMirror('pane-empty', 20, 8, 0);
+    try {
+      await expect(emptyMirror.readLines(0, { mode: 'visible' })).resolves.toEqual([]);
+    } finally {
+      emptyMirror.dispose();
+    }
+
+    // 8-row alternate-screen form: content rows 0..3, empty input cursor on row 6, painted bg bar on row 7
+    const paintedForm = new TerminalMirror('pane-painted-form', 24, 8, 0);
+    try {
+      paintedForm.write(
+        '\x1b[?1049h\x1b[1;1HFORM_TITLE   \x1b[4;1HINPUT_PROMPT:\x1b[8;1H\x1b[44m\x1b[2K\x1b[0m\x1b[7;1H',
+        1,
+      );
+      const visible = await paintedForm.readLines(1, { mode: 'visible' });
+      expect(visible).toEqual(['FORM_TITLE', '', '', 'INPUT_PROMPT:', '', '', '', '']);
+    } finally {
+      paintedForm.dispose();
+    }
+
+    // Same form with unpainted row 7 still retains up through empty input cursor row 6 (7 rows)
+    const cursorOnlyForm = new TerminalMirror('pane-cursor-form', 24, 8, 0);
+    try {
+      cursorOnlyForm.write('\x1b[?1049h\x1b[1;1HFORM_TITLE\x1b[4;1HINPUT_PROMPT:\x1b[7;1H', 1);
+      const visible = await cursorOnlyForm.readLines(1, { mode: 'visible' });
+      expect(visible).toEqual(['FORM_TITLE', '', '', 'INPUT_PROMPT:', '', '', '']);
+    } finally {
+      cursorOnlyForm.dispose();
     }
   });
 });
@@ -310,7 +372,7 @@ describe('Task #29: HTTP /buffer & PtyManager.readPaneBuffer integration', () =>
     expect(recentBuf.lines.at(-1)).toBe('MARKER_DONE');
     expect(recentBuf.lines.every((l) => l.length <= 24)).toBe(true);
 
-    // 3. ?mode=visible -> current viewport only (excludes scrolled-off SCROLL_OLD_01)
+    // 3. ?mode=visible -> current viewport only (excludes scrolled-off SCROLL_OLD_01, retains active cursor row)
     const visibleRes = await fetch(
       `${daemon.url}${API_ROUTES.paneBuffer(ws.id, devPane.id)}?mode=visible`,
     );
@@ -318,7 +380,7 @@ describe('Task #29: HTTP /buffer & PtyManager.readPaneBuffer integration', () =>
     const visibleBuf = (await visibleRes.json()) as PaneBufferResponse;
     expect(visibleBuf.mode).toBe('visible');
     expect(visibleBuf.lines.length).toBeLessThanOrEqual(8);
-    expect(visibleBuf.lines.at(-1)).toBe('MARKER_DONE');
+    expect(visibleBuf.lines.slice(-2)).toEqual(['MARKER_DONE', '']);
     expect(visibleBuf.lines.join('\n')).not.toContain('SCROLL_OLD_01');
 
     // 4. ?mode=raw, ?raw=1, ?ansi=1 -> compatible raw ANSI scrollback response
@@ -402,5 +464,142 @@ describe('Task #29: HTTP /buffer & PtyManager.readPaneBuffer integration', () =>
     expect(exitedBuf.raw).toBeUndefined();
     expect(exitedBuf.lines.join('\n')).toContain('NATURAL_EXIT_LINE');
     expect(exitedBuf.cleanLines).toEqual(exitedBuf.lines);
+  });
+
+  it('falls back to complete ScrollbackBuffer records on unwrapped head eviction (103KB single JSON & 80x1KiB JSON with trailing newlines) and preserves visible form cursor & painted footer over HTTP', async () => {
+    const root = createTempDir('24h-t29-r2-http-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    mkdirSync(repoDir, { recursive: true });
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const bigJson = JSON.stringify({ kind: 'single-103k', payload: 'X'.repeat(103_200) });
+    const listRecords = Array.from({ length: 80 }, (_, index) =>
+      JSON.stringify({ index, pad: 'Y'.repeat(990) }),
+    );
+
+    const ws = daemon.store.createWorkspace({
+      name: 'R2 Mirror Edge Cases',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'BigJsonPane',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: [
+            '-e',
+            `process.stdout.write(JSON.stringify({ kind: 'single-103k', payload: 'X'.repeat(103200) }) + '\\r\\n'); process.stdin.resume();`,
+          ],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+        {
+          name: 'JsonListPane',
+          role: 'review',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: [
+            '-e',
+            `for (let i = 0; i < 80; i++) process.stdout.write(JSON.stringify({ index: i, pad: 'Y'.repeat(990) }) + '\\r\\n'); process.stdin.resume();`,
+          ],
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: false,
+          order: 1,
+        },
+        {
+          name: 'FormPane',
+          role: 'advisor',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: [
+            '-e',
+            `process.stdout.write('\\x1b[?1049h\\x1b[1;1HFORM_HEADER\\x1b[4;1HFIELD_LABEL:\\x1b[8;1H\\x1b[44m\\x1b[2K\\x1b[0m\\x1b[7;1H'); process.stdin.resume();`,
+          ],
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: false,
+          order: 2,
+        },
+      ],
+    });
+    const bigPane = ws.panes.find((p) => p.name === 'BigJsonPane')!;
+    const listPane = ws.panes.find((p) => p.name === 'JsonListPane')!;
+    const formPane = ws.panes.find((p) => p.name === 'FormPane')!;
+
+    daemon.ptyManager.resize(bigPane.id, 80, 24);
+    daemon.ptyManager.resize(listPane.id, 80, 24);
+    daemon.ptyManager.resize(formPane.id, 40, 8);
+    daemon.ptyManager.startPane(ws.id, bigPane.id);
+    daemon.ptyManager.startPane(ws.id, listPane.id);
+    daemon.ptyManager.startPane(ws.id, formPane.id);
+
+    expect(
+      await waitForCondition(
+        () =>
+          daemon.ptyManager.getPaneRawScrollback(bigPane.id).length >= bigJson.length &&
+          daemon.ptyManager.getPaneRawScrollback(listPane.id).includes('"index":79') &&
+          daemon.ptyManager.getPaneRawScrollback(formPane.id).includes('FIELD_LABEL:'),
+        4_000,
+      ),
+    ).toBe(true);
+
+    // 1. 103 KB single-line JSON with trailing \r\n + lines=1 -> falls back to ScrollbackBuffer (mode: 'raw') with complete parseable JSON
+    const bigRes = await fetch(
+      `${daemon.url}${API_ROUTES.paneBuffer(ws.id, bigPane.id)}?lines=1`,
+    );
+    expect(bigRes.status).toBe(200);
+    const bigBuf = (await bigRes.json()) as PaneBufferResponse;
+    expect(bigBuf.mode).toBe('raw');
+    expect(bigBuf.raw).toBeUndefined();
+    expect(bigBuf.lines).toHaveLength(1);
+    expect(bigBuf.lines[0]).toBe(bigJson);
+    expect(JSON.parse(bigBuf.lines[0]!)).toEqual({ kind: 'single-103k', payload: 'X'.repeat(103_200) });
+
+    // 2. 80 x 1 KiB JSON lines with trailing \r\n:
+    //    - default lines=80 -> mirror head evicted -> falls back to ScrollbackBuffer (mode: 'raw') with all 80 valid JSON records
+    const list80Res = await fetch(
+      `${daemon.url}${API_ROUTES.paneBuffer(ws.id, listPane.id)}?lines=80`,
+    );
+    expect(list80Res.status).toBe(200);
+    const list80Buf = (await list80Res.json()) as PaneBufferResponse;
+    expect(list80Buf.mode).toBe('raw');
+    expect(list80Buf.raw).toBeUndefined();
+    expect(list80Buf.lines).toHaveLength(80);
+    expect(list80Buf.lines).toEqual(listRecords);
+    expect(list80Buf.lines.map((line) => JSON.parse(line).index)).toEqual(
+      Array.from({ length: 80 }, (_, index) => index),
+    );
+
+    //    - smaller lines=5 -> intact within mirror -> served directly in mode: 'unwrapped'
+    const list5Res = await fetch(
+      `${daemon.url}${API_ROUTES.paneBuffer(ws.id, listPane.id)}?lines=5`,
+    );
+    expect(list5Res.status).toBe(200);
+    const list5Buf = (await list5Res.json()) as PaneBufferResponse;
+    expect(list5Buf.mode).toBe('unwrapped');
+    expect(list5Buf.lines).toEqual(listRecords.slice(-5));
+
+    // 3. 8-row alt-screen form with empty input cursor on row 6 and painted background bar on row 7 -> visible retains all 8 rows
+    const formRes = await fetch(
+      `${daemon.url}${API_ROUTES.paneBuffer(ws.id, formPane.id)}?mode=visible`,
+    );
+    expect(formRes.status).toBe(200);
+    const formBuf = (await formRes.json()) as PaneBufferResponse;
+    expect(formBuf.mode).toBe('visible');
+    expect(formBuf.lines).toEqual(['FORM_HEADER', '', '', 'FIELD_LABEL:', '', '', '', '']);
   });
 });
