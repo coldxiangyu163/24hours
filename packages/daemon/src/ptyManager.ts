@@ -836,6 +836,7 @@ interface PaneSession {
   stoppedQueueFlushTimer?: NodeJS.Timeout;
   sessionCaptureTimer?: NodeJS.Timeout;
   submitTimer?: NodeJS.Timeout;
+  activeSubmitPending?: PendingDelivery;
   drainingDeliveries?: NodePty.IPty;
   pendingDeliveries: Set<PendingDelivery>;
   submitQueue: Set<PendingDelivery>;
@@ -2924,8 +2925,11 @@ export class PtyManager {
     if (!session.ptyProcess || session.state.status === 'exited') return;
     if (session.stoppedQueue.length === 0) return;
 
-    this.failBlockedPendingDeliveries(session);
-    if (session.stoppedQueue.length === 0) return;
+    this.failBlockedPendingDeliveries(session, { drainAfter: false });
+    if (session.stoppedQueue.length === 0) {
+      this.drainPendingDeliveries(session);
+      return;
+    }
 
     const queued = new Set(session.stoppedQueue);
     for (const pending of session.submitQueue) {
@@ -3670,12 +3674,26 @@ export class PtyManager {
     };
   }
 
-  private failBlockedPendingDeliveries(session: PaneSession): void {
+  private failBlockedPendingDeliveries(
+    session: PaneSession,
+    options: { drainAfter?: boolean } = {},
+  ): void {
     if (!session.ptyProcess) return;
     const failure = this.buildBlockedPaneFailure(session);
     if (!failure) return;
 
     const blocked: PendingDelivery[] = [];
+    if (
+      session.submitTimer &&
+      session.activeSubmitPending &&
+      !session.activeSubmitPending.allowWhenBlocked
+    ) {
+      clearTimeout(session.submitTimer);
+      session.submitTimer = undefined;
+      blocked.push(session.activeSubmitPending);
+      session.activeSubmitPending = undefined;
+    }
+
     let retainedStopped = 0;
     for (const pending of session.stoppedQueue) {
       if (pending.allowWhenBlocked) {
@@ -3704,6 +3722,14 @@ export class PtyManager {
     }
     for (const pending of blocked) {
       this.publishDeliveryUpdate(pending, failure);
+    }
+
+    // Resume draining any remaining eligible deliveries (e.g. allowWhenBlocked: true queued behind failed head).
+    if (
+      options.drainAfter !== false &&
+      (session.pendingDeliveries.size > 0 || session.submitQueue.size > 0)
+    ) {
+      this.drainPendingDeliveries(session);
     }
   }
 
@@ -3863,6 +3889,16 @@ export class PtyManager {
         } else {
           const submitTimer = setTimeout(() => {
             if (session.ptyProcess !== proc || session.submitTimer !== submitTimer) return;
+            session.submitTimer = undefined;
+            session.activeSubmitPending = undefined;
+            if (!pending.allowWhenBlocked) {
+              const blockedFailure = this.buildBlockedPaneFailure(session);
+              if (blockedFailure) {
+                this.publishDeliveryUpdate(pending, blockedFailure);
+                this.drainPendingDeliveries(session);
+                return;
+              }
+            }
             try {
               proc.write('\r');
             } catch (err) {
@@ -3873,10 +3909,10 @@ export class PtyManager {
               return;
             }
             session.lastPromptSubmitAtMs = Date.now();
-            session.submitTimer = undefined;
             this.drainPendingDeliveries(session);
           }, submitDelayMs);
           session.submitTimer = submitTimer;
+          session.activeSubmitPending = pending;
           submitTimer.unref();
         }
       }
@@ -3936,6 +3972,7 @@ export class PtyManager {
       clearTimeout(session.submitTimer);
       session.submitTimer = undefined;
     }
+    session.activeSubmitPending = undefined;
     const waiting = session.pendingDeliveries;
     const queued = session.submitQueue;
     if (waiting.size === 0 && queued.size === 0) return;

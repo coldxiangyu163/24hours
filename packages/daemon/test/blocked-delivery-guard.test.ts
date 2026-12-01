@@ -85,9 +85,13 @@ function makeStdinCapturePane(
   order: number,
   startupStdout?: string,
   adapterId = 'shell',
+  rawStdin = false,
 ) {
   const startupLine = startupStdout
     ? `process.stdout.write(${JSON.stringify(startupStdout)});`
+    : '';
+  const rawModeLine = rawStdin
+    ? `if (process.stdin.isTTY && typeof process.stdin.setRawMode === 'function') process.stdin.setRawMode(true);`
     : '';
   return {
     name,
@@ -96,7 +100,7 @@ function makeStdinCapturePane(
     command: process.execPath,
     args: [
       '-e',
-      `const fs = require('node:fs'); ${startupLine} process.stdin.on('data', (chunk) => fs.appendFileSync(${JSON.stringify(captureFile)}, chunk)); setInterval(() => {}, 60000);`,
+      `const fs = require('node:fs'); ${rawModeLine} ${startupLine} process.stdin.on('data', (chunk) => fs.appendFileSync(${JSON.stringify(captureFile)}, chunk)); setInterval(() => {}, 60000);`,
     ],
     permissionScope: role === 'dev' ? ('workspace-write' as const) : ('read-only' as const),
     autoRestart: false,
@@ -543,5 +547,361 @@ describe('Task #28: Automated delivery waiting_input / blocked guardrails', () =
         );
       }, 2_000),
     ).toBe(true);
+  });
+
+  it('rechecks blocked state before delayed \\r submit, writes 0 bytes after transition, and settles delivery as failed', async () => {
+    const root = createTempDir('24h-t28-delayed-cr-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    const captureFile = join(root, 'raw-stdin.log');
+    initGitRepo(repoDir);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Delayed Submit Guard',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        makeStdinCapturePane('Dev', 'dev', captureFile, 0, '\x1b[?2004hREADY\n', 'shell', true),
+      ],
+    });
+    const devPane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    expect(
+      await waitForCondition(
+        () =>
+          daemon.ptyManager.getPaneBuffer(devPane.id).lines.some((line) => line.includes('READY')) &&
+          daemon.ptyManager.isBracketedPasteEnabled(devPane.id),
+        2_000,
+      ),
+    ).toBe(true);
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+
+    const { ws: socket, events } = await connectWs(
+      daemon.url.replace(/^http/, 'ws') + API_ROUTES.WS,
+    );
+    socket.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Long multiline payload triggers max 500ms bracketed-paste submitTimer before \r is written
+    const longBody = `DELAYED_CR_START\n${'X'.repeat(14_000)}\nDELAYED_CR_END`;
+    const handoff = await daemon.orchestrator.sendToPane(ws.id, devPane.id, {
+      text: longBody,
+      respectDraftShield: false,
+    });
+    expect(handoff.deliveryStatus).toBe('delivered');
+    expect(daemon.ptyManager.hasPendingAutomatedDeliveries(devPane.id)).toBe(true);
+
+    // Wait for pasted body to land in raw PTY stdin before switching status (well under 500ms delay)
+    expect(
+      await waitForCondition(
+        () => existsSync(captureFile) && readFileSync(captureFile, 'utf8').includes('\x1b[201~'),
+        400,
+        10,
+      ),
+    ).toBe(true);
+    const beforeBlockBuf = readFileSync(captureFile);
+    expect(beforeBlockBuf.includes(0x0d)).toBe(false);
+
+    // Transition to waiting_input BEFORE the delayed \r fires
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: devPane.id,
+      event: 'PermissionRequest',
+      detail: 'Approve tool execution?',
+    });
+
+    expect(daemon.ptyManager.hasPendingAutomatedDeliveries(devPane.id)).toBe(false);
+    const settled = daemon.store.getHandoff(handoff.id)!;
+    expect(settled.deliveryStatus).toBe('failed');
+    expect(settled.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(
+      await waitForCondition(() =>
+        events.some(
+          (ev) =>
+            ev.type === 'handoff:created' &&
+            ev.handoff.id === handoff.id &&
+            ev.handoff.deliveryStatus === 'failed' &&
+            Boolean(ev.handoff.deliveryError?.includes(PANE_WAITING_INPUT_ERROR_CODE)),
+        ),
+      ),
+    ).toBe(true);
+
+    // Wait well past MAX_PROMPT_SUBMIT_DELAY_MS (500ms) and confirm ZERO bytes (and zero 0x0d) were written
+    await new Promise((r) => setTimeout(r, 620));
+    const afterBlockBuf = readFileSync(captureFile);
+    expect(afterBlockBuf.length).toBe(beforeBlockBuf.length);
+    expect(afterBlockBuf.includes(0x0d)).toBe(false);
+    expect(afterBlockBuf.toString('utf8').endsWith('\x1b[201~')).toBe(true);
+
+    // Positive control: allowWhenBlocked: true still writes the delayed \r even while blocked
+    const forcedLong = await daemon.orchestrator.sendToPane(ws.id, devPane.id, {
+      text: `FORCED_CR_START\n${'Y'.repeat(4_000)}\nFORCED_CR_END`,
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+    expect(forcedLong.deliveryStatus).toBe('delivered');
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(devPane.id),
+        1_500,
+      ),
+    ).toBe(true);
+    expect(
+      await waitForCondition(() => readFileSync(captureFile).includes(0x0d), 1_000),
+    ).toBe(true);
+    expect(daemon.store.getHandoff(forcedLong.id)?.deliveryStatus).toBe('delivered');
+  });
+
+  it('rechecks blocked state after async ensureTaskWorktree in both sendToPane and handoffTask before mutating pane or task state', async () => {
+    const root = createTempDir('24h-t28-post-wt-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    const captureFile = join(root, 'dev-stdin.log');
+    initGitRepo(repoDir);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Post Worktree Guard',
+      repoPath: repoDir,
+      worktreeEnabled: true,
+      maxReviewRounds: 3,
+      panes: [
+        makeStdinCapturePane('Dev', 'dev', captureFile, 0),
+        makeStdinCapturePane('Review', 'review', join(root, 'rev-stdin.log'), 1),
+      ],
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+
+    const originalEnsure = daemon.gitManager.ensureTaskWorktree.bind(daemon.gitManager);
+
+    // 1. sendToPane (deliverToPane) -> pane enters waiting_input during ensureTaskWorktree
+    const sendTask = daemon.store.createTask(ws.id, {
+      title: 'Send post-worktree race',
+      status: 'inbox',
+    })!;
+    let nextHook: (() => void) | undefined = () => {
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        event: 'PermissionRequest',
+        detail: 'Confirm tool while preparing worktree',
+      });
+    };
+    daemon.gitManager.ensureTaskWorktree = async (workspaceArg, taskArg) => {
+      const result = await originalEnsure(workspaceArg, taskArg);
+      const hook = nextHook;
+      nextHook = undefined;
+      hook?.();
+      return result;
+    };
+
+    const sendRes = await daemon.orchestrator.sendToPane(ws.id, devPane.id, {
+      text: 'DO_NOT_SEND_AFTER_WORKTREE',
+      taskId: sendTask.id,
+      respectDraftShield: false,
+    });
+    expect(sendRes.deliveryStatus).toBe('failed');
+    expect(sendRes.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBeUndefined();
+    expect(daemon.ptyManager.getPaneState(devPane).worktreePath).toBeNull();
+
+    // 2. handoffTask (performHandoff) -> pane enters blocked during ensureTaskWorktree
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+    const handoffTask = daemon.store.createTask(ws.id, {
+      title: 'Handoff post-worktree race',
+      status: 'inbox',
+    })!;
+    nextHook = () => {
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        event: 'Error',
+        detail: 'Blocked while preparing worktree',
+      });
+    };
+
+    const handoffRes = await daemon.orchestrator.handoffTask(ws.id, handoffTask.id, {
+      fromPaneId: reviewPane.id,
+      toPaneId: devPane.id,
+      kind: 'assign',
+      message: 'DO_NOT_HANDOFF_AFTER_WORKTREE',
+      respectDraftShield: false,
+    });
+    expect(handoffRes.handoff.deliveryStatus).toBe('failed');
+    expect(handoffRes.handoff.deliveryError).toContain(PANE_BLOCKED_ERROR_CODE);
+    expect(handoffRes.escalated).toBe(false);
+    expect(handoffRes.task.status).toBe('inbox');
+    expect(handoffRes.task.assignedPaneId).toBeUndefined();
+    expect(handoffRes.task.reviewRound).toBe(0);
+
+    const persistedTask = daemon.store.getTaskInWorkspace(ws.id, handoffTask.id)!;
+    expect(persistedTask.status).toBe('inbox');
+    expect(persistedTask.assignedPaneId).toBeUndefined();
+    expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBeUndefined();
+    expect(daemon.ptyManager.getPaneState(devPane).worktreePath).toBeNull();
+
+    await new Promise((r) => setTimeout(r, 120));
+    expect(existsSync(captureFile)).toBe(false);
+  });
+
+  it('continues draining subsequent allowWhenBlocked: true deliveries after failing blocked queue heads', async () => {
+    const root = createTempDir('24h-t28-drain-tail-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    const submitCaptureFile = join(root, 'submit-tail-stdin.log');
+    const stoppedCaptureFile = join(root, 'stopped-tail-stdin.log');
+    initGitRepo(repoDir);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Drain Tail Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        makeStdinCapturePane(
+          'SubmitTailPane',
+          'dev',
+          submitCaptureFile,
+          0,
+          '\x1b[?2004hREADY\n',
+          'shell',
+          true,
+        ),
+        makeStdinCapturePane(
+          'StoppedTailPane',
+          'review',
+          stoppedCaptureFile,
+          1,
+          'Do you trust the files in this folder? (y/N)\n',
+        ),
+      ],
+    });
+    const submitPane = ws.panes.find((p) => p.name === 'SubmitTailPane')!;
+    const stoppedPane = ws.panes.find((p) => p.name === 'StoppedTailPane')!;
+
+    // A. submitTimer + blocked submitQueue head followed by allowWhenBlocked: true tail
+    daemon.ptyManager.startPane(ws.id, submitPane.id);
+    expect(
+      await waitForCondition(
+        () =>
+          daemon.ptyManager.getPaneBuffer(submitPane.id).lines.some((l) => l.includes('READY')) &&
+          daemon.ptyManager.isBracketedPasteEnabled(submitPane.id),
+        2_000,
+      ),
+    ).toBe(true);
+    daemon.ptyManager.reportStatus(ws.id, submitPane.id, 'idle', 'manual');
+
+    const headSubmit = await daemon.orchestrator.sendToPane(ws.id, submitPane.id, {
+      text: `HEAD_MULTILINE\n${'Z'.repeat(10_000)}\nHEAD_END`,
+      respectDraftShield: false,
+    });
+    expect(headSubmit.deliveryStatus).toBe('delivered');
+
+    const blockedMid = await daemon.orchestrator.sendToPane(ws.id, submitPane.id, {
+      text: 'BLOCKED_MID_SHOULD_FAIL',
+      respectDraftShield: false,
+    });
+    expect(blockedMid.deliveryStatus).toBe('queued');
+
+    const allowedTail = await daemon.orchestrator.sendToPane(ws.id, submitPane.id, {
+      text: 'ALLOWED_TAIL_MUST_DRAIN',
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+    expect(allowedTail.deliveryStatus).toBe('queued');
+
+    // Entering waiting_input fails headSubmit & blockedMid and MUST drain allowedTail immediately
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: submitPane.id,
+      event: 'PermissionRequest',
+      detail: 'Allow edit?',
+    });
+
+    expect(daemon.store.getHandoff(headSubmit.id)?.deliveryStatus).toBe('failed');
+    expect(daemon.store.getHandoff(blockedMid.id)?.deliveryStatus).toBe('failed');
+    expect(
+      await waitForCondition(
+        () => daemon.store.getHandoff(allowedTail.id)?.deliveryStatus === 'delivered',
+        1_000,
+      ),
+    ).toBe(true);
+    expect(
+      await waitForCondition(
+        () => existsSync(submitCaptureFile) && readFileSync(submitCaptureFile, 'utf8').includes('ALLOWED_TAIL_MUST_DRAIN'),
+        1_000,
+      ),
+    ).toBe(true);
+    const submitCaptured = readFileSync(submitCaptureFile, 'utf8');
+    expect(submitCaptured).not.toContain('BLOCKED_MID_SHOULD_FAIL');
+
+    // B. stoppedQueue blocked head + allowWhenBlocked: true tail queued behind it in submitQueue
+    const stoppedBlockedHead = await daemon.orchestrator.sendToPane(ws.id, stoppedPane.id, {
+      text: 'STOPPED_BLOCKED_HEAD',
+      queueIfStopped: true,
+      deliveryMode: 'queue_if_stopped',
+    });
+    expect(stoppedBlockedHead.deliveryStatus).toBe('queued');
+
+    daemon.ptyManager.startPane(ws.id, stoppedPane.id);
+    // Queue an allowWhenBlocked: true message while stoppedQueue still holds stoppedBlockedHead
+    const stoppedAllowedTail = await daemon.orchestrator.sendToPane(ws.id, stoppedPane.id, {
+      text: 'STOPPED_ALLOWED_TAIL',
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+
+    expect(
+      await waitForCondition(
+        () => daemon.store.getHandoff(stoppedBlockedHead.id)?.deliveryStatus === 'failed',
+        2_500,
+      ),
+    ).toBe(true);
+    expect(
+      await waitForCondition(
+        () => daemon.store.getHandoff(stoppedAllowedTail.id)?.deliveryStatus === 'delivered',
+        2_500,
+      ),
+    ).toBe(true);
+    expect(
+      await waitForCondition(
+        () =>
+          existsSync(stoppedCaptureFile) &&
+          readFileSync(stoppedCaptureFile, 'utf8').includes('STOPPED_ALLOWED_TAIL'),
+        2_000,
+      ),
+    ).toBe(true);
+    expect(readFileSync(stoppedCaptureFile, 'utf8')).not.toContain('STOPPED_BLOCKED_HEAD');
   });
 });

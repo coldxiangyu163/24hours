@@ -1513,6 +1513,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(failedEsc.code).toBe(1);
     expect(failedEsc.stderr).toContain('delivery=failed');
     expect(failedEsc.stderr).toContain('Target pane p-adv is stopped');
+    expect(failedEsc.stderr).not.toContain('ESCALATED_TO_ADVISOR');
 
     const queuedEsc = await execCli(['escalate', 'Need', 'help', '--queue'], env);
     expect(queuedEsc.code).toBe(0);
@@ -2497,17 +2498,43 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       allowWhenBlocked: true,
     });
 
-    // 6. 24h escalate on waiting_input advisor -> blocked without --force, allowed with --force
+    // 6. 24h escalate on waiting_input advisor (task path & pane-only path) -> blocked without --force (no false ESCALATED_TO_ADVISOR), allowed with --force
     requests = [];
     const blockedEsc = await execCli(['escalate', 'Need ruling'], env);
     expect(blockedEsc.code).toBe(1);
     expect(blockedEsc.stderr).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(blockedEsc.stderr).not.toContain('ESCALATED_TO_ADVISOR');
 
     requests = [];
     const forcedEsc = await execCli(['escalate', 'Need ruling', '--force'], env);
     expect(forcedEsc.code).toBe(0);
+    expect(forcedEsc.stdout).toContain('ESCALATED_TO_ADVISOR');
     const forcedEscReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/task-1/handoff');
     expect(forcedEscReq?.body).toMatchObject({
+      respectDraftShield: false,
+      allowWhenBlocked: true,
+    });
+
+    requests = [];
+    const blockedPaneEsc = await execCli(['escalate', 'Urgent pane-only escalation'], noTaskEnv);
+    expect(blockedPaneEsc.code).toBe(1);
+    expect(blockedPaneEsc.stderr).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(blockedPaneEsc.stderr).not.toContain('ESCALATED_TO_ADVISOR');
+    const blockedPaneEscReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-adv/send');
+    expect(blockedPaneEscReq?.body).toMatchObject({
+      respectDraftShield: true,
+      allowWhenBlocked: false,
+    });
+
+    requests = [];
+    const forcedPaneEsc = await execCli(
+      ['escalate', 'Urgent pane-only escalation', '--force'],
+      noTaskEnv,
+    );
+    expect(forcedPaneEsc.code).toBe(0);
+    expect(forcedPaneEsc.stdout).toContain('ESCALATED_TO_ADVISOR');
+    const forcedPaneEscReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/panes/p-adv/send');
+    expect(forcedPaneEscReq?.body).toMatchObject({
       respectDraftShield: false,
       allowWhenBlocked: true,
     });

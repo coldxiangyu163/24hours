@@ -214,15 +214,18 @@ export class Orchestrator {
           }
         }
 
-        // Maintain activeTaskId + worktree binding on target pane and broadcast pty:status
-        this.ptyManager.setActiveTask(toPane.id, task.id, {
-          worktreePath: task.worktreePath,
-          branchName: task.branchName,
-        });
+        // Recheck after async worktree provisioning so we never bind activeTaskId/worktree if the pane became blocked.
+        if (!this.isPaneBlockedForDelivery(toPane, req.allowWhenBlocked)) {
+          // Maintain activeTaskId + worktree binding on target pane and broadcast pty:status
+          this.ptyManager.setActiveTask(toPane.id, task.id, {
+            worktreePath: task.worktreePath,
+            branchName: task.branchName,
+          });
 
-        // Align Dev's working directory with the task worktree
-        if (toPane.role === 'dev' && task.worktreePath) {
-          this.ptyManager.alignPaneWorktree(toPane.id, task.worktreePath, task.branchName);
+          // Align Dev's working directory with the task worktree
+          if (toPane.role === 'dev' && task.worktreePath) {
+            this.ptyManager.alignPaneWorktree(toPane.id, task.worktreePath, task.branchName);
+          }
         }
       }
       if (!extra.skipTaskContextPrefix && req.kind !== 'patrol_wake') {
@@ -731,11 +734,9 @@ export class Orchestrator {
       effectiveMessage = req.message;
     }
 
-    // If the live target pane is in waiting_input/blocked and allowWhenBlocked !== true,
-    // fail delivery cleanly without eagerly creating worktrees or advancing task state.
-    if (this.isPaneBlockedForDelivery(effectiveTarget, req.allowWhenBlocked)) {
-      const blockedMessage = attachTaskContext(effectiveMessage, task, {
-        toRole: isCompletedApprovalNotice(task, req.kind) ? undefined : effectiveTarget.role,
+    const failBlockedHandoff = async (currentTask: Task): Promise<CreateHandoffResponse> => {
+      const blockedMessage = attachTaskContext(effectiveMessage, currentTask, {
+        toRole: isCompletedApprovalNotice(currentTask, req.kind) ? undefined : effectiveTarget.role,
         repoPath: workspace.repoPath,
         extraAttachments: req.attachments,
       });
@@ -752,7 +753,7 @@ export class Orchestrator {
           deliveryMode: req.deliveryMode,
           fromPaneId: fromPane?.id ?? req.fromPaneId,
           kind: effectiveKind,
-          taskId: task.id,
+          taskId: currentTask.id,
           attachments: req.attachments,
         },
         {
@@ -765,9 +766,15 @@ export class Orchestrator {
       );
       return {
         handoff,
-        task,
+        task: currentTask,
         escalated: false,
       };
+    };
+
+    // If the live target pane is in waiting_input/blocked and allowWhenBlocked !== true,
+    // fail delivery cleanly without eagerly creating worktrees or advancing task state.
+    if (this.isPaneBlockedForDelivery(effectiveTarget, req.allowWhenBlocked)) {
+      return failBlockedHandoff(task);
     }
 
     // Lazily provision an isolated worktree when dispatching to Dev if repo is a valid Git checkout.
@@ -790,6 +797,11 @@ export class Orchestrator {
         }
       }
       task = this.requireTask(workspaceId, task.id);
+    }
+
+    // Recheck after async worktree provisioning before mutating task status, rounds, or alerts.
+    if (this.isPaneBlockedForDelivery(effectiveTarget, req.allowWhenBlocked)) {
+      return failBlockedHandoff(task);
     }
 
     effectiveMessage = attachTaskContext(effectiveMessage, task, {

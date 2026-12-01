@@ -835,7 +835,7 @@ export async function runCli(
         };
         const data: CreateHandoffResponse = await client.handoffTask(workspaceId, taskId, body);
         return emitHandoffResult(globals.json, data, writeOut, writeErr, {
-          escalated: data.escalated,
+          escalated: data.escalated && data.handoff.deliveryStatus !== 'failed',
           taskStatus: data.task.status,
         });
       }
@@ -953,7 +953,7 @@ export async function runCli(
         };
         const data: CreateHandoffResponse = await client.handoffTask(workspaceId, taskId, body);
         return emitHandoffResult(globals.json, data, writeOut, writeErr, {
-          escalated: true,
+          escalated: data.escalated && data.handoff.deliveryStatus !== 'failed',
           taskStatus: data.task.status,
         });
       }
@@ -975,7 +975,9 @@ export async function runCli(
         API_ROUTES.paneSend(workspaceId, advisorPane.paneId),
         body,
       );
-      return emitHandoffResult(globals.json, data, writeOut, writeErr, { escalated: true });
+      return emitHandoffResult(globals.json, data, writeOut, writeErr, {
+        escalated: data.handoff.deliveryStatus !== 'failed',
+      });
     }
 
     // --- 24h tasks [...] (alias: task) ---
