@@ -260,7 +260,10 @@ export function formatHandoffSummary(
   handoff: HandoffEvent,
   options?: { escalated?: boolean; taskStatus?: string },
 ): string {
-  const escalated = Boolean(options?.escalated || handoff.escalatedToAdvisor);
+  const escalated =
+    options?.escalated !== undefined
+      ? options.escalated
+      : Boolean(handoff.escalatedToAdvisor && handoff.deliveryStatus !== 'failed');
   const deliveryError = getHandoffDeliveryError(handoff);
   const parts = [
     `Handoff ${handoff.id} -> ${handoff.toPaneId} (${handoff.toRole})`,

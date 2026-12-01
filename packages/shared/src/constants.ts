@@ -142,6 +142,17 @@ export const HANDOFF_DELIVERY_STATUSES = [
   'cancelled',
 ] as const;
 
+export const PANE_WAITING_INPUT_ERROR_CODE = 'PANE_WAITING_INPUT' as const;
+export const PANE_BLOCKED_ERROR_CODE = 'PANE_BLOCKED' as const;
+
+export const DELIVERY_BLOCKED_ERROR_CODES = {
+  WAITING_INPUT: PANE_WAITING_INPUT_ERROR_CODE,
+  BLOCKED: PANE_BLOCKED_ERROR_CODE,
+} as const;
+
+export type DeliveryBlockedErrorCode =
+  (typeof DELIVERY_BLOCKED_ERROR_CODES)[keyof typeof DELIVERY_BLOCKED_ERROR_CODES];
+
 export const PATROL_KINDS = ['command', 'git_status', 'http_poll', 'issue_poll'] as const;
 export const PATROL_OUTCOMES = ['quiet', 'triggered', 'error', 'skipped'] as const;
 

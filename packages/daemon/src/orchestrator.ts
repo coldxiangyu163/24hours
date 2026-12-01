@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_REVIEW_MODE,
+  isPaneBlockedForAutomatedDelivery,
   shouldEscalateReview,
   type Alert,
   type CreateHandoffRequest,
@@ -191,9 +192,11 @@ export class Orchestrator {
       ? this.store.getPaneInWorkspace(workspaceId, req.fromPaneId)
       : undefined;
 
+    const willFailBlocked = this.isPaneBlockedForDelivery(toPane, req.allowWhenBlocked);
+
     let effectiveText = req.text;
     if (task) {
-      if (!isCompletedApprovalNotice(task, req.kind)) {
+      if (!isCompletedApprovalNotice(task, req.kind) && !willFailBlocked) {
         // Ensure task worktree exists when dispatching to Dev in a worktree-enabled workspace.
         // Never eagerly create a worktree when handing off to Advisor (unified intake) or Review.
         if (
@@ -211,15 +214,18 @@ export class Orchestrator {
           }
         }
 
-        // Maintain activeTaskId + worktree binding on target pane and broadcast pty:status
-        this.ptyManager.setActiveTask(toPane.id, task.id, {
-          worktreePath: task.worktreePath,
-          branchName: task.branchName,
-        });
+        // Recheck after async worktree provisioning so we never bind activeTaskId/worktree if the pane became blocked.
+        if (!this.isPaneBlockedForDelivery(toPane, req.allowWhenBlocked)) {
+          // Maintain activeTaskId + worktree binding on target pane and broadcast pty:status
+          this.ptyManager.setActiveTask(toPane.id, task.id, {
+            worktreePath: task.worktreePath,
+            branchName: task.branchName,
+          });
 
-        // Align Dev's working directory with the task worktree
-        if (toPane.role === 'dev' && task.worktreePath) {
-          this.ptyManager.alignPaneWorktree(toPane.id, task.worktreePath, task.branchName);
+          // Align Dev's working directory with the task worktree
+          if (toPane.role === 'dev' && task.worktreePath) {
+            this.ptyManager.alignPaneWorktree(toPane.id, task.worktreePath, task.branchName);
+          }
         }
       }
       if (!extra.skipTaskContextPrefix && req.kind !== 'patrol_wake') {
@@ -268,6 +274,7 @@ export class Orchestrator {
       text: effectiveText,
       submit: req.submit ?? true,
       respectDraftShield: req.respectDraftShield ?? true,
+      allowWhenBlocked: req.allowWhenBlocked === true,
       waitForIdle: req.waitForIdle ?? false,
       queueIfStopped: req.queueIfStopped,
       deliveryMode: req.deliveryMode,
@@ -290,6 +297,12 @@ export class Orchestrator {
     }
 
     return latest;
+  }
+
+  private isPaneBlockedForDelivery(pane: PaneConfig, allowWhenBlocked?: boolean): boolean {
+    if (allowWhenBlocked === true) return false;
+    if (!this.ptyManager.isPaneRunning(pane.id)) return false;
+    return isPaneBlockedForAutomatedDelivery(this.ptyManager.getPaneState(pane).status);
   }
 
   private reviewVerdicts(task: Task): ReviewVerdict[] {
@@ -632,28 +645,6 @@ export class Orchestrator {
     const manualEscalation = req.kind === 'advisor_escalation' && !capExceeded;
     const escalated = capExceeded || manualEscalation;
 
-    // Lazily provision an isolated worktree when dispatching to Dev if repo is a valid Git checkout.
-    // Never eagerly provision a worktree for Advisor intake or Review handoffs.
-    if (
-      !escalated &&
-      !isCompletedApprovalNotice(task, req.kind) &&
-      workspace.worktreeEnabled &&
-      !task.worktreePath &&
-      (requestedTarget.role === 'dev' ||
-        (req.kind === 'assign' &&
-          requestedTarget.role !== 'advisor' &&
-          requestedTarget.role !== 'review'))
-    ) {
-      if (await this.gitManager.isGitRepo(workspace.repoPath)) {
-        try {
-          await this.gitManager.ensureTaskWorktree(workspace, task);
-        } catch {
-          // non-fatal: proceed with handoff even if worktree creation couldn't run
-        }
-      }
-      task = this.requireTask(workspaceId, task.id);
-    }
-
     const advisorPane: PaneConfig | undefined = escalated
       ? this.store.findPaneByRole(workspaceId, 'advisor')
       : undefined;
@@ -742,6 +733,77 @@ export class Orchestrator {
     } else {
       effectiveMessage = req.message;
     }
+
+    const failBlockedHandoff = async (currentTask: Task): Promise<CreateHandoffResponse> => {
+      const blockedMessage = attachTaskContext(effectiveMessage, currentTask, {
+        toRole: isCompletedApprovalNotice(currentTask, req.kind) ? undefined : effectiveTarget.role,
+        repoPath: workspace.repoPath,
+        extraAttachments: req.attachments,
+      });
+      const handoff = await this.sendToPane(
+        workspaceId,
+        effectiveTarget.id,
+        {
+          text: blockedMessage,
+          submit: true,
+          respectDraftShield: req.respectDraftShield ?? true,
+          allowWhenBlocked: false,
+          waitForIdle: req.waitForIdle ?? false,
+          queueIfStopped: req.queueIfStopped,
+          deliveryMode: req.deliveryMode,
+          fromPaneId: fromPane?.id ?? req.fromPaneId,
+          kind: effectiveKind,
+          taskId: currentTask.id,
+          attachments: req.attachments,
+        },
+        {
+          fromRole: fromPane?.role ?? 'human',
+          round: isReviewBounce || isReviewSubmit || capExceeded ? displayRound : undefined,
+          maxRounds: isReviewBounce || isReviewSubmit || capExceeded ? maxRounds : undefined,
+          escalatedToAdvisor: false,
+          skipTaskContextPrefix: true,
+        },
+      );
+      return {
+        handoff,
+        task: currentTask,
+        escalated: false,
+      };
+    };
+
+    // If the live target pane is in waiting_input/blocked and allowWhenBlocked !== true,
+    // fail delivery cleanly without eagerly creating worktrees or advancing task state.
+    if (this.isPaneBlockedForDelivery(effectiveTarget, req.allowWhenBlocked)) {
+      return failBlockedHandoff(task);
+    }
+
+    // Lazily provision an isolated worktree when dispatching to Dev if repo is a valid Git checkout.
+    // Never eagerly provision a worktree for Advisor intake or Review handoffs.
+    if (
+      !escalated &&
+      !isCompletedApprovalNotice(task, req.kind) &&
+      workspace.worktreeEnabled &&
+      !task.worktreePath &&
+      (requestedTarget.role === 'dev' ||
+        (req.kind === 'assign' &&
+          requestedTarget.role !== 'advisor' &&
+          requestedTarget.role !== 'review'))
+    ) {
+      if (await this.gitManager.isGitRepo(workspace.repoPath)) {
+        try {
+          await this.gitManager.ensureTaskWorktree(workspace, task);
+        } catch {
+          // non-fatal: proceed with handoff even if worktree creation couldn't run
+        }
+      }
+      task = this.requireTask(workspaceId, task.id);
+    }
+
+    // Recheck after async worktree provisioning before mutating task status, rounds, or alerts.
+    if (this.isPaneBlockedForDelivery(effectiveTarget, req.allowWhenBlocked)) {
+      return failBlockedHandoff(task);
+    }
+
     effectiveMessage = attachTaskContext(effectiveMessage, task, {
       toRole: isCompletedApprovalNotice(task, req.kind) ? undefined : effectiveTarget.role,
       repoPath: workspace.repoPath,
@@ -789,6 +851,7 @@ export class Orchestrator {
         text: effectiveMessage,
         submit: true,
         respectDraftShield: req.respectDraftShield ?? true,
+        allowWhenBlocked: req.allowWhenBlocked,
         waitForIdle: req.waitForIdle ?? false,
         queueIfStopped: req.queueIfStopped,
         deliveryMode: req.deliveryMode,

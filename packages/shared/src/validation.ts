@@ -17,15 +17,18 @@ import {
   MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   MIN_PTY_DIMENSION,
+  PANE_BLOCKED_ERROR_CODE,
   PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
   PANE_STATUSES,
+  PANE_WAITING_INPUT_ERROR_CODE,
   PATROL_KINDS,
   PATROL_OUTCOMES,
   REVIEW_MODES,
   TASK_PRIORITIES,
   TASK_SOURCES,
+  type DeliveryBlockedErrorCode,
 } from './constants.js';
 import type {
   CreateHandoffRequest,
@@ -533,6 +536,45 @@ export function getDraftShieldRemainingMs(
   return Math.max(0, draftWaitMs - (nowMs - lastMs));
 }
 
+/**
+ * Returns true when a live pane status requires explicit human confirmation or unblock
+ * before automated PTY injection (`waiting_input` or `blocked`).
+ */
+export function isPaneBlockedForAutomatedDelivery(
+  status: PaneStatus,
+): status is 'waiting_input' | 'blocked' {
+  return status === 'waiting_input' || status === 'blocked';
+}
+
+/**
+ * Builds a structured, actionable delivery rejection error when automated delivery
+ * is blocked by a pane in `waiting_input` or `blocked` status.
+ */
+export function formatBlockedPaneDeliveryError(
+  paneName: string,
+  paneId: string,
+  status: 'waiting_input' | 'blocked',
+  detail?: string,
+): { code: DeliveryBlockedErrorCode; message: string } {
+  const trimmedDetail = detail?.trim();
+  const detailSnippet =
+    trimmedDetail && trimmedDetail.length > 0
+      ? ` (${trimmedDetail.length > 160 ? `${trimmedDetail.slice(0, 160)}...` : trimmedDetail})`
+      : '';
+  if (status === 'waiting_input') {
+    const code = PANE_WAITING_INPUT_ERROR_CODE;
+    return {
+      code,
+      message: `[${code}] Pane "${paneName}" (${paneId}) is waiting for interactive confirmation/input${detailSnippet}. Automated delivery was blocked to avoid answering a confirmation prompt by mistake. Resolve the prompt in the terminal first or pass --force (allowWhenBlocked: true) to override.`,
+    };
+  }
+  const code = PANE_BLOCKED_ERROR_CODE;
+  return {
+    code,
+    message: `[${code}] Pane "${paneName}" (${paneId}) is currently blocked${detailSnippet}. Automated delivery was blocked to avoid injecting into a blocked terminal. Resolve the blocker in the terminal first or pass --force (allowWhenBlocked: true) to override.`,
+  };
+}
+
 // --- API Request Validators ---
 
 export function validateInspectRepoRequest(
@@ -847,6 +889,9 @@ export function validateSendPaneMessageRequest(
   if (input.respectDraftShield !== undefined && typeof input.respectDraftShield !== 'boolean') {
     errors.push('respectDraftShield must be a boolean.');
   }
+  if (input.allowWhenBlocked !== undefined && typeof input.allowWhenBlocked !== 'boolean') {
+    errors.push('allowWhenBlocked must be a boolean.');
+  }
   if (input.waitForIdle !== undefined && typeof input.waitForIdle !== 'boolean') {
     errors.push('waitForIdle must be a boolean.');
   }
@@ -1006,6 +1051,9 @@ export function validateCreateHandoffRequest(
   }
   if (input.respectDraftShield !== undefined && typeof input.respectDraftShield !== 'boolean') {
     errors.push('respectDraftShield must be a boolean.');
+  }
+  if (input.allowWhenBlocked !== undefined && typeof input.allowWhenBlocked !== 'boolean') {
+    errors.push('allowWhenBlocked must be a boolean.');
   }
   if (input.waitForIdle !== undefined && typeof input.waitForIdle !== 'boolean') {
     errors.push('waitForIdle must be a boolean.');

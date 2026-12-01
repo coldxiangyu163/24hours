@@ -16,7 +16,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    2. `TWENTYFOUR_WORKSPACE_ID` env var (auto-injected inside managed panes)
    3. Current `cwd` matched against registered workspace `repoPath` (works in repo root, subdirectories, and `.24hours/worktrees/...`)
    4. Single-workspace fallback when only one workspace is configured
-4. **Respect the Human-Typing Draft Shield**: Do not pass `--force` to `send` / `handoff` / `escalate` unless a human explicitly asks to interrupt typing. Use `--if-idle` when waiting for a pane to finish, and `--queue` when a target pane may be stopped.
+4. **Respect the Human-Typing Draft Shield & Blocked-Pane Guard**: Automated `send` / `handoff` / `escalate` refuse delivery (`PANE_WAITING_INPUT` / `PANE_BLOCKED`, non-zero exit) whenever a target pane is in `waiting_input` or `blocked` status so agents never accidentally answer confirmation prompts. Do not pass `--force` (which sets `respectDraftShield: false` and `allowWhenBlocked: true`) unless a human explicitly asks to override typing protection or inject into a blocked prompt. Use `--if-idle` when waiting for a pane to finish, and `--queue` when a target pane may be stopped.
 5. **Bind reviews & merges to exact Git HEAD SHA**: Always read `headSha` from `24h tasks merge-preview #N --json` (or `git rev-parse HEAD`) and pass `--sha <headSha>` to `24h tasks review` and `24h tasks merge`.
 6. **Guard destructive commands.** `workspaces delete` and `patrols delete` require `--yes` and preserve local Git files. `tasks delete` requires `--yes` to confirm permanent deletion of the task record.
 
@@ -105,9 +105,9 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
 | `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
 | `24h read <pane> [--lines 80] [--ansi]` | Read clean ANSI-stripped (or `--ansi` raw) scrollback |
-| `24h send <pane> <msg...> [--task <id\|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text or local attachments to a pane with Draft Shield. An explicit `--task` must resolve in the target workspace before the message can be queued. |
-| `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--attach <path>] [--if-idle] [--queue]` | Tracked task/pane handoff with review-round enforcement & local file path injection |
-| `24h escalate <reason...> [--task #N] [--queue]` | Escalate to Advisor (or human review if no Advisor pane) |
+| `24h send <pane> <msg...> [--task <id\|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text or local attachments to a pane with Draft Shield and `waiting_input`/`blocked` guard (`--force` sets `respectDraftShield: false` and `allowWhenBlocked: true`). An explicit `--task` must resolve in the target workspace before the message can be queued. |
+| `24h handoff <pane> <msg...> [--task #N] [--kind <k>] [--attach <path>] [--if-idle] [--force] [--queue]` | Tracked task/pane handoff with review-round enforcement, `waiting_input`/`blocked` guard (`--force` overrides both Draft Shield and blocked guard), & local file path injection |
+| `24h escalate <reason...> [--task #N] [--if-idle] [--force] [--queue]` | Escalate to Advisor (or human review if no Advisor pane; `--force` overrides Draft Shield & blocked guard) |
 | `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`; alias `24h task`) |
 | `24h tasks show <id\|#N>` | Full task detail, attachments, verdicts, handoffs & events |
 | `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Create a task (repeatable `--attach` attaches real local file/image paths) |
