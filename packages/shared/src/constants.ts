@@ -152,6 +152,10 @@ export const DEFAULT_MERGE_AUTHORITY = 'human' as const;
 export const DEFAULT_DIFF_MAX_BYTES = 200 * 1024;
 export const DEFAULT_DIFF_MAX_LINES = 3000 as const;
 
+/** Default & maximum page size for workspace Git commits history queries. */
+export const DEFAULT_GIT_COMMITS_LIMIT = 30 as const;
+export const MAX_GIT_COMMITS_LIMIT = 100 as const;
+
 /**
  * Env vars injected strictly into 24hours-managed PTY panes.
  * Scoped hooks MUST gate on these variables so global user CLI sessions stay untouched.

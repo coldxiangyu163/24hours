@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import {
-  ChevronDown,
-  ChevronRight,
   FileDiff,
   FolderOpen,
   GitBranch,
+  GitCommitHorizontal,
   GitMerge,
   Loader2,
   RefreshCw,
   X,
 } from 'lucide-react';
 import type {
-  GitChangeFileStatus,
   WorkspaceGitChangeFile,
   WorkspaceGitChangesResponse,
 } from '@24hours/shared';
@@ -20,45 +18,18 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { MergeGateCard } from '../board/MergeGateCard';
+import { GitDiffFileList } from './GitDiffFileList';
+import { WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 
 const COMPANION_TABS = [
   { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: FileDiff },
   { id: 'files', testId: 'changes-tab-files', label: 'panes.files.tab', icon: FolderOpen },
+  { id: 'commits', testId: 'changes-tab-commits', label: 'panes.commits.tab', icon: GitCommitHorizontal },
   { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: GitMerge },
 ] as const;
 
 const HEADER_ACTION_CLASS = 'inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
-
-const FILE_STATUS_BADGE: Record<
-  GitChangeFileStatus,
-  { code: string; className: string }
-> = {
-  added: {
-    code: 'A',
-    className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
-  },
-  untracked: {
-    code: 'U',
-    className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
-  },
-  modified: {
-    code: 'M',
-    className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
-  },
-  deleted: {
-    code: 'D',
-    className: 'bg-rose-500/12 text-rose-700 dark:text-rose-300',
-  },
-  renamed: {
-    code: 'R',
-    className: 'bg-sky-500/12 text-sky-700 dark:text-sky-300',
-  },
-  conflicted: {
-    code: '!',
-    className: 'bg-rose-500/18 text-rose-700 dark:text-rose-300',
-  },
-};
 
 export function ChangesCompanionDrawer() {
   const { t } = useI18n();
@@ -169,13 +140,13 @@ export function ChangesCompanionDrawer() {
   };
 
   const toggleFileExpand = async (file: WorkspaceGitChangeFile) => {
-    const nextOpen = !expandedFiles[file.path];
+    const nextOpen = !(Object.hasOwn(expandedFiles, file.path) && expandedFiles[file.path]);
     setExpandedFiles((prev) => ({ ...prev, [file.path]: nextOpen }));
     if (
       nextOpen &&
       !file.isBinary &&
       (!file.hunks || file.hunks.length === 0) &&
-      !fileDetails[file.path]
+      !Object.hasOwn(fileDetails, file.path)
     ) {
       setLoadingFile(file.path);
       try {
@@ -336,124 +307,15 @@ export function ChangesCompanionDrawer() {
                   </div>
                 )}
 
-                {changes.files.map((baseFile) => {
-                  const file = fileDetails[baseFile.path] ?? baseFile;
-                  const badge = FILE_STATUS_BADGE[file.status] ?? FILE_STATUS_BADGE.modified;
-                  const isOpen = Boolean(expandedFiles[file.path]);
-                  const isLoadingThis = loadingFile === file.path;
-
-                  return (
-                    <div
-                      key={file.path}
-                      data-testid={`changes-file-${file.path}`}
-                      className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/55"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void toggleFileExpand(file)}
-                        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition hover:bg-[var(--bg-hover)]/65"
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          {isOpen ? (
-                            <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                          ) : (
-                            <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                          )}
-                          <span
-                            className={`font-mono-code inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[0.625rem] font-semibold ${badge.className}`}
-                          >
-                            {badge.code}
-                          </span>
-                          <span
-                            title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                            className="font-mono-code truncate text-[0.6875rem] text-[var(--text-primary)]"
-                          >
-                            {file.path}
-                          </span>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {file.staged && (
-                            <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.59375rem] font-medium text-[var(--text-muted)]">
-                              {t('panes.changes.stagedTag')}
-                            </span>
-                          )}
-                          {(file.additions > 0 || file.deletions > 0) && (
-                            <span className="font-mono-code tabular-nums text-[0.625rem]">
-                              {file.additions > 0 && (
-                                <span className="text-emerald-600 dark:text-emerald-400">
-                                  +{file.additions}
-                                </span>
-                              )}
-                              {file.deletions > 0 && (
-                                <span className="ml-1 text-rose-600 dark:text-rose-400">
-                                  -{file.deletions}
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-
-                      {isOpen && (
-                        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                          {isLoadingThis ? (
-                            <div className="flex items-center gap-1.5 px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              <span>{t('common.loading')}</span>
-                            </div>
-                          ) : file.isBinary ? (
-                            <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-                              {t('panes.changes.binaryFile')}
-                            </div>
-                          ) : !file.hunks || file.hunks.length === 0 ? (
-                            <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-                              {t('panes.changes.noHunks')}
-                            </div>
-                          ) : (
-                            <div className="max-h-72 overflow-auto font-mono-code text-[0.6875rem] leading-[1.45]">
-                              {file.hunks.map((hunk, hIdx) => (
-                                <div key={`${file.path}-h-${hIdx}`}>
-                                  <div className="bg-[var(--bg-elevated)]/70 px-2.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
-                                    {hunk.header}
-                                  </div>
-                                  {hunk.lines.map((line, lIdx) => {
-                                    const rowClass =
-                                      line.kind === 'add'
-                                        ? 'bg-emerald-500/[0.11] text-emerald-800 dark:text-emerald-200'
-                                        : line.kind === 'del'
-                                          ? 'bg-rose-500/[0.11] text-rose-800 dark:text-rose-200'
-                                          : 'text-[var(--text-secondary)]';
-                                    const prefix =
-                                      line.kind === 'add'
-                                        ? '+'
-                                        : line.kind === 'del'
-                                          ? '-'
-                                          : ' ';
-                                    return (
-                                      <div
-                                        key={`${file.path}-${hIdx}-${lIdx}`}
-                                        className={`flex whitespace-pre px-2 ${rowClass}`}
-                                      >
-                                        <span className="tabular-nums mr-2 inline-block w-7 shrink-0 select-none text-right text-[0.625rem] opacity-45">
-                                          {line.newLineNumber ?? line.oldLineNumber ?? ''}
-                                        </span>
-                                        <span className="mr-1 select-none opacity-65">
-                                          {prefix}
-                                        </span>
-                                        <span className="min-w-0 flex-1">{line.content}</span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                <GitDiffFileList
+                  files={changes.files}
+                  fileDetails={fileDetails}
+                  expandedFiles={expandedFiles}
+                  loadingFiles={loadingFile}
+                  onToggleFile={(file) => void toggleFileExpand(file)}
+                  testIdPrefix="changes-file"
+                  showStagedTag
+                />
               </div>
             )}
           </div>
@@ -462,6 +324,16 @@ export function ChangesCompanionDrawer() {
         <div {...panelProps}>
           <WorkspaceFilesPanel
             workspaceId={workspaceId}
+            paneId={focusedConfig?.id}
+            paneName={focusedConfig?.name}
+            contextPath={focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace.repoPath}
+          />
+        </div>
+      ) : activeTab === 'commits' ? (
+        <div {...panelProps}>
+          <WorkspaceCommitsPanel
+            workspaceId={workspaceId}
+            defaultBranch={activeWorkspace.defaultBranch}
             paneId={focusedConfig?.id}
             paneName={focusedConfig?.name}
             contextPath={focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace.repoPath}

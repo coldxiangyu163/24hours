@@ -145,6 +145,8 @@ export const SHELL_EN = {
   'palette.toggleChangesDrawerSubtitle': 'Inspect live working tree diff & task Merge Gate side-by-side',
   'palette.toggleFilesDrawer': 'Toggle Files Drawer',
   'palette.toggleFilesDrawerSubtitle': 'Browse workspace files and open previews next to the terminal',
+  'palette.openCommitsDrawer': 'Open Git Commits',
+  'palette.openCommitsDrawerSubtitle': 'Browse read-only commit history and single-commit diffs next to the terminal',
   'palette.toggleSidebar': 'Toggle Sidebar Rail',
   'palette.toggleSidebarSubtitle': 'Collapse or expand the workspace sidebar',
   'palette.togglePaneZoom': 'Zoom Focused Pane / Exit Compare',

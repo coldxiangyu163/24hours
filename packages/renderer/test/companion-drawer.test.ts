@@ -38,6 +38,7 @@ const changesToggle = 'topbar-changes-toggle';
 const drawer = 'changes-companion-drawer';
 const changesTab = 'changes-tab-working-tree';
 const filesTab = 'changes-tab-files';
+const commitsTab = 'changes-tab-commits';
 const gateTab = 'changes-tab-task-gate';
 const terminalId = `terminal-pane-${config.id}`;
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
@@ -106,6 +107,11 @@ describe('terminal companion drawer', () => {
       workspaceId, paneId: query?.paneId, cwd: workspaceA.repoPath, branch: 'main', headSha: 'abc1234',
       clean: true, files: [], totalAdditions: 0, totalDeletions: 0, truncated: false, generatedAt: timestamp,
     }));
+    vi.spyOn(apiClient, 'getWorkspaceGitCommits').mockImplementation(async (workspaceId, query) => ({
+      workspaceId, paneId: query?.paneId, cwd: workspaceA.repoPath, scope: query?.scope ?? 'head',
+      branch: 'main', headSha: 'abc1234000000000000000000000000000000000',
+      commits: [], hasMore: false, generatedAt: timestamp,
+    }));
     resetWorkspaceSync();
     useAppStore.setState({
       ...useAppStore.getInitialState(),
@@ -153,6 +159,13 @@ describe('terminal companion drawer', () => {
 
     await store.selectWorkspace(workspaceB.id);
     expect(useAppStore.getState()).toMatchObject({ changesDrawerOpen: false, companionDrawerTab: 'changes' });
+    store.openCompanionDrawer('commits');
+    expect(localStorage.getItem(tabB)).toBe('commits');
+    store.toggleCompanionDrawer('changes');
+    expect(useAppStore.getState()).toMatchObject({ changesDrawerOpen: false, companionDrawerTab: 'commits' });
+    await store.selectWorkspace(workspaceA.id);
+    await store.selectWorkspace(workspaceB.id);
+    expect(useAppStore.getState()).toMatchObject({ changesDrawerOpen: false, companionDrawerTab: 'commits' });
     store.openCompanionDrawer('gate');
     store.setActiveView('board');
     store.toggleChangesDrawer();
@@ -175,7 +188,7 @@ describe('terminal companion drawer', () => {
     }));
   });
 
-  it('switches one narrow drawer between all three tabs and keeps the terminal mounted', async () => {
+  it('switches one narrow drawer between all four tabs and keeps the terminal mounted', async () => {
     mockFilesList();
     useAppStore.setState({ activeView: 'board' });
     await renderApp(true);
@@ -198,7 +211,7 @@ describe('terminal companion drawer', () => {
     expect(item(changesTab).tabIndex).toBe(-1);
 
     const tabs = panel.querySelectorAll<HTMLElement>('[role="tablist"] [role="tab"]');
-    expect(Array.from(tabs, (tab) => tab.dataset.testid)).toEqual([changesTab, filesTab, gateTab]);
+    expect(Array.from(tabs, (tab) => tab.dataset.testid)).toEqual([changesTab, filesTab, commitsTab, gateTab]);
     for (const tab of tabs) {
       const content = document.getElementById(tab.getAttribute('aria-controls')!);
       expect(content?.getAttribute('aria-labelledby')).toBe(tab.id);
@@ -208,12 +221,18 @@ describe('terminal companion drawer', () => {
 
     item(filesTab).focus();
     expect(await press(item(filesTab), 'ArrowRight')).toBe(true);
+    expect(document.activeElement).toBe(item(commitsTab));
+    expect(item(commitsTab).getAttribute('aria-selected')).toBe('true');
+    expectPressed(true, false);
+    expect(await press(item(commitsTab), 'ArrowRight')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
     expect(item(gateTab).getAttribute('aria-selected')).toBe('true');
     expectPressed(true, false);
     expect(await press(item(gateTab), 'Home')).toBe(true);
     expect(document.activeElement).toBe(item(changesTab));
     expect(await press(item(changesTab), 'ArrowLeft')).toBe(true);
+    expect(document.activeElement).toBe(item(gateTab));
+    expect(await press(item(gateTab), 'End')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
     expect(item(drawer)).toBe(panel);
     expect(item(terminalId)).toBe(terminal);
@@ -332,5 +351,32 @@ describe('terminal companion drawer', () => {
     const modal = item('shortcuts-about-modal');
     expect(modal.textContent).toContain(copy.label);
     expect([...modal.querySelectorAll('kbd')].some((key) => key.textContent === copy.key)).toBe(true);
+  });
+
+  it.each([
+    { locale: 'en', query: '提交记录', title: 'Open Git Commits', tabLabel: 'Commits' },
+    { locale: 'zh-CN', query: 'commits', title: '查看提交记录', tabLabel: '提交' },
+  ] as const)('opens Git Commits directly from the command palette in $locale', async (copy) => {
+    useAppStore.setState({ locale: copy.locale, activeView: 'board' });
+    await renderApp();
+    await click('command-palette-trigger');
+    const input = item<HTMLInputElement>('command-palette-input');
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setValue.call(input, copy.query);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const commandId = 'command-item-layout-open-commits';
+    expect(item(commandId).textContent).toContain(copy.title);
+    await click(commandId);
+    expect(host.querySelector('[data-testid="command-palette"]')).toBeNull();
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'panes',
+      changesDrawerOpen: true,
+      companionDrawerTab: 'commits',
+    });
+    expect(item(commitsTab).getAttribute('aria-selected')).toBe('true');
+    expect(item(commitsTab).textContent).toBe(copy.tabLabel);
+    expectPressed(true, false);
   });
 });

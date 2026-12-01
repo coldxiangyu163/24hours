@@ -54,6 +54,10 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/trust-config`,
   workspaceGitChanges: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/git/changes`,
+  workspaceGitCommits: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/git/commits`,
+  workspaceGitCommitDetail: (workspaceId: string, sha: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/git/commits/${encodeURIComponent(sha)}`,
   workspaceFiles: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/files`,
   workspaceFileContent: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/files/content`,
@@ -242,6 +246,67 @@ export interface WorkspaceGitChangesResponse {
   totalDeletions: number;
   truncated: boolean;
   truncatedReason?: string;
+  generatedAt: string;
+}
+
+export type WorkspaceGitCommitsScope = 'head' | 'default';
+export type WorkspaceGitCommitDiffUnavailableReason = 'missing_objects' | 'shallow_boundary';
+
+export interface WorkspaceGitCommitsQuery {
+  paneId?: string;
+  limit?: number;
+  skip?: number;
+  scope?: WorkspaceGitCommitsScope;
+}
+
+export interface WorkspaceGitCommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  body: string;
+  authorName: string;
+  authorEmail: string;
+  authoredAt: string;
+  parents: string[];
+  isMerge: boolean;
+  filesChanged?: number;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface WorkspaceGitCommitsResponse {
+  workspaceId: string;
+  paneId?: string;
+  cwd: string;
+  scope: WorkspaceGitCommitsScope;
+  branch: string;
+  headSha: string;
+  commits: WorkspaceGitCommitSummary[];
+  hasMore: boolean;
+  nextSkip?: number;
+  statsUnavailable?: boolean;
+  generatedAt: string;
+}
+
+export interface WorkspaceGitCommitDetailQuery {
+  paneId?: string;
+  file?: string;
+  maxBytes?: number;
+  maxLines?: number;
+}
+
+export interface WorkspaceGitCommitDetailResponse {
+  workspaceId: string;
+  paneId?: string;
+  cwd: string;
+  commit: WorkspaceGitCommitSummary;
+  files: WorkspaceGitChangeFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  truncated: boolean;
+  truncatedReason?: string;
+  diffUnavailable?: boolean;
+  diffUnavailableReason?: WorkspaceGitCommitDiffUnavailableReason;
   generatedAt: string;
 }
 
