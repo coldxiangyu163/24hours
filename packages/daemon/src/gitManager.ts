@@ -2837,11 +2837,19 @@ export class GitManager {
       ),
     ];
 
-    const captured = await this.execGitDiffBounded(gitRoot, patchArgs, {
-      maxBytes,
-      maxLines,
-      env: READ_ONLY_GIT_ENV,
-    });
+    const [captured, scopedNumstatRes] = await Promise.all([
+      this.execGitDiffBounded(gitRoot, patchArgs, {
+        maxBytes,
+        maxLines,
+        env: READ_ONLY_GIT_ENV,
+      }),
+      numstatMissingObjects && pathspecs
+        ? this.gitRead(
+            gitRoot,
+            buildDiffTreeArgs(['--numstat', '-z'], pathspecs, detectRenames),
+          )
+        : Promise.resolve(null),
+    ]);
 
     if (captured.exitCode !== 0 && !captured.truncated) {
       if (
@@ -2875,9 +2883,36 @@ export class GitManager {
       parsedDiffFiles.map((df) => [df.path, df]),
     );
 
+    const scopedNumstatByPath = new Map<string, ParsedGitNumstatEntry>();
+    if (scopedNumstatRes && scopedNumstatRes.exitCode === 0) {
+      for (const entry of parseGitNumstatZ(scopedNumstatRes.stdout)) {
+        scopedNumstatByPath.set(entry.path, entry);
+      }
+    } else if (!validatedFile && numstatMissingObjects && captured.truncated && diffByPath.size > 0) {
+      const matchedPathspecs = [
+        ...new Set(
+          targetMeta
+            .filter((meta) => diffByPath.has(meta.path))
+            .flatMap((entry) => (entry.oldPath ? [entry.oldPath, entry.path] : [entry.path])),
+        ),
+      ];
+      if (matchedPathspecs.length > 0) {
+        const wholeScopedRes = await this.gitRead(
+          gitRoot,
+          buildDiffTreeArgs(['--numstat', '-z'], matchedPathspecs, detectRenames),
+        );
+        if (wholeScopedRes.exitCode === 0) {
+          for (const entry of parseGitNumstatZ(wholeScopedRes.stdout)) {
+            scopedNumstatByPath.set(entry.path, entry);
+          }
+        }
+      }
+    }
+
     const files: WorkspaceGitChangeFile[] = targetMeta.map((meta) => {
       const matched = diffByPath.get(meta.path);
-      const isBinary = meta.isBinary || Boolean(matched?.isBinary);
+      const scopedStat = scopedNumstatByPath.get(meta.path);
+      const isBinary = meta.isBinary || Boolean(scopedStat?.isBinary) || Boolean(matched?.isBinary);
       if (isBinary) {
         return {
           ...meta,
@@ -2887,22 +2922,29 @@ export class GitManager {
           hunks: [],
         };
       }
+      const statsPatch = scopedStat
+        ? { additions: scopedStat.additions, deletions: scopedStat.deletions }
+        : numstatMissingObjects && !captured.truncated && matched
+          ? { additions: matched.additions, deletions: matched.deletions }
+          : {};
       if (matched) {
         return {
           ...meta,
-          ...(numstatMissingObjects
-            ? { additions: matched.additions, deletions: matched.deletions }
-            : {}),
+          ...statsPatch,
           hunks: matched.hunks,
         };
       }
       if (!captured.truncated && !missingObjects) {
         return {
           ...meta,
+          ...statsPatch,
           hunks: [],
         };
       }
-      return meta;
+      return {
+        ...meta,
+        ...statsPatch,
+      };
     });
 
     const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0);

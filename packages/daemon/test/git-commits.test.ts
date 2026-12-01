@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -1285,5 +1286,187 @@ describe('Read-only workspace Git commits & single-commit diff endpoints', () =>
     expect(shallowStableDetail.diffUnavailable).toBe(true);
     expect(shallowStableDetail.diffUnavailableReason).toBe('shallow_boundary');
     expect(shallowStableDetail.files).toEqual([]);
+  });
+
+  it('keeps single-file and truncated additions/deletions invariant across preview limits on blob:none clones', async () => {
+    const originDir = initGitRepo('main');
+    git(originDir, ['config', 'uploadpack.allowfilter', 'true']);
+
+    writeFileSync(join(originDir, 'keep.txt'), 'keep v1\n', 'utf8');
+    writeFileSync(join(originDir, 'zzz-delete.txt'), 'to be deleted\nline 2\n', 'utf8');
+    writeFileSync(join(originDir, 'zzz-rename-src.txt'), 'a\nb\nc\nd\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Base commit']);
+    const c1Sha = git(originDir, ['rev-parse', 'HEAD']);
+    const deletedBlob = git(originDir, ['rev-parse', `${c1Sha}:zzz-delete.txt`]);
+
+    // Mixed commit: 3200-line Chinese file + 3200-line ASCII file sorting first + delete + modified rename
+    mkdirSync(join(originDir, '文档'), { recursive: true });
+    const lines3200 =
+      Array.from({ length: 3200 }, (_, i) => `变更记录行-${i + 1}`).join('\n') + '\n';
+    writeFileSync(join(originDir, '文档', '变更清单.txt'), lines3200, 'utf8');
+    writeFileSync(join(originDir, '000-big-local.txt'), lines3200, 'utf8');
+    git(originDir, ['rm', 'zzz-delete.txt']);
+    git(originDir, ['mv', 'zzz-rename-src.txt', 'zzz-rename-dst.txt']);
+    writeFileSync(join(originDir, 'zzz-rename-dst.txt'), 'a\nb\nc\nd\ne\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Mixed partial-clone commit with 3200-line local files']);
+    const c2Sha = git(originDir, ['rev-parse', 'HEAD']);
+    const c2RenameBlob = git(originDir, ['rev-parse', `${c2Sha}:zzz-rename-dst.txt`]);
+
+    // Advance HEAD modifying keep.txt & zzz-rename-dst.txt so c2RenameBlob is historical/missing,
+    // while 文档/变更清单.txt and 000-big-local.txt stay checked out locally in HEAD
+    writeFileSync(join(originDir, 'keep.txt'), 'keep v2\n', 'utf8');
+    writeFileSync(join(originDir, 'zzz-rename-dst.txt'), 'final renamed version\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Advance HEAD']);
+
+    const cloneParent = makeTempDir('24h-blobnone-numstat-');
+    const cloneDir = join(cloneParent, 'repo');
+    git(cloneParent, ['clone', '--filter=blob:none', pathToFileURL(originDir).href, cloneDir]);
+
+    const snapshotObjectStoreWithDigests = (dir: string) => {
+      const objRoot = join(dir, '.git', 'objects');
+      const packDir = join(objRoot, 'pack');
+      const packs = existsSync(packDir)
+        ? readdirSync(packDir)
+            .sort()
+            .map((name) => ({
+              name,
+              sha256: createHash('sha256').update(readFileSync(join(packDir, name))).digest('hex'),
+            }))
+        : [];
+      const loose: Array<{ path: string; sha256: string }> = [];
+      for (const entry of readdirSync(objRoot).sort()) {
+        if (/^[0-9a-f]{2}$/.test(entry)) {
+          for (const sub of readdirSync(join(objRoot, entry)).sort()) {
+            const rel = `${entry}/${sub}`;
+            loose.push({
+              path: rel,
+              sha256: createHash('sha256').update(readFileSync(join(objRoot, rel))).digest('hex'),
+            });
+          }
+        }
+      }
+      return { packs, loose };
+    };
+
+    const isLocal = (oid: string): boolean => {
+      try {
+        execFileSync('git', ['cat-file', '-e', oid], {
+          cwd: cloneDir,
+          env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+          stdio: 'ignore',
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const beforeStore = snapshotObjectStoreWithDigests(cloneDir);
+    expect(isLocal(deletedBlob)).toBe(false);
+    expect(isLocal(c2RenameBlob)).toBe(false);
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'BlobNone Scoped Numstat Repo',
+      repoPath: cloneDir,
+      defaultBranch: 'main',
+    });
+
+    const targetFile = '文档/变更清单.txt';
+    const cases: Array<{
+      label: string;
+      qs: string;
+      expectTruncated: boolean;
+      expectFullHunkLines: boolean;
+    }> = [
+      {
+        label: 'maxLines=2',
+        qs: `file=${encodeURIComponent(targetFile)}&maxLines=2`,
+        expectTruncated: true,
+        expectFullHunkLines: false,
+      },
+      {
+        label: 'maxLines=12',
+        qs: `file=${encodeURIComponent(targetFile)}&maxLines=12`,
+        expectTruncated: true,
+        expectFullHunkLines: false,
+      },
+      {
+        label: 'default (3000 lines)',
+        qs: `file=${encodeURIComponent(targetFile)}`,
+        expectTruncated: true,
+        expectFullHunkLines: false,
+      },
+      {
+        label: 'maxBytes=10',
+        qs: `file=${encodeURIComponent(targetFile)}&maxBytes=10`,
+        expectTruncated: true,
+        expectFullHunkLines: false,
+      },
+      {
+        label: 'maxLines=5000',
+        qs: `file=${encodeURIComponent(targetFile)}&maxLines=5000`,
+        expectTruncated: false,
+        expectFullHunkLines: true,
+      },
+    ];
+
+    const hunkLineCounts = new Map<string, number>();
+    for (const c of cases) {
+      const res = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}?${c.qs}`,
+      );
+      expect(res.status, `Expected 200 for ${c.label}`).toBe(200);
+      const body = (await res.json()) as WorkspaceGitCommitDetailResponse;
+      expect(body.diffUnavailable, `Unexpected diffUnavailable for ${c.label}`).toBeUndefined();
+      expect(body.commit.additions).toBeUndefined();
+      expect(body.commit.deletions).toBeUndefined();
+      expect(body.files).toHaveLength(1);
+      expect(body.files[0]?.path).toBe(targetFile);
+      expect(body.files[0]?.additions, `files[0].additions at ${c.label}`).toBe(3200);
+      expect(body.files[0]?.deletions, `files[0].deletions at ${c.label}`).toBe(0);
+      expect(body.totalAdditions, `totalAdditions at ${c.label}`).toBe(3200);
+      expect(body.totalDeletions, `totalDeletions at ${c.label}`).toBe(0);
+      expect(body.truncated, `truncated at ${c.label}`).toBe(c.expectTruncated);
+
+      const renderedAdds = (body.files[0]?.hunks ?? [])
+        .flatMap((h) => h.lines)
+        .filter((l) => l.kind === 'add').length;
+      hunkLineCounts.set(c.label, renderedAdds);
+      if (c.expectFullHunkLines) {
+        expect(renderedAdds).toBe(3200);
+      } else {
+        expect(renderedAdds).toBeLessThan(3200);
+      }
+    }
+
+    // Confirm rendered hunk line counts genuinely vary with preview limit while totals stay 3200
+    expect(hunkLineCounts.get('maxLines=2')!).toBeLessThan(hunkLineCounts.get('maxLines=12')!);
+    expect(hunkLineCounts.get('maxLines=12')!).toBeLessThan(
+      hunkLineCounts.get('default (3000 lines)')!,
+    );
+    expect(hunkLineCounts.get('default (3000 lines)')!).toBeLessThan(
+      hunkLineCounts.get('maxLines=5000')!,
+    );
+
+    // Whole-commit preview on partial clone must never report truncated patch counts (e.g. 6) as real totals
+    const wholeTruncRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}?maxLines=12`,
+    );
+    expect(wholeTruncRes.status).toBe(200);
+    const wholeTrunc = (await wholeTruncRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(wholeTrunc.diffUnavailable).toBe(true);
+    expect(wholeTrunc.diffUnavailableReason).toBe('missing_objects');
+    const localFirstFile = wholeTrunc.files.find((f) => f.path === '000-big-local.txt');
+    expect(localFirstFile?.additions).toBe(wholeTrunc.truncated ? 3200 : 0);
+    expect(localFirstFile?.deletions).toBe(0);
+
+    // Strictly zero lazy fetch: pack files, loose objects, and SHA-256 digests unchanged
+    expect(snapshotObjectStoreWithDigests(cloneDir)).toEqual(beforeStore);
+    expect(isLocal(deletedBlob)).toBe(false);
+    expect(isLocal(c2RenameBlob)).toBe(false);
   });
 });
