@@ -91,5 +91,23 @@ describe('GeneralSection launch-at-login preference toggle', () => {
       title: '更新开机自动启动设置失败',
       description: 'Permission denied on autostart dir',
     });
+
+    // Toggle ON resolves with mismatched launchAtLogin: false (e.g. unapplied update) -> rolls back & shows error toast, NEVER false success
+    setDesktopPreferences.mockResolvedValueOnce({
+      minimizeToTrayOnClose: true,
+      suspendWindowInTray: true,
+      launchAtLogin: false,
+    });
+    await act(async () => {
+      toggle!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(setDesktopPreferences).toHaveBeenLastCalledWith({ launchAtLogin: true });
+    expect(toggle!.getAttribute('aria-checked')).toBe('false');
+    expect(useAppStore.getState().toasts.at(-1)).toMatchObject({
+      tone: 'error',
+      title: '更新开机自动启动设置失败',
+    });
   });
 });

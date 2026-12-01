@@ -32,7 +32,7 @@ import {
   readClipboardAttachments,
 } from './attachments.js';
 import { BackgroundAlertWatcher } from './backgroundAlerts.js';
-import { applyLaunchAtLoginSetting, shouldStartHidden } from './autoLaunch.js';
+import { applyLaunchAtLoginSetting, hasHiddenLaunchArg, shouldStartHidden } from './autoLaunch.js';
 import {
   DEFAULT_DESKTOP_CONFIG,
   applyDesktopPreferencesPatch,
@@ -97,6 +97,7 @@ let isRecoveringMainWindow = false;
 let backgroundAlertWatcher: BackgroundAlertWatcher | null = null;
 let currentWindowBackgroundColor = DEFAULT_WINDOW_BACKGROUND_COLORS.dark;
 const rendererCrashRecovery = new RendererCrashRecovery();
+const crashedWindows = new WeakSet<BrowserWindow>();
 
 const quitController = createQuitController({
   shouldSkipConfirmation: () => shouldSkipQuitConfirmation({ commandLine: app.commandLine }),
@@ -232,10 +233,22 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
   }, TRAY_SUSPEND_GRACE_MS);
 }
 
-function createMainWindow(): BrowserWindow {
+type WindowShowMode = 'show' | 'hidden' | 'minimized';
+
+function isMainWindowCrashed(win: BrowserWindow): boolean {
+  if (crashedWindows.has(win)) return true;
+  try {
+    return Boolean(typeof win.webContents?.isCrashed === 'function' && win.webContents.isCrashed());
+  } catch {
+    return false;
+  }
+}
+
+function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) {
     return mainWindow;
   }
+  const initialShowMode: WindowShowMode = options?.showMode ?? 'show';
   cancelTrayWindowSuspend();
   isWindowSuspendedInTray = false;
   stopBackgroundAlertWatcher();
@@ -343,6 +356,14 @@ function createMainWindow(): BrowserWindow {
     if (revealed || mainWindow !== win || win.isDestroyed()) return;
     clearTimeout(revealTimer);
     revealed = true;
+    if (initialShowMode === 'hidden') {
+      scheduleTrayWindowSuspend(win);
+      return;
+    }
+    if (initialShowMode === 'minimized') {
+      win.minimize();
+      return;
+    }
     if (restored.isMaximized) {
       win.maximize();
     }
@@ -373,6 +394,8 @@ function createMainWindow(): BrowserWindow {
     scheduleTrayWindowSuspend(win);
   });
   win.on('show', () => {
+    clearTimeout(revealTimer);
+    revealed = true;
     cancelTrayWindowSuspend();
     isWindowSuspendedInTray = false;
     stopBackgroundAlertWatcher();
@@ -410,6 +433,7 @@ function createMainWindow(): BrowserWindow {
       isQuitting: quitController.isQuitting,
     });
     if (decision.action === 'ignore') return;
+    crashedWindows.add(win);
 
     console.error(
       `[24hours-electron] Renderer process gone (reason=${details.reason}, exitCode=${details.exitCode})`,
@@ -419,11 +443,32 @@ function createMainWindow(): BrowserWindow {
       console.error(
         `[24hours-electron] Renderer auto-recovery limit reached (${decision.maxAttempts} attempts within ${Math.round(decision.windowMs / 60_000)}m); stopping automatic window recreation. Background daemon and agent panes remain running.`,
       );
+      const hasTray = Boolean(appTray && !appTray.isDestroyed());
+      if (hasTray || process.platform === 'darwin') {
+        clearTimeout(revealTimer);
+        cancelWindowStateSave();
+        cancelTrayWindowSuspend();
+        mainWindow = null;
+        flushMainWindowState = null;
+        isWindowSuspendedInTray = true;
+        if (!win.isDestroyed()) {
+          win.destroy();
+        }
+        startBackgroundAlertWatcher();
+      }
       return;
     }
 
+    const recoveryShowMode: WindowShowMode = win.isMinimized()
+      ? 'minimized'
+      : (revealed ? !win.isVisible() : initialShowMode === 'hidden')
+        ? 'hidden'
+        : !revealed && initialShowMode === 'minimized'
+          ? 'minimized'
+          : 'show';
+
     console.error(
-      `[24hours-electron] Automatically recreating main window (recovery ${decision.attempt}/${decision.maxAttempts}) to reconnect to the running daemon.`,
+      `[24hours-electron] Automatically recreating main window (recovery ${decision.attempt}/${decision.maxAttempts}, mode=${recoveryShowMode}) to reconnect to the running daemon.`,
     );
     isRecoveringMainWindow = true;
     try {
@@ -432,7 +477,7 @@ function createMainWindow(): BrowserWindow {
       cancelTrayWindowSuspend();
       mainWindow = null;
       flushMainWindowState = null;
-      createMainWindow();
+      createMainWindow({ showMode: recoveryShowMode });
       if (!win.isDestroyed()) {
         win.destroy();
       }
@@ -471,7 +516,22 @@ function createMainWindow(): BrowserWindow {
 
 function ensureMainWindow(): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    return mainWindow;
+    if (!isMainWindowCrashed(mainWindow)) {
+      return mainWindow;
+    }
+    const deadWin = mainWindow;
+    isRecoveringMainWindow = true;
+    try {
+      mainWindow = null;
+      flushMainWindowState = null;
+      const nextWin = createMainWindow();
+      if (!deadWin.isDestroyed()) {
+        deadWin.destroy();
+      }
+      return nextWin;
+    } finally {
+      isRecoveringMainWindow = false;
+    }
   }
   return createMainWindow();
 }
@@ -737,7 +797,10 @@ async function confirmQuit(activePaneCount: number): Promise<boolean> {
 }
 
 if (gotSingleInstanceLock) {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
+    if (hasHiddenLaunchArg(commandLine)) {
+      return;
+    }
     // Never create a BrowserWindow before app.whenReady() finishes daemonBridge & IPC setup
     if (!isAppInitialized) {
       pendingSecondInstanceFocus = true;

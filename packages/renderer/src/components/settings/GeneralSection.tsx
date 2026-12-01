@@ -213,11 +213,19 @@ export function GeneralSection() {
     setTrayPrefSaving(true);
     try {
       const updated = await setPrefs({ launchAtLogin: next });
-      if (typeof updated?.launchAtLogin === 'boolean') {
-        setLaunchAtLogin(updated.launchAtLogin);
+      const actual =
+        typeof updated?.launchAtLogin === 'boolean' ? updated.launchAtLogin : undefined;
+      if (actual !== next) {
+        setLaunchAtLogin(actual ?? prev);
+        pushToast({
+          title: t('settings.general.launchAtLoginErrorToast'),
+          tone: 'error',
+        });
+        return;
       }
+      setLaunchAtLogin(actual);
       pushToast({
-        title: next
+        title: actual
           ? t('settings.general.launchAtLoginEnabledToast')
           : t('settings.general.launchAtLoginDisabledToast'),
         tone: 'info',

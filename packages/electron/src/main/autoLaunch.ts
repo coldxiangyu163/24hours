@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { app } from 'electron';
 import { APP_NAME } from '@24hours/shared';
 
@@ -21,12 +21,28 @@ export interface StartHiddenOptions {
   getLoginItemSettings?: () => LoginItemSettingsResult;
 }
 
-export interface AutoLaunchEnvironment {
-  platform?: NodeJS.Platform;
+export interface AutoLaunchArgsOptions {
+  isPackaged?: boolean;
+  appPath?: string;
+  argv?: readonly string[];
   env?: NodeJS.ProcessEnv;
+}
+
+export interface AutoLaunchEnvironment extends AutoLaunchArgsOptions {
+  platform?: NodeJS.Platform;
   homeDir?: string;
   execPath?: string;
   setLoginItemSettings?: (settings: LoginItemSettingsPayload) => void;
+  getLoginItemSettings?: (
+    options?: Electron.LoginItemSettingsOptions,
+  ) => LoginItemSettingsResult | undefined;
+}
+
+/**
+ * Checks whether an argv / commandLine array contains the `--hidden` silent launch flag.
+ */
+export function hasHiddenLaunchArg(argv: readonly string[] = process.argv): boolean {
+  return Array.isArray(argv) && argv.includes(HIDDEN_LAUNCH_ARG);
 }
 
 /**
@@ -35,7 +51,7 @@ export interface AutoLaunchEnvironment {
  */
 export function shouldStartHidden(options: StartHiddenOptions = {}): boolean {
   const argv = options.argv ?? process.argv;
-  if (argv.includes(HIDDEN_LAUNCH_ARG)) {
+  if (hasHiddenLaunchArg(argv)) {
     return true;
   }
 
@@ -53,6 +69,49 @@ export function shouldStartHidden(options: StartHiddenOptions = {}): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Resolves the launch arguments for autostart entries.
+ * - Packaged builds (or AppImage launches): `['--hidden']`.
+ * - Unpackaged source launches (`!app.isPackaged`): preserves the absolute app entry path
+ *   before `'--hidden'` so Electron launches 24hours instead of its default welcome screen.
+ */
+export function resolveAutoLaunchArgs(options: AutoLaunchArgsOptions = {}): string[] {
+  const env = options.env ?? process.env;
+  const isPackaged =
+    options.isPackaged ?? (Boolean(env.APPIMAGE?.trim()) || Boolean(app?.isPackaged));
+
+  if (isPackaged) {
+    return [HIDDEN_LAUNCH_ARG];
+  }
+
+  const explicitAppPath = options.appPath?.trim();
+  if (explicitAppPath) {
+    return [resolve(explicitAppPath), HIDDEN_LAUNCH_ARG];
+  }
+
+  const explicitArgvEntry =
+    options.argv && options.argv[1] && !options.argv[1].startsWith('-')
+      ? options.argv[1].trim()
+      : '';
+  if (explicitArgvEntry) {
+    return [resolve(explicitArgvEntry), HIDDEN_LAUNCH_ARG];
+  }
+
+  const runtimeAppPath =
+    typeof app?.getAppPath === 'function' ? app.getAppPath()?.trim() || '' : '';
+  if (runtimeAppPath) {
+    return [resolve(runtimeAppPath), HIDDEN_LAUNCH_ARG];
+  }
+
+  const fallbackArgvEntry =
+    process.argv[1] && !process.argv[1].startsWith('-') ? process.argv[1].trim() : '';
+  if (fallbackArgvEntry) {
+    return [resolve(fallbackArgvEntry), HIDDEN_LAUNCH_ARG];
+  }
+
+  return [HIDDEN_LAUNCH_ARG];
 }
 
 export function resolveLinuxAutostartDir(
@@ -103,15 +162,34 @@ export function resolveLinuxAutostartExecPath(
   return resolved;
 }
 
-export function buildLinuxAutostartDesktopEntry(execPath: string): string {
-  const escapedExec = escapeDesktopExecArg(execPath);
+/**
+ * Formats the Freedesktop `Exec=` command line.
+ * GLib/GIO (`gio launch`) checks `argv[0]` on disk before expanding `%%` field-code escapes,
+ * so executable paths containing `%` are wrapped via `/bin/sh -c 'exec "$@"' _` where `%%`
+ * expands cleanly to `%` in arguments and `exec "$@"` preserves all characters literally.
+ */
+export function formatDesktopExecLine(
+  execPath: string,
+  args: readonly string[] = [HIDDEN_LAUNCH_ARG],
+): string {
+  const tokens = execPath.includes('%')
+    ? ['/bin/sh', '-c', 'exec "$@"', '_', execPath, ...args]
+    : [execPath, ...args];
+  return tokens.map(escapeDesktopExecArg).join(' ');
+}
+
+export function buildLinuxAutostartDesktopEntry(
+  execPath: string,
+  args: readonly string[] = [HIDDEN_LAUNCH_ARG],
+): string {
+  const execLine = formatDesktopExecLine(execPath, args);
   return [
     '[Desktop Entry]',
     'Type=Application',
     'Version=1.0',
     `Name=${APP_NAME}`,
     'Comment=Multi-agent persistent terminal workbench',
-    `Exec=${escapedExec} ${HIDDEN_LAUNCH_ARG}`,
+    `Exec=${execLine}`,
     'Terminal=false',
     'StartupNotify=false',
     'X-GNOME-Autostart-enabled=true',
@@ -128,20 +206,63 @@ export function applyLaunchAtLoginSetting(
   options: AutoLaunchEnvironment = {},
 ): void {
   const platform = options.platform ?? process.platform;
+  const launchArgs = resolveAutoLaunchArgs({
+    isPackaged: options.isPackaged,
+    appPath: options.appPath,
+    argv: options.argv,
+    env: options.env,
+  });
 
   if (platform === 'darwin' || platform === 'win32') {
     const setSettings =
       options.setLoginItemSettings ??
-      ((settings: LoginItemSettingsPayload) => app.setLoginItemSettings(settings as Electron.Settings));
+      ((settings: LoginItemSettingsPayload) =>
+        app.setLoginItemSettings(settings as Electron.Settings));
+    const getSettings =
+      options.getLoginItemSettings ??
+      (options.setLoginItemSettings
+        ? undefined
+        : (query?: Electron.LoginItemSettingsOptions) =>
+            typeof app?.getLoginItemSettings === 'function'
+              ? query
+                ? app.getLoginItemSettings(query)
+                : app.getLoginItemSettings()
+              : undefined);
+
     try {
       setSettings({
         openAtLogin: enabled,
         openAsHidden: true,
-        args: [HIDDEN_LAUNCH_ARG],
+        args: launchArgs,
       });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`Failed to update system login item settings: ${detail}`);
+    }
+
+    if (getSettings) {
+      let verified: LoginItemSettingsResult | undefined;
+      try {
+        // On Windows, `args` must match what was passed to `setLoginItemSettings`.
+        verified = platform === 'win32' ? getSettings({ args: launchArgs }) : getSettings();
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to verify system login item settings: ${detail}`);
+      }
+
+      if (
+        verified &&
+        typeof verified.openAtLogin === 'boolean' &&
+        verified.openAtLogin !== enabled
+      ) {
+        const statusHint =
+          typeof verified.status === 'string' && verified.status
+            ? ` (status: ${verified.status})`
+            : '';
+        throw new Error(
+          `System login item setting did not take effect (expected openAtLogin=${enabled}, got ${verified.openAtLogin}${statusHint}).`,
+        );
+      }
     }
     return;
   }
@@ -164,7 +285,7 @@ export function applyLaunchAtLoginSetting(
     }
 
     const execPath = resolveLinuxAutostartExecPath(env, options.execPath ?? process.execPath);
-    const content = buildLinuxAutostartDesktopEntry(execPath);
+    const content = buildLinuxAutostartDesktopEntry(execPath, launchArgs);
     const tmpPath = `${desktopPath}.${process.pid}.tmp`;
     try {
       mkdirSync(dirname(desktopPath), { recursive: true });

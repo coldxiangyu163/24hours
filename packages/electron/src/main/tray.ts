@@ -363,7 +363,10 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
 
     const toggleWindow = () => {
       const win = callbacks.getMainWindow();
-      if (win && !win.isDestroyed()) {
+      const isCrashed = Boolean(
+        win && typeof win.webContents?.isCrashed === 'function' && win.webContents.isCrashed(),
+      );
+      if (win && !win.isDestroyed() && !isCrashed) {
         if (win.isVisible() && !win.isMinimized()) {
           win.hide();
         } else {
@@ -372,7 +375,10 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
           win.focus();
         }
       } else {
-        callbacks.ensureMainWindow();
+        const nextWin = callbacks.ensureMainWindow();
+        if (!nextWin.isVisible()) nextWin.show();
+        if (nextWin.isMinimized()) nextWin.restore();
+        nextWin.focus();
       }
     };
 
