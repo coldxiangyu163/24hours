@@ -127,9 +127,11 @@ import {
 import {
   DEFAULT_DESKTOP_CONFIG,
   loadDesktopConfig,
+  normalizeDaemonTargetConfig,
   saveDesktopConfig,
   type DesktopConfig,
 } from '../src/main/config.js';
+import { DaemonBridge } from '../src/main/daemonBridge.js';
 import {
   buildApplicationMenuTemplate,
   getQuitDialogStrings,
@@ -314,6 +316,137 @@ describe('Electron desktop config security & tray preferences', () => {
       configPath,
     );
     expect(loadDesktopConfig(configPath).suspendWindowInTray).toBe(true);
+  });
+
+  it('persists custom loopback forwarded remote targets across restart without falling back to 24042 or spawning an embedded daemon', async () => {
+    const configPath = join(tempDir, 'forwarded-daemon-config.json');
+
+    // 1. Switch to SSH-forwarded loopback port (127.0.0.1:24043) in remote mode
+    const remoteIp = normalizeDaemonTargetConfig(
+      { mode: 'remote', url: 'http://127.0.0.1:24043/', authToken: ' tunnel-tok ' },
+      DEFAULT_DESKTOP_CONFIG.daemon,
+    );
+    expect(remoteIp).toMatchObject({
+      mode: 'remote',
+      url: 'http://127.0.0.1:24043',
+      authToken: 'tunnel-tok',
+    });
+    saveDesktopConfig({ ...structuredClone(DEFAULT_DESKTOP_CONFIG), daemon: remoteIp }, configPath);
+    const reloadedIp = loadDesktopConfig(configPath);
+    expect(reloadedIp.daemon.mode).toBe('remote');
+    expect(reloadedIp.daemon.url).toBe('http://127.0.0.1:24043');
+    expect(reloadedIp.daemon.authToken).toBe('tunnel-tok');
+
+    // Restarting when the SSH tunnel is down must stay remote and NEVER launch an embedded daemon
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ECONNREFUSED'));
+    try {
+      const bridge = new DaemonBridge(tempDir);
+      const info = await bridge.startOrConnect(reloadedIp.daemon, { respectEnvOverrides: false });
+      expect(info.mode).toBe('remote');
+      expect(info.embedded).toBe(false);
+      expect(info.connected).toBe(false);
+      expect(info.url).toBe('http://127.0.0.1:24043');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // 2. Switch to localhost:24043 in remote mode
+    const remoteLocalhost = normalizeDaemonTargetConfig(
+      { mode: 'remote', url: 'http://localhost:24043' },
+      reloadedIp.daemon,
+    );
+    saveDesktopConfig(
+      { ...structuredClone(DEFAULT_DESKTOP_CONFIG), daemon: remoteLocalhost },
+      configPath,
+    );
+    const reloadedLocalhost = loadDesktopConfig(configPath);
+    expect(reloadedLocalhost.daemon.mode).toBe('remote');
+    expect(reloadedLocalhost.daemon.url).toBe('http://localhost:24043');
+
+    // 3. Switch back to default local daemon (127.0.0.1:24042)
+    const backToLocal = normalizeDaemonTargetConfig(
+      { mode: 'local', url: 'http://127.0.0.1:24042' },
+      reloadedLocalhost.daemon,
+    );
+    expect(backToLocal).toEqual({
+      mode: 'local',
+      url: undefined,
+      authToken: undefined,
+      host: '127.0.0.1',
+      port: 24042,
+    });
+    saveDesktopConfig({ ...structuredClone(DEFAULT_DESKTOP_CONFIG), daemon: backToLocal }, configPath);
+    expect(loadDesktopConfig(configPath).daemon).toMatchObject({
+      mode: 'local',
+      host: '127.0.0.1',
+      port: 24042,
+    });
+  });
+
+  it('parses hostname and port from target.url even when mode is local, and rejects invalid ports/protocols', () => {
+    const configPath = join(tempDir, 'local-url-port-config.json');
+
+    const localFromIpUrl = normalizeDaemonTargetConfig(
+      { mode: 'local', url: 'http://127.0.0.1:24043' },
+      DEFAULT_DESKTOP_CONFIG.daemon,
+    );
+    expect(localFromIpUrl).toEqual({
+      mode: 'local',
+      url: undefined,
+      authToken: undefined,
+      host: '127.0.0.1',
+      port: 24043,
+    });
+    saveDesktopConfig(
+      { ...structuredClone(DEFAULT_DESKTOP_CONFIG), daemon: localFromIpUrl },
+      configPath,
+    );
+    expect(loadDesktopConfig(configPath).daemon).toMatchObject({
+      mode: 'local',
+      host: '127.0.0.1',
+      port: 24043,
+    });
+
+    const localFromHostUrl = normalizeDaemonTargetConfig(
+      { mode: 'local', url: 'http://localhost:24044/', authToken: 'local-tok' },
+      localFromIpUrl,
+    );
+    expect(localFromHostUrl).toEqual({
+      mode: 'local',
+      url: undefined,
+      authToken: 'local-tok',
+      host: 'localhost',
+      port: 24044,
+    });
+
+    // Explicit host/port take precedence over URL if both are provided
+    expect(
+      normalizeDaemonTargetConfig(
+        { mode: 'local', url: 'http://127.0.0.1:24043', host: 'localhost', port: 24055 },
+        DEFAULT_DESKTOP_CONFIG.daemon,
+      ),
+    ).toMatchObject({
+      mode: 'local',
+      host: 'localhost',
+      port: 24055,
+    });
+
+    // Invalid ports and protocols throw instead of silently falling back to 24042
+    expect(() =>
+      normalizeDaemonTargetConfig({ mode: 'local', url: 'http://127.0.0.1:0' }),
+    ).toThrow(/1 and 65535/);
+    expect(() =>
+      normalizeDaemonTargetConfig({ mode: 'local', port: 0 }),
+    ).toThrow(/1 and 65535/);
+    expect(() =>
+      normalizeDaemonTargetConfig({ mode: 'local', port: 70000 }),
+    ).toThrow(/1 and 65535/);
+    expect(() =>
+      normalizeDaemonTargetConfig({ mode: 'local', url: 'ftp://127.0.0.1:24043' }),
+    ).toThrow(/http:\/\/ or https:\/\//);
+    expect(() =>
+      normalizeDaemonTargetConfig({ mode: 'remote', url: 'ws://127.0.0.1:24043' }),
+    ).toThrow(/http:\/\/ or https:\/\//);
   });
 });
 

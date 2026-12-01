@@ -45,6 +45,104 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function parseValidPort(raw: unknown): number | undefined {
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 1 || raw > 65535) return undefined;
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (parsed >= 1 && parsed <= 65535) return parsed;
+  }
+  return undefined;
+}
+
+/**
+ * Normalizes and validates an incoming `DAEMON_SET_TARGET` IPC payload before persisting
+ * to `desktop-config.json` and switching `DaemonBridge`.
+ *
+ * - `mode: 'remote'` requires a valid `http://` or `https://` URL and preserves its full URL/port.
+ * - `mode: 'local'` parses `target.url` (when supplied) for `hostname` and `port` (1..65535)
+ *   so custom local ports are never silently dropped back to 24042.
+ */
+export function normalizeDaemonTargetConfig(
+  target: DaemonTargetConfig | undefined,
+  current: DaemonTargetConfig = DEFAULT_DESKTOP_CONFIG.daemon,
+): DaemonTargetConfig {
+  const mode = target?.mode === 'remote' ? 'remote' : 'local';
+  const authToken = target?.authToken?.trim() || undefined;
+  const fallbackHost = current.host?.trim() || DEFAULT_DAEMON_HOST;
+  const fallbackPort = parseValidPort(current.port) ?? DEFAULT_DAEMON_PORT;
+
+  if (target?.port !== undefined && parseValidPort(target.port) === undefined) {
+    throw new Error('Daemon port must be an integer between 1 and 65535.');
+  }
+  const explicitPort = parseValidPort(target?.port);
+  const explicitHost = target?.host?.trim() || undefined;
+
+  if (mode === 'remote') {
+    const rawUrl = target?.url?.trim() ?? '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error('Remote daemon URL must be a valid http:// or https:// URL.');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Remote daemon URL must use http:// or https://.');
+    }
+    if (parsed.port && parseValidPort(parsed.port) === undefined) {
+      throw new Error('Remote daemon port must be an integer between 1 and 65535.');
+    }
+    return {
+      mode: 'remote',
+      url: rawUrl.replace(/\/+$/, ''),
+      authToken,
+      host: explicitHost || fallbackHost,
+      port: explicitPort ?? fallbackPort,
+    };
+  }
+
+  let urlHost: string | undefined;
+  let urlPort: number | undefined;
+  const rawUrl = target?.url?.trim() ?? '';
+  if (rawUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error('Local daemon URL must be a valid http:// or https:// URL.');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Local daemon URL must use http:// or https://.');
+    }
+    if (parsed.hostname) {
+      urlHost = parsed.hostname;
+    }
+    if (parsed.port) {
+      const parsedUrlPort = parseValidPort(parsed.port);
+      if (parsedUrlPort === undefined) {
+        throw new Error('Local daemon port must be an integer between 1 and 65535.');
+      }
+      urlPort = parsedUrlPort;
+    } else if (parsed.protocol === 'http:') {
+      urlPort = 80;
+    } else if (parsed.protocol === 'https:') {
+      urlPort = 443;
+    }
+  }
+
+  return {
+    mode: 'local',
+    url: undefined,
+    authToken,
+    host: explicitHost || urlHost || fallbackHost,
+    port: explicitPort ?? urlPort ?? fallbackPort,
+  };
+}
+
 export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): DesktopConfig {
   try {
     if (!existsSync(configPath)) {

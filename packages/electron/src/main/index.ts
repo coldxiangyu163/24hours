@@ -36,6 +36,7 @@ import {
   DEFAULT_DESKTOP_CONFIG,
   getDesktopConfigPath,
   loadDesktopConfig,
+  normalizeDaemonTargetConfig,
   resolveVisibleWindowBounds,
   saveDesktopConfig,
   type DesktopConfig,
@@ -519,30 +520,7 @@ function registerIpcHandlers(): void {
       if (!daemonBridge) {
         throw new Error('Daemon bridge not initialized.');
       }
-      const mode = target?.mode === 'remote' ? 'remote' : 'local';
-      let normalizedUrl: string | undefined;
-
-      if (mode === 'remote') {
-        const rawUrl = target.url?.trim() ?? '';
-        let parsed: URL;
-        try {
-          parsed = new URL(rawUrl);
-        } catch {
-          throw new Error('Remote daemon URL must be a valid http:// or https:// URL.');
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          throw new Error('Remote daemon URL must use http:// or https://.');
-        }
-        normalizedUrl = rawUrl.replace(/\/+$/, '');
-      }
-
-      const nextTarget: DaemonTargetConfig = {
-        mode,
-        url: normalizedUrl,
-        authToken: target?.authToken?.trim() || undefined,
-        host: target?.host?.trim() || desktopConfig.daemon.host,
-        port: target?.port ?? desktopConfig.daemon.port,
-      };
+      const nextTarget = normalizeDaemonTargetConfig(target, desktopConfig.daemon);
 
       desktopConfig = {
         ...desktopConfig,
