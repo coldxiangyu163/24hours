@@ -4,6 +4,9 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './index.css';
 import { App } from './App';
+import { applyRendererPlatformAttribute } from './utils/platform';
+
+applyRendererPlatformAttribute();
 
 const container = document.getElementById('root');
 if (!container) {

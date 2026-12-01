@@ -102,6 +102,7 @@ const STORAGE_KEYS = {
   railCollapsed: '24hours:railCollapsed',
   uiFontSize: '24hours:uiFontSize',
   terminalFontSize: '24hours:terminalFontSize',
+  terminalRenderer: '24hours:terminalRenderer',
   changesDrawerOpen: '24hours:changesDrawerOpen',
   companionDrawerTab: '24hours:companionDrawerTab',
 } as const;
@@ -114,6 +115,20 @@ function clampUiFontSize(size: number): number {
 export const DEFAULT_TERMINAL_FONT_SIZE = 13;
 export const MIN_TERMINAL_FONT_SIZE = 10;
 export const MAX_TERMINAL_FONT_SIZE = 22;
+
+export type TerminalRendererMode = 'auto' | 'webgl' | 'dom';
+export const DEFAULT_TERMINAL_RENDERER: TerminalRendererMode = 'auto';
+const VALID_TERMINAL_RENDERERS: ReadonlySet<string> = new Set(['auto', 'webgl', 'dom']);
+
+export function normalizeTerminalRendererMode(raw: unknown): TerminalRendererMode {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (VALID_TERMINAL_RENDERERS.has(trimmed)) {
+      return trimmed as TerminalRendererMode;
+    }
+  }
+  return DEFAULT_TERMINAL_RENDERER;
+}
 
 function clampTerminalFontSize(size: number): number {
   if (!Number.isFinite(size)) return DEFAULT_TERMINAL_FONT_SIZE;
@@ -325,6 +340,10 @@ function resolveInitialTerminalFontSize(): number {
   return clampTerminalFontSize(Number(saved));
 }
 
+function resolveInitialTerminalRenderer(): TerminalRendererMode {
+  return normalizeTerminalRendererMode(readStorage(STORAGE_KEYS.terminalRenderer));
+}
+
 export function syncNativeWindowTheme(presetId: ThemePresetId): void {
   if (typeof window === 'undefined') return;
   const setWindowTheme = window.twentyFourHours?.setWindowTheme;
@@ -385,6 +404,7 @@ export interface AppState {
   companionDrawerTab: CompanionDrawerTab;
   uiFontSize: number;
   terminalFontSize: number;
+  terminalRenderer: TerminalRendererMode;
   focusedPaneId: string | null;
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
@@ -444,6 +464,7 @@ export interface AppState {
   setTerminalFontSize: (size: number) => void;
   adjustTerminalFontSize: (delta: number) => void;
   resetTerminalFontSize: () => void;
+  setTerminalRenderer: (mode: TerminalRendererMode) => void;
   jumpToPane: (paneId: string) => void;
   navigateToWorkspace: (workspaceId: string | undefined, navigate: () => void) => Promise<void>;
   jumpToWorkspacePane: (workspaceId: string, paneId: string) => Promise<void>;
@@ -1102,6 +1123,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   companionDrawerTab: 'changes',
   uiFontSize: initialUiFontSize,
   terminalFontSize: resolveInitialTerminalFontSize(),
+  terminalRenderer: resolveInitialTerminalRenderer(),
   focusedPaneId: null,
   maximizedPaneId: null,
   selectedTaskId: null,
@@ -1328,6 +1350,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   resetTerminalFontSize: () => {
     get().setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
+  },
+
+  setTerminalRenderer: (mode) => {
+    const normalized = normalizeTerminalRendererMode(mode);
+    writeStorage(STORAGE_KEYS.terminalRenderer, normalized);
+    set({ terminalRenderer: normalized });
   },
 
   jumpToPane: (paneId) => {

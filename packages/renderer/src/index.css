@@ -178,9 +178,28 @@ body,
 }
 
 .font-mono-code {
-  font-family: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  font-family:
+    'JetBrains Mono Variable', 'JetBrains Mono', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    'PingFang SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', ui-monospace, monospace;
   font-feature-settings: 'liga' 0, 'calt' 0;
   font-variant-ligatures: none;
+}
+
+/* Windows DirectWrite ClearType restoration and hinted Windows font stacks (macOS/Linux untouched) */
+[data-platform='win32'],
+[data-platform='win32'] body,
+[data-platform='win32'] #root {
+  font-family:
+    'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Inter Variable', 'Inter',
+    'Noto Sans SC', sans-serif;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
+}
+
+[data-platform='win32'] .font-mono-code {
+  font-family:
+    'Cascadia Mono', 'JetBrains Mono Variable', 'JetBrains Mono', 'Consolas',
+    'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace;
 }
 
 .tabular-nums {
