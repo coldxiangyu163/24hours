@@ -64,10 +64,14 @@ export type GitCommandRunner = (
 const READ_ONLY_GIT_ENV: NodeJS.ProcessEnv = {
   GIT_NO_LAZY_FETCH: '1',
   GIT_TERMINAL_PROMPT: '0',
+  LC_ALL: 'C',
+  LANG: 'C',
+  LC_MESSAGES: 'C',
+  LANGUAGE: 'C',
 };
 
 const MISSING_GIT_OBJECT_PATTERN =
-  /could not fetch|promisor|lazy fetch|bad object|unable to read|missing (?:blob|tree|object)|invalid object|did not send all necessary objects/i;
+  /could not fetch|promisor|lazy fetch|bad object|unable to read|could not read|missing (?:blob|tree|object)|invalid object|did not send all necessary objects/i;
 
 function isMissingGitObjectError(stderr: string): boolean {
   return MISSING_GIT_OBJECT_PATTERN.test(stderr);
@@ -1089,6 +1093,24 @@ export class GitManager {
       }
     }
     return existing;
+  }
+
+  private async hasMissingCommitTree(
+    gitRoot: string,
+    shas: readonly string[],
+  ): Promise<boolean> {
+    for (const sha of shas) {
+      const check = await this.gitRead(gitRoot, [
+        'cat-file',
+        '-e',
+        '--end-of-options',
+        `${sha}^{tree}`,
+      ]);
+      if (check.exitCode !== 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private async isGitRepoReadOnly(dir: string): Promise<boolean> {
@@ -2401,6 +2423,7 @@ export class GitManager {
       statsUnavailable = true;
       logRes = await this.gitRead(gitRoot, [
         'log',
+        '--no-patch',
         '--no-color',
         '-z',
         `--skip=${skip}`,
@@ -2438,29 +2461,70 @@ export class GitManager {
     }
     const existingFirstParents = await this.findLocalCommits(gitRoot, firstParentsToCheck);
 
-    const commits: WorkspaceGitCommitSummary[] = pageCommits.map((commit) => {
-      const realParents = realParentsMap.get(commit.sha) ?? commit.parents;
-      const isShallowBoundary =
-        realParents.length > 0 && !existingFirstParents.has(realParents[0]!);
-      if (isShallowBoundary) {
+    const commits: WorkspaceGitCommitSummary[] = await Promise.all(
+      pageCommits.map(async (commit) => {
+        const realParents = realParentsMap.get(commit.sha) ?? commit.parents;
+        const firstRealParent = realParents[0];
+        const isShallowGrafted =
+          realParents.length > 0 &&
+          (commit.parents[0] !== firstRealParent || !existingFirstParents.has(firstRealParent!));
+
+        if (!isShallowGrafted) {
+          return {
+            ...commit,
+            parents: realParents,
+            isMerge: realParents.length > 1,
+          };
+        }
+
+        // Shallow graft boundary: NEVER trust git log's empty-tree stats.
         const {
           filesChanged: _fc,
           additions: _add,
           deletions: _del,
-          ...rest
+          ...baseCommit
         } = commit;
+
+        if (!statsUnavailable && firstRealParent && existingFirstParents.has(firstRealParent)) {
+          const recomputeRes = await this.gitRead(gitRoot, [
+            'diff-tree',
+            '-M',
+            '--no-commit-id',
+            '-r',
+            '--numstat',
+            '-z',
+            firstRealParent,
+            commit.sha,
+          ]);
+          if (recomputeRes.exitCode === 0) {
+            const recomputedStats = parseGitNumstatZ(recomputeRes.stdout);
+            let additions = 0;
+            let deletions = 0;
+            for (const stat of recomputedStats) {
+              additions += stat.additions;
+              deletions += stat.deletions;
+            }
+            return {
+              ...baseCommit,
+              parents: realParents,
+              isMerge: realParents.length > 1,
+              filesChanged: recomputedStats.length,
+              additions,
+              deletions,
+            };
+          }
+          if (isMissingGitObjectError(recomputeRes.stderr)) {
+            statsUnavailable = true;
+          }
+        }
+
         return {
-          ...rest,
+          ...baseCommit,
           parents: realParents,
           isMerge: realParents.length > 1,
         };
-      }
-      return {
-        ...commit,
-        parents: realParents,
-        isMerge: realParents.length > 1,
-      };
-    });
+      }),
+    );
 
     return {
       workspaceId: workspace.id,
@@ -2546,8 +2610,9 @@ export class GitManager {
 
     const [showRes, rawCommitRes] = await Promise.all([
       this.gitRead(gitRoot, [
-        'show',
-        '-s',
+        'log',
+        '-1',
+        '--no-patch',
         '--no-color',
         '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b',
         '--end-of-options',
@@ -2636,27 +2701,39 @@ export class GitManager {
     ]);
 
     let missingObjects = false;
-    if (nameStatusRes.exitCode !== 0 && isMissingGitObjectError(nameStatusRes.stderr)) {
-      missingObjects = true;
-      // Retry without rename detection (tree-only) so partial blob:none clones still keep file list
-      nameStatusRes = await this.gitRead(
-        gitRoot,
-        buildDiffTreeArgs(['--name-status', '-z'], undefined, false),
-      );
-      if (nameStatusRes.exitCode !== 0 && isMissingGitObjectError(nameStatusRes.stderr)) {
-        return {
-          workspaceId: workspace.id,
-          ...(opts.paneId ? { paneId: opts.paneId } : {}),
-          cwd: targetDir,
-          commit: commitMeta,
-          files: [],
-          totalAdditions: 0,
-          totalDeletions: 0,
-          truncated: false,
-          diffUnavailable: true,
-          diffUnavailableReason: 'missing_objects',
-          generatedAt,
-        };
+    let detectRenames = true;
+    if (nameStatusRes.exitCode !== 0) {
+      const treeMissing =
+        !isMissingGitObjectError(nameStatusRes.stderr) &&
+        (await this.hasMissingCommitTree(gitRoot, revArgs));
+      if (isMissingGitObjectError(nameStatusRes.stderr) || treeMissing) {
+        missingObjects = true;
+        detectRenames = false;
+        // Retry without rename detection (tree-only) so partial blob:none clones still keep file list
+        nameStatusRes = await this.gitRead(
+          gitRoot,
+          buildDiffTreeArgs(['--name-status', '-z'], undefined, false),
+        );
+        if (
+          nameStatusRes.exitCode !== 0 &&
+          (isMissingGitObjectError(nameStatusRes.stderr) ||
+            treeMissing ||
+            (await this.hasMissingCommitTree(gitRoot, revArgs)))
+        ) {
+          return {
+            workspaceId: workspace.id,
+            ...(opts.paneId ? { paneId: opts.paneId } : {}),
+            cwd: targetDir,
+            commit: commitMeta,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+            truncated: false,
+            diffUnavailable: true,
+            diffUnavailableReason: 'missing_objects',
+            generatedAt,
+          };
+        }
       }
     }
 
@@ -2669,7 +2746,10 @@ export class GitManager {
     }
 
     const numstatMissingObjects =
-      numstatRes.exitCode !== 0 && isMissingGitObjectError(numstatRes.stderr);
+      numstatRes.exitCode !== 0 &&
+      (isMissingGitObjectError(numstatRes.stderr) ||
+        missingObjects ||
+        (await this.hasMissingCommitTree(gitRoot, revArgs)));
     if (numstatMissingObjects) {
       missingObjects = true;
     }
@@ -2753,6 +2833,7 @@ export class GitManager {
           '--unified=3',
         ],
         pathspecs,
+        detectRenames,
       ),
     ];
 
@@ -2763,7 +2844,11 @@ export class GitManager {
     });
 
     if (captured.exitCode !== 0 && !captured.truncated) {
-      if (isMissingGitObjectError(captured.stderr) || missingObjects) {
+      if (
+        isMissingGitObjectError(captured.stderr) ||
+        missingObjects ||
+        (await this.hasMissingCommitTree(gitRoot, revArgs))
+      ) {
         return {
           workspaceId: workspace.id,
           ...(opts.paneId ? { paneId: opts.paneId } : {}),
@@ -2833,7 +2918,7 @@ export class GitManager {
       totalDeletions,
       truncated: captured.truncated,
       ...(captured.truncatedReason ? { truncatedReason: captured.truncatedReason } : {}),
-      ...(missingObjects
+      ...(missingObjects && (!validatedFile || captured.exitCode !== 0)
         ? { diffUnavailable: true, diffUnavailableReason: 'missing_objects' as const }
         : {}),
       generatedAt,

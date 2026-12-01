@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -855,5 +864,426 @@ describe('Read-only workspace Git commits & single-commit diff endpoints', () =>
     expect(detail.files).toHaveLength(1);
     expect(detail.files[0]?.path).toBe('sha256.txt');
     expect(detail.files[0]?.hunks?.[0]?.lines.map((l) => l.content)).toContain('hello sha256');
+  });
+
+  it('returns 200 missing_objects without lazy fetch on tree:0 partial clone historical commits', async () => {
+    const originDir = initGitRepo('main');
+    git(originDir, ['config', 'uploadpack.allowfilter', 'true']);
+
+    writeFileSync(join(originDir, 'a.txt'), 'v1\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Initial commit']);
+    const c1Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    writeFileSync(join(originDir, 'a.txt'), 'v2\n', 'utf8');
+    writeFileSync(join(originDir, 'b.txt'), 'added in c2\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', '历史提交：修改并新增文件', '-m', '历史正文说明']);
+    const c2Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    writeFileSync(join(originDir, 'a.txt'), 'v3\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Latest HEAD commit']);
+    const c3Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    const cloneParent = makeTempDir('24h-tree0-clone-');
+    const cloneDir = join(cloneParent, 'repo');
+    git(cloneParent, ['clone', '--filter=tree:0', pathToFileURL(originDir).href, cloneDir]);
+
+    const snapshotObjectStore = (dir: string) => {
+      const objRoot = join(dir, '.git', 'objects');
+      const packDir = join(objRoot, 'pack');
+      const packs = existsSync(packDir) ? readdirSync(packDir).sort() : [];
+      const loose: string[] = [];
+      for (const entry of readdirSync(objRoot)) {
+        if (/^[0-9a-f]{2}$/.test(entry)) {
+          for (const sub of readdirSync(join(objRoot, entry))) {
+            loose.push(`${entry}/${sub}`);
+          }
+        }
+      }
+      loose.sort();
+      return { packs, loose };
+    };
+
+    const beforeStore = snapshotObjectStore(cloneDir);
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'Tree0 Partial Repo',
+      repoPath: cloneDir,
+      defaultBranch: 'main',
+    });
+
+    // List degrades cleanly without fetching missing trees
+    const listRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=10`);
+    expect(listRes.status).toBe(200);
+    const list = (await listRes.json()) as WorkspaceGitCommitsResponse;
+    expect(list.statsUnavailable).toBe(true);
+    expect(list.commits.map((c) => c.sha)).toEqual([c3Sha, c2Sha, c1Sha]);
+    expect(list.commits[1]?.subject).toBe('历史提交：修改并新增文件');
+    expect(list.commits[1]?.body).toBe('历史正文说明');
+
+    // Non-HEAD historical commit detail returns 200 + metadata + missing_objects (never 409 GIT_SHOW_FAILED)
+    const histRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}`,
+    );
+    expect(histRes.status).toBe(200);
+    const hist = (await histRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(hist.commit.sha).toBe(c2Sha);
+    expect(hist.commit.subject).toBe('历史提交：修改并新增文件');
+    expect(hist.commit.body).toBe('历史正文说明');
+    expect(hist.commit.parents).toEqual([c1Sha]);
+    expect(hist.files).toEqual([]);
+    expect(hist.diffUnavailable).toBe(true);
+    expect(hist.diffUnavailableReason).toBe('missing_objects');
+
+    // HEAD commit whose parent tree is missing also returns 200 missing_objects
+    const headRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c3Sha)}`,
+    );
+    expect(headRes.status).toBe(200);
+    const headDetail = (await headRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(headDetail.commit.sha).toBe(c3Sha);
+    expect(headDetail.diffUnavailable).toBe(true);
+    expect(headDetail.diffUnavailableReason).toBe('missing_objects');
+
+    // Object store remained strictly read-only
+    expect(snapshotObjectStore(cloneDir)).toEqual(beforeStore);
+  });
+
+  it('handles blob:none commits with add+delete and modified rename without 409 or lazy fetch', async () => {
+    const originDir = initGitRepo('main');
+    git(originDir, ['config', 'uploadpack.allowfilter', 'true']);
+
+    writeFileSync(join(originDir, 'keep.txt'), 'keep v1\n', 'utf8');
+    writeFileSync(join(originDir, 'delete-me.txt'), 'removed line 1\nremoved line 2\n', 'utf8');
+    writeFileSync(join(originDir, 'rename-src.txt'), 'line 1\nline 2\nline 3\nline 4\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Base files']);
+    const c1Sha = git(originDir, ['rev-parse', 'HEAD']);
+    const deletedBlob = git(originDir, ['rev-parse', `${c1Sha}:delete-me.txt`]);
+
+    // Commit 2: simultaneous delete + add + modified rename (triggers git show -s rename probe bug)
+    git(originDir, ['rm', 'delete-me.txt']);
+    writeFileSync(join(originDir, 'brand-new.txt'), 'checked out at HEAD\n', 'utf8');
+    git(originDir, ['mv', 'rename-src.txt', 'rename-dst.txt']);
+    writeFileSync(
+      join(originDir, 'rename-dst.txt'),
+      'line 1\nline 2\nline 3\nline 4\nmodified rename line 5\n',
+      'utf8',
+    );
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Add, delete, and modified rename']);
+    const c2Sha = git(originDir, ['rev-parse', 'HEAD']);
+    const c2RenamedBlob = git(originDir, ['rev-parse', `${c2Sha}:rename-dst.txt`]);
+
+    // Commit 3 modifies keep.txt and rename-dst.txt (so c2RenamedBlob is historical, while brand-new.txt stays in HEAD)
+    writeFileSync(join(originDir, 'keep.txt'), 'keep v2\n', 'utf8');
+    writeFileSync(join(originDir, 'rename-dst.txt'), 'final rename content\n', 'utf8');
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Advance HEAD']);
+
+    const cloneParent = makeTempDir('24h-blobnone-adddel-');
+    const cloneDir = join(cloneParent, 'repo');
+    git(cloneParent, ['clone', '--filter=blob:none', pathToFileURL(originDir).href, cloneDir]);
+
+    const packDir = join(cloneDir, '.git', 'objects', 'pack');
+    const listPacks = () => readdirSync(packDir).sort();
+    const isLocal = (oid: string): boolean => {
+      try {
+        execFileSync('git', ['cat-file', '-e', oid], {
+          cwd: cloneDir,
+          env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+          stdio: 'ignore',
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const packsBefore = listPacks();
+    expect(isLocal(deletedBlob)).toBe(false);
+    expect(isLocal(c2RenamedBlob)).toBe(false);
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'BlobNone AddDel Rename Repo',
+      repoPath: cloneDir,
+      defaultBranch: 'main',
+    });
+
+    // Whole commit detail: 200 + complete tree-level file list + missing_objects, zero lazy fetch
+    const detailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}`,
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(detail.commit.sha).toBe(c2Sha);
+    expect(detail.commit.parents).toEqual([c1Sha]);
+    expect(detail.diffUnavailable).toBe(true);
+    expect(detail.diffUnavailableReason).toBe('missing_objects');
+    expect(detail.files.map((f) => f.path).sort()).toEqual([
+      'brand-new.txt',
+      'delete-me.txt',
+      'rename-dst.txt',
+      'rename-src.txt',
+    ]);
+    expect(listPacks()).toEqual(packsBefore);
+    expect(isLocal(deletedBlob)).toBe(false);
+    expect(isLocal(c2RenamedBlob)).toBe(false);
+
+    // Single-file fetch for missing blob returns 200 + missing_objects
+    const delFileRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}?file=delete-me.txt`,
+    );
+    expect(delFileRes.status).toBe(200);
+    const delFile = (await delFileRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(delFile.diffUnavailable).toBe(true);
+    expect(delFile.diffUnavailableReason).toBe('missing_objects');
+    expect(listPacks()).toEqual(packsBefore);
+
+    // Single-file fetch for locally checked-out blob uses --no-renames so unrelated missing blobs do not block its hunks
+    const localFileRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}?file=brand-new.txt`,
+    );
+    expect(localFileRes.status).toBe(200);
+    const localFile = (await localFileRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(localFile.files).toHaveLength(1);
+    expect(localFile.files[0]?.path).toBe('brand-new.txt');
+    expect(localFile.files[0]?.hunks?.[0]?.lines.map((l) => l.content)).toContain(
+      'checked out at HEAD',
+    );
+    expect(listPacks()).toEqual(packsBefore);
+    expect(isLocal(deletedBlob)).toBe(false);
+    expect(isLocal(c2RenamedBlob)).toBe(false);
+  });
+
+  it('forces English diagnostics under LANGUAGE=zh_CN while preserving UTF-8 Chinese metadata and paths', async () => {
+    const prevEnv = {
+      LANGUAGE: process.env.LANGUAGE,
+      LC_ALL: process.env.LC_ALL,
+      LC_MESSAGES: process.env.LC_MESSAGES,
+      LANG: process.env.LANG,
+    };
+
+    try {
+      process.env.LANGUAGE = 'zh_CN';
+      delete process.env.LC_ALL;
+      process.env.LC_MESSAGES = 'zh_CN.UTF-8';
+      process.env.LANG = 'zh_CN.UTF-8';
+
+      const originDir = initGitRepo('main');
+      git(originDir, ['config', 'uploadpack.allowfilter', 'true']);
+      git(originDir, ['config', 'user.name', '测试工程师']);
+
+      mkdirSync(join(originDir, '文档'), { recursive: true });
+      writeFileSync(join(originDir, '旧文件.txt'), '旧内容第一行\n', 'utf8');
+      writeFileSync(join(originDir, '文档', '中文说明.md'), '初始说明\n', 'utf8');
+      git(originDir, ['add', '.']);
+      git(originDir, ['commit', '-m', '初始提交：中文路径']);
+
+      git(originDir, ['rm', '旧文件.txt']);
+      writeFileSync(join(originDir, '文档', '中文说明.md'), '更新后的中文说明\n', 'utf8');
+      git(originDir, ['add', '.']);
+      git(originDir, ['commit', '-m', '增删与中文文档更新', '-m', '正文第一行\n正文第二行']);
+      const c2Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+      writeFileSync(join(originDir, '文档', '中文说明.md'), '最终版本说明\n', 'utf8');
+      git(originDir, ['add', '.']);
+      git(originDir, ['commit', '-m', '最终提交']);
+
+      const cloneParent = makeTempDir('24h-zh-locale-');
+      const cloneDir = join(cloneParent, 'repo');
+      git(cloneParent, ['clone', '--filter=blob:none', pathToFileURL(originDir).href, cloneDir]);
+
+      const packDir = join(cloneDir, '.git', 'objects', 'pack');
+      const packsBefore = readdirSync(packDir).sort();
+
+      const daemon = await createIsolatedDaemon();
+      const ws = daemon.store.createWorkspace({
+        name: 'ZH Locale Partial Clone',
+        repoPath: cloneDir,
+        defaultBranch: 'main',
+      });
+
+      // Commit list degrades to 200 + statsUnavailable (not 409) with intact UTF-8 Chinese
+      const listRes = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=10`);
+      expect(listRes.status).toBe(200);
+      const list = (await listRes.json()) as WorkspaceGitCommitsResponse;
+      expect(list.statsUnavailable).toBe(true);
+      const c2Row = list.commits.find((c) => c.sha === c2Sha);
+      expect(c2Row?.subject).toBe('增删与中文文档更新');
+      expect(c2Row?.body).toBe('正文第一行\n正文第二行');
+      expect(c2Row?.authorName).toBe('测试工程师');
+
+      // Commit detail degrades to 200 + missing_objects with intact Chinese file paths
+      const detailRes = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}`,
+      );
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as WorkspaceGitCommitDetailResponse;
+      expect(detail.diffUnavailable).toBe(true);
+      expect(detail.diffUnavailableReason).toBe('missing_objects');
+      expect(detail.commit.subject).toBe('增删与中文文档更新');
+      expect(detail.commit.body).toBe('正文第一行\n正文第二行');
+      expect(detail.commit.authorName).toBe('测试工程师');
+      expect(detail.files.map((f) => f.path).sort()).toEqual(['文档/中文说明.md', '旧文件.txt']);
+
+      // Single-file query under LANGUAGE=zh_CN also degrades cleanly to 200 missing_objects
+      const fileRes = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, c2Sha)}?file=${encodeURIComponent('旧文件.txt')}`,
+      );
+      expect(fileRes.status).toBe(200);
+      const fileDetail = (await fileRes.json()) as WorkspaceGitCommitDetailResponse;
+      expect(fileDetail.diffUnavailable).toBe(true);
+      expect(fileDetail.diffUnavailableReason).toBe('missing_objects');
+
+      expect(readdirSync(packDir).sort()).toEqual(packsBefore);
+    } finally {
+      for (const key of ['LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG'] as const) {
+        if (prevEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = prevEnv[key];
+      }
+    }
+  });
+
+  it('recomputes accurate first-parent stats on multi-branch shallow clones (--depth=1 --no-single-branch)', async () => {
+    const originDir = initGitRepo('stable');
+    for (let i = 1; i <= 5; i += 1) {
+      writeFileSync(join(originDir, `base-${i}.txt`), `line A ${i}\nline B ${i}\nline C ${i}\n`, 'utf8');
+    }
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Stable base with 5 files']);
+    const s1Sha = git(originDir, ['rev-parse', 'HEAD']);
+
+    writeFileSync(join(originDir, 'base-1.txt'), 'line A 1\nline B 1\nline C 1\nline D 1\n', 'utf8');
+    git(originDir, ['add', 'base-1.txt']);
+    git(originDir, ['commit', '-m', 'Stable tip update']);
+    const stableTipSha = git(originDir, ['rev-parse', 'HEAD']);
+
+    // main based on stableTip adds ONLY root.txt (+1)
+    git(originDir, ['checkout', '-b', 'main']);
+    writeFileSync(join(originDir, 'root.txt'), 'only one line\n', 'utf8');
+    git(originDir, ['add', 'root.txt']);
+    git(originDir, ['commit', '-m', 'Main adds root.txt']);
+    const mainTipSha = git(originDir, ['rev-parse', 'HEAD']);
+
+    // main-bin based on stableTip adds root.txt (+1) + binary asset (checks binary filesChanged semantics)
+    git(originDir, ['checkout', '-b', 'main-bin', stableTipSha]);
+    writeFileSync(join(originDir, 'root.txt'), 'only one line\n', 'utf8');
+    writeFileSync(join(originDir, 'asset.bin'), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+    git(originDir, ['add', '.']);
+    git(originDir, ['commit', '-m', 'Main-bin adds text and binary']);
+    const mainBinTipSha = git(originDir, ['rev-parse', 'HEAD']);
+
+    git(originDir, ['checkout', 'main']);
+
+    // Multi-branch shallow clone: both mainTip and stableTip are local, yet .git/shallow grafts mainTip as shallow root!
+    const cloneParent = makeTempDir('24h-multi-shallow-');
+    const shallowDir = join(cloneParent, 'repo');
+    git(cloneParent, [
+      'clone',
+      '--depth=1',
+      '--no-single-branch',
+      pathToFileURL(originDir).href,
+      shallowDir,
+    ]);
+    // Ensure local tracking branches exist for stable and main-bin as well
+    git(shallowDir, ['branch', 'stable', 'origin/stable']);
+    git(shallowDir, ['branch', 'main-bin', 'origin/main-bin']);
+
+    // Confirm .git/shallow truly grafted mainTipSha
+    const shallowFile = readFileSync(join(shallowDir, '.git', 'shallow'), 'utf8');
+    expect(shallowFile).toContain(mainTipSha);
+
+    const daemon = await createIsolatedDaemon();
+    const fullWs = daemon.store.createWorkspace({
+      name: 'Full Origin Reference',
+      repoPath: originDir,
+      defaultBranch: 'main',
+    });
+    const shallowMainWs = daemon.store.createWorkspace({
+      name: 'Multi Shallow Main',
+      repoPath: shallowDir,
+      defaultBranch: 'main',
+    });
+    const shallowBinWs = daemon.store.createWorkspace({
+      name: 'Multi Shallow Bin',
+      repoPath: shallowDir,
+      defaultBranch: 'main-bin',
+    });
+    const shallowStableWs = daemon.store.createWorkspace({
+      name: 'Multi Shallow Stable',
+      repoPath: shallowDir,
+      defaultBranch: 'stable',
+    });
+
+    // 1. main tip in multi-branch shallow clone matches full repo & detail stats (1 file, +1, -0 — NEVER full tree!)
+    const [fullListRes, shallowMainListRes, shallowMainDetailRes] = await Promise.all([
+      fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(fullWs.id)}?limit=5`),
+      fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(shallowMainWs.id)}?limit=5`),
+      fetch(`${daemon.url}${API_ROUTES.workspaceGitCommitDetail(shallowMainWs.id, mainTipSha)}`),
+    ]);
+    expect(fullListRes.status).toBe(200);
+    expect(shallowMainListRes.status).toBe(200);
+    expect(shallowMainDetailRes.status).toBe(200);
+
+    const fullList = (await fullListRes.json()) as WorkspaceGitCommitsResponse;
+    const shallowMainList = (await shallowMainListRes.json()) as WorkspaceGitCommitsResponse;
+    const shallowMainDetail = (await shallowMainDetailRes.json()) as WorkspaceGitCommitDetailResponse;
+
+    expect(shallowMainList.commits[0]).toMatchObject({
+      sha: mainTipSha,
+      parents: [stableTipSha],
+      isMerge: false,
+      filesChanged: 1,
+      additions: 1,
+      deletions: 0,
+    });
+    expect(shallowMainList.commits[0]?.filesChanged).toBe(fullList.commits[0]?.filesChanged);
+    expect(shallowMainList.commits[0]?.additions).toBe(fullList.commits[0]?.additions);
+    expect(shallowMainList.commits[0]?.deletions).toBe(fullList.commits[0]?.deletions);
+    expect(shallowMainDetail.files.map((f) => f.path)).toEqual(['root.txt']);
+    expect(shallowMainDetail.totalAdditions).toBe(1);
+    expect(shallowMainDetail.totalDeletions).toBe(0);
+
+    // 2. main-bin preserves binary filesChanged semantics (2 files, +1, -0)
+    const shallowBinRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(shallowBinWs.id)}?scope=default&limit=5`,
+    );
+    expect(shallowBinRes.status).toBe(200);
+    const shallowBinList = (await shallowBinRes.json()) as WorkspaceGitCommitsResponse;
+    expect(shallowBinList.commits[0]).toMatchObject({
+      sha: mainBinTipSha,
+      parents: [stableTipSha],
+      filesChanged: 2,
+      additions: 1,
+      deletions: 0,
+    });
+
+    // 3. stable tip (whose real parent s1Sha is NOT present locally) omits stats and detail returns shallow_boundary
+    const shallowStableListRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(shallowStableWs.id)}?scope=default&limit=5`,
+    );
+    expect(shallowStableListRes.status).toBe(200);
+    const shallowStableList = (await shallowStableListRes.json()) as WorkspaceGitCommitsResponse;
+    expect(shallowStableList.commits[0]?.sha).toBe(stableTipSha);
+    expect(shallowStableList.commits[0]?.parents).toEqual([s1Sha]);
+    expect(shallowStableList.commits[0]?.filesChanged).toBeUndefined();
+    expect(shallowStableList.commits[0]?.additions).toBeUndefined();
+    expect(shallowStableList.commits[0]?.deletions).toBeUndefined();
+
+    const shallowStableDetailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(shallowStableWs.id, stableTipSha)}`,
+    );
+    expect(shallowStableDetailRes.status).toBe(200);
+    const shallowStableDetail =
+      (await shallowStableDetailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(shallowStableDetail.commit.parents).toEqual([s1Sha]);
+    expect(shallowStableDetail.diffUnavailable).toBe(true);
+    expect(shallowStableDetail.diffUnavailableReason).toBe('shallow_boundary');
+    expect(shallowStableDetail.files).toEqual([]);
   });
 });
