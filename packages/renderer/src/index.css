@@ -324,13 +324,15 @@ body,
   }
 }
 
-/* macOS hiddenInset titlebar drag region, interactive no-drag exclusions, and traffic-light insets */
-.mac-titlebar-drag {
+/* macOS hiddenInset & Windows titleBarOverlay drag regions, no-drag exclusions, and safe-area insets */
+.mac-titlebar-drag,
+.win-titlebar-drag {
   -webkit-app-region: drag;
   app-region: drag;
 }
 
 .mac-titlebar-no-drag,
+.win-titlebar-no-drag,
 .mac-titlebar-drag button,
 .mac-titlebar-drag a,
 .mac-titlebar-drag input,
@@ -338,7 +340,17 @@ body,
 .mac-titlebar-drag textarea,
 .mac-titlebar-drag [role='button'],
 .mac-titlebar-drag [role='tab'],
-.mac-titlebar-drag [draggable='true'] {
+.mac-titlebar-drag [role='menu'],
+.mac-titlebar-drag [draggable='true'],
+.win-titlebar-drag button,
+.win-titlebar-drag a,
+.win-titlebar-drag input,
+.win-titlebar-drag select,
+.win-titlebar-drag textarea,
+.win-titlebar-drag [role='button'],
+.win-titlebar-drag [role='tab'],
+.win-titlebar-drag [role='menu'],
+.win-titlebar-drag [draggable='true'] {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -361,4 +373,71 @@ body,
   .mac-topbar-mobile-inset {
     padding-left: 0.625rem;
   }
+}
+
+.win-topbar-overlay-inset,
+.win-sidebar-overlay-inset {
+  --win-titlebar-overlay-left: clamp(0px, env(titlebar-area-x, 0px), 220px);
+  --win-titlebar-overlay-right: clamp(
+    0px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px))),
+    220px
+  );
+}
+
+.win-titlebar-header {
+  min-height: 40px;
+}
+
+@media (min-width: 48rem) {
+  .win-titlebar-header {
+    height: 40px;
+    min-height: 40px;
+  }
+
+  .win-titlebar-header [data-testid='top-pane-pills'] {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .win-titlebar-header :is(button, input, .h-7):not(
+      [data-testid='topbar-squad-menu'] *,
+      [data-testid='topbar-split-compare-menu'] *
+    ) {
+    max-height: 32px;
+  }
+
+  .win-titlebar-header img {
+    max-height: 28px;
+    max-width: 28px;
+  }
+}
+
+.win-topbar-overlay-inset {
+  padding-left: calc(var(--win-titlebar-overlay-left) + 0.5rem);
+  padding-right: calc(var(--win-titlebar-overlay-right) + 0.5rem);
+}
+
+@media (min-width: 40rem) {
+  .win-topbar-overlay-inset {
+    padding-left: calc(var(--win-titlebar-overlay-left) + 0.625rem);
+    padding-right: calc(var(--win-titlebar-overlay-right) + 0.625rem);
+  }
+}
+
+@media (min-width: 48rem) {
+  .win-topbar-overlay-inset {
+    padding-left: calc(
+      max(0px, calc(var(--win-titlebar-overlay-left) - var(--rail-width, 3rem))) + 0.625rem
+    );
+    padding-right: calc(var(--win-titlebar-overlay-right) + 0.625rem);
+  }
+}
+
+.win-sidebar-overlay-inset {
+  padding-left: calc(var(--win-titlebar-overlay-left) + 0.625rem);
+}
+
+.win-drawer-overlay-offset {
+  top: clamp(40px, env(titlebar-area-height, 40px), 64px);
 }

@@ -61,6 +61,7 @@ import {
   mergeAttachments,
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
+import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
@@ -279,6 +280,7 @@ export function TaskDetailDrawer({
   const handoffTask = useAppStore((s) => s.handoffTask);
   const recordReview = useAppStore((s) => s.recordReview);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
+  const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [activeTab, setActiveTab] = useState<DrawerTabId>(() =>
@@ -691,10 +693,21 @@ export function TaskDetailDrawer({
       ? 'border-l-emerald-500 bg-emerald-500/[0.06]'
       : 'border-l-[var(--border-strong)] bg-[var(--bg-elevated)]/45';
 
+  const titleBarLayout = resolveWindowTitleBarLayout({
+    bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
+    isFullScreen: windowFullScreen,
+    railCollapsed: false,
+  });
+
   return (
     <div
       data-testid="task-detail-drawer"
-      className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      data-win-titlebar-overlay-offset={titleBarLayout.drawerWindowsOverlayOffset ? 'top' : 'none'}
+      className={`fixed z-40 flex justify-end bg-black/45 backdrop-blur-[1px] ${
+        titleBarLayout.drawerWindowsOverlayOffset
+          ? 'inset-x-0 bottom-0 win-drawer-overlay-offset'
+          : 'inset-0'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

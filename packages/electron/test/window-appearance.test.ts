@@ -2,29 +2,74 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WINDOW_BACKGROUND_COLORS,
   MACOS_TRAFFIC_LIGHT_POSITION,
+  WINDOWS_TITLE_BAR_OVERLAY_COLOR,
+  WINDOWS_TITLE_BAR_OVERLAY_HEIGHT,
+  WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS,
   applyWindowTheme,
   getWindowTitleBarOptions,
+  getWindowsTitleBarOverlay,
   normalizeWindowBackgroundColor,
   notifyWindowFullScreenChange,
   parseWindowThemePayload,
 } from '../src/main/windowAppearance.js';
 import { IPC_CHANNELS, type TwentyFourHoursBridge } from '../src/shared/ipc.js';
 
-describe('macOS integrated titlebar options, native theme sync, and fullscreen IPC helpers', () => {
-  it('enables hiddenInset titlebar with traffic lights centered in 40px header ONLY on darwin', () => {
+describe('Platform integrated titlebar options (macOS hiddenInset & Windows titleBarOverlay), native theme sync, and fullscreen IPC helpers', () => {
+  it('returns hiddenInset on darwin, 40px transparent titleBarOverlay on win32, and {} on linux/other platforms', () => {
     const macOpts = getWindowTitleBarOptions('darwin');
     expect(macOpts).toEqual({
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: { x: 14, y: 13 },
     });
-    expect(macOpts.trafficLightPosition).toEqual(MACOS_TRAFFIC_LIGHT_POSITION);
-    expect(macOpts.trafficLightPosition).not.toBe(MACOS_TRAFFIC_LIGHT_POSITION);
+    expect('trafficLightPosition' in macOpts && macOpts.trafficLightPosition).toEqual(
+      MACOS_TRAFFIC_LIGHT_POSITION,
+    );
+    expect('trafficLightPosition' in macOpts && macOpts.trafficLightPosition).not.toBe(
+      MACOS_TRAFFIC_LIGHT_POSITION,
+    );
 
-    for (const platform of ['linux', 'win32', 'freebsd'] as const) {
+    const winDefaultOpts = getWindowTitleBarOptions('win32');
+    expect(winDefaultOpts).toEqual({
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
+        symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.dark,
+        height: WINDOWS_TITLE_BAR_OVERLAY_HEIGHT,
+      },
+    });
+    expect(WINDOWS_TITLE_BAR_OVERLAY_COLOR).toBe('#00000000');
+    expect(WINDOWS_TITLE_BAR_OVERLAY_HEIGHT).toBe(40);
+
+    const winLightOpts = getWindowTitleBarOptions('win32', {
+      theme: 'light',
+      backgroundColor: '#F1EDD8',
+    });
+    expect(winLightOpts).toEqual({
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
+        symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.light,
+        height: 40,
+      },
+    });
+
+    expect(getWindowsTitleBarOverlay('dark', '#16161e')).toEqual({
+      color: '#16161e',
+      symbolColor: '#ececef',
+      height: 40,
+    });
+    expect(getWindowsTitleBarOverlay('light', 'not-a-color')).toEqual({
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
+      symbolColor: '#09090b',
+      height: 40,
+    });
+
+    for (const platform of ['linux', 'freebsd'] as const) {
       const opts = getWindowTitleBarOptions(platform);
       expect(opts).toEqual({});
       expect('titleBarStyle' in opts).toBe(false);
       expect('trafficLightPosition' in opts).toBe(false);
+      expect('titleBarOverlay' in opts).toBe(false);
     }
   });
 
@@ -68,61 +113,129 @@ describe('macOS integrated titlebar options, native theme sync, and fullscreen I
     }
   });
 
-  it('syncs nativeTheme.themeSource only on darwin while updating non-destroyed window background colors safely', () => {
+  it('syncs nativeTheme.themeSource on darwin & win32, updates win32 titleBarOverlay safely, and leaves linux nativeTheme untouched', () => {
     const nativeTheme: { themeSource: 'system' | 'light' | 'dark' } = { themeSource: 'system' };
-    const activeWin = { isDestroyed: () => false, setBackgroundColor: vi.fn() };
-    const destroyedWin = { isDestroyed: () => true, setBackgroundColor: vi.fn() };
+    const activeWin = {
+      isDestroyed: () => false,
+      setBackgroundColor: vi.fn(),
+      setTitleBarOverlay: vi.fn(),
+    };
+    const destroyedWin = {
+      isDestroyed: () => true,
+      setBackgroundColor: vi.fn(),
+      setTitleBarOverlay: vi.fn(),
+    };
     const throwingWin = {
       isDestroyed: () => false,
       setBackgroundColor: vi.fn(() => {
         throw new Error('unsupported');
       }),
+      setTitleBarOverlay: vi.fn(() => {
+        throw new Error('overlay unsupported');
+      }),
+    };
+    const noOverlayWin = {
+      isDestroyed: () => false,
+      setBackgroundColor: vi.fn(),
     };
 
-    // On macOS (darwin), updates process-level nativeTheme.themeSource and window backgroundColor
-    const appliedDark = applyWindowTheme(
+    // 1. On macOS (darwin): updates nativeTheme.themeSource & backgroundColor, NEVER calls setTitleBarOverlay
+    const appliedDarkMac = applyWindowTheme(
       { theme: 'dark', backgroundColor: '#16161e' },
       { nativeTheme, windows: [activeWin, destroyedWin, throwingWin, null], platform: 'darwin' },
     );
-    expect(appliedDark).toEqual({ theme: 'dark', backgroundColor: '#16161e' });
+    expect(appliedDarkMac).toEqual({ theme: 'dark', backgroundColor: '#16161e' });
     expect(nativeTheme.themeSource).toBe('dark');
     expect(activeWin.setBackgroundColor).toHaveBeenCalledWith('#16161e');
+    expect(activeWin.setTitleBarOverlay).not.toHaveBeenCalled();
     expect(destroyedWin.setBackgroundColor).not.toHaveBeenCalled();
     expect(throwingWin.setBackgroundColor).toHaveBeenCalledWith('#16161e');
+    expect(throwingWin.setTitleBarOverlay).not.toHaveBeenCalled();
 
-    const appliedLight = applyWindowTheme(
+    const appliedLightMac = applyWindowTheme(
       { theme: 'light' },
       { nativeTheme, windows: [activeWin], platform: 'darwin' },
     );
-    expect(appliedLight).toEqual({ theme: 'light', backgroundColor: '#f5f5f7' });
+    expect(appliedLightMac).toEqual({ theme: 'light', backgroundColor: '#f5f5f7' });
     expect(nativeTheme.themeSource).toBe('light');
     expect(activeWin.setBackgroundColor).toHaveBeenLastCalledWith('#f5f5f7');
+    expect(activeWin.setTitleBarOverlay).not.toHaveBeenCalled();
 
-    // On non-macOS platforms (Linux / Windows), keeps nativeTheme.themeSource untouched
-    for (const nonMacPlatform of ['linux', 'win32'] as const) {
-      const nonMacNativeTheme: { themeSource: 'system' | 'light' | 'dark' } = {
-        themeSource: 'system',
-      };
-      activeWin.setBackgroundColor.mockClear();
-      const appliedNonMac = applyWindowTheme(
-        { theme: 'dark', backgroundColor: '#09090b' },
-        { nativeTheme: nonMacNativeTheme, windows: [activeWin], platform: nonMacPlatform },
-      );
-      expect(appliedNonMac).toEqual({ theme: 'dark', backgroundColor: '#09090b' });
-      expect(nonMacNativeTheme.themeSource).toBe('system');
-      expect(activeWin.setBackgroundColor).toHaveBeenCalledWith('#09090b');
-    }
-
-    // Invalid payloads are rejected as strict no-ops
+    // 2. On Windows (win32): updates nativeTheme.themeSource, backgroundColor, AND transparent setTitleBarOverlay with dark/light contrast symbolColor
+    const winNativeTheme: { themeSource: 'system' | 'light' | 'dark' } = { themeSource: 'system' };
     activeWin.setBackgroundColor.mockClear();
+    activeWin.setTitleBarOverlay.mockClear();
+    throwingWin.setBackgroundColor.mockClear();
+    throwingWin.setTitleBarOverlay.mockClear();
+
+    const appliedDarkWin = applyWindowTheme(
+      { theme: 'dark', backgroundColor: '#232a2e' },
+      {
+        nativeTheme: winNativeTheme,
+        windows: [activeWin, destroyedWin, throwingWin, noOverlayWin, null],
+        platform: 'win32',
+      },
+    );
+    expect(appliedDarkWin).toEqual({ theme: 'dark', backgroundColor: '#232a2e' });
+    expect(winNativeTheme.themeSource).toBe('dark');
+    expect(activeWin.setBackgroundColor).toHaveBeenLastCalledWith('#232a2e');
+    expect(activeWin.setTitleBarOverlay).toHaveBeenLastCalledWith({
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
+      symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.dark,
+      height: 40,
+    });
+    expect(destroyedWin.setTitleBarOverlay).not.toHaveBeenCalled();
+    expect(throwingWin.setTitleBarOverlay).toHaveBeenCalledWith({
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
+      symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.dark,
+      height: 40,
+    });
+    expect(noOverlayWin.setBackgroundColor).toHaveBeenLastCalledWith('#232a2e');
+
+    const appliedLightWin = applyWindowTheme(
+      { theme: 'light', backgroundColor: '#f1edd8' },
+      {
+        nativeTheme: winNativeTheme,
+        windows: [activeWin],
+        platform: 'win32',
+      },
+    );
+    expect(appliedLightWin).toEqual({ theme: 'light', backgroundColor: '#f1edd8' });
+    expect(winNativeTheme.themeSource).toBe('light');
+    expect(activeWin.setBackgroundColor).toHaveBeenLastCalledWith('#f1edd8');
+    expect(activeWin.setTitleBarOverlay).toHaveBeenLastCalledWith({
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
+      symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.light,
+      height: 40,
+    });
+
+    // 3. On Linux: STRICTLY keeps nativeTheme.themeSource untouched and NEVER calls setTitleBarOverlay
+    const linuxNativeTheme: { themeSource: 'system' | 'light' | 'dark' } = {
+      themeSource: 'system',
+    };
+    activeWin.setBackgroundColor.mockClear();
+    activeWin.setTitleBarOverlay.mockClear();
+    const appliedLinux = applyWindowTheme(
+      { theme: 'dark', backgroundColor: '#09090b' },
+      { nativeTheme: linuxNativeTheme, windows: [activeWin], platform: 'linux' },
+    );
+    expect(appliedLinux).toEqual({ theme: 'dark', backgroundColor: '#09090b' });
+    expect(linuxNativeTheme.themeSource).toBe('system');
+    expect(activeWin.setBackgroundColor).toHaveBeenCalledWith('#09090b');
+    expect(activeWin.setTitleBarOverlay).not.toHaveBeenCalled();
+
+    // 4. Invalid payloads are rejected as strict no-ops
+    activeWin.setBackgroundColor.mockClear();
+    activeWin.setTitleBarOverlay.mockClear();
     expect(
       applyWindowTheme(
         { theme: 'bogus', backgroundColor: '#000000' },
-        { nativeTheme, windows: [activeWin], platform: 'darwin' },
+        { nativeTheme: winNativeTheme, windows: [activeWin], platform: 'win32' },
       ),
     ).toBeNull();
-    expect(nativeTheme.themeSource).toBe('light');
+    expect(winNativeTheme.themeSource).toBe('light');
     expect(activeWin.setBackgroundColor).not.toHaveBeenCalled();
+    expect(activeWin.setTitleBarOverlay).not.toHaveBeenCalled();
   });
 
   it('notifies fullscreen changes only to live windows and exposes preload fullscreen + theme APIs safely', async () => {
