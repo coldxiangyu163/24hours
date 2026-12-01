@@ -351,6 +351,33 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       host.querySelector<HTMLElement>('[data-testid="sidebar-header"]')?.dataset.macTrafficLightInset,
     ).toBe('expanded');
 
+    // Showing InsecureNetworkBanner keeps TopBar pinned as the first top-row element above the warning
+    act(() => {
+      useAppStore.setState({
+        health: {
+          ok: true,
+          version: '0.1.0',
+          uptimeSec: 10,
+          host: '0.0.0.0',
+          port: 24042,
+          insecureNonLoopback: true,
+          platform: 'darwin',
+          pid: 1234,
+          ptyBackend: 'node-pty',
+          storageBackend: 'sqlite',
+        } as never,
+      });
+    });
+    const mountedTopBar = host.querySelector<HTMLElement>('[data-testid="top-bar"]')!;
+    const insecureBanner = host.querySelector<HTMLElement>('[data-testid="insecure-network-banner"]')!;
+    expect(mountedTopBar).not.toBeNull();
+    expect(insecureBanner).not.toBeNull();
+    expect(mountedTopBar.parentElement?.firstElementChild).toBe(mountedTopBar);
+    expect(
+      mountedTopBar.compareDocumentPosition(insecureBanner) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(mountedTopBar.classList.contains('mac-titlebar-drag')).toBe(true);
+
     // Entering fullscreen clears safe area live
     act(() => fullScreenListener?.(true));
     expect(useAppStore.getState().windowFullScreen).toBe(true);

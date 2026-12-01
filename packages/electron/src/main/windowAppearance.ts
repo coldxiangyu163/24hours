@@ -85,12 +85,16 @@ export function applyWindowTheme(
   deps: {
     nativeTheme: NativeThemeLike;
     windows: Iterable<BackgroundColorWindowLike | null | undefined>;
+    platform?: NodeJS.Platform;
   },
 ): NormalizedWindowTheme | null {
   const parsed = parseWindowThemePayload(payload);
   if (!parsed) return null;
 
-  deps.nativeTheme.themeSource = parsed.theme;
+  const platform = deps.platform ?? process.platform;
+  if (platform === 'darwin') {
+    deps.nativeTheme.themeSource = parsed.theme;
+  }
   for (const win of deps.windows) {
     if (!win || win.isDestroyed() || typeof win.setBackgroundColor !== 'function') {
       continue;

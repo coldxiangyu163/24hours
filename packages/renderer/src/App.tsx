@@ -430,7 +430,6 @@ export function App() {
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={workspaceInert}>
-        <InsecureNetworkBanner />
         <TopBar
           onQuickNewTask={() => {
             if (!hasVisibleModal()) setNewTaskModalOpen(true);
@@ -440,6 +439,7 @@ export function App() {
           }}
           onOpenMobileNav={() => setNavigationDialog('drawer')}
         />
+        <InsecureNetworkBanner />
         <UntrustedRepoConfigBanner />
         {!showOnboarding && activeWorkspace && activeView === 'board' && <MorningBriefingBar />}
 

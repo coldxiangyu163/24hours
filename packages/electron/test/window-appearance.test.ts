@@ -68,7 +68,7 @@ describe('macOS integrated titlebar options, native theme sync, and fullscreen I
     }
   });
 
-  it('syncs nativeTheme.themeSource and non-destroyed window background colors without crashing on errors', () => {
+  it('syncs nativeTheme.themeSource only on darwin while updating non-destroyed window background colors safely', () => {
     const nativeTheme: { themeSource: 'system' | 'light' | 'dark' } = { themeSource: 'system' };
     const activeWin = { isDestroyed: () => false, setBackgroundColor: vi.fn() };
     const destroyedWin = { isDestroyed: () => true, setBackgroundColor: vi.fn() };
@@ -79,9 +79,10 @@ describe('macOS integrated titlebar options, native theme sync, and fullscreen I
       }),
     };
 
+    // On macOS (darwin), updates process-level nativeTheme.themeSource and window backgroundColor
     const appliedDark = applyWindowTheme(
       { theme: 'dark', backgroundColor: '#16161e' },
-      { nativeTheme, windows: [activeWin, destroyedWin, throwingWin, null] },
+      { nativeTheme, windows: [activeWin, destroyedWin, throwingWin, null], platform: 'darwin' },
     );
     expect(appliedDark).toEqual({ theme: 'dark', backgroundColor: '#16161e' });
     expect(nativeTheme.themeSource).toBe('dark');
@@ -91,16 +92,34 @@ describe('macOS integrated titlebar options, native theme sync, and fullscreen I
 
     const appliedLight = applyWindowTheme(
       { theme: 'light' },
-      { nativeTheme, windows: [activeWin] },
+      { nativeTheme, windows: [activeWin], platform: 'darwin' },
     );
     expect(appliedLight).toEqual({ theme: 'light', backgroundColor: '#f5f5f7' });
     expect(nativeTheme.themeSource).toBe('light');
     expect(activeWin.setBackgroundColor).toHaveBeenLastCalledWith('#f5f5f7');
 
+    // On non-macOS platforms (Linux / Windows), keeps nativeTheme.themeSource untouched
+    for (const nonMacPlatform of ['linux', 'win32'] as const) {
+      const nonMacNativeTheme: { themeSource: 'system' | 'light' | 'dark' } = {
+        themeSource: 'system',
+      };
+      activeWin.setBackgroundColor.mockClear();
+      const appliedNonMac = applyWindowTheme(
+        { theme: 'dark', backgroundColor: '#09090b' },
+        { nativeTheme: nonMacNativeTheme, windows: [activeWin], platform: nonMacPlatform },
+      );
+      expect(appliedNonMac).toEqual({ theme: 'dark', backgroundColor: '#09090b' });
+      expect(nonMacNativeTheme.themeSource).toBe('system');
+      expect(activeWin.setBackgroundColor).toHaveBeenCalledWith('#09090b');
+    }
+
     // Invalid payloads are rejected as strict no-ops
     activeWin.setBackgroundColor.mockClear();
     expect(
-      applyWindowTheme({ theme: 'bogus', backgroundColor: '#000000' }, { nativeTheme, windows: [activeWin] }),
+      applyWindowTheme(
+        { theme: 'bogus', backgroundColor: '#000000' },
+        { nativeTheme, windows: [activeWin], platform: 'darwin' },
+      ),
     ).toBeNull();
     expect(nativeTheme.themeSource).toBe('light');
     expect(activeWin.setBackgroundColor).not.toHaveBeenCalled();

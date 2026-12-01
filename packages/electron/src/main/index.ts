@@ -671,6 +671,7 @@ function registerIpcHandlers(): void {
       const applied = applyWindowTheme(payload, {
         nativeTheme,
         windows: targets,
+        platform: process.platform,
       });
       if (applied) {
         currentWindowBackgroundColor = applied.backgroundColor;

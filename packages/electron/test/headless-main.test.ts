@@ -112,20 +112,23 @@ it('returns canceled picker results and skips native notifications through headl
     expect(notificationSupported).not.toHaveBeenCalled();
     expect(Notification).not.toHaveBeenCalled();
 
-    // Window theme IPC validates payload and syncs nativeTheme + window background color
+    // Window theme IPC validates payload and syncs window background color;
+    // process-level nativeTheme.themeSource is only mutated on darwin.
     await ipcHandlers.get(IPC_CHANNELS.WINDOW_SET_THEME)!(null, {
       theme: 'light',
       backgroundColor: '#f5f5f7',
     });
-    expect(nativeThemeMock.themeSource).toBe('light');
+    expect(nativeThemeMock.themeSource).toBe(process.platform === 'darwin' ? 'light' : 'system');
     expect(windowState.instance?.setBackgroundColor).toHaveBeenLastCalledWith('#f5f5f7');
 
-    // Invalid theme payload is safely ignored without altering nativeTheme
+    // Invalid theme payload is safely ignored without altering nativeTheme or backgroundColor
+    windowState.instance?.setBackgroundColor.mockClear();
     await ipcHandlers.get(IPC_CHANNELS.WINDOW_SET_THEME)!(null, {
       theme: 'invalid',
       backgroundColor: '#000000',
     });
-    expect(nativeThemeMock.themeSource).toBe('light');
+    expect(nativeThemeMock.themeSource).toBe(process.platform === 'darwin' ? 'light' : 'system');
+    expect(windowState.instance?.setBackgroundColor).not.toHaveBeenCalled();
 
     // Initial fullscreen query and enter/leave fullscreen IPC notifications
     await expect(ipcHandlers.get(IPC_CHANNELS.WINDOW_GET_FULLSCREEN)!(null)).resolves.toBe(false);
