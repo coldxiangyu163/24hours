@@ -118,4 +118,62 @@ describe('app navigation dialogs on mobile', () => {
     expect(fetchHealth).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
+
+  it('syncs persisted remote target from Electron getDaemonInfo on boot without writing back via setDaemonTarget', async () => {
+    const bridgeSetTarget = vi.fn().mockResolvedValue({ ok: true });
+    const getDaemonInfo = vi.fn().mockResolvedValue({
+      url: 'http://127.0.0.1:24043',
+      mode: 'remote' as const,
+      authToken: 'tunnel-token',
+    });
+    const prevBridge = (window as { twentyFourHours?: unknown }).twentyFourHours;
+    (window as { twentyFourHours?: unknown }).twentyFourHours = {
+      platform: 'linux',
+      getDaemonInfo,
+      setDaemonTarget: bridgeSetTarget,
+    };
+
+    try {
+      act(() => root.unmount());
+      useAppStore.setState({
+        daemonUrl: 'http://127.0.0.1:24042',
+        authToken: '',
+        fetchHealth: vi.fn().mockResolvedValue(undefined),
+        fetchAdapters: vi.fn().mockResolvedValue(undefined),
+        fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
+      });
+      root = createRoot(host);
+      await act(async () => {
+        root.render(createElement(App));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:24043');
+      expect(useAppStore.getState().authToken).toBe('tunnel-token');
+      expect(getDaemonInfo).toHaveBeenCalledTimes(1);
+      expect(bridgeSetTarget).not.toHaveBeenCalled();
+
+      // Even when Electron persisted a remote target on default port 24042, startup sync must NOT overwrite it to local
+      getDaemonInfo.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:24042',
+        mode: 'remote' as const,
+        authToken: '',
+      });
+      act(() => root.unmount());
+      root = createRoot(host);
+      await act(async () => {
+        root.render(createElement(App));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:24042');
+      expect(bridgeSetTarget).not.toHaveBeenCalled();
+    } finally {
+      if (prevBridge === undefined) {
+        delete (window as { twentyFourHours?: unknown }).twentyFourHours;
+      } else {
+        (window as { twentyFourHours?: unknown }).twentyFourHours = prevBridge;
+      }
+    }
+  });
 });

@@ -129,9 +129,12 @@ export function App() {
       void bridge
         .getDaemonInfo()
         .then((info) => {
-          const url = info?.daemonUrl || info?.url;
-          if (url && url !== useAppStore.getState().daemonUrl) {
-            void setDaemonTarget(url, info.authToken ?? '');
+          if (disposed) return;
+          const url = (info?.daemonUrl || info?.url)?.trim().replace(/\/+$/, '');
+          const token = (info?.authToken ?? '').trim();
+          const current = useAppStore.getState();
+          if (url && (url !== current.daemonUrl || token !== current.authToken)) {
+            void setDaemonTarget(url, token, { persistToDesktop: false, silent: true });
           }
         })
         .catch(() => {

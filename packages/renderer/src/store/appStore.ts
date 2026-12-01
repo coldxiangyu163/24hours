@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   ADAPTER_MODELS_TTL_MS,
+  DEFAULT_DAEMON_PORT,
   DEFAULT_DAEMON_URL,
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
@@ -53,7 +54,7 @@ import {
   type Locale,
 } from '../i18n/types';
 import { getThemePreset, isThemePresetId, type ThemeAppearance, type ThemePresetId } from '../theme/presets';
-import type { NavViewId, NotificationTarget } from '../vite-env';
+import type { DaemonTargetConfig, NavViewId, NotificationTarget } from '../vite-env';
 
 export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
@@ -165,6 +166,47 @@ function writeStorage(key: string, value: string): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function isDefaultLocalDaemonUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost') return false;
+    if (parsed.port !== String(DEFAULT_DAEMON_PORT)) return false;
+    if (parsed.pathname !== '' && parsed.pathname !== '/') return false;
+    if (parsed.search || parsed.hash) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDesktopDaemonTarget(
+  rawUrl: string,
+  rawToken = '',
+): DaemonTargetConfig {
+  const daemonUrl = rawUrl.trim().replace(/\/+$/, '');
+  const authToken = rawToken.trim() || undefined;
+  if (isDefaultLocalDaemonUrl(daemonUrl)) {
+    const parsed = new URL(daemonUrl);
+    return {
+      mode: 'local',
+      url: daemonUrl,
+      host: parsed.hostname.toLowerCase(),
+      port: DEFAULT_DAEMON_PORT,
+      authToken,
+    };
+  }
+  return {
+    mode: 'remote',
+    url: daemonUrl,
+    authToken,
+  };
 }
 
 function resolveInitialDaemonUrl(): string {
@@ -416,7 +458,11 @@ export interface AppState {
   handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
 
   // Actions: Connection & Sync
-  setDaemonTarget: (daemonUrl: string, authToken?: string) => Promise<void>;
+  setDaemonTarget: (
+    daemonUrl: string,
+    authToken?: string,
+    options?: { persistToDesktop?: boolean; silent?: boolean },
+  ) => Promise<void>;
   setWsStatus: (status: WsConnectionStatus) => void;
   fetchHealth: () => Promise<DaemonHealth | null>;
   fetchAdapters: (refresh?: boolean) => Promise<void>;
@@ -1411,7 +1457,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }),
 
-  setDaemonTarget: async (rawUrl, rawToken = '') => {
+  setDaemonTarget: async (rawUrl, rawToken = '', options) => {
     const daemonUrl = rawUrl.trim().replace(/\/+$/, '');
     const authToken = rawToken.trim();
     if (!daemonUrl) return;
@@ -1438,16 +1484,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const targetSeq = workspaceTargetSeq;
 
-    if (window.twentyFourHours?.setDaemonTarget) {
+    if (options?.persistToDesktop !== false && window.twentyFourHours?.setDaemonTarget) {
       try {
-        const isLocal =
-          daemonUrl === DEFAULT_DAEMON_URL ||
-          /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(daemonUrl);
-        await window.twentyFourHours.setDaemonTarget({
-          mode: isLocal ? 'local' : 'remote',
-          url: daemonUrl,
-          authToken: authToken || undefined,
-        });
+        await window.twentyFourHours.setDaemonTarget(
+          resolveDesktopDaemonTarget(daemonUrl, authToken),
+        );
       } catch {
         // Non-fatal; renderer target still switched
       }
@@ -1456,11 +1497,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (targetSeq !== workspaceTargetSeq || get().daemonUrl !== daemonUrl || get().authToken !== authToken) return;
     wsClient.connect(daemonUrl, authToken);
     await Promise.all([get().fetchHealth(), get().fetchAdapters(), get().fetchWorkspaces()]);
-    get().pushToast({
-      title: translate(get().locale, 'toast.daemon.targetUpdated'),
-      description: daemonUrl,
-      tone: 'success',
-    });
+    if (!options?.silent) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.daemon.targetUpdated'),
+        description: daemonUrl,
+        tone: 'success',
+      });
+    }
   },
 
   setWsStatus: (wsStatus) => {

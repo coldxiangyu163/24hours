@@ -24,7 +24,9 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
+  isDefaultLocalDaemonUrl,
   resetWorkspaceSync,
+  resolveDesktopDaemonTarget,
   useAppStore,
 } from '../src/store/appStore';
 import {
@@ -1909,5 +1911,118 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     expect(useAppStore.getState().changesDrawerOpen).toBe(true);
     useAppStore.getState().setChangesDrawerOpen(false);
     expect(useAppStore.getState().changesDrawerOpen).toBe(false);
+  });
+
+  it('classifies only default local HTTP 24042 daemon as local and preserves non-default loopback tunnel ports as remote', async () => {
+    expect(isDefaultLocalDaemonUrl('http://127.0.0.1:24042')).toBe(true);
+    expect(isDefaultLocalDaemonUrl('http://127.0.0.1:24042/')).toBe(true);
+    expect(isDefaultLocalDaemonUrl('http://localhost:24042')).toBe(true);
+    expect(isDefaultLocalDaemonUrl('http://LOCALHOST:24042/')).toBe(true);
+
+    for (const remoteUrl of [
+      'http://127.0.0.1:24043',
+      'http://localhost:24043',
+      'https://127.0.0.1:24042',
+      'https://localhost:24042',
+      'http://127.0.0.1',
+      'http://127.0.0.1:24042/proxy',
+      'http://127.0.0.1:24042?token=1',
+      'http://[::1]:24042',
+      'http://10.0.0.5:24042',
+    ]) {
+      expect(isDefaultLocalDaemonUrl(remoteUrl), remoteUrl).toBe(false);
+    }
+
+    expect(resolveDesktopDaemonTarget('http://127.0.0.1:24043/', 'tun-tok')).toEqual({
+      mode: 'remote',
+      url: 'http://127.0.0.1:24043',
+      authToken: 'tun-tok',
+    });
+    expect(resolveDesktopDaemonTarget('http://localhost:24043')).toEqual({
+      mode: 'remote',
+      url: 'http://localhost:24043',
+      authToken: undefined,
+    });
+    expect(resolveDesktopDaemonTarget('http://127.0.0.1:24042')).toEqual({
+      mode: 'local',
+      url: 'http://127.0.0.1:24042',
+      host: '127.0.0.1',
+      port: 24042,
+      authToken: undefined,
+    });
+
+    const bridgeSetTarget = vi.fn().mockResolvedValue({ ok: true });
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value);
+        },
+        removeItem: (key: string) => {
+          storage.delete(key);
+        },
+      },
+      twentyFourHours: {
+        platform: 'linux',
+        setDaemonTarget: bridgeSetTarget,
+      },
+    });
+    vi.spyOn(apiClient, 'setConfig').mockImplementation(() => {});
+    vi.spyOn(wsClient, 'disconnect').mockImplementation(() => {});
+    vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
+    useAppStore.setState({
+      fetchHealth: vi.fn().mockResolvedValue(undefined),
+      fetchAdapters: vi.fn().mockResolvedValue(undefined),
+      fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
+      toasts: [],
+    });
+
+    try {
+      // Switching to custom loopback forwarded ports persists as remote with full URL
+      await useAppStore.getState().setDaemonTarget('http://127.0.0.1:24043', 'ssh-secret');
+      expect(bridgeSetTarget).toHaveBeenLastCalledWith({
+        mode: 'remote',
+        url: 'http://127.0.0.1:24043',
+        authToken: 'ssh-secret',
+      });
+      expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:24043');
+      expect(storage.get('24hours:daemonUrl')).toBe('http://127.0.0.1:24043');
+
+      await useAppStore.getState().setDaemonTarget('http://localhost:24043/', '');
+      expect(bridgeSetTarget).toHaveBeenLastCalledWith({
+        mode: 'remote',
+        url: 'http://localhost:24043',
+        authToken: undefined,
+      });
+
+      // Switching back to default local daemon restores mode: 'local'
+      await useAppStore.getState().setDaemonTarget('http://127.0.0.1:24042', '');
+      expect(bridgeSetTarget).toHaveBeenLastCalledWith({
+        mode: 'local',
+        url: 'http://127.0.0.1:24042',
+        host: '127.0.0.1',
+        port: 24042,
+        authToken: undefined,
+      });
+
+      // Silent desktop-sync update (persistToDesktop: false) must NOT call back into Electron IPC
+      bridgeSetTarget.mockClear();
+      useAppStore.setState({ toasts: [] });
+      await useAppStore
+        .getState()
+        .setDaemonTarget('http://127.0.0.1:24043', 'from-main', {
+          persistToDesktop: false,
+          silent: true,
+        });
+      expect(bridgeSetTarget).not.toHaveBeenCalled();
+      expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:24043');
+      expect(useAppStore.getState().authToken).toBe('from-main');
+      expect(useAppStore.getState().toasts).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      useAppStore.setState(useAppStore.getInitialState(), true);
+    }
   });
 });
