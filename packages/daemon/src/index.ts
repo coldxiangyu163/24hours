@@ -29,6 +29,7 @@ export {
   PtyManager,
   OscStreamParser,
   BracketedPasteTracker,
+  EraseSavedLinesFilter,
   ScrollbackBuffer,
   RESIZE_REDRAW_GRACE_MS,
   isTerminalProtocolResponse,
@@ -89,7 +90,8 @@ export {
   type ResolveDarwinLsofOptions,
   type WindowsNativeExeCompileRunner,
 } from './ptyManager.js';
-export type { PaneSnapshot } from './terminalMirror.js';
+export { MIRROR_SCROLLBACK_LINES, type PaneSnapshot } from './terminalMirror.js';
+export { PaneResizeArbitrator, type ArbitratedPtySize } from './paneResizeArbitrator.js';
 export {
   GitManager,
   cloneWorktreePathZeroCopy,

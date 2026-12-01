@@ -52,6 +52,7 @@ import {
   isWsClientMessage,
   isWsServerEvent,
   normalizeWorktreeLinkPaths,
+  parseWsClientMessage,
   parseWsServerEvent,
   resolveDefaultDataDir,
   resolvePlatformShell,
@@ -1690,5 +1691,25 @@ describe('@24hours/shared contracts', () => {
     ).toBe(false);
     expect(validateInstallCliAndSkillsRequest({ target: 'cli', binDir: '' }).ok).toBe(false);
     expect(validateInstallCliAndSkillsRequest({ target: 'cli', binDir: 'bad\0dir' }).ok).toBe(false);
+  });
+
+  it('validates pty:visibility and optional active flags on pty:resize and pty:subscribe', () => {
+    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40 })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40, active: false })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40, active: 'yes' })).toBe(false);
+
+    expect(isWsClientMessage({ type: 'pty:subscribe', paneId: 'p1' })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:subscribe', paneId: 'p1', includeBuffer: true, active: false })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:subscribe', paneId: 'p1', active: 1 })).toBe(false);
+    expect(isWsClientMessage({ type: 'pty:subscribe', paneId: 'p1', includeBuffer: 'true' })).toBe(false);
+
+    expect(isWsClientMessage({ type: 'pty:visibility', paneId: 'p1', active: false })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:visibility', paneId: 'p1', active: true, cols: 100, rows: 30 })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:visibility', paneId: 'p1', active: 'true' })).toBe(false);
+    expect(isWsClientMessage({ type: 'pty:visibility', paneId: 'p1', active: true, cols: 100 })).toBe(false);
+    expect(isWsClientMessage({ type: 'pty:visibility', paneId: 'p1', active: true, cols: 1, rows: 30 })).toBe(false);
+    expect(
+      parseWsClientMessage(JSON.stringify({ type: 'pty:visibility', paneId: 'p1', active: true, cols: 90, rows: 28 })).ok,
+    ).toBe(true);
   });
 });

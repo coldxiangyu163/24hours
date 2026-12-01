@@ -103,6 +103,8 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHi
   const clearAtlas = vi.spyOn(Terminal.prototype, 'clearTextureAtlas').mockImplementation(() => {});
   const refresh = vi.spyOn(Terminal.prototype, 'refresh').mockImplementation(() => {});
   const sendResize = vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+  const setPaneVisibility = vi.spyOn(wsClient, 'setPaneVisibility').mockReturnValue(true);
+  const resyncPane = vi.spyOn(wsClient, 'resyncPane').mockReturnValue(true);
   let receive!: Parameters<typeof wsClient.subscribePane>[1];
   const unsubscribe = vi.fn();
   const subscribe = vi.spyOn(wsClient, 'subscribePane').mockImplementation((_paneId, listener) => {
@@ -131,7 +133,7 @@ function mountTerminal(props: Partial<TerminalViewProps> = {}, initialDocumentHi
   render();
 
   return {
-    terminal, fit, clearAtlas, refresh, sendResize, frame, frames, settle, render, unmount, fonts, resolveFonts, queries,
+    terminal, fit, clearAtlas, refresh, sendResize, setPaneVisibility, resyncPane, frame, frames, settle, render, unmount, fonts, resolveFonts, queries,
     subscribe, unsubscribe,
     setGrid: (cols: number, rows: number) => { grid = { cols, rows }; },
     clearGrid: () => { grid = undefined; },
@@ -369,7 +371,7 @@ it('ignores zero-size boxes and waits for a second frame after visibility or lay
   expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 81, 29);
 });
 
-it.each(['pane', 'document'] as const)('clears the size while the %s is hidden and refits on return', async (source) => {
+it.each(['pane', 'document'] as const)('keeps local buffer and live stream while %s is hidden, sends zero resize while hidden, and avoids redundant resize or reset on return', async (source) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const view = mountTerminal();
   const setVisible = (visible: boolean) => {
@@ -379,23 +381,28 @@ it.each(['pane', 'document'] as const)('clears the size while the %s is hidden a
   view.setGrid(119, 28);
   view.settle();
   expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28]]);
-  const oldReceive = view.receive;
+  const receive = view.receive;
   const measureCount = view.fit.mock.calls.length;
+  const reset = vi.spyOn(view.terminal, 'reset');
+  const write = vi.spyOn(view.terminal, 'write');
 
   view.resizeWindow();
   view.resizeContainer();
   setVisible(false);
   expect(view.frames.size).toBe(0);
-  expect(view.unsubscribe).toHaveBeenCalledTimes(1);
+  // Tab switch MUST keep WS subscription and local xterm buffer intact (no unsubscribe, no reset).
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  expect(reset).not.toHaveBeenCalled();
+  expect(view.setPaneVisibility).toHaveBeenLastCalledWith(paneId, false);
 
-  // A hidden surface can still have a box, for example when the whole document is hidden.
+  // While hidden, layout/window/font/DPR events must NEVER measure or send pty:resize,
+  // while incremental PTY chunks continue appending directly to local xterm.
   view.setGrid(149, 35);
   view.resolveFonts();
   await view.fonts.ready;
   view.fonts.dispatchEvent(new Event('loadingdone'));
   view.queries[0]!.dispatchEvent(new Event('change'));
-  const write = vi.spyOn(view.terminal, 'write');
-  oldReceive('in-flight output', 1, false);
+  receive('in-flight background output', 1, false);
   view.resizeWindow();
   view.resizeContainer();
   vi.advanceTimersByTime(45);
@@ -403,22 +410,31 @@ it.each(['pane', 'document'] as const)('clears the size while the %s is hidden a
   view.frame();
   expect(view.fit).toHaveBeenCalledTimes(measureCount);
   expect(view.subscribe).toHaveBeenCalledTimes(1);
-  expect(write).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0]?.[0]).toBe('in-flight background output');
   expect(view.sendResize).toHaveBeenCalledTimes(1);
+  expect(reset).not.toHaveBeenCalled();
 
   setVisible(true);
   view.frame();
   expect(view.sendResize).toHaveBeenCalledTimes(1);
-  // Both a newly measured grid and the same grid as before hiding must be sent.
+  // Returning to the same grid sends zero extra pty:resize (only pty:visibility);
+  // returning to a changed grid sends a single pty:resize without re-subscribing or resetting xterm.
   const grid = source === 'pane' ? [124, 30] as const : [119, 28] as const;
   view.setGrid(...grid);
   view.frame();
-  view.frame(150);
-  expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28], [paneId, ...grid]]);
+  if (source === 'pane') {
+    expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28], [paneId, 124, 30]]);
+  } else {
+    expect(view.sendResize.mock.calls).toEqual([[paneId, 119, 28]]);
+    expect(view.setPaneVisibility).toHaveBeenLastCalledWith(paneId, true, {
+      size: { cols: 119, rows: 28 },
+    });
+  }
   expect(view.clearAtlas).toHaveBeenCalledTimes(1);
-  expect(view.subscribe).toHaveBeenCalledTimes(2);
-  oldReceive('late output from the previous subscription', 1, false);
-  expect(write).not.toHaveBeenCalled();
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  expect(reset).not.toHaveBeenCalled();
 });
 
 it('fits on window resize and rebinds the DPR listener after each change', () => {
@@ -526,7 +542,7 @@ it('replaces live buffer contents and cancels a partial escape before parsing a 
   expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe('');
 });
 
-it.each(['hiding', 'unmounting'] as const)('discards a pending replay tail after %s', (action) => {
+it('discards a pending replay tail after unmounting', () => {
   const view = mountTerminal();
   view.settle();
   let finishReplay: (() => void) | undefined;
@@ -538,31 +554,62 @@ it.each(['hiding', 'unmounting'] as const)('discards a pending replay tail after
   view.receive('queued live output', 11, false);
   expect(write).toHaveBeenCalledTimes(2);
 
-  if (action === 'hiding') view.render({ isPaneVisible: false });
-  else view.unmount();
+  view.unmount();
   expect(view.unsubscribe).toHaveBeenCalledTimes(1);
   act(() => finishReplay?.());
   expect(view.frames.size).toBe(0);
   expect(write).toHaveBeenCalledTimes(2);
 });
 
-it('re-sends an unchanged grid for a starting or restarted PTY', () => {
+it('flushes a pending replay tail without resizing when hidden mid-replay', () => {
   const view = mountTerminal();
   view.settle();
+  let finishReplay: (() => void) | undefined;
+  const write = vi.spyOn(view.terminal, 'write').mockImplementation((text, done) => {
+    if (text === '\x18') done?.();
+    else if (text === 'snapshot') finishReplay = done;
+  });
+  view.receive('snapshot', 0, true, { cols: 43, rows: 20 });
+  view.receive('queued live output', 11, false);
+  expect(write).toHaveBeenCalledTimes(2);
+
+  view.render({ isPaneVisible: false });
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  act(() => finishReplay?.());
+  expect(view.frames.size).toBe(0);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write.mock.calls[2]?.[0]).toBe('queued live output');
+});
+
+it('re-sends an unchanged grid for a starting or restarted PTY and triggers snapshot resync only on genuine restart', () => {
+  const view = mountTerminal();
+  view.settle();
+  // Initial hydration into store is NOT a restart -> no resyncPane
   view.setPane(runtime);
   view.frame();
+  expect(view.resyncPane).not.toHaveBeenCalled();
+
+  // PID change -> genuine process restart -> resyncPane + resize
   view.setPane({ ...runtime, pid: 102 });
   view.frame();
+  expect(view.resyncPane).toHaveBeenCalledTimes(1);
   expect(view.sendResize.mock.calls).toEqual(Array.from({ length: 3 }, () => [paneId, 100, 30]));
 
   view.setPane({ ...runtime, pid: undefined, status: 'exited' });
   view.frame();
   expect(view.sendResize).toHaveBeenCalledTimes(3);
+  expect(view.resyncPane).toHaveBeenCalledTimes(1);
+
+  // Transition exited -> idle -> genuine restart -> resyncPane + resize
   view.setPane({ ...runtime, pid: undefined });
   view.frame();
+  expect(view.resyncPane).toHaveBeenCalledTimes(2);
   expect(view.sendResize).toHaveBeenCalledTimes(4);
+
   view.setPane({ ...runtime, pid: undefined, status: 'working' });
   view.frame();
+  expect(view.resyncPane).toHaveBeenCalledTimes(2);
   expect(view.sendResize).toHaveBeenCalledTimes(4);
 });
 
@@ -580,4 +627,235 @@ it('cancels scheduled fits and ignores late font, DPR, and window events after u
   expect(view.fit).not.toHaveBeenCalled();
   expect(view.subscribe).not.toHaveBeenCalled();
   expect(view.unsubscribe).not.toHaveBeenCalled();
+});
+
+it('keeps a narrow observer terminal on the authoritative PTY grid without status-bar ghosting and syncs on ownership change', async () => {
+  const view = mountTerminal();
+  view.setPane({ ...runtime, cols: 161, rows: 35 });
+  view.setGrid(89, 27);
+  view.settle();
+
+  // Reports the narrow container grid to daemon for handoff, while keeping local xterm at authoritative 161x35
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 89, 27);
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+
+  const parsed = Promise.withResolvers<void>();
+  const rawWrite = view.terminal.write.bind(view.terminal);
+  vi.spyOn(view.terminal, 'write').mockImplementation((text, done) =>
+    rawWrite(text, () => {
+      done?.();
+      if (typeof text === 'string' && text.includes('DONE_MARKER')) parsed.resolve();
+    }),
+  );
+
+  await act(async () => {
+    for (let tick = 1; tick <= 5; tick += 1) {
+      const line = `STATUS-TICK-0${tick} ${'='.repeat(96)} [OK]`;
+      view.receive(`\r\x1b[2K${line}`, tick, false);
+    }
+    view.receive('\r\nDONE_MARKER\r\n', 6, false);
+    await parsed.promise;
+  });
+
+  const buf = view.terminal.buffer.active;
+  const nonEmptyLines: string[] = [];
+  for (let i = 0; i < buf.length; i += 1) {
+    const text = buf.getLine(i)?.translateToString(true) ?? '';
+    if (text) nonEmptyLines.push(text);
+  }
+  const statusLines = nonEmptyLines.filter((line) => line.includes('STATUS-TICK-'));
+  expect(statusLines).toHaveLength(1);
+  expect(statusLines[0]).toContain('STATUS-TICK-05');
+  for (const ghost of ['STATUS-TICK-01', 'STATUS-TICK-02', 'STATUS-TICK-03', 'STATUS-TICK-04']) {
+    expect(nonEmptyLines.join('\n')).not.toContain(ghost);
+  }
+
+  // Authoritative PTY ownership switch to narrow 89x27 resizes local xterm synchronously via store update
+  view.setPane({ ...runtime, cols: 89, rows: 27 });
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([89, 27]);
+});
+
+it('preserves scrolled-up viewportY and live incremental chunks when returning from document.hidden after >5s', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const view = mountTerminal();
+  view.setGrid(100, 20);
+  view.settle();
+  const reset = vi.spyOn(view.terminal, 'reset');
+
+  const writeSync = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const originalWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      originalWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await vi.advanceTimersByTimeAsync(0);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  const initialHistory = Array.from({ length: 80 }, (_, idx) => `HIST-${String(idx + 1).padStart(3, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(initialHistory, 1);
+  expect(view.terminal.buffer.active.baseY).toBeGreaterThan(20);
+
+  act(() => {
+    view.terminal.scrollToLine(15);
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(15);
+
+  // Document hidden for 10 seconds (> 5s): live chunks still append, no unsubscribe, no reset
+  view.setDocumentHidden(true);
+  vi.advanceTimersByTime(10_000);
+  await writeSync('BG-LINE-81\r\nBG-LINE-82\r\n', 2);
+
+  view.setDocumentHidden(false);
+  view.frame();
+  view.frame();
+
+  expect(view.unsubscribe).not.toHaveBeenCalled();
+  expect(view.subscribe).toHaveBeenCalledTimes(1);
+  expect(reset).not.toHaveBeenCalled();
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+  expect(view.terminal.buffer.active.viewportY).toBe(15);
+
+  const allLines: string[] = [];
+  for (let i = 0; i < view.terminal.buffer.active.length; i += 1) {
+    const text = view.terminal.buffer.active.getLine(i)?.translateToString(true) ?? '';
+    if (text) allLines.push(text);
+  }
+  expect(allLines).toContain('HIST-001');
+  expect(allLines).toContain('BG-LINE-81');
+  expect(allLines).toContain('BG-LINE-82');
+});
+
+it('enables bounded container scrolling and aligns bottom prompt visibility when authoritative PTY grid overflows a narrow observer', () => {
+  const view = mountTerminal();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  let scrollHeight = 460;
+  let scrollWidth = 650;
+  Object.defineProperties(container, {
+    clientHeight: { configurable: true, get: () => 460 },
+    clientWidth: { configurable: true, get: () => 650 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollWidth: { configurable: true, get: () => scrollWidth },
+  });
+
+  // Matched container/PTY grid keeps overflow-hidden with zero extra scrollbars
+  view.setGrid(89, 27);
+  view.settle();
+  expect(container.className).toContain('overflow-hidden');
+  expect(container.className).not.toContain('overflow-auto');
+  expect(container.dataset.gridOverflow).toBeUndefined();
+
+  // Authoritative wide/tall PTY (161x35) overflowing narrow container (89x27):
+  // enables overflow-auto + data-grid-overflow and aligns scrollTop to bottom row
+  scrollHeight = 620;
+  scrollWidth = 1190;
+  view.setPane({ ...runtime, cols: 161, rows: 35 });
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+  expect(container.className).toContain('overflow-auto');
+  expect(container.className).not.toContain('overflow-hidden');
+  expect(container.dataset.gridOverflow).toBe('true');
+  expect(container.scrollTop).toBe(160);
+
+  // Scrolling the outer container up surfaces the Jump-to-Bottom button, and clicking it
+  // realigns the outer container to the bottom prompt row
+  act(() => {
+    container.scrollTop = 0;
+    container.dispatchEvent(new Event('scroll'));
+  });
+  const jumpBtn = document.querySelector<HTMLButtonElement>('[data-testid="terminal-jump-bottom"]');
+  expect(jumpBtn).not.toBeNull();
+  const scrollToBottomSpy = vi.spyOn(view.terminal, 'scrollToBottom');
+  act(() => {
+    jumpBtn!.click();
+  });
+  expect(scrollToBottomSpy).toHaveBeenCalledTimes(1);
+  expect(container.scrollTop).toBe(160);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).toBeNull();
+
+  // Horizontal scroll to the right edge remains possible until ownership transfers back to narrow grid
+  container.scrollLeft = 400;
+  expect(container.scrollLeft).toBe(400);
+
+  // Ownership transfer back to narrow 89x27 restores overflow-hidden and resets scroll offsets
+  scrollHeight = 460;
+  scrollWidth = 650;
+  view.setPane({ ...runtime, cols: 89, rows: 27 });
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([89, 27]);
+  expect(container.className).toContain('overflow-hidden');
+  expect(container.dataset.gridOverflow).toBeUndefined();
+  expect(container.scrollTop).toBe(0);
+  expect(container.scrollLeft).toBe(0);
+});
+
+it('serializes in-flight writes before an incoming authoritative term.resize so slow observers have zero handoff ghosting', async () => {
+  const view = mountTerminal();
+  view.setPane({ ...runtime, cols: 161, rows: 35 });
+  view.setGrid(89, 27);
+  view.settle();
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+
+  const rawWrite = view.terminal.write.bind(view.terminal);
+  const recorded: Array<{ cols: number; rows: number; text: string }> = [];
+  const gate = Promise.withResolvers<void>();
+  const postResizeDone = Promise.withResolvers<void>();
+
+  let firstWriteHeld = true;
+  let heldWriteDone: (() => void) | undefined;
+  vi.spyOn(view.terminal, 'write').mockImplementation((data, cb) => {
+    const text = typeof data === 'string' ? data : '';
+    recorded.push({ cols: view.terminal.cols, rows: view.terminal.rows, text });
+    if (firstWriteHeld) {
+      firstWriteHeld = false;
+      rawWrite(data, () => {
+        heldWriteDone = cb;
+        gate.resolve();
+      });
+      return;
+    }
+    rawWrite(data, () => {
+      cb?.();
+      if (text.includes('AFTER_HANDOFF')) postResizeDone.resolve();
+    });
+  });
+
+  // 1. Wide 161x35 single-line progress update arrives and starts async parsing (not yet finished)
+  const wideLine1 = `WIDE-OLD-01 ${'#'.repeat(100)} [1]`;
+  const wideLine2 = `WIDE-OLD-02 ${'#'.repeat(100)} [2]`;
+  view.receive(`\r\x1b[2K${wideLine1}\r\x1b[2K${wideLine2}`, 1, false);
+  await gate.promise;
+
+  // 2. While the wide chunk's completion callback has NOT fired yet, ownership hands off to 89x27
+  //    AND a post-handoff 89x27 redraw arrives immediately behind it.
+  view.setPane({ ...runtime, cols: 89, rows: 27 });
+  view.receive('\r\x1b[2KNARROW-STATUS-OK\r\nAFTER_HANDOFF\r\n', 2, false);
+
+  // term MUST stay at 161x35 and MUST NOT dispatch chunk #2 until chunk #1 completes!
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([161, 35]);
+  expect(recorded).toHaveLength(1);
+
+  // 3. Complete chunk #1 -> queue drains resize(89, 27) -> then dispatches chunk #2 at 89x27
+  await act(async () => {
+    heldWriteDone?.();
+    await postResizeDone.promise;
+  });
+
+  expect([view.terminal.cols, view.terminal.rows]).toEqual([89, 27]);
+  expect(recorded).toHaveLength(2);
+  expect(recorded[0]).toMatchObject({ cols: 161, rows: 35 });
+  expect(recorded[1]).toMatchObject({ cols: 89, rows: 27 });
+
+  const buf = view.terminal.buffer.active;
+  const visibleLines: string[] = [];
+  for (let i = 0; i < buf.length; i += 1) {
+    const line = buf.getLine(i)?.translateToString(true) ?? '';
+    if (line) visibleLines.push(line);
+  }
+  expect(visibleLines).toEqual(['NARROW-STATUS-OK', 'AFTER_HANDOFF']);
 });

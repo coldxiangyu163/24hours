@@ -60,10 +60,19 @@ describe('shell and terminal presets', () => {
   it.each(THEME_PRESETS)('$id supplies all ANSI slots and matches its terminal surround byte for byte', (preset) => {
     const { xtermTheme } = preset;
     for (const slot of ansiSlots) expect(xtermTheme[slot], slot).toMatch(/^#[a-f\d]{6}$/i);
+    expect(xtermTheme.scrollbarSliderBackground).toMatch(/^rgba?\(/);
+    expect(xtermTheme.scrollbarSliderHoverBackground).toMatch(/^rgba?\(/);
+    expect(xtermTheme.scrollbarSliderActiveBackground).toMatch(/^rgba?\(/);
     const color = shellColors(preset);
     expect(color('--bg-app')).toBe(preset.appBackground);
     expect(color('--bg-terminal')).toBe(xtermTheme.background);
     expect(contrast(xtermTheme.foreground, xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('keeps xterm v6 virtual scrollbar CSS free of legacy viewport overflow and screen width overrides', () => {
+    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+    expect(css).not.toMatch(/\.xterm\s+\.xterm-viewport\s*\{[^}]*overflow-y\s*:/s);
+    expect(css).not.toMatch(/\.xterm-screen\s*\{[^}]*width\s*:\s*100%/s);
   });
 
   it.each(THEME_PRESETS)('$id keeps action labels and body text readable in every state', (preset) => {

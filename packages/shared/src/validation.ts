@@ -1256,8 +1256,24 @@ export function isWsClientMessage(value: unknown): value is WsClientMessage {
     case 'pty:input':
       return isNonEmptyString(value.paneId) && typeof value.data === 'string';
     case 'pty:resize':
-      return isNonEmptyString(value.paneId) && isValidPtySize(value.cols, value.rows);
+      return (
+        isNonEmptyString(value.paneId) &&
+        isValidPtySize(value.cols, value.rows) &&
+        (value.active === undefined || typeof value.active === 'boolean')
+      );
+    case 'pty:visibility':
+      return (
+        isNonEmptyString(value.paneId) &&
+        typeof value.active === 'boolean' &&
+        ((value.cols === undefined && value.rows === undefined) ||
+          isValidPtySize(value.cols, value.rows))
+      );
     case 'pty:subscribe':
+      return (
+        isNonEmptyString(value.paneId) &&
+        (value.includeBuffer === undefined || typeof value.includeBuffer === 'boolean') &&
+        (value.active === undefined || typeof value.active === 'boolean')
+      );
     case 'pty:unsubscribe':
       return isNonEmptyString(value.paneId);
     case 'workspace:subscribe':

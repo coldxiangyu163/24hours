@@ -13,6 +13,7 @@ interface TerminalColors {
   foreground: string;
   cursor: string;
   selection: string;
+  scrollbar: { background: string; hover: string; active: string };
   ansi: AnsiPalette;
   bright: AnsiPalette;
   search: { match?: string; active: string; border: string };
@@ -30,6 +31,9 @@ function definePreset<Id extends string>(
     background: colors.background, foreground: colors.foreground,
     cursor: colors.cursor, cursorAccent: colors.background,
     selectionBackground: colors.selection, selectionForeground: colors.foreground,
+    scrollbarSliderBackground: colors.scrollbar.background,
+    scrollbarSliderHoverBackground: colors.scrollbar.hover,
+    scrollbarSliderActiveBackground: colors.scrollbar.active,
     black, red, green, yellow, blue, magenta, cyan, white,
     brightBlack, brightRed, brightGreen, brightYellow, brightBlue, brightMagenta, brightCyan, brightWhite,
   } satisfies ITheme;
@@ -48,48 +52,56 @@ function definePreset<Id extends string>(
 export const THEME_PRESETS = [
   definePreset('everforest-dark', 'dark', '#232a2e', {
     background: '#2d353b', foreground: '#d3c6aa', cursor: '#d3c6aa', selection: '#3d484d',
+    scrollbar: { background: 'rgba(211, 198, 170, 0.30)', hover: 'rgba(211, 198, 170, 0.48)', active: 'rgba(211, 198, 170, 0.66)' },
     ansi:   ['#2d353b', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa'],
     bright: ['#475258', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa'],
     search: { active: '#47563e', border: '#a7c080' },
   }),
   definePreset('tokyo-night', 'dark', '#16161e', {
     background: '#1a1b26', foreground: '#c0caf5', cursor: '#c0caf5', selection: '#283457',
+    scrollbar: { background: 'rgba(192, 202, 245, 0.30)', hover: 'rgba(192, 202, 245, 0.48)', active: 'rgba(192, 202, 245, 0.66)' },
     ansi:   ['#15161e', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7', '#bb9af7', '#7dcfff', '#a9b1d6'],
     bright: ['#414868', '#ff899d', '#9fe044', '#faba4a', '#8db0ff', '#c7a9ff', '#a4daff', '#c0caf5'],
     search: { active: '#394b70', border: '#7aa2f7' },
   }),
   definePreset('catppuccin-mocha', 'dark', '#11111b', {
     background: '#1e1e2e', foreground: '#cdd6f4', cursor: '#f5e0dc', selection: '#45475a',
+    scrollbar: { background: 'rgba(205, 214, 244, 0.30)', hover: 'rgba(205, 214, 244, 0.48)', active: 'rgba(205, 214, 244, 0.66)' },
     ansi:   ['#45475a', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#f5c2e7', '#94e2d5', '#bac2de'],
     bright: ['#585b70', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#f5c2e7', '#94e2d5', '#a6adc8'],
     search: { active: '#554462', border: '#cba6f7' },
   }),
   definePreset('nord', 'dark', '#242933', {
     background: '#2e3440', foreground: '#d8dee9', cursor: '#d8dee9', selection: '#434c5e',
+    scrollbar: { background: 'rgba(216, 222, 233, 0.30)', hover: 'rgba(216, 222, 233, 0.48)', active: 'rgba(216, 222, 233, 0.66)' },
     ansi:   ['#3b4252', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#88c0d0', '#e5e9f0'],
     bright: ['#4c566a', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#8fbcbb', '#eceff4'],
     search: { active: '#435766', border: '#88c0d0' },
   }),
   definePreset('gruvbox-dark', 'dark', '#1d2021', {
     background: '#282828', foreground: '#ebdbb2', cursor: '#ebdbb2', selection: '#504945',
+    scrollbar: { background: 'rgba(235, 219, 178, 0.30)', hover: 'rgba(235, 219, 178, 0.48)', active: 'rgba(235, 219, 178, 0.66)' },
     ansi:   ['#282828', '#cc241d', '#98971a', '#d79921', '#458588', '#b16286', '#689d6a', '#a89984'],
     bright: ['#928374', '#fb4934', '#b8bb26', '#fabd2f', '#83a598', '#d3869b', '#8ec07c', '#ebdbb2'],
     search: { active: '#624c31', border: '#fabd2f' },
   }),
   definePreset('dark', 'dark', '#09090b', {
     background: '#0a0a0c', foreground: '#e4e4e7', cursor: '#34d399', selection: 'rgba(16, 185, 129, 0.28)',
+    scrollbar: { background: 'rgba(228, 228, 231, 0.30)', hover: 'rgba(228, 228, 231, 0.48)', active: 'rgba(228, 228, 231, 0.66)' },
     ansi:   ['#18181b', '#f87171', '#34d399', '#fbbf24', '#60a5fa', '#c084fc', '#22d3ee', '#d4d4d8'],
     bright: ['#71717a', '#fca5a5', '#6ee7b7', '#fcd34d', '#93c5fd', '#d8b4fe', '#67e8f9', '#f4f4f6'],
     search: { match: '#27272a', active: '#254f41', border: '#34d399' },
   }),
   definePreset('light', 'light', '#f5f5f7', {
     background: '#fafafa', foreground: '#18181b', cursor: '#059669', selection: 'rgba(5, 150, 105, 0.20)',
+    scrollbar: { background: 'rgba(24, 24, 27, 0.28)', hover: 'rgba(24, 24, 27, 0.46)', active: 'rgba(24, 24, 27, 0.62)' },
     ansi:   ['#18181b', '#b91c1c', '#047857', '#b45309', '#1d4ed8', '#7e22ce', '#0e7490', '#52525b'],
     bright: ['#52525b', '#dc2626', '#057a55', '#a16207', '#2563eb', '#9333ea', '#0c7792', '#09090b'],
     search: { match: '#e4e4e7', active: '#b5ddcc', border: '#047857' },
   }),
   definePreset('everforest-light', 'light', '#f1edd8', {
     background: '#fdf6e3', foreground: '#5c6a72', cursor: '#526451', selection: '#e0e6ce',
+    scrollbar: { background: 'rgba(92, 106, 114, 0.30)', hover: 'rgba(92, 106, 114, 0.48)', active: 'rgba(92, 106, 114, 0.64)' },
     ansi:   ['#5c6a72', '#ae382c', '#526a16', '#906218', '#286c88', '#a34882', '#30745e', '#687260'],
     bright: ['#737c6c', '#b93e32', '#536f14', '#91620d', '#256c8a', '#a84082', '#29765d', '#43524d'],
     search: { active: '#cbd7aa', border: '#526a30' },

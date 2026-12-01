@@ -5,7 +5,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { MAX_PTY_COLS, MAX_PTY_ROWS, MIN_PTY_DIMENSION } from '@24hours/shared';
+import {
+  DEFAULT_SCROLLBACK_LINES,
+  MAX_PTY_COLS,
+  MAX_PTY_ROWS,
+  MIN_PTY_DIMENSION,
+  isValidPtySize,
+} from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -17,7 +23,7 @@ import {
   type ShortcutKeyEventLike,
 } from '../../utils/shortcuts';
 
-export const DEFAULT_TERMINAL_SCROLLBACK = 3000;
+export const DEFAULT_TERMINAL_SCROLLBACK = DEFAULT_SCROLLBACK_LINES;
 
 export type TerminalKeyEventDecision =
   | 'passthrough'
@@ -121,8 +127,13 @@ export function TerminalView({
   const webglUnsupportedRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
+  const pauseForHideRef = useRef<(() => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef<PtySize | null>(null);
+  const lastContainerSizeRef = useRef<PtySize | null>(null);
+  const authoritativeSizeRef = useRef<PtySize | null>(null);
+  const gridOverflowsRef = useRef<boolean>(false);
+  const outerPinnedToBottomRef = useRef<boolean>(true);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -130,14 +141,15 @@ export function TerminalView({
   const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
   const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
-  const previousPaneRef = useRef<{ pid: number | null; running: boolean } | null>(null);
+  const previousPaneRef = useRef<{ pid: number | null; status: string | null; running: boolean } | null>(null);
 
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
 
   useLayoutEffect(() => {
-    // Update at commit and on the visibility event itself, before a socket can replay a hidden pane's size.
+    // Update at commit and on the visibility event itself so hidden panes never send pty:resize,
+    // while keeping the local xterm buffer and live WS stream alive across tab switches.
     if (typeof document === 'undefined') return;
     const onVisibilityChange = () => {
       const documentVisible = readDocumentVisible();
@@ -145,10 +157,14 @@ export function TerminalView({
       if (effectivelyVisibleRef.current !== visible) {
         effectivelyVisibleRef.current = visible;
         if (visible) {
+          wsClient.setPaneVisibility(paneId, true, { send: false });
           scheduleFitRef.current?.(true);
         } else {
-          stopStreamingRef.current?.();
+          pauseForHideRef.current?.();
+          wsClient.setPaneVisibility(paneId, false);
         }
+      } else {
+        wsClient.setPaneVisibility(paneId, visible, { send: false });
       }
       setIsDocumentVisible(documentVisible);
     };
@@ -169,6 +185,7 @@ export function TerminalView({
     count: 0,
   });
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [gridOverflows, setGridOverflows] = useState(false);
 
   const focusSearchInput = useCallback(() => {
     searchInputRef.current?.focus();
@@ -267,10 +284,30 @@ export function TerminalView({
     termRef.current = term;
     searchAddonRef.current = searchAddon;
 
+    const isContainerAtBottom = (el: HTMLElement): boolean => {
+      if (el.scrollHeight <= el.clientHeight + 1) return true;
+      return el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    };
+    const alignContainerToBottom = (el: HTMLElement): void => {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (el.scrollTop !== maxScrollTop) {
+        el.scrollTop = maxScrollTop;
+      }
+    };
+    const isXtermAtBottom = (): boolean => {
+      try {
+        const buf = term.buffer.active;
+        return buf.baseY === 0 || buf.viewportY >= buf.baseY;
+      } catch {
+        return true;
+      }
+    };
     const syncScrollState = () => {
       try {
         const buf = term.buffer.active;
-        const awayFromBottom = buf.baseY > 0 && buf.viewportY < buf.baseY;
+        const xtermAway = buf.baseY > 0 && buf.viewportY < buf.baseY;
+        const outerAway = gridOverflowsRef.current && !isContainerAtBottom(container);
+        const awayFromBottom = xtermAway || outerAway;
         setScrolledUp((prev) => (prev === awayFromBottom ? prev : awayFromBottom));
       } catch {
         // ignore buffer inspection errors during dispose
@@ -280,6 +317,136 @@ export function TerminalView({
     let cancelled = false;
     let refreshMetrics = false;
     let resizePending = false;
+    let replayParsing = false;
+
+    const syncGridOverflow = () => {
+      if (cancelled) return;
+      const containerSize = lastContainerSizeRef.current;
+      const overflows = Boolean(
+        containerSize && (term.cols > containerSize.cols || term.rows > containerSize.rows),
+      );
+      const prev = gridOverflowsRef.current;
+      gridOverflowsRef.current = overflows;
+      if (prev !== overflows) {
+        setGridOverflows(overflows);
+      }
+      if (!overflows) {
+        outerPinnedToBottomRef.current = true;
+        if (container.scrollTop !== 0) container.scrollTop = 0;
+        if (container.scrollLeft !== 0) container.scrollLeft = 0;
+      } else if (outerPinnedToBottomRef.current && isXtermAtBottom()) {
+        alignContainerToBottom(container);
+      }
+      syncScrollState();
+    };
+
+    // Lightweight arrival-ordered serial queue ensuring in-flight xterm writes finish
+    // parsing at their original dimensions before an incoming authoritative resize executes.
+    type TerminalOp =
+      | { type: 'write'; chunk: string }
+      | { type: 'resize'; cols: number; rows: number };
+    let pendingOps: TerminalOp[] = [];
+    let pendingOpsHead = 0;
+    let writtenOpSeq = 0;
+    let parsedOpSeq = 0;
+    let queueEpoch = 0;
+    let drainingOps = false;
+
+    const resetOpQueue = () => {
+      queueEpoch += 1;
+      pendingOps.length = 0;
+      pendingOpsHead = 0;
+      parsedOpSeq = writtenOpSeq;
+    };
+
+    const applyTermResize = (cols: number, rows: number) => {
+      if (cancelled) return;
+      if (term.cols !== cols || term.rows !== rows) {
+        term.resize(cols, rows);
+      }
+      syncGridOverflow();
+    };
+
+    const dispatchWrite = (chunk: string) => {
+      if (cancelled || !chunk) return;
+      const opSeq = ++writtenOpSeq;
+      const epoch = queueEpoch;
+      term.write(chunk, () => {
+        if (cancelled || epoch !== queueEpoch) return;
+        if (opSeq > parsedOpSeq) parsedOpSeq = opSeq;
+        if (!replayParsing && parsedOpSeq === writtenOpSeq && pendingOpsHead < pendingOps.length) {
+          drainPendingOps();
+        }
+      });
+    };
+
+    const drainPendingOps = () => {
+      if (drainingOps) return;
+      drainingOps = true;
+      try {
+        while (!cancelled && !replayParsing && pendingOpsHead < pendingOps.length) {
+          const op = pendingOps[pendingOpsHead]!;
+          if (op.type === 'resize' && parsedOpSeq < writtenOpSeq) {
+            break;
+          }
+          pendingOpsHead += 1;
+          if (op.type === 'write') {
+            dispatchWrite(op.chunk);
+          } else {
+            applyTermResize(op.cols, op.rows);
+          }
+        }
+        if (pendingOpsHead === pendingOps.length) {
+          pendingOps.length = 0;
+          pendingOpsHead = 0;
+        } else if (pendingOpsHead > 64 && pendingOpsHead * 2 >= pendingOps.length) {
+          pendingOps = pendingOps.slice(pendingOpsHead);
+          pendingOpsHead = 0;
+        }
+      } finally {
+        drainingOps = false;
+      }
+    };
+
+    const enqueueWrite = (chunk: string) => {
+      if (cancelled || !chunk) return;
+      if (pendingOpsHead === pendingOps.length) {
+        dispatchWrite(chunk);
+        return;
+      }
+      pendingOps.push({ type: 'write', chunk });
+    };
+
+    const enqueueResize = (cols: number, rows: number) => {
+      if (cancelled || replayParsing) return;
+      if (pendingOpsHead === pendingOps.length && parsedOpSeq === writtenOpSeq) {
+        applyTermResize(cols, rows);
+        return;
+      }
+      if (pendingOps.length > pendingOpsHead && pendingOps[pendingOps.length - 1]!.type === 'resize') {
+        pendingOps[pendingOps.length - 1] = { type: 'resize', cols, rows };
+      } else {
+        pendingOps.push({ type: 'resize', cols, rows });
+      }
+    };
+
+    const syncAuthoritativeGrid = () => {
+      if (cancelled || replayParsing) return;
+      const target = authoritativeSizeRef.current;
+      if (!target) return;
+      enqueueResize(target.cols, target.rows);
+    };
+    const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
+      const pane = state.panes.find((entry) => entry.paneId === paneId);
+      authoritativeSizeRef.current =
+        pane && isValidPtySize(pane.cols, pane.rows)
+          ? { cols: pane.cols, rows: pane.rows }
+          : null;
+      syncAuthoritativeGrid();
+    };
+    applyAuthoritativeFromStore(initialState);
+    const unsubscribeStore = useAppStore.subscribe(applyAuthoritativeFromStore);
+
     const doFit = (): PtySize | undefined => {
       if (!container.offsetWidth || !container.offsetHeight) return;
       try {
@@ -296,12 +463,14 @@ export function TerminalView({
         if (size.rows < MIN_PTY_DIMENSION) return;
         size.cols = Math.min(MAX_PTY_COLS, Math.max(MIN_PTY_DIMENSION, size.cols));
         size.rows = Math.min(MAX_PTY_ROWS, size.rows);
-        if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
+        lastContainerSizeRef.current = { cols: size.cols, rows: size.rows };
+        const targetSize = authoritativeSizeRef.current ?? size;
+        enqueueResize(targetSize.cols, targetSize.rows);
         if (refreshMetrics) {
           refreshMetrics = false;
           term.refresh(0, term.rows - 1);
         }
-        syncScrollState();
+        syncGridOverflow();
         return size;
       } catch {
         // ignore layout race
@@ -311,17 +480,18 @@ export function TerminalView({
     let unsubscribePty: (() => void) | null = null;
     let subscriptionGeneration = 0;
     let replay: { chunk: string; size?: Partial<PtySize>; tail: string[] } | null = null;
-    let replayParsing = false;
     const writeReplay = () => {
       if (replayParsing) return;
       replayParsing = true;
+      resetOpQueue();
       // CAN cancels a partial escape sequence and its callback runs behind queued output.
       term.write('\x18', () => {
         if (cancelled) return;
         const current = replay;
         if (!current) {
           replayParsing = false;
-          scheduleFit();
+          if (effectivelyVisibleRef.current) scheduleFit();
+          else syncAuthoritativeGrid();
           return;
         }
 
@@ -330,9 +500,21 @@ export function TerminalView({
 
         const finishReplay = () => {
           replayParsing = false;
-          if (cancelled || !effectivelyVisibleRef.current) return;
-          if (replay && replay !== current) writeReplay();
-          else scheduleFit();
+          if (cancelled) return;
+          if (replay && replay !== current) {
+            writeReplay();
+            return;
+          }
+          if (!effectivelyVisibleRef.current) {
+            syncAuthoritativeGrid();
+            const completedReplay = replay;
+            replay = null;
+            if (completedReplay) {
+              for (const chunk of completedReplay.tail) enqueueWrite(chunk);
+            }
+            return;
+          }
+          scheduleFit();
         };
         if (current.chunk) term.write(current.chunk, finishReplay);
         else finishReplay();
@@ -342,6 +524,7 @@ export function TerminalView({
     let pendingRaf: number | null = null;
     let resizeTimer: number | null = null;
     let waitForLayout = false;
+    let needsVisibilityRestore = false;
     let firstFitDeadline: number | null = null;
     let firstFitSample: { size: PtySize; since: number } | null = null;
     const fitFrame = (now: number) => {
@@ -354,18 +537,34 @@ export function TerminalView({
       }
       if (replayParsing) return;
 
+      const didRefreshMetrics = refreshMetrics;
       const size = doFit();
       if (unsubscribePty) {
         const lastSize = lastSizeRef.current;
-        if (size && (resizePending || !lastSize || size.cols !== lastSize.cols || size.rows !== lastSize.rows)) {
-          // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
-          resizePending = !wsClient.sendResize(paneId, size.cols, size.rows);
-          if (!resizePending) lastSizeRef.current = size;
+        if (size) {
+          const sizeChanged =
+            resizePending ||
+            !lastSize ||
+            size.cols !== lastSize.cols ||
+            size.rows !== lastSize.rows;
+          if (sizeChanged) {
+            // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
+            resizePending = !wsClient.sendResize(paneId, size.cols, size.rows);
+            if (!resizePending) lastSizeRef.current = size;
+            if (needsVisibilityRestore) {
+              needsVisibilityRestore = false;
+              if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
+            }
+          } else if (needsVisibilityRestore) {
+            needsVisibilityRestore = false;
+            wsClient.setPaneVisibility(paneId, true, { size });
+            if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
+          }
         }
         const completedReplay = replay;
         replay = null;
         if (completedReplay) {
-          for (const chunk of completedReplay.tail) term.write(chunk);
+          for (const chunk of completedReplay.tail) enqueueWrite(chunk);
         }
         return;
       }
@@ -390,13 +589,13 @@ export function TerminalView({
       lastSizeRef.current = size;
       const generation = ++subscriptionGeneration;
       unsubscribePty = wsClient.subscribePane(paneId, (chunk, _seq, isReplay, replaySize) => {
-        if (generation !== subscriptionGeneration || cancelled || !effectivelyVisibleRef.current) return;
+        if (generation !== subscriptionGeneration || cancelled) return;
         if (isReplay) {
           replay = { chunk, size: replaySize, tail: [] };
           writeReplay();
         } else if (chunk) {
           if (replay) replay.tail.push(chunk);
-          else term.write(chunk);
+          else enqueueWrite(chunk);
         }
       });
     };
@@ -405,22 +604,38 @@ export function TerminalView({
       waitForLayout ||= settleLayout;
       pendingRaf ??= window.requestAnimationFrame(fitFrame);
     };
+    const pauseForHide = () => {
+      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      pendingRaf = null;
+      resizeTimer = null;
+      waitForLayout = false;
+      if (!unsubscribePty) {
+        firstFitDeadline = null;
+        firstFitSample = null;
+      } else {
+        needsVisibilityRestore = true;
+      }
+    };
     const stopStreaming = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
+      needsVisibilityRestore = false;
       resizePending = false;
       firstFitDeadline = null;
       firstFitSample = null;
       lastSizeRef.current = null;
       replay = null;
+      resetOpQueue();
       ++subscriptionGeneration;
       unsubscribePty?.();
       unsubscribePty = null;
     };
     scheduleFitRef.current = scheduleFit;
+    pauseForHideRef.current = pauseForHide;
     stopStreamingRef.current = stopStreaming;
     scheduleFit(true);
 
@@ -527,8 +742,18 @@ export function TerminalView({
     });
 
     const writeParsedDisposable = term.onWriteParsed(() => {
+      if (gridOverflowsRef.current && outerPinnedToBottomRef.current && isXtermAtBottom()) {
+        alignContainerToBottom(container);
+      }
       syncScrollState();
     });
+
+    const onContainerScroll = () => {
+      if (cancelled || !gridOverflowsRef.current) return;
+      outerPinnedToBottomRef.current = isContainerAtBottom(container);
+      syncScrollState();
+    };
+    container.addEventListener('scroll', onContainerScroll, { passive: true });
 
     const observer = new ResizeObserver(() => {
       if (cancelled || !effectivelyVisibleRef.current) return;
@@ -547,11 +772,17 @@ export function TerminalView({
 
     return () => {
       cancelled = true;
+      unsubscribeStore();
       stopStreaming();
+      lastContainerSizeRef.current = null;
+      gridOverflowsRef.current = false;
+      outerPinnedToBottomRef.current = true;
       fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
+      container.removeEventListener('scroll', onContainerScroll);
       scheduleFitRef.current = null;
+      pauseForHideRef.current = null;
       stopStreamingRef.current = null;
       observer.disconnect();
       searchResultsDisposable.dispose();
@@ -679,13 +910,43 @@ export function TerminalView({
 
   useEffect(() => {
     const previous = previousPaneRef.current;
-    previousPaneRef.current = { pid: panePid, running: paneRunning };
+    previousPaneRef.current = { pid: panePid, status: paneStatus, running: paneRunning };
     if (!previous) return;
+    const isProcessRestart =
+      (previous.pid !== null && panePid !== null && panePid !== previous.pid) ||
+      (previous.status === 'exited' && paneRunning);
+    if (isProcessRestart) {
+      lastSizeRef.current = null;
+      wsClient.resyncPane(paneId);
+      scheduleFitRef.current?.();
+      return;
+    }
     if ((panePid !== null && panePid !== previous.pid) || (paneRunning && !previous.running)) {
       lastSizeRef.current = null;
       scheduleFitRef.current?.();
     }
-  }, [panePid, paneRunning]);
+  }, [paneId, panePid, paneStatus, paneRunning]);
+
+  // Align the overflow scroll container to the bottom row right after React toggles overflow-auto.
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (gridOverflows) {
+      const term = termRef.current;
+      const xtermAtBottom =
+        !term || term.buffer.active.baseY === 0 || term.buffer.active.viewportY >= term.buffer.active.baseY;
+      if (outerPinnedToBottomRef.current && xtermAtBottom) {
+        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        if (container.scrollTop !== maxScrollTop) {
+          container.scrollTop = maxScrollTop;
+        }
+      }
+    } else {
+      outerPinnedToBottomRef.current = true;
+      if (container.scrollTop !== 0) container.scrollTop = 0;
+      if (container.scrollLeft !== 0) container.scrollLeft = 0;
+    }
+  }, [gridOverflows]);
 
   // Focus terminal when focused externally (e.g. clicking top status pill)
   useEffect(() => {
@@ -706,9 +967,12 @@ export function TerminalView({
       <div
         ref={containerRef}
         data-testid={`terminal-pane-${paneId}`}
+        data-grid-overflow={gridOverflows ? 'true' : undefined}
         onMouseDown={onFocus}
         style={{ fontSize: terminalFontSize }}
-        className="h-full w-full overflow-hidden bg-[var(--bg-terminal)]"
+        className={`h-full w-full bg-[var(--bg-terminal)] ${
+          gridOverflows ? 'overflow-auto' : 'overflow-hidden'
+        }`}
       />
 
       {/* Floating Search Overlay (Cmd/Ctrl+F) */}
@@ -825,6 +1089,14 @@ export function TerminalView({
           onClick={(e) => {
             e.stopPropagation();
             termRef.current?.scrollToBottom();
+            outerPinnedToBottomRef.current = true;
+            const container = containerRef.current;
+            if (container && gridOverflowsRef.current) {
+              const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+              if (container.scrollTop !== maxScrollTop) {
+                container.scrollTop = maxScrollTop;
+              }
+            }
             setScrolledUp(false);
             termRef.current?.focus();
           }}

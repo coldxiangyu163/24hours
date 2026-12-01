@@ -193,8 +193,8 @@ describe('Task #29: TerminalMirror text export (visible, recent, unwrapped)', ()
   });
 
   it('returns null from unwrapped when a requested logical line head was evicted, while still serving intact recent tails', async () => {
-    // 1. Single ~103 KiB JSON line exceeds 80x(1000+24) mirror capacity -> row 0 isWrapped === true -> null
-    const singleMirror = new TerminalMirror('pane-big-json', 80, 24, 0);
+    // 1. Single ~103 KiB JSON line exceeds 20x(5000+4) mirror capacity -> row 0 isWrapped === true -> null
+    const singleMirror = new TerminalMirror('pane-big-json', 20, 4, 0);
     try {
       const bigJson = JSON.stringify({ kind: 'big', payload: 'A'.repeat(103_200) });
       singleMirror.write(`${bigJson}\r\n`, 1);
@@ -203,17 +203,17 @@ describe('Task #29: TerminalMirror text export (visible, recent, unwrapped)', ()
       singleMirror.dispose();
     }
 
-    // 2. 80 lines of ~1 KiB valid JSON (~1040 physical rows > 1024 mirror capacity):
-    //    - requesting all 80 reaches evicted row 0 -> returns null (triggers fallback)
+    // 2. 105 lines of ~1 KiB valid JSON (~5355 physical rows > 5004 mirror capacity at 20 cols):
+    //    - requesting all 105 reaches evicted row 0 -> returns null (triggers fallback)
     //    - requesting only the last 5 stays within intact mirror rows -> returns 5 unwrapped lines
-    const listMirror = new TerminalMirror('pane-json-list', 80, 24, 0);
+    const listMirror = new TerminalMirror('pane-json-list', 20, 4, 0);
     try {
-      const records = Array.from({ length: 80 }, (_, index) =>
+      const records = Array.from({ length: 105 }, (_, index) =>
         JSON.stringify({ index, pad: 'B'.repeat(990) }),
       );
       listMirror.write(`${records.join('\r\n')}\r\n`, 1);
 
-      await expect(listMirror.readLines(1, { mode: 'unwrapped', lines: 80 })).resolves.toBeNull();
+      await expect(listMirror.readLines(1, { mode: 'unwrapped', lines: 105 })).resolves.toBeNull();
       const tailFive = await listMirror.readLines(1, { mode: 'unwrapped', lines: 5 });
       expect(tailFive).toEqual(records.slice(-5));
     } finally {
@@ -540,8 +540,8 @@ describe('Task #29: HTTP /buffer & PtyManager.readPaneBuffer integration', () =>
     const listPane = ws.panes.find((p) => p.name === 'JsonListPane')!;
     const formPane = ws.panes.find((p) => p.name === 'FormPane')!;
 
-    daemon.ptyManager.resize(bigPane.id, 80, 24);
-    daemon.ptyManager.resize(listPane.id, 80, 24);
+    daemon.ptyManager.resize(bigPane.id, 20, 4);
+    daemon.ptyManager.resize(listPane.id, 16, 4);
     daemon.ptyManager.resize(formPane.id, 40, 8);
     daemon.ptyManager.startPane(ws.id, bigPane.id);
     daemon.ptyManager.startPane(ws.id, listPane.id);

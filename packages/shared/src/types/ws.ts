@@ -12,7 +12,7 @@ import type {
  * WebSocket protocol between the local 24hours daemon and clients (Electron renderer, web browser, CLI).
  *
  * Core event names:
- * - Client -> Server: `pty:input`, `pty:resize`, `pty:subscribe`, `pty:unsubscribe`, `workspace:subscribe`, `ping`
+ * - Client -> Server: `pty:input`, `pty:resize`, `pty:visibility`, `pty:subscribe`, `pty:unsubscribe`, `workspace:subscribe`, `ping`
  * - Server -> Client: `pty:data`, `pty:status`, `board:updated`, `workspace:updated`, `handoff:created`, `patrol:run`, `patrol:updated`, `alert:created`, `alert:updated`, `pong`, `error`
  */
 
@@ -29,12 +29,24 @@ export interface WsPtyResizeMessage {
   paneId: string;
   cols: number;
   rows: number;
+  /** Defaults to true; false records a background viewport without driving the PTY size. */
+  active?: boolean;
+}
+
+export interface WsPtyVisibilityMessage {
+  type: 'pty:visibility';
+  paneId: string;
+  active: boolean;
+  cols?: number;
+  rows?: number;
 }
 
 export interface WsPtySubscribeMessage {
   type: 'pty:subscribe';
   paneId: string;
   includeBuffer?: boolean;
+  /** Defaults to true; false marks a background/inactive subscription. */
+  active?: boolean;
 }
 
 export interface WsPtyUnsubscribeMessage {
@@ -55,6 +67,7 @@ export interface WsPingMessage {
 export type WsClientMessage =
   | WsPtyInputMessage
   | WsPtyResizeMessage
+  | WsPtyVisibilityMessage
   | WsPtySubscribeMessage
   | WsPtyUnsubscribeMessage
   | WsWorkspaceSubscribeMessage
@@ -176,6 +189,7 @@ export type WsServerEventType = WsServerEvent['type'];
 export const WS_CLIENT_MESSAGE_TYPES: readonly WsClientMessageType[] = [
   'pty:input',
   'pty:resize',
+  'pty:visibility',
   'pty:subscribe',
   'pty:unsubscribe',
   'workspace:subscribe',

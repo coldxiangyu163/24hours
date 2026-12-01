@@ -123,6 +123,8 @@ export class DaemonWsClient {
   private subscribedWorkspaceId: string | null = null;
   private ptyListeners = new Map<string, Set<PtyDataListener>>();
   private desiredSizeByPane = new Map<string, PtySize & { sentGeneration: number | null }>();
+  private paneVisibility = new Map<string, boolean>();
+  private resyncInFlight = new Set<string>();
   private resizeGeneration = 0;
   private paneCache = new Map<string, PaneCache>();
   private ptyStreamingPaused = false;
@@ -156,6 +158,7 @@ export class DaemonWsClient {
 
     if (paused) {
       this.resizeGeneration++;
+      this.resyncInFlight.clear();
       for (const paneId of this.ptyListeners.keys()) {
         this.clearPaneCache(paneId);
         if (this.ws?.readyState === WebSocket.OPEN) {
@@ -210,8 +213,12 @@ export class DaemonWsClient {
     this.clearTimers();
     this.closeSocketOnly();
     this.paneCache.clear();
+    this.resyncInFlight.clear();
     for (const paneId of this.desiredSizeByPane.keys()) {
       if (!this.ptyListeners.has(paneId)) this.desiredSizeByPane.delete(paneId);
+    }
+    for (const paneId of this.paneVisibility.keys()) {
+      if (!this.ptyListeners.has(paneId)) this.paneVisibility.delete(paneId);
     }
     this.setStatus('disconnected');
   }
@@ -252,6 +259,8 @@ export class DaemonWsClient {
         this.ptyListeners.delete(paneId);
         this.clearDesiredResize(paneId);
         this.clearPaneCache(paneId);
+        this.paneVisibility.delete(paneId);
+        this.resyncInFlight.delete(paneId);
         if (!this.ptyStreamingPaused && this.ws?.readyState === WebSocket.OPEN) {
           this.send({ type: 'pty:unsubscribe', paneId });
         }
@@ -267,12 +276,50 @@ export class DaemonWsClient {
     this.desiredSizeByPane.delete(paneId);
   }
 
+  setPaneVisibility(
+    paneId: string,
+    active: boolean,
+    options?: { send?: boolean; size?: PtySize },
+  ): boolean {
+    this.paneVisibility.set(paneId, active);
+    const size = options?.size;
+    const validSize = size && isValidPtySize(size.cols, size.rows) ? size : undefined;
+    let trackedSize: (PtySize & { sentGeneration: number | null }) | undefined;
+    if (active && validSize) {
+      trackedSize = { cols: validSize.cols, rows: validSize.rows, sentGeneration: null };
+      this.desiredSizeByPane.set(paneId, trackedSize);
+    }
+    if (options?.send === false || this.ptyStreamingPaused || !this.ptyListeners.has(paneId)) {
+      return false;
+    }
+    const sent = this.send({
+      type: 'pty:visibility',
+      paneId,
+      active,
+      ...(validSize ? { cols: validSize.cols, rows: validSize.rows } : {}),
+    });
+    if (sent && trackedSize) {
+      trackedSize.sentGeneration = this.resizeGeneration;
+    }
+    return sent;
+  }
+
+  resyncPane(paneId: string): boolean {
+    if (!this.ptyListeners.has(paneId) || this.ptyStreamingPaused) return false;
+    const sent = this.subscribePty(paneId);
+    if (sent) {
+      this.resyncInFlight.add(paneId);
+    }
+    return sent;
+  }
+
   sendInput(paneId: string, data: string, fromHuman = true): void {
     this.send({ type: 'pty:input', paneId, data, fromHuman });
   }
 
   sendResize(paneId: string, cols: number, rows: number): boolean {
     if (!isValidPtySize(cols, rows)) return false;
+    if (this.paneVisibility.get(paneId) === false) return false;
     const size: PtySize & { sentGeneration: number | null } = { cols, rows, sentGeneration: null };
     this.desiredSizeByPane.set(paneId, size);
     if (this.ptyStreamingPaused || !this.send({ type: 'pty:resize', paneId, cols, rows })) return false;
@@ -280,19 +327,28 @@ export class DaemonWsClient {
     return true;
   }
 
-  private subscribePty(paneId: string): void {
+  private subscribePty(paneId: string): boolean {
     // A fresh server replay replaces the local output cache.
-    // Reuse a size already sent on this socket since its last streaming pause.
+    // Reuse a size already sent on this socket since its last streaming pause,
+    // and never push a resize while this pane is hidden.
     this.clearPaneCache(paneId);
-    if (this.ptyStreamingPaused) return;
+    if (this.ptyStreamingPaused) return false;
 
-    const size = this.desiredSizeByPane.get(paneId);
-    if (size && size.sentGeneration !== this.resizeGeneration) {
-      const { cols, rows } = size;
-      if (!this.send({ type: 'pty:resize', paneId, cols, rows })) return;
-      size.sentGeneration = this.resizeGeneration;
+    const isActive = this.paneVisibility.get(paneId) !== false;
+    if (isActive) {
+      const size = this.desiredSizeByPane.get(paneId);
+      if (size && size.sentGeneration !== this.resizeGeneration) {
+        const { cols, rows } = size;
+        if (!this.send({ type: 'pty:resize', paneId, cols, rows })) return false;
+        size.sentGeneration = this.resizeGeneration;
+      }
     }
-    this.send({ type: 'pty:subscribe', paneId, includeBuffer: true });
+    return this.send({
+      type: 'pty:subscribe',
+      paneId,
+      includeBuffer: true,
+      ...(isActive ? {} : { active: false }),
+    });
   }
 
   private send(msg: WsClientMessage): boolean {
@@ -352,6 +408,7 @@ export class DaemonWsClient {
     ws.onopen = () => {
       this.reconnectAttempt = 0;
       this.resizeGeneration++;
+      this.resyncInFlight.clear();
 
       // Subscribe wildcard for cross-workspace Live Agents status radar
       this.send({ type: 'workspace:subscribe', workspaceId: '*' });
@@ -392,8 +449,18 @@ export class DaemonWsClient {
 
         const { paneId, data, seq } = event;
         const isReplay = seq === 0;
+        if (!isReplay && this.resyncInFlight.has(paneId)) return;
         let cache = this.paneCache.get(paneId);
-        if (!isReplay && cache?.lastSeq !== undefined && seq <= cache.lastSeq) return;
+        if (!isReplay && cache?.lastSeq !== undefined) {
+          if (seq <= cache.lastSeq) return;
+          if (seq > cache.lastSeq + 1) {
+            this.resyncPane(paneId);
+            return;
+          }
+        }
+        if (isReplay) {
+          this.resyncInFlight.delete(paneId);
+        }
         if (!cache) {
           cache = { buffer: new BoundedChunkBuffer() };
           this.paneCache.set(paneId, cache);

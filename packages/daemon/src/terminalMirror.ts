@@ -1,4 +1,4 @@
-import type { PaneBufferReadMode } from '@24hours/shared';
+import { DEFAULT_SCROLLBACK_LINES, type PaneBufferReadMode } from '@24hours/shared';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import xtermHeadless, {
   type IBuffer,
@@ -9,7 +9,7 @@ import xtermHeadless, {
 import { TerminalEscapeTail } from './terminalEscapeTail.js';
 import { TerminalSnapshotState } from './terminalSnapshotState.js';
 
-const MIRROR_SCROLLBACK_LINES = 1_000;
+export const MIRROR_SCROLLBACK_LINES = DEFAULT_SCROLLBACK_LINES;
 const SNAPSHOT_WAIT_MS = 1_000;
 const MAX_DEFERRED_OUTPUT_CHARS = 50_000_000;
 const CHARSET_SHIFTS = /[\x0e\x0f]+/g;
