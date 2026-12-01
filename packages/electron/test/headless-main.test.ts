@@ -4,22 +4,57 @@ import { IPC_CHANNELS } from '../src/shared/ipc.js';
 
 type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
-const { ipcHandlers, showOpenDialog, notificationSupported, Notification, rendererLoading } = vi.hoisted(() => ({
+const {
+  ipcHandlers,
+  showOpenDialog,
+  notificationSupported,
+  Notification,
+  rendererLoading,
+  nativeThemeMock,
+  windowState,
+} = vi.hoisted(() => ({
   ipcHandlers: new Map<string, IpcHandler>(),
   showOpenDialog: vi.fn(),
   notificationSupported: vi.fn(() => true),
   Notification: vi.fn(function MockNotification() {}),
   rendererLoading: Promise.withResolvers<void>(),
+  nativeThemeMock: { themeSource: 'system' as 'system' | 'light' | 'dark' },
+  windowState: {
+    instance: null as null | {
+      listeners: Map<string, Array<(...args: unknown[]) => void>>;
+      fullScreen: boolean;
+      setBackgroundColor: ReturnType<typeof vi.fn>;
+      webContents: { send: ReturnType<typeof vi.fn> };
+    },
+  },
 }));
 
 vi.mock('electron', () => {
   class MockWindow {
-    webContents = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
-    on = vi.fn();
+    static fromWebContents = vi.fn(() => null);
+    listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    fullScreen = false;
+    webContents = { on: vi.fn(), setWindowOpenHandler: vi.fn(), send: vi.fn() };
+    on = vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+      const list = this.listeners.get(event) ?? [];
+      list.push(listener);
+      this.listeners.set(event, list);
+      return this;
+    });
     once = vi.fn();
+    isDestroyed = vi.fn(() => false);
+    isFullScreen = vi.fn(() => this.fullScreen);
+    isVisible = vi.fn(() => false);
+    isMinimized = vi.fn(() => false);
+    isMaximized = vi.fn(() => false);
+    isResizable = vi.fn(() => true);
+    setBackgroundColor = vi.fn();
     removeMenu = vi.fn();
     setMenuBarVisibility = vi.fn();
     loadFile = async () => rendererLoading.resolve();
+    constructor() {
+      windowState.instance = this;
+    }
   }
 
   return {
@@ -37,6 +72,7 @@ vi.mock('electron', () => {
     ipcMain: { handle: (channel: string, handler: IpcHandler) => ipcHandlers.set(channel, handler) },
     Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
     nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
+    nativeTheme: nativeThemeMock,
     Notification: Object.assign(Notification, { isSupported: notificationSupported }),
     screen: { getAllDisplays: () => [] },
     shell: {},
@@ -75,6 +111,44 @@ it('returns canceled picker results and skips native notifications through headl
     expect(showOpenDialog).not.toHaveBeenCalled();
     expect(notificationSupported).not.toHaveBeenCalled();
     expect(Notification).not.toHaveBeenCalled();
+
+    // Window theme IPC validates payload and syncs window background color;
+    // process-level nativeTheme.themeSource is only mutated on darwin.
+    await ipcHandlers.get(IPC_CHANNELS.WINDOW_SET_THEME)!(null, {
+      theme: 'light',
+      backgroundColor: '#f5f5f7',
+    });
+    expect(nativeThemeMock.themeSource).toBe(process.platform === 'darwin' ? 'light' : 'system');
+    expect(windowState.instance?.setBackgroundColor).toHaveBeenLastCalledWith('#f5f5f7');
+
+    // Invalid theme payload is safely ignored without altering nativeTheme or backgroundColor
+    windowState.instance?.setBackgroundColor.mockClear();
+    await ipcHandlers.get(IPC_CHANNELS.WINDOW_SET_THEME)!(null, {
+      theme: 'invalid',
+      backgroundColor: '#000000',
+    });
+    expect(nativeThemeMock.themeSource).toBe(process.platform === 'darwin' ? 'light' : 'system');
+    expect(windowState.instance?.setBackgroundColor).not.toHaveBeenCalled();
+
+    // Initial fullscreen query and enter/leave fullscreen IPC notifications
+    await expect(ipcHandlers.get(IPC_CHANNELS.WINDOW_GET_FULLSCREEN)!(null)).resolves.toBe(false);
+    windowState.instance!.fullScreen = true;
+    await expect(ipcHandlers.get(IPC_CHANNELS.WINDOW_GET_FULLSCREEN)!(null)).resolves.toBe(true);
+
+    for (const listener of windowState.instance!.listeners.get('enter-full-screen') ?? []) {
+      listener();
+    }
+    expect(windowState.instance!.webContents.send).toHaveBeenCalledWith(
+      IPC_CHANNELS.WINDOW_FULLSCREEN_CHANGE_EVENT,
+      true,
+    );
+    for (const listener of windowState.instance!.listeners.get('leave-full-screen') ?? []) {
+      listener();
+    }
+    expect(windowState.instance!.webContents.send).toHaveBeenCalledWith(
+      IPC_CHANNELS.WINDOW_FULLSCREEN_CHANGE_EVENT,
+      false,
+    );
   } finally {
     for (const { signal, original } of signals) {
       for (const listener of process.listeners(signal)) {

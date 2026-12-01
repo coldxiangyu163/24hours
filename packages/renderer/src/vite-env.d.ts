@@ -40,6 +40,13 @@ export interface AttachmentThumbnailResult {
   dataUrl: string | null;
 }
 
+export type WindowThemeMode = 'dark' | 'light';
+
+export interface WindowThemePayload {
+  theme: WindowThemeMode;
+  backgroundColor?: string;
+}
+
 export interface TwentyFourHoursBridge {
   isElectron?: boolean;
   daemonUrl?: string;
@@ -81,6 +88,9 @@ export interface TwentyFourHoursBridge {
     locale?: DesktopLocale;
   }) => Promise<DesktopPreferences>;
   onNavigate?: (cb: (view: string) => void) => () => void;
+  setWindowTheme?: (payload: WindowThemePayload) => Promise<void> | void;
+  getWindowFullScreen?: () => Promise<boolean>;
+  onFullScreenChange?: (cb: (isFullScreen: boolean) => void) => () => void;
 }
 
 declare global {

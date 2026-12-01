@@ -6,6 +6,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeTheme,
   Notification,
   shell,
 } from 'electron';
@@ -58,6 +59,12 @@ import {
   shouldSuspendWindowInTray,
   type AppTrayHandle,
 } from './tray.js';
+import {
+  DEFAULT_WINDOW_BACKGROUND_COLORS,
+  applyWindowTheme,
+  getWindowTitleBarOptions,
+  notifyWindowFullScreenChange,
+} from './windowAppearance.js';
 import { shouldPersistWindowState, toWindowBoundsState } from './windowState.js';
 
 // Note: electron-vite injects `__dirname` in ESM main bundles; never redeclare `const __dirname`.
@@ -83,6 +90,7 @@ let flushMainWindowState: (() => void) | null = null;
 let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowSuspendedInTray = false;
 let backgroundAlertWatcher: BackgroundAlertWatcher | null = null;
+let currentWindowBackgroundColor = DEFAULT_WINDOW_BACKGROUND_COLORS.dark;
 
 const quitController = createQuitController({
   shouldSkipConfirmation: () => shouldSkipQuitConfirmation({ commandLine: app.commandLine }),
@@ -229,6 +237,8 @@ function createMainWindow(): BrowserWindow {
   const windowIcon = loadAppIconImage(mainDir);
   const useNativeMenu = shouldUseNativeApplicationMenu();
 
+  const titleBarOptions = getWindowTitleBarOptions(process.platform);
+
   const win = new BrowserWindow({
     x: restored.x,
     y: restored.y,
@@ -238,7 +248,8 @@ function createMainWindow(): BrowserWindow {
     minHeight: 640,
     title: APP_NAME,
     icon: windowIcon.isEmpty() ? undefined : windowIcon,
-    backgroundColor: '#09090b',
+    backgroundColor: currentWindowBackgroundColor,
+    ...titleBarOptions,
     ...(!useNativeMenu ? { autoHideMenuBar: true } : {}),
     show: false,
     webPreferences: {
@@ -341,9 +352,13 @@ function createMainWindow(): BrowserWindow {
   win.on('unmaximize', scheduleSaveWindowState);
   win.on('minimize', cancelWindowStateSave);
   win.on('restore', scheduleSaveWindowState);
-  win.on('enter-full-screen', suspendFullscreenPersistence);
+  win.on('enter-full-screen', () => {
+    suspendFullscreenPersistence();
+    notifyWindowFullScreenChange(win, true);
+  });
   win.on('leave-full-screen', () => {
     fullscreenBlocksPersistence = false;
+    notifyWindowFullScreenChange(win, false);
     scheduleSaveWindowState();
   });
   win.on('hide', () => {
@@ -638,6 +653,41 @@ function registerIpcHandlers(): void {
       node: process.versions.node ?? '',
     },
   }));
+
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_SET_THEME,
+    async (event, payload?: unknown): Promise<void> => {
+      const senderWin =
+        typeof BrowserWindow.fromWebContents === 'function' && event?.sender
+          ? BrowserWindow.fromWebContents(event.sender)
+          : null;
+      const targets: BrowserWindow[] = [];
+      if (senderWin && !senderWin.isDestroyed()) {
+        targets.push(senderWin);
+      }
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow !== senderWin) {
+        targets.push(mainWindow);
+      }
+      const applied = applyWindowTheme(payload, {
+        nativeTheme,
+        windows: targets,
+        platform: process.platform,
+      });
+      if (applied) {
+        currentWindowBackgroundColor = applied.backgroundColor;
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_FULLSCREEN, async (event): Promise<boolean> => {
+    const senderWin =
+      typeof BrowserWindow.fromWebContents === 'function' && event?.sender
+        ? BrowserWindow.fromWebContents(event.sender)
+        : null;
+    const targetWin = senderWin && !senderWin.isDestroyed() ? senderWin : mainWindow;
+    if (!targetWin || targetWin.isDestroyed()) return false;
+    return Boolean(targetWin.isFullScreen());
+  });
 }
 
 async function performShutdown(): Promise<void> {

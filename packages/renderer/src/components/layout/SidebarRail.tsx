@@ -21,6 +21,7 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import { resolveMacTitleBarLayout } from '../../utils/windowChrome';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
 
 interface SidebarRailProps {
@@ -191,6 +192,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
+  const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
 
   const workspaces = useAppStore((s) => s.workspaces);
@@ -289,6 +291,12 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
   // Always show expanded labels when opened inside the mobile slide-over drawer
   const effectiveCollapsed = railCollapsed && !mobileOpen;
+  const titleBarLayout = resolveMacTitleBarLayout({
+    bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
+    isFullScreen: windowFullScreen,
+    railCollapsed,
+    mobileOpen,
+  });
 
   const closeDrawer = () => {
     onCloseMobile?.();
@@ -318,33 +326,53 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] md:static md:z-auto md:flex md:w-[var(--rail-width)] md:shadow-none`}
       >
         <div
+          data-testid="sidebar-header"
+          data-mac-traffic-light-inset={
+            titleBarLayout.sidebarExpandedInset
+              ? 'expanded'
+              : titleBarLayout.sidebarCollapsedSpacer
+                ? 'collapsed-spacer'
+                : 'none'
+          }
           className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
-            effectiveCollapsed ? 'justify-center px-1' : 'justify-between px-2.5'
+            titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
+          }${
+            titleBarLayout.sidebarExpandedInset
+              ? 'justify-between gap-1.5 pl-[76px] pr-2.5'
+              : titleBarLayout.sidebarCollapsedSpacer
+                ? 'relative z-[1] justify-center px-1 md:-mr-px md:bg-[var(--bg-rail)]'
+                : effectiveCollapsed
+                  ? 'justify-center px-1'
+                  : 'justify-between gap-1.5 px-2.5'
           }`}
         >
-          <button
-            type="button"
-            onClick={() => {
-              setActiveView('panes');
-              closeDrawer();
-            }}
-            className="flex min-w-0 items-center gap-2 overflow-hidden text-left"
-            title={`${APP_NAME} v${APP_VERSION}`}
-          >
-            <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
-            {!effectiveCollapsed && (
-              <span className="truncate text-[0.8125rem] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-                {APP_NAME}
-              </span>
-            )}
-          </button>
+          {!titleBarLayout.sidebarCollapsedSpacer && (
+            <button
+              type="button"
+              data-testid="sidebar-brand-button"
+              onClick={() => {
+                setActiveView('panes');
+                closeDrawer();
+              }}
+              className="mac-titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden text-left"
+              title={`${APP_NAME} v${APP_VERSION}`}
+            >
+              <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
+              {!effectiveCollapsed && (
+                <span className="truncate text-[0.8125rem] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                  {APP_NAME}
+                </span>
+              )}
+            </button>
+          )}
 
           {/* Desktop collapse toggle */}
           {!effectiveCollapsed && (
             <button
               type="button"
+              data-testid="sidebar-collapse-button"
               onClick={toggleRailCollapsed}
-              className="hidden rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:inline-flex"
+              className="mac-titlebar-no-drag hidden shrink-0 rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:inline-flex"
               title={t('shell.collapseSidebar')}
               aria-label={t('shell.collapseSidebar')}
             >
@@ -360,7 +388,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               data-testid="mobile-nav-close"
               onClick={closeDrawer}
               aria-label={t('shell.closeNavMenu')}
-              className="sidebar-drawer-close flex size-[44px] shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
+              className="mac-titlebar-no-drag sidebar-drawer-close flex size-[44px] shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
             >
               <X className="h-4 w-4" />
             </button>
@@ -374,6 +402,20 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
           }`}
         >
+          {titleBarLayout.sidebarCollapsedSpacer && (
+            <button
+              type="button"
+              data-testid="sidebar-brand-button"
+              onClick={() => {
+                setActiveView('panes');
+                closeDrawer();
+              }}
+              className="mb-1.5 flex w-full shrink-0 items-center justify-center rounded-md py-1 transition hover:bg-[var(--bg-elevated)]"
+              title={`${APP_NAME} v${APP_VERSION}`}
+            >
+              <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
+            </button>
+          )}
           {!effectiveCollapsed && (
             <div className="mb-1 flex shrink-0 items-center justify-between px-1.5">
               <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">

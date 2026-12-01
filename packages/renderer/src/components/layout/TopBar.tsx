@@ -20,6 +20,7 @@ import { DEFAULT_DRAFT_WAIT_MS, type PaneRole, type PaneStatus } from '@24hours/
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { PANE_STATUS_META } from '../../utils/format';
+import { resolveMacTitleBarLayout } from '../../utils/windowChrome';
 import {
   buildWorkspaceTabs,
   loadWorkspaceTabOrder,
@@ -163,6 +164,7 @@ export function TopBar({
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const workspaces = useAppStore((s) => s.workspaces);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
+  const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
   const activeView = useAppStore((s) => s.activeView);
@@ -351,10 +353,31 @@ export function TopBar({
     return `${tab.label} (${memberNames}) — ${statusLabel}`;
   };
 
+  const titleBarLayout = resolveMacTitleBarLayout({
+    bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
+    isFullScreen: windowFullScreen,
+    railCollapsed,
+  });
+
   return (
     <header
       data-testid="top-bar"
+      data-mac-traffic-light-inset={
+        titleBarLayout.topBarCollapsedInset
+          ? 'collapsed-topbar'
+          : titleBarLayout.hasTrafficLightInset
+            ? 'mobile-only'
+            : 'none'
+      }
       className={`@container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
+        titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
+      }${
+        titleBarLayout.topBarCollapsedInset
+          ? 'mac-topbar-collapsed-inset '
+          : titleBarLayout.hasTrafficLightInset
+            ? 'mac-topbar-mobile-inset '
+            : ''
+      }${
         squadMenuOpen || compareMenuOpen ? 'z-[var(--z-sheet-docked)]' : 'z-[var(--z-nav)]'
       }`}
     >
@@ -365,7 +388,7 @@ export function TopBar({
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
           aria-label={t('topbar.openNavMenu')}
-          className="inline-flex size-[44px] shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:hidden"
+          className="mac-titlebar-no-drag inline-flex size-[44px] shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:hidden"
         >
           <Menu className="h-3.5 w-3.5" />
         </button>
@@ -393,7 +416,7 @@ export function TopBar({
             data-testid="top-pane-pills"
             role="tablist"
             aria-label={t('panes.tabs.ariaLabel')}
-            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 md:flex-initial"
+            className="mac-titlebar-no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 md:flex-initial"
           >
             {workspaceTabs.map((tab) => {
               const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
@@ -444,7 +467,7 @@ export function TopBar({
                         setRenamingGroupName(null);
                       }
                     }}
-                    className="h-7 w-28 shrink-0 rounded-md border border-[var(--accent)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                    className="mac-titlebar-no-drag h-7 w-28 shrink-0 rounded-md border border-[var(--accent)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
                   />
                 );
               }
@@ -484,7 +507,7 @@ export function TopBar({
                     }
                   }}
                   title={renderTabTooltip(tab, aggStatus)}
-                  className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+                  className={`mac-titlebar-no-drag relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
                     isTabActive
                       ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
                       : isPairedRight
@@ -526,7 +549,7 @@ export function TopBar({
               data-testid="topbar-tab-board"
               onClick={() => setActiveView('board')}
               title={t('palette.viewBoardSubtitle')}
-              className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+              className={`mac-titlebar-no-drag relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
                 activeView === 'board'
                   ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
                   : 'border-transparent bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -555,7 +578,7 @@ export function TopBar({
           </div>
 
           {/* Compact '+' Squad & Tab Organization Menu */}
-          <div ref={squadMenuRef} className="shrink-0 md:@[32rem]:relative">
+          <div ref={squadMenuRef} className="mac-titlebar-no-drag shrink-0 md:@[32rem]:relative">
             <button
               type="button"
               data-testid="topbar-squad-menu-trigger"
@@ -649,7 +672,7 @@ export function TopBar({
       )}
 
       {/* Right Utility Cluster: Split Compare (on panes) + Command Palette + Quick New Task */}
-      <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-1.5">
+      <div className="mac-titlebar-no-drag ml-auto flex shrink-0 items-center gap-1 md:gap-1.5">
         {loadingSnapshot && (
           <RefreshCw
             className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]"

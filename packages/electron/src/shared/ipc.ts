@@ -16,7 +16,17 @@ export const IPC_CHANNELS = {
   NOTIFICATION_CLICK_EVENT: 'app:notificationClick',
   PREFS_GET: 'prefs:get',
   PREFS_SET: 'prefs:set',
+  WINDOW_SET_THEME: 'window:setTheme',
+  WINDOW_GET_FULLSCREEN: 'window:getFullScreen',
+  WINDOW_FULLSCREEN_CHANGE_EVENT: 'window:fullScreenChange',
 } as const;
+
+export type WindowThemeMode = 'dark' | 'light';
+
+export interface WindowThemePayload {
+  theme: WindowThemeMode;
+  backgroundColor?: string;
+}
 
 export type NavigateView = 'panes' | 'board' | 'patrols' | 'settings';
 
@@ -127,4 +137,7 @@ export interface TwentyFourHoursBridge {
   setDesktopPreferences(patch: Partial<DesktopPreferences>): Promise<DesktopPreferences>;
   getAppInfo(): Promise<AppInfo>;
   onNavigate(callback: (view: NavigateView) => void): () => void;
+  setWindowTheme(payload: WindowThemePayload): Promise<void>;
+  getWindowFullScreen(): Promise<boolean>;
+  onFullScreenChange(callback: (isFullScreen: boolean) => void): () => void;
 }

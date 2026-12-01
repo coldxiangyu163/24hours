@@ -319,3 +319,42 @@ body,
     scroll-behavior: auto !important;
   }
 }
+
+/* macOS hiddenInset titlebar drag region, interactive no-drag exclusions, and traffic-light insets */
+.mac-titlebar-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.mac-titlebar-no-drag,
+.mac-titlebar-drag button,
+.mac-titlebar-drag a,
+.mac-titlebar-drag input,
+.mac-titlebar-drag select,
+.mac-titlebar-drag textarea,
+.mac-titlebar-drag [role='button'],
+.mac-titlebar-drag [role='tab'],
+.mac-titlebar-drag [draggable='true'] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.mac-topbar-collapsed-inset {
+  padding-left: 76px;
+}
+
+@media (min-width: 48rem) {
+  .mac-topbar-collapsed-inset {
+    padding-left: max(0.625rem, calc(78px - var(--rail-width, 3rem)));
+  }
+}
+
+.mac-topbar-mobile-inset {
+  padding-left: 76px;
+}
+
+@media (min-width: 48rem) {
+  .mac-topbar-mobile-inset {
+    padding-left: 0.625rem;
+  }
+}
