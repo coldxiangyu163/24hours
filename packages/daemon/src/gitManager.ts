@@ -15,8 +15,10 @@ import { StringDecoder } from 'node:string_decoder';
 import {
   DEFAULT_DIFF_MAX_BYTES,
   DEFAULT_DIFF_MAX_LINES,
+  DEFAULT_GIT_COMMITS_LIMIT,
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_VERIFY_TIMEOUT_MS,
+  MAX_GIT_COMMITS_LIMIT,
   type Alert,
   type DiffHunk,
   type DiffLine,
@@ -35,6 +37,10 @@ import {
   type WorkspaceConfig,
   type WorkspaceGitChangeFile,
   type WorkspaceGitChangesResponse,
+  type WorkspaceGitCommitDetailResponse,
+  type WorkspaceGitCommitsResponse,
+  type WorkspaceGitCommitsScope,
+  type WorkspaceGitCommitSummary,
 } from '@24hours/shared';
 import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import {
@@ -84,6 +90,227 @@ export interface TaskDiffOptions {
 export interface WorkingTreeChangesOptions extends TaskDiffOptions {
   cwd?: string;
   paneId?: string;
+}
+
+export interface WorkspaceGitCommitsOptions {
+  cwd?: string;
+  paneId?: string;
+  limit?: number;
+  skip?: number;
+  scope?: WorkspaceGitCommitsScope;
+}
+
+export interface WorkspaceGitCommitDetailOptions extends TaskDiffOptions {
+  cwd?: string;
+  paneId?: string;
+}
+
+export interface ParsedGitNumstatEntry {
+  path: string;
+  oldPath?: string;
+  additions: number;
+  deletions: number;
+  isBinary: boolean;
+}
+
+export interface ParsedGitNameStatusEntry {
+  rawStatus: string;
+  indexStatus: string;
+  status: GitChangeFileStatus;
+  path: string;
+  oldPath?: string;
+}
+
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+
+export function validateCommitSha(rawSha: string): string {
+  if (!COMMIT_SHA_PATTERN.test(rawSha)) {
+    throw new DaemonHttpError(
+      400,
+      'INVALID_COMMIT_SHA',
+      'Commit SHA must be a 7 to 40 character hexadecimal string.',
+    );
+  }
+  return rawSha.toLowerCase();
+}
+
+/**
+ * Parses NUL-delimited `git ... --numstat -z` output cleanly, preserving spaces,
+ * UTF-8 characters, binary markers (`-`), and renames (`add\tdel\t\0old\0new\0`).
+ */
+export function parseGitNumstatZ(rawStdout: string): ParsedGitNumstatEntry[] {
+  if (!rawStdout) return [];
+  const cleaned = rawStdout.replace(/^\r?\n/, '');
+  if (!cleaned) return [];
+
+  const tokens = cleaned.split('\0');
+  const entries: ParsedGitNumstatEntry[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token) continue;
+    const match = token.match(/^(\d+|-)\t(\d+|-)\t([\s\S]*)$/);
+    if (!match) continue;
+
+    const addStr = match[1]!;
+    const delStr = match[2]!;
+    const pathPart = match[3] ?? '';
+    const isBinary = addStr === '-' || delStr === '-';
+    const additions = isBinary ? 0 : Number.parseInt(addStr, 10) || 0;
+    const deletions = isBinary ? 0 : Number.parseInt(delStr, 10) || 0;
+
+    if (pathPart === '') {
+      const oldPath = tokens[i + 1] ?? '';
+      const newPath = tokens[i + 2] ?? '';
+      i += 2;
+      if (!newPath) continue;
+      entries.push({
+        path: newPath,
+        ...(oldPath && oldPath !== newPath ? { oldPath } : {}),
+        additions,
+        deletions,
+        isBinary,
+      });
+    } else {
+      entries.push({
+        path: pathPart,
+        additions,
+        deletions,
+        isBinary,
+      });
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Parses NUL-delimited `git diff-tree ... --name-status -z` output cleanly.
+ */
+export function parseGitNameStatusZ(rawStdout: string): ParsedGitNameStatusEntry[] {
+  if (!rawStdout) return [];
+  const tokens = rawStdout.split('\0');
+  const entries: ParsedGitNameStatusEntry[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const rawStatus = tokens[i];
+    if (!rawStatus) continue;
+    const code = rawStatus[0] ?? 'M';
+    if (code === 'R' || code === 'C') {
+      const oldPath = tokens[i + 1];
+      const newPath = tokens[i + 2];
+      i += 2;
+      if (!newPath) continue;
+      entries.push({
+        rawStatus,
+        indexStatus: code,
+        status: 'renamed',
+        path: newPath,
+        ...(oldPath && oldPath !== newPath ? { oldPath } : {}),
+      });
+    } else {
+      const filePath = tokens[i + 1];
+      i += 1;
+      if (!filePath) continue;
+      let status: GitChangeFileStatus = 'modified';
+      if (code === 'A') status = 'added';
+      else if (code === 'D') status = 'deleted';
+      else if (code === 'U') status = 'conflicted';
+      entries.push({
+        rawStatus,
+        indexStatus: code,
+        status,
+        path: filePath,
+      });
+    }
+  }
+
+  return entries;
+}
+
+function splitFirstN(input: string, delimiter: string, count: number): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < count; i += 1) {
+    const idx = input.indexOf(delimiter, start);
+    if (idx === -1) {
+      parts.push(input.slice(start));
+      return parts;
+    }
+    parts.push(input.slice(start, idx));
+    start = idx + delimiter.length;
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function parseCommitMetadataFields(rawMeta: string): WorkspaceGitCommitSummary | null {
+  const trimmedMeta = rawMeta.endsWith('\x1f') ? rawMeta.slice(0, -1) : rawMeta;
+  const fields = splitFirstN(trimmedMeta, '\x1f', 7);
+  if (fields.length < 7) return null;
+
+  const sha = (fields[0] ?? '').trim().toLowerCase();
+  if (!FULL_GIT_OID.test(sha)) return null;
+
+  const shortShaVal = (fields[1] ?? '').trim() || sha.slice(0, 7);
+  const authorName = fields[2] ?? '';
+  const authorEmail = fields[3] ?? '';
+  const authoredAt = (fields[4] ?? '').trim();
+  const parentsRaw = (fields[5] ?? '').trim();
+  const parents = parentsRaw
+    ? parentsRaw.split(/\s+/).map((p) => p.toLowerCase()).filter(Boolean)
+    : [];
+  const subject = fields[6] ?? '';
+  const body = (fields[7] ?? '').replace(/\r\n/g, '\n').trimEnd();
+
+  return {
+    sha,
+    shortSha: shortShaVal,
+    subject,
+    body,
+    authorName,
+    authorEmail,
+    authoredAt,
+    parents,
+    isMerge: parents.length > 1,
+  };
+}
+
+/**
+ * Parses `git log --diff-merges=first-parent --numstat -z --format='%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b%x1f'`
+ * without breaking on newlines, quotes, tabs, or special characters in commit messages or filenames.
+ */
+export function parseGitLogWithNumstatZ(rawStdout: string): WorkspaceGitCommitSummary[] {
+  if (!rawStdout) return [];
+  const records = rawStdout.split(/(?:^|\0)\x1e(?=[0-9a-f]{40,64}\x1f)/i);
+  const commits: WorkspaceGitCommitSummary[] = [];
+
+  for (const record of records) {
+    if (!record) continue;
+    const nulIdx = record.indexOf('\0');
+    const metaPart = nulIdx >= 0 ? record.slice(0, nulIdx) : record;
+    const numstatPart = nulIdx >= 0 ? record.slice(nulIdx + 1) : '';
+
+    const summary = parseCommitMetadataFields(metaPart);
+    if (!summary) continue;
+
+    const stats = parseGitNumstatZ(numstatPart);
+    let additions = 0;
+    let deletions = 0;
+    for (const stat of stats) {
+      additions += stat.additions;
+      deletions += stat.deletions;
+    }
+
+    commits.push({
+      ...summary,
+      filesChanged: stats.length,
+      additions,
+      deletions,
+    });
+  }
+
+  return commits;
 }
 
 export interface ParsedPorcelainEntry {
@@ -628,6 +855,54 @@ export class GitManager {
 
   private async git(cwd: string, args: string[], timeoutMs = 30_000) {
     return this.gitRunner(cwd, args, timeoutMs);
+  }
+
+  private async gitRead(cwd: string, args: string[], timeoutMs = 30_000) {
+    return this.gitRunner(cwd, ['--no-optional-locks', '-c', 'core.quotepath=false', ...args], timeoutMs);
+  }
+
+  private async isGitRepoReadOnly(dir: string): Promise<boolean> {
+    if (!existsSync(dir)) return false;
+    try {
+      if (!statSync(dir).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    const res = await this.gitRead(dir, ['rev-parse', '--is-inside-work-tree']);
+    return res.exitCode === 0 && res.stdout.trim() === 'true';
+  }
+
+  private async resolveGitTargetDir(workspace: WorkspaceConfig, cwd?: string): Promise<string> {
+    const repoPath = resolve(workspace.repoPath);
+    let candidate = repoPath;
+    if (cwd && cwd.trim().length > 0) {
+      const resolvedCwd = resolve(cwd);
+      try {
+        if (existsSync(resolvedCwd) && statSync(resolvedCwd).isDirectory()) {
+          candidate = resolvedCwd;
+        }
+      } catch {
+        // Safely fall back to workspace.repoPath when worktree/cwd was removed
+      }
+    }
+
+    if (await this.isGitRepoReadOnly(candidate)) {
+      return candidate;
+    }
+    if (candidate !== repoPath && (await this.isGitRepoReadOnly(repoPath))) {
+      return repoPath;
+    }
+
+    throw new DaemonHttpError(
+      400,
+      'NOT_A_GIT_REPO',
+      `Directory is not a Git repository: ${candidate}`,
+    );
+  }
+
+  private async getSymbolicBranchReadOnly(dir: string): Promise<string> {
+    const res = await this.gitRead(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    return res.exitCode === 0 ? res.stdout.trim() : '';
   }
 
   async isGitRepo(dir: string): Promise<boolean> {
@@ -1762,6 +2037,408 @@ export class GitManager {
       branch,
       headSha,
       clean: false,
+      files,
+      totalAdditions,
+      totalDeletions,
+      truncated: captured.truncated,
+      ...(captured.truncatedReason ? { truncatedReason: captured.truncatedReason } : {}),
+      generatedAt,
+    };
+  }
+
+  /**
+   * Read-only paginated Git commit history for a workspace repo or focused pane worktree.
+   * Gracefully handles unborn HEAD (0 commits) and supports `head` vs `default` branch scope.
+   */
+  async getWorkspaceCommits(
+    workspace: WorkspaceConfig,
+    opts: WorkspaceGitCommitsOptions = {},
+  ): Promise<WorkspaceGitCommitsResponse> {
+    const scope: WorkspaceGitCommitsScope = opts.scope ?? 'head';
+    if (scope !== 'head' && scope !== 'default') {
+      throw new DaemonHttpError(
+        400,
+        'INVALID_SCOPE',
+        `Invalid commits scope "${String(scope)}". Expected "head" or "default".`,
+      );
+    }
+
+    const rawLimit = opts.limit ?? DEFAULT_GIT_COMMITS_LIMIT;
+    const limit = Math.max(1, Math.min(MAX_GIT_COMMITS_LIMIT, Math.floor(rawLimit)));
+    const skip = Math.max(0, Math.floor(opts.skip ?? 0));
+
+    const targetDir = await this.resolveGitTargetDir(workspace, opts.cwd);
+    const generatedAt = new Date().toISOString();
+
+    let branch = '';
+    let headSha = '';
+
+    if (scope === 'default') {
+      const defaultBranch = workspace.defaultBranch.trim();
+      if (defaultBranch) {
+        const defaultRes = await this.gitRead(targetDir, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          '--end-of-options',
+          `refs/heads/${defaultBranch}^{commit}`,
+        ]);
+        const defaultSha = defaultRes.stdout.trim().toLowerCase();
+        if (defaultRes.exitCode === 0 && FULL_GIT_OID.test(defaultSha)) {
+          branch = defaultBranch;
+          headSha = defaultSha;
+        }
+      }
+
+      if (!headSha) {
+        const [headRes, symBranch] = await Promise.all([
+          this.gitRead(targetDir, [
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            '--end-of-options',
+            'HEAD^{commit}',
+          ]),
+          this.getSymbolicBranchReadOnly(targetDir),
+        ]);
+        const fallbackSha = headRes.stdout.trim().toLowerCase();
+        if (headRes.exitCode === 0 && FULL_GIT_OID.test(fallbackSha)) {
+          headSha = fallbackSha;
+          branch = symBranch || 'HEAD';
+        } else {
+          return {
+            workspaceId: workspace.id,
+            ...(opts.paneId ? { paneId: opts.paneId } : {}),
+            cwd: targetDir,
+            scope,
+            branch: defaultBranch || symBranch || 'HEAD',
+            headSha: '',
+            commits: [],
+            hasMore: false,
+            generatedAt,
+          };
+        }
+      }
+    } else {
+      const [headRes, symBranch] = await Promise.all([
+        this.gitRead(targetDir, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          '--end-of-options',
+          'HEAD^{commit}',
+        ]),
+        this.getSymbolicBranchReadOnly(targetDir),
+      ]);
+      const resolvedSha = headRes.stdout.trim().toLowerCase();
+      if (headRes.exitCode !== 0 || !FULL_GIT_OID.test(resolvedSha)) {
+        return {
+          workspaceId: workspace.id,
+          ...(opts.paneId ? { paneId: opts.paneId } : {}),
+          cwd: targetDir,
+          scope,
+          branch: symBranch || workspace.defaultBranch || 'HEAD',
+          headSha: '',
+          commits: [],
+          hasMore: false,
+          generatedAt,
+        };
+      }
+      headSha = resolvedSha;
+      branch = symBranch || 'HEAD';
+    }
+
+    const logRes = await this.gitRead(targetDir, [
+      'log',
+      '--no-color',
+      '-M',
+      '--diff-merges=first-parent',
+      '--numstat',
+      '-z',
+      `--skip=${skip}`,
+      `--max-count=${limit + 1}`,
+      '--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b%x1f',
+      '--end-of-options',
+      headSha,
+    ]);
+
+    if (logRes.exitCode !== 0) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_LOG_FAILED',
+        `Failed to inspect Git commit history for ${targetDir}: ${logRes.stderr.trim() || `exit code ${logRes.exitCode}`}`,
+      );
+    }
+
+    const parsed = parseGitLogWithNumstatZ(logRes.stdout);
+    const hasMore = parsed.length > limit;
+    const commits = hasMore ? parsed.slice(0, limit) : parsed;
+    const nextSkip = hasMore ? skip + commits.length : undefined;
+
+    return {
+      workspaceId: workspace.id,
+      ...(opts.paneId ? { paneId: opts.paneId } : {}),
+      cwd: targetDir,
+      scope,
+      branch,
+      headSha,
+      commits,
+      hasMore,
+      ...(nextSkip !== undefined ? { nextSkip } : {}),
+      generatedAt,
+    };
+  }
+
+  /**
+   * Read-only single-commit metadata & bounded unified diff (`--first-parent` net diff for merges,
+   * `--root` for root commits) with optional single-file filtering (`opts.file`).
+   */
+  async getWorkspaceCommitDetail(
+    workspace: WorkspaceConfig,
+    rawSha: string,
+    opts: WorkspaceGitCommitDetailOptions = {},
+  ): Promise<WorkspaceGitCommitDetailResponse> {
+    const normalizedSha = validateCommitSha(rawSha);
+    const validatedFile =
+      opts.file !== undefined && opts.file.trim().length > 0
+        ? validateDiffFilePath(opts.file)
+        : undefined;
+    const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES));
+    const maxLines = Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES));
+
+    const targetDir = await this.resolveGitTargetDir(workspace, opts.cwd);
+
+    const revRes = await this.gitRead(targetDir, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '--end-of-options',
+      `${normalizedSha}^{commit}`,
+    ]);
+
+    if (revRes.exitCode !== 0) {
+      if (revRes.stderr.toLowerCase().includes('ambiguous')) {
+        throw new DaemonHttpError(
+          400,
+          'INVALID_COMMIT_SHA',
+          `Commit SHA prefix "${normalizedSha}" is ambiguous.`,
+        );
+      }
+      if (normalizedSha.length < 40) {
+        const probeRes = await this.gitRead(targetDir, [
+          'rev-parse',
+          '--verify',
+          '--end-of-options',
+          `${normalizedSha}^{commit}`,
+        ]);
+        if (probeRes.stderr.toLowerCase().includes('ambiguous')) {
+          throw new DaemonHttpError(
+            400,
+            'INVALID_COMMIT_SHA',
+            `Commit SHA prefix "${normalizedSha}" is ambiguous.`,
+          );
+        }
+      }
+      throw new DaemonHttpError(
+        404,
+        'COMMIT_NOT_FOUND',
+        `Commit ${normalizedSha} not found.`,
+      );
+    }
+
+    const resolvedSha = revRes.stdout.trim().toLowerCase();
+    if (!FULL_GIT_OID.test(resolvedSha)) {
+      throw new DaemonHttpError(
+        404,
+        'COMMIT_NOT_FOUND',
+        `Commit ${normalizedSha} not found.`,
+      );
+    }
+
+    const showRes = await this.gitRead(targetDir, [
+      'show',
+      '-s',
+      '--no-color',
+      '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b',
+      '--end-of-options',
+      resolvedSha,
+    ]);
+
+    if (showRes.exitCode !== 0) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_SHOW_FAILED',
+        `Failed to read metadata for commit ${resolvedSha}: ${showRes.stderr.trim() || `exit code ${showRes.exitCode}`}`,
+      );
+    }
+
+    const commitMeta = parseCommitMetadataFields(showRes.stdout);
+    if (!commitMeta) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_SHOW_FAILED',
+        `Failed to parse metadata for commit ${resolvedSha}.`,
+      );
+    }
+
+    const isRoot = commitMeta.parents.length === 0;
+    const revArgs = isRoot ? [resolvedSha] : [commitMeta.parents[0]!, resolvedSha];
+    const buildDiffTreeArgs = (extraFlags: string[], pathspecs?: string[]): string[] => [
+      'diff-tree',
+      ...(isRoot ? ['--root'] : []),
+      '-M',
+      '--no-commit-id',
+      '-r',
+      ...extraFlags,
+      ...revArgs,
+      ...(pathspecs && pathspecs.length > 0 ? ['--', ...pathspecs] : []),
+    ];
+
+    const [nameStatusRes, numstatRes] = await Promise.all([
+      this.gitRead(targetDir, buildDiffTreeArgs(['--name-status', '-z'])),
+      this.gitRead(targetDir, buildDiffTreeArgs(['--numstat', '-z'])),
+    ]);
+
+    if (nameStatusRes.exitCode !== 0) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_DIFF_FAILED',
+        `Failed to inspect changed files for commit ${resolvedSha}: ${nameStatusRes.stderr.trim() || `exit code ${nameStatusRes.exitCode}`}`,
+      );
+    }
+
+    const nameStatusEntries = parseGitNameStatusZ(nameStatusRes.stdout);
+    const numstatEntries = numstatRes.exitCode === 0 ? parseGitNumstatZ(numstatRes.stdout) : [];
+    const numstatByPath = new Map<string, ParsedGitNumstatEntry>(
+      numstatEntries.map((entry) => [entry.path, entry]),
+    );
+
+    let commitAdditions = 0;
+    let commitDeletions = 0;
+    const allMetaFiles: WorkspaceGitChangeFile[] = nameStatusEntries.map((entry) => {
+      const stat = numstatByPath.get(entry.path);
+      const isBinary = Boolean(stat?.isBinary);
+      const additions = isBinary ? 0 : (stat?.additions ?? 0);
+      const deletions = isBinary ? 0 : (stat?.deletions ?? 0);
+      commitAdditions += additions;
+      commitDeletions += deletions;
+      return {
+        path: entry.path,
+        ...(entry.oldPath ? { oldPath: entry.oldPath } : {}),
+        indexStatus: entry.indexStatus,
+        worktreeStatus: ' ',
+        status: entry.status,
+        staged: false,
+        unstaged: false,
+        additions,
+        deletions,
+        isBinary,
+      };
+    });
+
+    const commit: WorkspaceGitCommitSummary = {
+      ...commitMeta,
+      sha: resolvedSha,
+      filesChanged: allMetaFiles.length,
+      additions: commitAdditions,
+      deletions: commitDeletions,
+    };
+
+    const generatedAt = new Date().toISOString();
+    const targetMeta = validatedFile
+      ? allMetaFiles.filter(
+          (entry) => entry.path === validatedFile || entry.oldPath === validatedFile,
+        )
+      : allMetaFiles;
+
+    if (targetMeta.length === 0) {
+      return {
+        workspaceId: workspace.id,
+        ...(opts.paneId ? { paneId: opts.paneId } : {}),
+        cwd: targetDir,
+        commit,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+        truncated: false,
+        generatedAt,
+      };
+    }
+
+    const pathspecs = validatedFile
+      ? [...new Set(targetMeta.flatMap((entry) => (entry.oldPath ? [entry.oldPath, entry.path] : [entry.path])))]
+      : undefined;
+
+    const patchArgs = [
+      '--no-optional-locks',
+      '-c',
+      'core.quotepath=false',
+      ...buildDiffTreeArgs(
+        [
+          '-p',
+          '--no-color',
+          '--no-ext-diff',
+          '--src-prefix=a/',
+          '--dst-prefix=b/',
+          '--unified=3',
+        ],
+        pathspecs,
+      ),
+    ];
+
+    const captured = await this.execGitDiffBounded(targetDir, patchArgs, {
+      maxBytes,
+      maxLines,
+    });
+
+    if (captured.exitCode !== 0 && !captured.truncated) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_DIFF_FAILED',
+        `Failed to compute diff for commit ${resolvedSha}: ${captured.stderr.trim() || `exit code ${captured.exitCode}`}`,
+      );
+    }
+
+    const parsedDiffFiles = parseUnifiedDiff(captured.diffText);
+    const diffByPath = new Map<string, TaskDiffFile>(
+      parsedDiffFiles.map((df) => [df.path, df]),
+    );
+
+    const files: WorkspaceGitChangeFile[] = targetMeta.map((meta) => {
+      const matched = diffByPath.get(meta.path);
+      const isBinary = meta.isBinary || Boolean(matched?.isBinary);
+      if (isBinary) {
+        return {
+          ...meta,
+          isBinary: true,
+          additions: 0,
+          deletions: 0,
+          hunks: [],
+        };
+      }
+      if (matched) {
+        return {
+          ...meta,
+          hunks: matched.hunks,
+        };
+      }
+      if (!captured.truncated) {
+        return {
+          ...meta,
+          hunks: [],
+        };
+      }
+      return meta;
+    });
+
+    const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0);
+    const totalDeletions = files.reduce((sum, f) => sum + f.deletions, 0);
+
+    return {
+      workspaceId: workspace.id,
+      ...(opts.paneId ? { paneId: opts.paneId } : {}),
+      cwd: targetDir,
+      commit,
       files,
       totalAdditions,
       totalDeletions,

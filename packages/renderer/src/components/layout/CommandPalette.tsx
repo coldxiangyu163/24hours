@@ -4,6 +4,7 @@ import {
   FileDiff,
   FolderGit2,
   FolderOpen,
+  GitCommitHorizontal,
   Kanban,
   Keyboard,
   Languages,
@@ -238,6 +239,7 @@ export function CommandPalette({
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
+  const openCompanionDrawer = useAppStore((s) => s.openCompanionDrawer);
   const toggleCompanionDrawer = useAppStore((s) => s.toggleCompanionDrawer);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
   const toggleMaximizePane = useAppStore((s) => s.toggleMaximizePane);
@@ -362,6 +364,15 @@ export function CommandPalette({
         shortcut: `${shiftModKey}E`,
         icon: FolderOpen,
         run: () => toggleCompanionDrawer('files'),
+      });
+      result.push({
+        id: 'layout-open-commits',
+        category: layoutCategory,
+        title: t('palette.openCommitsDrawer'),
+        subtitle: t('palette.openCommitsDrawerSubtitle'),
+        keywords: 'git commit commits history log diff sha 提交 提交记录 历史 日志 变更记录',
+        icon: GitCommitHorizontal,
+        run: () => openCompanionDrawer('commits'),
       });
       result.push({
         id: 'layout-toggle-zoom',
@@ -625,6 +636,7 @@ export function CommandPalette({
     toggleTheme,
     setThemePreset,
     toggleRailCollapsed,
+    openCompanionDrawer,
     toggleCompanionDrawer,
     setSplitComparePaneId,
     toggleMaximizePane,

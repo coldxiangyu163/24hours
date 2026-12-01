@@ -49,6 +49,10 @@ import {
   type WorkspaceFilesQuery,
   type WorkspaceFilesResponse,
   type WorkspaceGitChangesResponse,
+  type WorkspaceGitCommitDetailQuery,
+  type WorkspaceGitCommitDetailResponse,
+  type WorkspaceGitCommitsQuery,
+  type WorkspaceGitCommitsResponse,
   type WorkspaceResponse,
   type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
@@ -265,6 +269,41 @@ export class DaemonApiClient {
     const qs = params.toString();
     const path = `${API_ROUTES.workspaceGitChanges(workspaceId)}${qs ? `?${qs}` : ''}`;
     return this.request<WorkspaceGitChangesResponse>(path);
+  }
+
+  getWorkspaceGitCommits(
+    workspaceId: string,
+    opts?: WorkspaceGitCommitsQuery & { signal?: AbortSignal },
+  ): Promise<WorkspaceGitCommitsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.paneId) params.set('paneId', opts.paneId);
+    if (typeof opts?.limit === 'number') params.set('limit', String(opts.limit));
+    if (typeof opts?.skip === 'number') params.set('skip', String(opts.skip));
+    if (opts?.scope) params.set('scope', opts.scope);
+    const qs = params.toString();
+    const path = `${API_ROUTES.workspaceGitCommits(workspaceId)}${qs ? `?${qs}` : ''}`;
+    return this.request<WorkspaceGitCommitsResponse>(path, {
+      signal: opts?.signal,
+      cache: 'no-store',
+    });
+  }
+
+  getWorkspaceGitCommitDetail(
+    workspaceId: string,
+    sha: string,
+    opts?: WorkspaceGitCommitDetailQuery & { signal?: AbortSignal },
+  ): Promise<WorkspaceGitCommitDetailResponse> {
+    const params = new URLSearchParams();
+    if (opts?.paneId) params.set('paneId', opts.paneId);
+    if (opts?.file) params.set('file', opts.file);
+    if (typeof opts?.maxBytes === 'number') params.set('maxBytes', String(opts.maxBytes));
+    if (typeof opts?.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
+    const qs = params.toString();
+    const path = `${API_ROUTES.workspaceGitCommitDetail(workspaceId, sha)}${qs ? `?${qs}` : ''}`;
+    return this.request<WorkspaceGitCommitDetailResponse>(path, {
+      signal: opts?.signal,
+      cache: 'no-store',
+    });
   }
 
   // --- Panes ---

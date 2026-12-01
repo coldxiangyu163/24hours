@@ -8,6 +8,7 @@ import {
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   DEFAULT_MERGE_AUTHORITY,
+  MAX_GIT_COMMITS_LIMIT,
   SQUAD_TEMPLATES,
   isPaneStatus,
   isTaskStatus,
@@ -42,6 +43,7 @@ import {
   type ReportPaneStatusRequest,
   type Task,
   type WorkspaceConfig,
+  type WorkspaceGitCommitsScope,
   type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
   type WorkspaceUpdateAction,
@@ -1056,6 +1058,108 @@ export async function startDaemonServer(
               : undefined,
         });
         sendJson(res, 200, changes, corsHeaders);
+        return;
+      }
+
+      // --- WORKSPACE READ-ONLY GIT COMMITS & SINGLE COMMIT DIFF ---
+      if (section === 'git' && parts[4] === 'commits' && method === 'GET' && (parts.length === 5 || parts.length === 6)) {
+        res.setHeader('Cache-Control', 'no-store');
+        const rawPaneId = url.searchParams.get('paneId');
+        const paneIdParam = rawPaneId !== null && rawPaneId !== '' ? rawPaneId : undefined;
+        let targetCwd: string | undefined;
+        if (paneIdParam !== undefined) {
+          const paneCfg = workspace.panes.find((candidate) => candidate.id === paneIdParam);
+          if (!paneCfg) {
+            throw new DaemonHttpError(404, 'PANE_NOT_FOUND', `Pane ${paneIdParam} not found in this workspace.`);
+          }
+          const paneState = ptyManager.getPaneState(paneCfg);
+          targetCwd = paneState.worktreePath || paneState.cwd || paneCfg.cwd || workspace.repoPath;
+        }
+
+        const parsePositiveIntParam = (name: string, maxVal: number): number | undefined => {
+          const rawVal = url.searchParams.get(name);
+          if (rawVal === null || rawVal.trim() === '') return undefined;
+          const trimmed = rawVal.trim();
+          if (!/^\d+$/.test(trimmed)) {
+            throw new DaemonHttpError(
+              400,
+              'VALIDATION_ERROR',
+              `Query parameter "${name}" must be a positive integer.`,
+            );
+          }
+          const parsed = Number.parseInt(trimmed, 10);
+          if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+            throw new DaemonHttpError(
+              400,
+              'VALIDATION_ERROR',
+              `Query parameter "${name}" must be a positive integer.`,
+            );
+          }
+          return Math.min(parsed, maxVal);
+        };
+
+        const parseNonNegativeIntParam = (name: string): number | undefined => {
+          const rawVal = url.searchParams.get(name);
+          if (rawVal === null || rawVal.trim() === '') return undefined;
+          const trimmed = rawVal.trim();
+          if (!/^\d+$/.test(trimmed)) {
+            throw new DaemonHttpError(
+              400,
+              'VALIDATION_ERROR',
+              `Query parameter "${name}" must be a non-negative integer.`,
+            );
+          }
+          const parsed = Number.parseInt(trimmed, 10);
+          if (!Number.isSafeInteger(parsed) || parsed < 0) {
+            throw new DaemonHttpError(
+              400,
+              'VALIDATION_ERROR',
+              `Query parameter "${name}" must be a non-negative integer.`,
+            );
+          }
+          return parsed;
+        };
+
+        if (parts.length === 5) {
+          const limit = parsePositiveIntParam('limit', MAX_GIT_COMMITS_LIMIT);
+          const skip = parseNonNegativeIntParam('skip');
+          const rawScope = url.searchParams.get('scope');
+          let scope: WorkspaceGitCommitsScope = 'head';
+          if (rawScope !== null && rawScope.trim() !== '') {
+            const trimmedScope = rawScope.trim();
+            if (trimmedScope !== 'head' && trimmedScope !== 'default') {
+              throw new DaemonHttpError(
+                400,
+                'INVALID_SCOPE',
+                `Invalid commits scope "${trimmedScope}". Expected "head" or "default".`,
+              );
+            }
+            scope = trimmedScope;
+          }
+
+          const commits = await gitManager.getWorkspaceCommits(workspace, {
+            cwd: targetCwd,
+            paneId: paneIdParam,
+            limit,
+            skip,
+            scope,
+          });
+          sendJson(res, 200, commits, corsHeaders);
+          return;
+        }
+
+        const rawSha = parts[5]!;
+        const fileParam = url.searchParams.get('file') ?? undefined;
+        const maxBytes = parsePositiveIntParam('maxBytes', 2 * 1024 * 1024);
+        const maxLines = parsePositiveIntParam('maxLines', 50_000);
+        const detail = await gitManager.getWorkspaceCommitDetail(workspace, rawSha, {
+          cwd: targetCwd,
+          paneId: paneIdParam,
+          file: fileParam,
+          maxBytes,
+          maxLines,
+        });
+        sendJson(res, 200, detail, corsHeaders);
         return;
       }
 

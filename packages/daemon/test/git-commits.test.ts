@@ -1,0 +1,554 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  API_ROUTES,
+  type ApiErrorResponse,
+  type WorkspaceGitCommitDetailResponse,
+  type WorkspaceGitCommitsResponse,
+} from '@24hours/shared';
+import {
+  startDaemonServer,
+  type DaemonServerHandle,
+} from '../src/index.js';
+
+const handles: DaemonServerHandle[] = [];
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function initGitRepo(branch = 'main'): string {
+  const repoDir = makeTempDir('24h-commits-repo-');
+  git(repoDir, ['init', '-b', branch]);
+  git(repoDir, ['config', 'user.email', 'dev@24hours.local']);
+  git(repoDir, ['config', 'user.name', '24hours Dev']);
+  return repoDir;
+}
+
+async function createIsolatedDaemon() {
+  const dataDir = makeTempDir('24h-commits-data-');
+  const daemon = await startDaemonServer({
+    port: 0,
+    dataDir,
+    dbPath: ':memory:',
+    enablePatrolScheduler: false,
+    enableAutoStartPanes: false,
+  });
+  handles.push(daemon);
+  return daemon;
+}
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    await handles.pop()!.stop();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('Read-only workspace Git commits & single-commit diff endpoints', () => {
+  it('paginates commits, preserves side-branch history, supports head vs default scope, and returns accurate stats', async () => {
+    const repoDir = initGitRepo('main');
+
+    // 1. Root commit with text + binary file + multi-line body
+    writeFileSync(join(repoDir, 'README.md'), '# Commits Demo\nLine 2\n', 'utf8');
+    writeFileSync(join(repoDir, 'logo.bin'), Buffer.from([0x00, 0x01, 0x02, 0xff, 0x00]));
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Root commit', '-m', 'Body paragraph 1\n\nBody paragraph 2']);
+    const rootSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    // 2. Side branch commit with rename + Chinese UTF-8 file
+    git(repoDir, ['checkout', '-b', 'feature/side']);
+    mkdirSync(join(repoDir, '文档'), { recursive: true });
+    writeFileSync(join(repoDir, '文档', '说明.md'), '第一行\n第二行\n', 'utf8');
+    git(repoDir, ['mv', 'README.md', 'DOCS.md']);
+    writeFileSync(join(repoDir, 'DOCS.md'), '# Commits Demo\nLine 2\nLine 3 from side\n', 'utf8');
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Add Chinese doc and rename README']);
+    const sideSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    // 3. Main branch commit
+    git(repoDir, ['checkout', 'main']);
+    writeFileSync(join(repoDir, 'main-only.txt'), 'main line 1\nmain line 2\n', 'utf8');
+    git(repoDir, ['add', 'main-only.txt']);
+    git(repoDir, ['commit', '-m', 'Main branch update']);
+    const mainOnlySha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    // 4. 2-parent merge commit on main
+    git(repoDir, ['merge', '--no-ff', 'feature/side', '-m', 'Merge feature/side into main']);
+    const mergeSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    // 5. Empty commit on main
+    git(repoDir, ['commit', '--allow-empty', '-m', 'Empty milestone commit']);
+    const emptySha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    // 6. Create an isolated worktree on a new branch for pane scope testing
+    const wtDir = join(makeTempDir('24h-commits-wt-'), 'lane');
+    git(repoDir, ['worktree', 'add', '-b', 'lane/dev', wtDir, 'main']);
+    writeFileSync(join(wtDir, 'lane.txt'), 'lane edit\n', 'utf8');
+    git(wtDir, ['add', 'lane.txt']);
+    git(wtDir, ['commit', '-m', 'Lane-only commit']);
+    const laneHeadSha = git(wtDir, ['rev-parse', 'HEAD']);
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'Commits Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          cwd: wtDir,
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    const devPane = ws.panes[0]!;
+
+    // Page 1 on main (limit=2, skip=0): emptySha + mergeSha (and side branch NOT hidden)
+    const p1Res = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=2&skip=0`,
+    );
+    expect(p1Res.status).toBe(200);
+    const p1 = (await p1Res.json()) as WorkspaceGitCommitsResponse;
+    expect(p1.workspaceId).toBe(ws.id);
+    expect(p1.scope).toBe('head');
+    expect(p1.branch).toBe('main');
+    expect(p1.headSha).toBe(emptySha);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.nextSkip).toBe(2);
+    expect(p1.commits.map((c) => c.sha)).toEqual([emptySha, mergeSha]);
+    expect(p1.commits[0]).toMatchObject({
+      sha: emptySha,
+      subject: 'Empty milestone commit',
+      isMerge: false,
+      filesChanged: 0,
+      additions: 0,
+      deletions: 0,
+    });
+    // Merge commit stats are relative to first-parent only (DOCS.md +1 + 文档/说明.md +2 = +3, 2 files; NOT main-only.txt!)
+    expect(p1.commits[1]).toMatchObject({
+      sha: mergeSha,
+      subject: 'Merge feature/side into main',
+      isMerge: true,
+      parents: [mainOnlySha, sideSha],
+      filesChanged: 2,
+      additions: 3,
+      deletions: 0,
+    });
+
+    // Page 2 (limit=2, skip=2): mainOnlySha + sideSha (side branch commit preserved!)
+    const p2Res = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=2&skip=2`,
+    );
+    expect(p2Res.status).toBe(200);
+    const p2 = (await p2Res.json()) as WorkspaceGitCommitsResponse;
+    expect(p2.hasMore).toBe(true);
+    expect(p2.nextSkip).toBe(4);
+    expect(new Set(p2.commits.map((c) => c.sha))).toEqual(new Set([mainOnlySha, sideSha]));
+
+    // Page 3 (limit=2, skip=4): rootSha, hasMore=false
+    const p3Res = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=2&skip=4`,
+    );
+    expect(p3Res.status).toBe(200);
+    const p3 = (await p3Res.json()) as WorkspaceGitCommitsResponse;
+    expect(p3.hasMore).toBe(false);
+    expect(p3.nextSkip).toBeUndefined();
+    expect(p3.commits).toHaveLength(1);
+    expect(p3.commits[0]).toMatchObject({
+      sha: rootSha,
+      subject: 'Root commit',
+      body: 'Body paragraph 1\n\nBody paragraph 2',
+      parents: [],
+      isMerge: false,
+      filesChanged: 2,
+      additions: 2,
+      deletions: 0,
+    });
+
+    // Skip past end returns empty cleanly
+    const pastRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=10&skip=99`,
+    );
+    expect(pastRes.status).toBe(200);
+    const past = (await pastRes.json()) as WorkspaceGitCommitsResponse;
+    expect(past.commits).toEqual([]);
+    expect(past.hasMore).toBe(false);
+
+    // Pane scope=head shows lane/dev branch with laneHeadSha; scope=default switches to main (emptySha)
+    const paneHeadRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?paneId=${devPane.id}&scope=head&limit=5`,
+    );
+    expect(paneHeadRes.status).toBe(200);
+    const paneHead = (await paneHeadRes.json()) as WorkspaceGitCommitsResponse;
+    expect(paneHead.paneId).toBe(devPane.id);
+    expect(paneHead.branch).toBe('lane/dev');
+    expect(paneHead.headSha).toBe(laneHeadSha);
+    expect(paneHead.commits[0]?.sha).toBe(laneHeadSha);
+
+    const paneDefaultRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?paneId=${devPane.id}&scope=default&limit=5`,
+    );
+    expect(paneDefaultRes.status).toBe(200);
+    const paneDefault = (await paneDefaultRes.json()) as WorkspaceGitCommitsResponse;
+    expect(paneDefault.paneId).toBe(devPane.id);
+    expect(paneDefault.scope).toBe('default');
+    expect(paneDefault.branch).toBe('main');
+    expect(paneDefault.headSha).toBe(emptySha);
+    expect(paneDefault.commits[0]?.sha).toBe(emptySha);
+
+    // Limit > 100 is bounded to 100 cleanly
+    const hugeLimitRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?limit=999`,
+    );
+    expect(hugeLimitRes.status).toBe(200);
+
+    // Root commit detail: 0 parents, text file + binary file, short 7-char uppercase SHA resolves to 40-char lowercase
+    const rootDetailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, rootSha.slice(0, 8).toUpperCase())}`,
+    );
+    expect(rootDetailRes.status).toBe(200);
+    const rootDetail = (await rootDetailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(rootDetail.commit.sha).toBe(rootSha);
+    expect(rootDetail.commit.parents).toEqual([]);
+    expect(rootDetail.commit.isMerge).toBe(false);
+    expect(rootDetail.commit.body).toBe('Body paragraph 1\n\nBody paragraph 2');
+    expect(rootDetail.files.map((f) => f.path).sort()).toEqual(['README.md', 'logo.bin']);
+    const readmeFile = rootDetail.files.find((f) => f.path === 'README.md')!;
+    expect(readmeFile.status).toBe('added');
+    expect(readmeFile.additions).toBe(2);
+    expect(readmeFile.isBinary).toBe(false);
+    expect(readmeFile.hunks?.length).toBeGreaterThan(0);
+    const binFile = rootDetail.files.find((f) => f.path === 'logo.bin')!;
+    expect(binFile.isBinary).toBe(true);
+    expect(binFile.hunks).toEqual([]);
+    expect(binFile.additions).toBe(0);
+    expect(binFile.deletions).toBe(0);
+
+    // Merge commit detail (--first-parent): only DOCS.md (renamed from README.md) and 文档/说明.md (Chinese path), NO main-only.txt!
+    const mergeDetailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, mergeSha)}`,
+    );
+    expect(mergeDetailRes.status).toBe(200);
+    const mergeDetail = (await mergeDetailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(mergeDetail.commit.isMerge).toBe(true);
+    expect(mergeDetail.commit.parents).toEqual([mainOnlySha, sideSha]);
+    expect(mergeDetail.files.map((f) => f.path).sort()).toEqual(['DOCS.md', '文档/说明.md']);
+    const renamedFile = mergeDetail.files.find((f) => f.path === 'DOCS.md')!;
+    expect(renamedFile.status).toBe('renamed');
+    expect(renamedFile.oldPath).toBe('README.md');
+    expect(renamedFile.additions).toBe(1);
+    expect(renamedFile.hunks?.[0]?.lines.some((l) => l.kind === 'add' && l.content === 'Line 3 from side')).toBe(true);
+    const zhFile = mergeDetail.files.find((f) => f.path === '文档/说明.md')!;
+    expect(zhFile.status).toBe('added');
+    expect(zhFile.additions).toBe(2);
+    expect(zhFile.hunks?.[0]?.lines.some((l) => l.kind === 'add' && l.content === '第一行')).toBe(true);
+
+    // Single-file ?file= filtering for Chinese path and renamed file
+    const zhFilterRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, mergeSha)}?file=${encodeURIComponent('文档/说明.md')}`,
+    );
+    expect(zhFilterRes.status).toBe(200);
+    const zhFilter = (await zhFilterRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(zhFilter.files).toHaveLength(1);
+    expect(zhFilter.files[0]?.path).toBe('文档/说明.md');
+    expect(zhFilter.totalAdditions).toBe(2);
+
+    const renameFilterRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, mergeSha)}?file=${encodeURIComponent('DOCS.md')}`,
+    );
+    expect(renameFilterRes.status).toBe(200);
+    const renameFilter = (await renameFilterRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(renameFilter.files).toHaveLength(1);
+    expect(renameFilter.files[0]?.status).toBe('renamed');
+    expect(renameFilter.files[0]?.oldPath).toBe('README.md');
+    expect(renameFilter.files[0]?.hunks?.length).toBe(1);
+
+    // Empty commit detail returns empty files cleanly
+    const emptyDetailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, emptySha)}`,
+    );
+    expect(emptyDetailRes.status).toBe(200);
+    const emptyDetail = (await emptyDetailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(emptyDetail.files).toEqual([]);
+    expect(emptyDetail.totalAdditions).toBe(0);
+    expect(emptyDetail.totalDeletions).toBe(0);
+  });
+
+  it('handles 3-parent octopus merges with unique first-parent diff and large-diff truncation', async () => {
+    const repoDir = initGitRepo('main');
+    writeFileSync(join(repoDir, 'base.txt'), 'base\n', 'utf8');
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Base']);
+
+    git(repoDir, ['checkout', '-b', 'b1']);
+    writeFileSync(join(repoDir, 'from-b1.txt'), 'b1\n', 'utf8');
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Branch 1']);
+
+    git(repoDir, ['checkout', '-b', 'b2', 'main']);
+    writeFileSync(join(repoDir, 'from-b2.txt'), 'b2\n', 'utf8');
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Branch 2']);
+
+    git(repoDir, ['checkout', 'main']);
+    writeFileSync(join(repoDir, 'on-main.txt'), 'main\n', 'utf8');
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Main advance']);
+
+    git(repoDir, ['merge', '--no-ff', 'b1', 'b2', '-m', 'Octopus merge']);
+    const octoSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    // Large commit with 2 files to test maxLines and maxBytes truncation
+    const bigLines = Array.from({ length: 120 }, (_, i) => `big-line-${i + 1}-${'x'.repeat(40)}`).join('\n') + '\n';
+    writeFileSync(join(repoDir, 'aaa-big.txt'), bigLines, 'utf8');
+    writeFileSync(join(repoDir, 'zzz-tail.txt'), 'tail-line-1\ntail-line-2\n', 'utf8');
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Large diff commit']);
+    const bigSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({ name: 'Octo Repo', repoPath: repoDir });
+
+    // Octopus merge: 3 parents, only net changes from b1 + b2 (NOT on-main.txt, NO duplicates!)
+    const octoRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, octoSha)}`,
+    );
+    expect(octoRes.status).toBe(200);
+    const octo = (await octoRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(octo.commit.isMerge).toBe(true);
+    expect(octo.commit.parents).toHaveLength(3);
+    expect(octo.files.map((f) => f.path).sort()).toEqual(['from-b1.txt', 'from-b2.txt']);
+
+    // Truncate by maxLines -> keeps complete file list + accurate totals, truncated=true, tail file has no hunks yet
+    const truncLinesRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, bigSha)}?maxLines=15`,
+    );
+    expect(truncLinesRes.status).toBe(200);
+    const truncLines = (await truncLinesRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(truncLines.truncated).toBe(true);
+    expect(truncLines.truncatedReason).toContain('15 lines');
+    expect(truncLines.files.map((f) => f.path)).toEqual(['aaa-big.txt', 'zzz-tail.txt']);
+    expect(truncLines.totalAdditions).toBe(122);
+    expect(truncLines.files[1]?.hunks).toBeUndefined();
+
+    // Truncate by maxBytes
+    const truncBytesRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, bigSha)}?maxBytes=400`,
+    );
+    expect(truncBytesRes.status).toBe(200);
+    const truncBytes = (await truncBytesRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(truncBytes.truncated).toBe(true);
+    expect(truncBytes.truncatedReason).toContain('400 bytes');
+
+    // On-demand single-file fetch loads zzz-tail.txt hunks cleanly
+    const tailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, bigSha)}?file=zzz-tail.txt`,
+    );
+    expect(tailRes.status).toBe(200);
+    const tail = (await tailRes.json()) as WorkspaceGitCommitDetailResponse;
+    expect(tail.truncated).toBe(false);
+    expect(tail.files).toHaveLength(1);
+    expect(tail.files[0]?.hunks?.[0]?.lines.map((l) => l.content)).toEqual(['tail-line-1', 'tail-line-2']);
+  });
+
+  it('handles unborn HEAD (0 commits) gracefully without 500', async () => {
+    const repoDir = initGitRepo('main');
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({ name: 'Empty Repo', repoPath: repoDir, defaultBranch: 'main' });
+
+    for (const scope of ['head', 'default'] as const) {
+      const res = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?scope=${scope}`,
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as WorkspaceGitCommitsResponse;
+      expect(body.headSha).toBe('');
+      expect(body.commits).toEqual([]);
+      expect(body.hasMore).toBe(false);
+      expect(body.branch).toBe('main');
+    }
+
+    const detailRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, 'abcdef1')}`,
+    );
+    expect(detailRes.status).toBe(404);
+    const err = (await detailRes.json()) as ApiErrorResponse;
+    expect(err.error.code).toBe('COMMIT_NOT_FOUND');
+  });
+
+  it('enforces strict SHA, scope, file, pane, workspace, and non-git-repo boundaries plus worktree fallback', async () => {
+    const repoDir = initGitRepo('main');
+    writeFileSync(join(repoDir, 'hello.txt'), 'hello\n', 'utf8');
+    git(repoDir, ['add', 'hello.txt']);
+    git(repoDir, ['commit', '-m', 'Init']);
+    const headSha = git(repoDir, ['rev-parse', 'HEAD']);
+    const blobSha = git(repoDir, ['rev-parse', 'HEAD:hello.txt']);
+    const treeSha = git(repoDir, ['rev-parse', 'HEAD^{tree}']);
+
+    const nonGitDir = makeTempDir('24h-non-git-');
+    const removedWorktreeDir = join(makeTempDir('24h-removed-wt-'), 'gone');
+
+    const daemon = await createIsolatedDaemon();
+    const ws = daemon.store.createWorkspace({
+      name: 'Boundary Repo',
+      repoPath: repoDir,
+      defaultBranch: '--malicious-flag-branch',
+      panes: [
+        {
+          name: 'Gone Pane',
+          role: 'dev',
+          adapterId: 'shell',
+          cwd: removedWorktreeDir,
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    const nonGitWs = daemon.store.createWorkspace({ name: 'Plain Dir', repoPath: nonGitDir });
+
+    // Unknown workspace -> 404 WORKSPACE_NOT_FOUND
+    const noWs = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits('ws_missing')}`);
+    expect(noWs.status).toBe(404);
+    expect(((await noWs.json()) as ApiErrorResponse).error.code).toBe('WORKSPACE_NOT_FOUND');
+
+    // Unknown paneId -> 404 PANE_NOT_FOUND on both list and detail
+    for (const url of [
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?paneId=pane_nope`,
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, headSha)}?paneId=pane_nope`,
+    ]) {
+      const res = await fetch(url);
+      expect(res.status).toBe(404);
+      expect(((await res.json()) as ApiErrorResponse).error.code).toBe('PANE_NOT_FOUND');
+    }
+
+    // Non-git directory -> 400 NOT_A_GIT_REPO
+    for (const url of [
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(nonGitWs.id)}`,
+      `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(nonGitWs.id, headSha)}`,
+    ]) {
+      const res = await fetch(url);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as ApiErrorResponse).error.code).toBe('NOT_A_GIT_REPO');
+    }
+
+    // Removed worktree cwd safely falls back to workspace.repoPath
+    const fallbackRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?paneId=${ws.panes[0]!.id}`,
+    );
+    expect(fallbackRes.status).toBe(200);
+    const fallback = (await fallbackRes.json()) as WorkspaceGitCommitsResponse;
+    expect(realpathSync(fallback.cwd)).toBe(realpathSync(repoDir));
+    expect(fallback.commits[0]?.sha).toBe(headSha);
+
+    // Malicious defaultBranch starting with '-' safely falls back instead of option injection
+    const safeDefaultRes = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?scope=default`,
+    );
+    expect(safeDefaultRes.status).toBe(200);
+    const safeDefault = (await safeDefaultRes.json()) as WorkspaceGitCommitsResponse;
+    expect(safeDefault.commits[0]?.sha).toBe(headSha);
+
+    // Invalid scope -> 400 INVALID_SCOPE
+    const badScope = await fetch(
+      `${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?scope=all`,
+    );
+    expect(badScope.status).toBe(400);
+    expect(((await badScope.json()) as ApiErrorResponse).error.code).toBe('INVALID_SCOPE');
+
+    // Invalid limit / skip -> 400 VALIDATION_ERROR
+    for (const qs of ['limit=0', 'limit=-5', 'limit=abc', 'skip=-1', 'skip=1.5']) {
+      const res = await fetch(`${daemon.url}${API_ROUTES.workspaceGitCommits(ws.id)}?${qs}`);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as ApiErrorResponse).error.code).toBe('VALIDATION_ERROR');
+    }
+
+    // Invalid SHAs -> 400 INVALID_COMMIT_SHA
+    const invalidShas = [
+      '-p',
+      '--help',
+      '123456',
+      '0'.repeat(41),
+      'zzzzzzz',
+      '1234567..890abcd',
+      '..abcdef',
+      '1234567~1',
+      '1234567^',
+      '1234567@{0}',
+      'abc/def0',
+      ' 1234567',
+    ];
+    for (const badSha of invalidShas) {
+      const res = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, badSha)}`,
+      );
+      expect(res.status, `Expected 400 for SHA "${badSha}"`).toBe(400);
+      expect(((await res.json()) as ApiErrorResponse).error.code).toBe('INVALID_COMMIT_SHA');
+    }
+
+    // Direct call with literal ".." also fails closed with 400 INVALID_COMMIT_SHA
+    await expect(daemon.gitManager.getWorkspaceCommitDetail(ws, '..')).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'INVALID_COMMIT_SHA',
+    });
+
+    // Blob SHA, Tree SHA, and non-existent SHA -> 404 COMMIT_NOT_FOUND
+    for (const nonCommitSha of [blobSha, treeSha, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef']) {
+      const res = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, nonCommitSha)}`,
+      );
+      expect(res.status).toBe(404);
+      expect(((await res.json()) as ApiErrorResponse).error.code).toBe('COMMIT_NOT_FOUND');
+    }
+
+    // Path traversal in ?file= -> 400 INVALID_FILE_PATH
+    for (const badFile of ['../secret', '/etc/passwd', 'a/../b']) {
+      const res = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, headSha)}?file=${encodeURIComponent(badFile)}`,
+      );
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as ApiErrorResponse).error.code).toBe('INVALID_FILE_PATH');
+    }
+
+    // Ambiguous prefix -> 400 INVALID_COMMIT_SHA
+    const originalRunner = daemon.gitManager;
+    originalRunner.setGitRunner(async (_cwd, args) => {
+      if (args.includes('--is-inside-work-tree')) {
+        return { exitCode: 0, stdout: 'true\n', stderr: '' };
+      }
+      if (args.includes('rev-parse') && args.includes('deadbee^{commit}')) {
+        return { exitCode: 128, stdout: '', stderr: 'error: short object ID deadbee is ambiguous\n' };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+    try {
+      const ambigRes = await fetch(
+        `${daemon.url}${API_ROUTES.workspaceGitCommitDetail(ws.id, 'deadbee')}`,
+      );
+      expect(ambigRes.status).toBe(400);
+      expect(((await ambigRes.json()) as ApiErrorResponse).error.code).toBe('INVALID_COMMIT_SHA');
+    } finally {
+      originalRunner.setGitRunner();
+    }
+  });
+});

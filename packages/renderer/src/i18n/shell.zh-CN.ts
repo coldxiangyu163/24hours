@@ -147,6 +147,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.toggleChangesDrawerSubtitle': '在终端右侧实时查看未提交变更与任务合并门禁',
   'palette.toggleFilesDrawer': '展开 / 收起文件伴读栏',
   'palette.toggleFilesDrawerSubtitle': '在终端旁浏览工作区文件和预览',
+  'palette.openCommitsDrawer': '查看提交记录',
+  'palette.openCommitsDrawerSubtitle': '在终端右侧只读浏览 Git 提交历史与单次提交 Diff',
   'palette.toggleSidebar': '展开 / 收起左侧边栏',
   'palette.toggleSidebarSubtitle': '折叠或展开工作区侧边栏',
   'palette.togglePaneZoom': '独享当前窗格 / 退出对照',

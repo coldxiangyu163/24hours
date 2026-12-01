@@ -57,7 +57,7 @@ import type { NavViewId, NotificationTarget } from '../vite-env';
 
 export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
-export type CompanionDrawerTab = 'changes' | 'files' | 'gate';
+export type CompanionDrawerTab = 'changes' | 'files' | 'commits' | 'gate';
 export type SettingsTabId =
   | 'general'
   | 'workspaces'
@@ -664,7 +664,7 @@ function savedCompanionDrawer(workspaceId: string | null): Pick<AppState, 'chang
   const tab = workspaceId === null ? null : readStorage(`${STORAGE_KEYS.companionDrawerTab}:${workspaceId}`);
   return {
     changesDrawerOpen: workspaceId !== null && readStorage(`${STORAGE_KEYS.changesDrawerOpen}:${workspaceId}`) === '1',
-    companionDrawerTab: tab === 'files' || tab === 'gate' ? tab : 'changes',
+    companionDrawerTab: tab === 'files' || tab === 'commits' || tab === 'gate' ? tab : 'changes',
   };
 }
 
@@ -1223,7 +1223,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   toggleCompanionDrawer: (tab) => {
     const { activeView, changesDrawerOpen, companionDrawerTab, setChangesDrawerOpen, openCompanionDrawer } = get();
-    const isSameEntry = companionDrawerTab === tab || (tab === 'changes' && companionDrawerTab === 'gate');
+    const isSameEntry =
+      companionDrawerTab === tab ||
+      (tab === 'changes' && (companionDrawerTab === 'gate' || companionDrawerTab === 'commits'));
     if (activeView === 'panes' && changesDrawerOpen && isSameEntry) {
       setChangesDrawerOpen(false);
     } else {
