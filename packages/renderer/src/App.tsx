@@ -177,6 +177,7 @@ export function App() {
     }
 
     const unsubNav = bridge.onNavigate?.((view) => {
+      if (hasVisibleModal()) return;
       if (VALID_VIEWS.has(view)) {
         setActiveView(view as NavViewId);
       }
@@ -219,7 +220,7 @@ export function App() {
         setNavigationDialog((open) => open === 'palette' ? null : 'palette');
         return;
       }
-      if (hasVisibleModal(sidebarRef.current)) return;
+      if (hasVisibleModal()) return;
       if (action === 'toggle-sidebar') {
         useAppStore.getState().toggleRailCollapsed();
         return;

@@ -79,7 +79,7 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       keyEvent('d', { metaKey: true, shiftKey: true }),
       keyEvent('E', { ctrlKey: true, shiftKey: true }),
       keyEvent('e', { metaKey: true, shiftKey: true }),
-      // Alt+1..9, Alt+[, Alt+]
+      // Alt+1..9, Alt+[, Alt+] (ASCII keys without code)
       ...Array.from({ length: 9 }, (_, i) => keyEvent(String(i + 1), { altKey: true })),
       keyEvent('[', { altKey: true }),
       keyEvent(']', { altKey: true }),
@@ -89,6 +89,40 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       expect(resolveGlobalAppShortcut(evt)).not.toBeNull();
       expect(decideTerminalKeyEvent(evt, false)).toBe('delegate-global');
       expect(decideTerminalKeyEvent(evt, true)).toBe('delegate-global');
+    }
+
+    // macOS US layout Option+1..9 and Option+[/] produce non-ASCII `key` values with physical `code`
+    const macOptionChords: Array<[string, string, ReturnType<typeof resolveGlobalAppShortcut>]> = [
+      ['¡', 'Digit1', { type: 'select-workspace', index: 0 }],
+      ['™', 'Digit2', { type: 'select-workspace', index: 1 }],
+      ['£', 'Digit3', { type: 'select-workspace', index: 2 }],
+      ['¢', 'Digit4', { type: 'select-workspace', index: 3 }],
+      ['∞', 'Digit5', { type: 'select-workspace', index: 4 }],
+      ['§', 'Digit6', { type: 'select-workspace', index: 5 }],
+      ['¶', 'Digit7', { type: 'select-workspace', index: 6 }],
+      ['•', 'Digit8', { type: 'select-workspace', index: 7 }],
+      ['ª', 'Digit9', { type: 'select-workspace', index: 8 }],
+      ['“', 'BracketLeft', 'prev-tab'],
+      ['‘', 'BracketRight', 'next-tab'],
+    ];
+
+    for (const [key, code, expected] of macOptionChords) {
+      const evt = keyEvent(key, { altKey: true, code });
+      expect(resolveGlobalAppShortcut(evt)).toEqual(expected);
+      expect(decideTerminalKeyEvent(evt, true)).toBe('delegate-global');
+      expect(decideTerminalKeyEvent(evt, false)).toBe('delegate-global');
+    }
+
+    // AltGr (ctrlKey + altKey), Option+0, and IME composition with physical codes must remain passthrough
+    for (const passthroughEvt of [
+      keyEvent('²', { ctrlKey: true, altKey: true, code: 'Digit2' }),
+      keyEvent('º', { altKey: true, code: 'Digit0' }),
+      keyEvent('™', { altKey: true, code: 'Digit2', isComposing: true }),
+      keyEvent('Process', { altKey: true, code: 'Digit2', keyCode: 229 }),
+    ]) {
+      expect(resolveGlobalAppShortcut(passthroughEvt)).toBeNull();
+      expect(decideTerminalKeyEvent(passthroughEvt, true)).toBe('passthrough');
+      expect(decideTerminalKeyEvent(passthroughEvt, false)).toBe('passthrough');
     }
   });
 
@@ -576,5 +610,145 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(selectWorkspaceSpy).not.toHaveBeenCalled();
     expect(host.querySelector('[data-testid="command-palette"]')).toBeNull();
+  });
+
+  it('delegates macOS US-layout Option+1..9 and Option+[/] via physical code with 0 bytes written to PTY', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const sendInput = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
+    const capturedHandlers: Array<(e: KeyboardEvent) => boolean> = [];
+    const origAttach = Terminal.prototype.attachCustomKeyEventHandler;
+    vi.spyOn(Terminal.prototype, 'attachCustomKeyEventHandler').mockImplementation(function (
+      this: Terminal,
+      handler: (event: KeyboardEvent) => boolean,
+    ) {
+      capturedHandlers.push(handler);
+      return origAttach.call(this, handler);
+    });
+
+    await act(async () => {
+      root.render(createElement(App));
+    });
+
+    const terminalInput = item(`terminal-pane-${paneDev.id}`).querySelector<HTMLTextAreaElement>(
+      'textarea',
+    )!;
+    const devHandler = capturedHandlers[0]!;
+    terminalInput.focus();
+
+    const selectWorkspaceSpy = vi
+      .spyOn(useAppStore.getState(), 'selectWorkspace')
+      .mockResolvedValue(undefined);
+
+    const macOptionChords: Array<[string, string]> = [
+      ['¡', 'Digit1'],
+      ['™', 'Digit2'],
+      ['£', 'Digit3'],
+      ['¢', 'Digit4'],
+      ['∞', 'Digit5'],
+      ['§', 'Digit6'],
+      ['¶', 'Digit7'],
+      ['•', 'Digit8'],
+      ['ª', 'Digit9'],
+      ['‘', 'BracketRight'],
+      ['“', 'BracketLeft'],
+    ];
+
+    for (const [key, code] of macOptionChords) {
+      const down = await dispatchKey(terminalInput, 'keydown', key, { altKey: true, code });
+      const press = await dispatchKey(terminalInput, 'keypress', key, { altKey: true, code });
+      expect(down.defaultPrevented).toBe(true);
+      expect(devHandler(down)).toBe(false);
+      expect(devHandler(press)).toBe(false);
+    }
+
+    expect(selectWorkspaceSpy).toHaveBeenCalledWith('ws-b');
+    expect(useAppStore.getState().activeWorkspaceTabId).toBe(`pane:${paneDev.id}`);
+    expect(sendInput).not.toHaveBeenCalled();
+
+    // Verify Option+] advances tab and Option+[ moves back with real macOS key/code pairs
+    await dispatchKey(terminalInput, 'keydown', '‘', { altKey: true, code: 'BracketRight' });
+    expect(useAppStore.getState().activeWorkspaceTabId).toBe(`pane:${paneReview.id}`);
+    await dispatchKey(terminalInput, 'keydown', '“', { altKey: true, code: 'BracketLeft' });
+    expect(useAppStore.getState().activeWorkspaceTabId).toBe(`pane:${paneDev.id}`);
+    expect(sendInput).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus and input inside the mobile navigation drawer on Ctrl+3 while still allowing Ctrl+K to open the command palette', async () => {
+    const sendInput = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
+
+    await act(async () => {
+      root.render(createElement(App));
+    });
+
+    await act(async () => {
+      item('mobile-nav-toggle').click();
+    });
+    const drawer = item('sidebar-rail');
+    const closeBtn = item('mobile-nav-close');
+    expect(drawer.getAttribute('role')).toBe('dialog');
+    expect(drawer.getAttribute('aria-modal')).toBe('true');
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Ctrl+3 MUST NOT switch background tabs or move focus into the background terminal
+    await dispatchKey(closeBtn, 'keydown', '3', { ctrlKey: true, keyCode: 51 });
+    expect(useAppStore.getState().activeWorkspaceTabId).toBe(`pane:${paneDev.id}`);
+    expect(drawer.getAttribute('aria-modal')).toBe('true');
+    expect(drawer.contains(document.activeElement)).toBe(true);
+
+    // Subsequent typing remains in the drawer and never leaks to the background PTY
+    await dispatchKey(document.activeElement!, 'keydown', 'q', { keyCode: 81 });
+    expect(sendInput).not.toHaveBeenCalled();
+
+    // Ctrl+K retains the explicit exception to replace the mobile nav drawer with the command palette
+    await dispatchKey(document.activeElement!, 'keydown', 'k', { ctrlKey: true, keyCode: 75 });
+    expect(item('command-palette')).toBeTruthy();
+    expect(drawer.getAttribute('aria-modal')).toBeNull();
+    expect(sendInput).not.toHaveBeenCalled();
+  });
+
+  it('blocks Electron bridge.onNavigate("settings") while a modal dialog is visible and navigates once closed', async () => {
+    let onNavigateCallback: ((view: string) => void) | undefined;
+    const originalBridge = window.twentyFourHours;
+    Object.defineProperty(window, 'twentyFourHours', {
+      configurable: true,
+      value: {
+        onNavigate: (cb: (view: string) => void) => {
+          onNavigateCallback = cb;
+          return vi.fn();
+        },
+      },
+    });
+
+    try {
+      await act(async () => {
+        root.render(createElement(App));
+      });
+      expect(onNavigateCallback).toBeTypeOf('function');
+
+      // Open blocking NewWorkspaceModal -> IPC navigate('settings') must be suppressed
+      await act(async () => {
+        item('new-workspace-button').click();
+      });
+      expect(item('new-workspace-modal').getAttribute('aria-modal')).toBe('true');
+
+      await act(async () => {
+        onNavigateCallback?.('settings');
+      });
+      expect(useAppStore.getState().activeView).toBe('panes');
+
+      // Close modal -> IPC navigate('settings') succeeds normally
+      await dispatchKey(window, 'keydown', 'Escape', { keyCode: 27 });
+      expect(host.querySelector('[data-testid="new-workspace-modal"]')).toBeNull();
+
+      await act(async () => {
+        onNavigateCallback?.('settings');
+      });
+      expect(useAppStore.getState().activeView).toBe('settings');
+    } finally {
+      Object.defineProperty(window, 'twentyFourHours', {
+        configurable: true,
+        value: originalBridge,
+      });
+    }
   });
 });

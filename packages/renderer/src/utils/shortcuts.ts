@@ -14,6 +14,7 @@ export type GlobalAppShortcutAction =
 
 export interface ShortcutKeyEventLike {
   key: string;
+  code?: string;
   metaKey: boolean;
   ctrlKey: boolean;
   altKey: boolean;
@@ -48,8 +49,21 @@ export function resolveGlobalAppShortcut(
   const mod = e.metaKey || e.ctrlKey;
   const lower = e.key.toLowerCase();
 
-  // Alt+1..9 -> switch workspace; Alt+[ / Alt+] -> previous / next top tab
+  // Alt/Option+1..9 -> switch workspace; Alt/Option+[ / ] -> previous / next top tab.
+  // Match physical key codes first so macOS Option chords (whose `e.key` is e.g. '™', '“', '‘')
+  // resolve cleanly instead of leaking UTF-8 characters into the PTY, while keeping `e.key`
+  // fallback for synthetic events without `code` and preserving AltGr (`ctrlKey && altKey`).
   if (e.altKey && !mod && !e.shiftKey) {
+    if (e.code) {
+      if (e.code.length === 6 && e.code.startsWith('Digit')) {
+        const digit = e.code.charCodeAt(5) - 48;
+        if (digit >= 1 && digit <= 9) {
+          return { type: 'select-workspace', index: digit - 1 };
+        }
+      }
+      if (e.code === 'BracketLeft') return 'prev-tab';
+      if (e.code === 'BracketRight') return 'next-tab';
+    }
     if (e.key >= '1' && e.key <= '9') {
       return { type: 'select-workspace', index: Number(e.key) - 1 };
     }
