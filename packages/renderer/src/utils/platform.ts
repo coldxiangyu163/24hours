@@ -3,7 +3,7 @@ import type { TwentyFourHoursBridge } from '../vite-env';
 export type RendererPlatform = 'win32' | 'darwin' | 'linux';
 
 export const DEFAULT_TERMINAL_FONT_FAMILY =
-  "'JetBrains Mono Variable', 'JetBrains Mono', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans Mono CJK SC', ui-monospace, monospace";
+  "'JetBrains Mono Variable', 'JetBrains Mono', 'PingFang SC', 'Noto Sans Mono CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace";
 
 export const WINDOWS_TERMINAL_FONT_FAMILY =
   "'Cascadia Mono', 'JetBrains Mono Variable', 'JetBrains Mono', 'Consolas', 'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace";

@@ -179,8 +179,8 @@ body,
 
 .font-mono-code {
   font-family:
-    'JetBrains Mono Variable', 'JetBrains Mono', 'Microsoft YaHei UI', 'Microsoft YaHei',
-    'PingFang SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', ui-monospace, monospace;
+    'JetBrains Mono Variable', 'JetBrains Mono', 'PingFang SC', 'Noto Sans Mono CJK SC',
+    'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace;
   font-feature-settings: 'liga' 0, 'calt' 0;
   font-variant-ligatures: none;
 }

@@ -567,6 +567,7 @@ describe('TerminalView visibility-bound WebGL & scrollback defaults', () => {
         isPaneVisible: true,
         isDocumentVisible: true,
         webglUnsupported: false,
+        platform: 'linux',
       }),
     ).toBe(true);
 
@@ -575,6 +576,7 @@ describe('TerminalView visibility-bound WebGL & scrollback defaults', () => {
         isPaneVisible: false,
         isDocumentVisible: true,
         webglUnsupported: false,
+        platform: 'linux',
       }),
     ).toBe(false);
 
@@ -583,6 +585,7 @@ describe('TerminalView visibility-bound WebGL & scrollback defaults', () => {
         isPaneVisible: true,
         isDocumentVisible: false,
         webglUnsupported: false,
+        platform: 'linux',
       }),
     ).toBe(false);
 
@@ -591,6 +594,7 @@ describe('TerminalView visibility-bound WebGL & scrollback defaults', () => {
         isPaneVisible: true,
         isDocumentVisible: true,
         webglUnsupported: true,
+        platform: 'linux',
       }),
     ).toBe(false);
   });

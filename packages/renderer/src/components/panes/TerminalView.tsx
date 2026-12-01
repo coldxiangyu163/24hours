@@ -300,12 +300,13 @@ export function TerminalView({
     if (!container) return;
 
     const initialState = useAppStore.getState();
-    const terminalFontFamily = resolveTerminalFontFamily();
+    const rendererPlatform = detectRendererPlatform();
+    const terminalFontFamily = resolveTerminalFontFamily(rendererPlatform);
     const term = new Terminal({
       fontFamily: terminalFontFamily,
       fontSize: initialState.terminalFontSize ?? 13,
       lineHeight: 1.32,
-      rescaleOverlappingGlyphs: true,
+      ...(rendererPlatform === 'win32' ? { rescaleOverlappingGlyphs: true } : {}),
       cursorBlink: effectivelyVisibleRef.current,
       cursorStyle: 'bar',
       scrollback: DEFAULT_TERMINAL_SCROLLBACK,

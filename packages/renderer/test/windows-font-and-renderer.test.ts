@@ -141,17 +141,23 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       const nonWinFont = resolveTerminalFontFamily(platform);
       expect(nonWinFont).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
       expect(nonWinFont.startsWith("'JetBrains Mono Variable'")).toBe(true);
-      expect(nonWinFont.indexOf("'Microsoft YaHei UI'")).toBeGreaterThan(-1);
       expect(nonWinFont.indexOf("'PingFang SC'")).toBeGreaterThan(-1);
-      expect(nonWinFont.indexOf("'Noto Sans Mono CJK SC'")).toBeGreaterThan(-1);
-      expect(nonWinFont.indexOf("'Noto Sans Mono CJK SC'")).toBeLessThan(nonWinFont.indexOf('ui-monospace'));
+      expect(nonWinFont.indexOf("'Noto Sans Mono CJK SC'")).toBeGreaterThan(
+        nonWinFont.indexOf("'PingFang SC'"),
+      );
+      expect(nonWinFont.indexOf("'Microsoft YaHei UI'")).toBeGreaterThan(
+        nonWinFont.indexOf("'Noto Sans Mono CJK SC'"),
+      );
+      expect(nonWinFont.indexOf("'Microsoft YaHei'")).toBeLessThan(nonWinFont.indexOf('ui-monospace'));
     }
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     // Default macOS/Linux smoothing remains untouched
     expect(css).toContain('-webkit-font-smoothing: antialiased;');
-    // .font-mono-code includes CJK sans-serif fallbacks before ui-monospace
-    expect(css).toMatch(/\.font-mono-code\s*\{[\s\S]*'Microsoft YaHei UI'[\s\S]*'PingFang SC'[\s\S]*ui-monospace/);
+    // .font-mono-code prefers PingFang/Noto CJK before Microsoft YaHei and ui-monospace
+    expect(css).toMatch(
+      /\.font-mono-code\s*\{[\s\S]*'PingFang SC'[\s\S]*'Noto Sans Mono CJK SC'[\s\S]*'Microsoft YaHei UI'[\s\S]*ui-monospace/,
+    );
     // Windows-only ClearType & UI/mono font stack rules
     expect(css).toContain("[data-platform='win32']");
     expect(css).toContain('-webkit-font-smoothing: auto;');
@@ -391,6 +397,25 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(openSpy).toHaveBeenCalledTimes(1);
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
+
+      // Non-Windows platforms (Linux & macOS) keep default rescaleOverlappingGlyphs (false) and default font stack
+      for (const nonWinPlatform of ['linux', 'darwin'] as const) {
+        act(() => root.unmount());
+        root = createRoot(host);
+        window.twentyFourHours = { isElectron: true, platform: nonWinPlatform };
+        act(() => {
+          root.render(
+            createElement(TerminalView, {
+              paneId: `pane-${nonWinPlatform}`,
+              isFocused: true,
+              isPaneVisible: true,
+              onFocus: vi.fn(),
+            }),
+          );
+        });
+        expect(terminal.options.fontFamily).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
+        expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
+      }
     } finally {
       if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
       else Reflect.deleteProperty(document, 'fonts');
