@@ -4,6 +4,12 @@ export const MACOS_TRAFFIC_LIGHT_POSITION = { x: 14, y: 13 } as const;
 
 export const WINDOWS_TITLE_BAR_OVERLAY_HEIGHT = 40;
 
+/**
+ * Transparent overlay color so the native Windows caption buttons inherit the exact
+ * `--bg-rail` top-bar surface across all 8 light/dark themes with zero seam.
+ */
+export const WINDOWS_TITLE_BAR_OVERLAY_COLOR = '#00000000';
+
 export const DEFAULT_WINDOW_BACKGROUND_COLORS: Readonly<Record<WindowThemeMode, string>> = {
   dark: '#09090b',
   light: '#f5f5f7',
@@ -33,12 +39,12 @@ export type WindowTitleBarOptions =
 
 export function getWindowsTitleBarOverlay(
   theme: WindowThemeMode = 'dark',
-  backgroundColor: string = DEFAULT_WINDOW_BACKGROUND_COLORS[theme],
+  color: string = WINDOWS_TITLE_BAR_OVERLAY_COLOR,
 ): WindowsTitleBarOverlayOptions {
-  const color =
-    normalizeWindowBackgroundColor(backgroundColor) ?? DEFAULT_WINDOW_BACKGROUND_COLORS[theme];
+  const normalizedColor =
+    normalizeWindowBackgroundColor(color) ?? WINDOWS_TITLE_BAR_OVERLAY_COLOR;
   return {
-    color,
+    color: normalizedColor,
     symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS[theme],
     height: WINDOWS_TITLE_BAR_OVERLAY_HEIGHT,
   };
@@ -47,7 +53,7 @@ export function getWindowsTitleBarOverlay(
 /**
  * Returns platform-specific integrated titlebar options aligned with the 40px top bar:
  * - macOS (`darwin`): `hiddenInset` with vertically centered traffic lights.
- * - Windows (`win32`): `hidden` with 40px native `titleBarOverlay` caption controls.
+ * - Windows (`win32`): `hidden` with 40px transparent native `titleBarOverlay` caption controls.
  * - Linux & other platforms: `{}` (preserves native window manager decorations).
  */
 export function getWindowTitleBarOptions(
@@ -67,7 +73,7 @@ export function getWindowTitleBarOptions(
     const theme: WindowThemeMode = initialTheme?.theme === 'light' ? 'light' : 'dark';
     return {
       titleBarStyle: 'hidden',
-      titleBarOverlay: getWindowsTitleBarOverlay(theme, initialTheme?.backgroundColor),
+      titleBarOverlay: getWindowsTitleBarOverlay(theme),
     };
   }
   return {};
@@ -136,10 +142,7 @@ export function applyWindowTheme(
   if (platform === 'darwin' || platform === 'win32') {
     deps.nativeTheme.themeSource = parsed.theme;
   }
-  const overlay =
-    platform === 'win32'
-      ? getWindowsTitleBarOverlay(parsed.theme, parsed.backgroundColor)
-      : null;
+  const overlay = platform === 'win32' ? getWindowsTitleBarOverlay(parsed.theme) : null;
 
   for (const win of deps.windows) {
     if (!win || win.isDestroyed()) {

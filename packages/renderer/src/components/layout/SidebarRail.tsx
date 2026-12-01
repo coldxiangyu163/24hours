@@ -21,7 +21,12 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
-import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
+import {
+  getWindowControlsOverlay,
+  hasWindowsLeftOverlay,
+  isWindowsElectronDesktop,
+  resolveWindowTitleBarLayout,
+} from '../../utils/windowChrome';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
 
 interface SidebarRailProps {
@@ -289,6 +294,27 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const modKey = isMac ? '⌘' : 'Ctrl+';
 
+  // Track Windows RTL windowControlsOverlay left-side placement live when geometry changes
+  const isWindowsDesktop = isWindowsElectronDesktop(
+    typeof window !== 'undefined' ? window.twentyFourHours : undefined,
+  );
+  const [windowsLeftOverlay, setWindowsLeftOverlay] = useState<boolean>(() =>
+    isWindowsDesktop ? hasWindowsLeftOverlay() : false,
+  );
+  useEffect(() => {
+    if (!isWindowsDesktop) {
+      setWindowsLeftOverlay(false);
+      return;
+    }
+    const overlay = getWindowControlsOverlay();
+    const syncOverlaySide = () => setWindowsLeftOverlay(hasWindowsLeftOverlay(overlay));
+    syncOverlaySide();
+    overlay?.addEventListener?.('geometrychange', syncOverlaySide);
+    return () => {
+      overlay?.removeEventListener?.('geometrychange', syncOverlaySide);
+    };
+  }, [isWindowsDesktop, windowFullScreen]);
+
   // Always show expanded labels when opened inside the mobile slide-over drawer
   const effectiveCollapsed = railCollapsed && !mobileOpen;
   const titleBarLayout = resolveWindowTitleBarLayout({
@@ -296,7 +322,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     isFullScreen: windowFullScreen,
     railCollapsed,
     mobileOpen,
+    windowsLeftOverlay,
   });
+  const collapsedHeaderSpacer =
+    titleBarLayout.sidebarCollapsedSpacer || titleBarLayout.sidebarWindowsCollapsedSpacer;
 
   const closeDrawer = () => {
     onCloseMobile?.();
@@ -334,6 +363,13 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 ? 'collapsed-spacer'
                 : 'none'
           }
+          data-win-titlebar-overlay-inset={
+            titleBarLayout.sidebarWindowsCollapsedSpacer
+              ? 'collapsed-spacer'
+              : titleBarLayout.sidebarWindowsExpandedInset
+                ? 'left'
+                : 'none'
+          }
           className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
             titleBarLayout.enableWindowDrag
               ? 'mac-titlebar-drag '
@@ -341,16 +377,20 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 ? 'win-titlebar-drag '
                 : ''
           }${
+            titleBarLayout.hasWindowsOverlayInset ? 'win-titlebar-header ' : ''
+          }${
+            titleBarLayout.sidebarWindowsExpandedInset ? 'win-sidebar-overlay-inset ' : ''
+          }${
             titleBarLayout.sidebarExpandedInset
               ? 'justify-between gap-1.5 pl-[76px] pr-2.5'
-              : titleBarLayout.sidebarCollapsedSpacer
+              : collapsedHeaderSpacer
                 ? 'relative z-[1] justify-center px-1 md:-mr-px md:bg-[var(--bg-rail)]'
                 : effectiveCollapsed
                   ? 'justify-center px-1'
                   : 'justify-between gap-1.5 px-2.5'
           }`}
         >
-          {!titleBarLayout.sidebarCollapsedSpacer && (
+          {!collapsedHeaderSpacer && (
             <button
               type="button"
               data-testid="sidebar-brand-button"
@@ -406,7 +446,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
           }`}
         >
-          {titleBarLayout.sidebarCollapsedSpacer && (
+          {collapsedHeaderSpacer && (
             <button
               type="button"
               data-testid="sidebar-brand-button"

@@ -13,11 +13,22 @@ export const MAC_TRAFFIC_LIGHT_SAFE_INSET_PX = 76;
 export const MAC_COLLAPSED_TOPBAR_CLEARANCE_PX = 78;
 
 /**
- * Minimum physical CSS pixels reserved on the right for Windows native titleBarOverlay
- * caption controls (Minimize / Maximize / Close: 3×46px = 138px at 100% scaling).
- * Combined with `env(titlebar-area-width)` in CSS to adapt dynamically on higher/custom scaling.
+ * Fallback physical CSS pixels reserved on the right for Windows native titleBarOverlay
+ * caption controls in LTR when `env(titlebar-area-width)` is not populated (3×46px = 138px).
  */
 export const WINDOWS_TITLE_BAR_OVERLAY_INSET_PX = 138;
+
+/**
+ * Physical CSS pixel height of the Windows native `titleBarOverlay` strip.
+ */
+export const WINDOWS_TITLE_BAR_OVERLAY_HEIGHT_PX = 40;
+
+export interface WindowControlsOverlayLike {
+  visible?: boolean;
+  getTitlebarAreaRect?: () => { x: number; y: number; width: number; height: number };
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
 
 export interface MacTitleBarLayout {
   /** Running inside macOS Electron desktop. */
@@ -37,14 +48,20 @@ export interface MacTitleBarLayout {
 export interface WindowTitleBarLayout extends MacTitleBarLayout {
   /** Running inside Windows Electron desktop. */
   isWindowsDesktop: boolean;
-  /** Windows native titleBarOverlay controls occupy the top-right corner (non-fullscreen). */
+  /** Windows native titleBarOverlay controls occupy the top strip (non-fullscreen). */
   hasWindowsOverlayInset: boolean;
-  /** TopBar reserves right-side clearance for Windows native caption controls (— / □ / ×). */
+  /** TopBar applies Windows titleBarOverlay left/right safe insets and exact 40px height lock. */
   topBarWindowsOverlayInset: boolean;
+  /** Expanded SidebarRail header applies env(titlebar-area-x) left clearance (0px in LTR, overlay width in RTL). */
+  sidebarWindowsExpandedInset: boolean;
+  /** Collapsed SidebarRail relocates brand button below the 40px strip when Windows overlay sits on the left (RTL). */
+  sidebarWindowsCollapsedSpacer: boolean;
   /** Top bar blank space acts as a native desktop window drag region (macOS or Windows non-fullscreen). */
   enableTopBarWindowDrag: boolean;
   /** Sidebar 40px header blank space acts as a native desktop window drag region (macOS or Windows non-fullscreen desktop). */
   enableSidebarWindowDrag: boolean;
+  /** Fixed top-aligned drawers (e.g. TaskDetailDrawer) start below the 40px Windows native overlay. */
+  drawerWindowsOverlayOffset: boolean;
 }
 
 export function isMacElectronDesktop(
@@ -59,6 +76,26 @@ export function isWindowsElectronDesktop(
     typeof window !== 'undefined' ? window.twentyFourHours : undefined,
 ): boolean {
   return Boolean(bridge?.isElectron && bridge.platform === 'win32');
+}
+
+export function getWindowControlsOverlay(): WindowControlsOverlayLike | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  return (navigator as Navigator & { windowControlsOverlay?: WindowControlsOverlayLike })
+    .windowControlsOverlay;
+}
+
+export function hasWindowsLeftOverlay(
+  overlay: WindowControlsOverlayLike | undefined = getWindowControlsOverlay(),
+): boolean {
+  if (!overlay || typeof overlay.getTitlebarAreaRect !== 'function') {
+    return false;
+  }
+  try {
+    const rect = overlay.getTitlebarAreaRect();
+    return Boolean(rect && typeof rect.x === 'number' && rect.x > 0);
+  } catch {
+    return false;
+  }
 }
 
 export function resolveMacTitleBarLayout(options: {
@@ -85,16 +122,27 @@ export function resolveWindowTitleBarLayout(options: {
   isFullScreen: boolean;
   railCollapsed: boolean;
   mobileOpen?: boolean;
+  windowsLeftOverlay?: boolean;
 }): WindowTitleBarLayout {
   const mac = resolveMacTitleBarLayout(options);
   const isWindowsDesktop = isWindowsElectronDesktop(options.bridge);
   const hasWindowsOverlayInset = isWindowsDesktop && !options.isFullScreen;
+  const effectiveCollapsed = options.railCollapsed && !options.mobileOpen;
+  const leftOverlay =
+    hasWindowsOverlayInset &&
+    (options.windowsLeftOverlay !== undefined
+      ? options.windowsLeftOverlay
+      : hasWindowsLeftOverlay());
+
   return {
     ...mac,
     isWindowsDesktop,
     hasWindowsOverlayInset,
     topBarWindowsOverlayInset: hasWindowsOverlayInset,
+    sidebarWindowsExpandedInset: hasWindowsOverlayInset && !effectiveCollapsed,
+    sidebarWindowsCollapsedSpacer: hasWindowsOverlayInset && effectiveCollapsed && leftOverlay,
     enableTopBarWindowDrag: mac.enableWindowDrag || hasWindowsOverlayInset,
     enableSidebarWindowDrag: mac.enableWindowDrag || (hasWindowsOverlayInset && !options.mobileOpen),
+    drawerWindowsOverlayOffset: hasWindowsOverlayInset,
   };
 }

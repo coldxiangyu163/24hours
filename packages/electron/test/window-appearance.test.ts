@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WINDOW_BACKGROUND_COLORS,
   MACOS_TRAFFIC_LIGHT_POSITION,
+  WINDOWS_TITLE_BAR_OVERLAY_COLOR,
   WINDOWS_TITLE_BAR_OVERLAY_HEIGHT,
   WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS,
   applyWindowTheme,
@@ -14,7 +15,7 @@ import {
 import { IPC_CHANNELS, type TwentyFourHoursBridge } from '../src/shared/ipc.js';
 
 describe('Platform integrated titlebar options (macOS hiddenInset & Windows titleBarOverlay), native theme sync, and fullscreen IPC helpers', () => {
-  it('returns hiddenInset on darwin, 40px titleBarOverlay on win32, and {} on linux/other platforms', () => {
+  it('returns hiddenInset on darwin, 40px transparent titleBarOverlay on win32, and {} on linux/other platforms', () => {
     const macOpts = getWindowTitleBarOptions('darwin');
     expect(macOpts).toEqual({
       titleBarStyle: 'hiddenInset',
@@ -31,11 +32,12 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
     expect(winDefaultOpts).toEqual({
       titleBarStyle: 'hidden',
       titleBarOverlay: {
-        color: DEFAULT_WINDOW_BACKGROUND_COLORS.dark,
+        color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
         symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.dark,
         height: WINDOWS_TITLE_BAR_OVERLAY_HEIGHT,
       },
     });
+    expect(WINDOWS_TITLE_BAR_OVERLAY_COLOR).toBe('#00000000');
     expect(WINDOWS_TITLE_BAR_OVERLAY_HEIGHT).toBe(40);
 
     const winLightOpts = getWindowTitleBarOptions('win32', {
@@ -45,7 +47,7 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
     expect(winLightOpts).toEqual({
       titleBarStyle: 'hidden',
       titleBarOverlay: {
-        color: '#f1edd8',
+        color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
         symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.light,
         height: 40,
       },
@@ -57,7 +59,7 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
       height: 40,
     });
     expect(getWindowsTitleBarOverlay('light', 'not-a-color')).toEqual({
-      color: DEFAULT_WINDOW_BACKGROUND_COLORS.light,
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
       symbolColor: '#09090b',
       height: 40,
     });
@@ -159,7 +161,7 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
     expect(activeWin.setBackgroundColor).toHaveBeenLastCalledWith('#f5f5f7');
     expect(activeWin.setTitleBarOverlay).not.toHaveBeenCalled();
 
-    // 2. On Windows (win32): updates nativeTheme.themeSource, backgroundColor, AND setTitleBarOverlay with dark/light contrast symbolColor
+    // 2. On Windows (win32): updates nativeTheme.themeSource, backgroundColor, AND transparent setTitleBarOverlay with dark/light contrast symbolColor
     const winNativeTheme: { themeSource: 'system' | 'light' | 'dark' } = { themeSource: 'system' };
     activeWin.setBackgroundColor.mockClear();
     activeWin.setTitleBarOverlay.mockClear();
@@ -178,13 +180,13 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
     expect(winNativeTheme.themeSource).toBe('dark');
     expect(activeWin.setBackgroundColor).toHaveBeenLastCalledWith('#232a2e');
     expect(activeWin.setTitleBarOverlay).toHaveBeenLastCalledWith({
-      color: '#232a2e',
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
       symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.dark,
       height: 40,
     });
     expect(destroyedWin.setTitleBarOverlay).not.toHaveBeenCalled();
     expect(throwingWin.setTitleBarOverlay).toHaveBeenCalledWith({
-      color: '#232a2e',
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
       symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.dark,
       height: 40,
     });
@@ -202,7 +204,7 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
     expect(winNativeTheme.themeSource).toBe('light');
     expect(activeWin.setBackgroundColor).toHaveBeenLastCalledWith('#f1edd8');
     expect(activeWin.setTitleBarOverlay).toHaveBeenLastCalledWith({
-      color: '#f1edd8',
+      color: WINDOWS_TITLE_BAR_OVERLAY_COLOR,
       symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS.light,
       height: 40,
     });
