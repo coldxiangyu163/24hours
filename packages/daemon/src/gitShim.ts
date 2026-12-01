@@ -196,6 +196,7 @@ export interface ParsedGitInvocation {
   subcommand: string | null;
   blocked: boolean;
   matchedAlias?: string;
+  diagnostic?: string;
 }
 
 export interface ParseGitSubcommandOptions {
@@ -681,8 +682,9 @@ function parseHeredocSpec(
     delimiter += ch;
     idx += 1;
   }
+  const hasToken = delimiter.length > 0 || quoted;
   return {
-    spec: delimiter.length > 0 ? { delimiter, quoted, stripTabs } : null,
+    spec: hasToken ? { delimiter, quoted, stripTabs } : null,
     nextIdx: idx,
   };
 }
@@ -1122,18 +1124,27 @@ function scanGitArgs(
   };
 }
 
+type EffectiveAliasesQueryResult =
+  | { skipped: true }
+  | { skipped?: false; ok: true; aliases: Map<string, string> }
+  | { skipped?: false; ok: false; diagnostic: string };
+
+interface ShellBlockVerdict {
+  blocked: boolean;
+  diagnostic?: string;
+}
+
 function queryEffectiveGitAliases(
   globalContextArgs: readonly string[],
   env: NodeJS.ProcessEnv,
   realGitPath: string | undefined,
   cwd: string | undefined,
-  cache: Map<string, Map<string, string> | null>,
-): Map<string, string> | null {
-  if (!realGitPath) return null;
+  cache: Map<string, EffectiveAliasesQueryResult>,
+): EffectiveAliasesQueryResult {
+  if (!realGitPath) return { skipped: true };
   const cacheKey = JSON.stringify([cwd ?? '', globalContextArgs]);
-  if (cache.has(cacheKey)) {
-    return cache.get(cacheKey) ?? null;
-  }
+  const cached = cache.get(cacheKey);
+  if (cached) return cached;
   const res = spawnSync(
     realGitPath,
     [...globalContextArgs, 'config', '--get-regexp', '-z', '^alias\\.'],
@@ -1141,13 +1152,17 @@ function queryEffectiveGitAliases(
       cwd,
       env,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     },
   );
-  if (res.status !== 0 && res.status !== 1) {
-    cache.set(cacheKey, null);
-    return null;
+  if (res.error || (res.status !== 0 && res.status !== 1)) {
+    const stderrText = typeof res.stderr === 'string' ? res.stderr.trim() : '';
+    const diagnostic =
+      stderrText || res.error?.message || `git config exited with status ${String(res.status)}`;
+    const failed: EffectiveAliasesQueryResult = { ok: false, diagnostic };
+    cache.set(cacheKey, failed);
+    return failed;
   }
   const aliases = new Map<string, string>();
   if (res.status === 0 && typeof res.stdout === 'string') {
@@ -1162,8 +1177,9 @@ function queryEffectiveGitAliases(
       }
     }
   }
-  cache.set(cacheKey, aliases);
-  return aliases;
+  const okRes: EffectiveAliasesQueryResult = { ok: true, aliases };
+  cache.set(cacheKey, okRes);
+  return okRes;
 }
 
 function isShellScriptBlocked(
@@ -1175,27 +1191,24 @@ function isShellScriptBlocked(
   visitedAliases: ReadonlySet<string>,
   aliasDepth: number,
   shellDepth: number,
-  aliasCache: Map<string, Map<string, string> | null>,
-): boolean {
-  if (shellDepth >= MAX_SHELL_DEPTH) return true;
+  aliasCache: Map<string, EffectiveAliasesQueryResult>,
+): ShellBlockVerdict {
+  if (shellDepth >= MAX_SHELL_DEPTH) return { blocked: true };
   const { commands, substitutions } = lexShellCommands(script);
 
   for (const sub of substitutions) {
-    if (
-      isShellScriptBlocked(
-        sub,
-        contextArgs,
-        inlineAliases,
-        env,
-        options,
-        visitedAliases,
-        aliasDepth,
-        shellDepth + 1,
-        aliasCache,
-      )
-    ) {
-      return true;
-    }
+    const subVerdict = isShellScriptBlocked(
+      sub,
+      contextArgs,
+      inlineAliases,
+      env,
+      options,
+      visitedAliases,
+      aliasDepth,
+      shellDepth + 1,
+      aliasCache,
+    );
+    if (subVerdict.blocked) return subVerdict;
   }
 
   for (const words of commands) {
@@ -1263,7 +1276,7 @@ function isShellScriptBlocked(
       cmdBase === 'git-send-pack' ||
       cmdBase === 'git-send-pack.exe'
     ) {
-      return true;
+      return { blocked: true };
     }
 
     if (cmdBase === 'git' || cmdBase === 'git.exe') {
@@ -1278,7 +1291,9 @@ function isShellScriptBlocked(
         shellDepth + 1,
         cmdEnv === env ? aliasCache : new Map(),
       );
-      if (innerResult.blocked) return true;
+      if (innerResult.blocked) {
+        return { blocked: true, diagnostic: innerResult.diagnostic };
+      }
       continue;
     }
 
@@ -1288,9 +1303,8 @@ function isShellScriptBlocked(
         if (flag === '--') break;
         if (flag === '-c' || (/^-[A-Za-z]*c[A-Za-z]*$/.test(flag) && !flag.startsWith('--'))) {
           const nestedScript = cmdArgs[j + 1];
-          if (
-            typeof nestedScript === 'string' &&
-            isShellScriptBlocked(
+          if (typeof nestedScript === 'string') {
+            const nestedVerdict = isShellScriptBlocked(
               nestedScript,
               contextArgs,
               inlineAliases,
@@ -1300,9 +1314,8 @@ function isShellScriptBlocked(
               aliasDepth,
               shellDepth + 1,
               cmdEnv === env ? aliasCache : new Map(),
-            )
-          ) {
-            return true;
+            );
+            if (nestedVerdict.blocked) return nestedVerdict;
           }
           break;
         }
@@ -1316,9 +1329,8 @@ function isShellScriptBlocked(
         const flag = cmdArgs[j]!.toLowerCase();
         if (flag === '/c' || flag === '/k') {
           const nestedScript = cmdArgs.slice(j + 1).join(' ');
-          if (
-            nestedScript &&
-            isShellScriptBlocked(
+          if (nestedScript) {
+            const nestedVerdict = isShellScriptBlocked(
               nestedScript,
               contextArgs,
               inlineAliases,
@@ -1328,9 +1340,8 @@ function isShellScriptBlocked(
               aliasDepth,
               shellDepth + 1,
               cmdEnv === env ? aliasCache : new Map(),
-            )
-          ) {
-            return true;
+            );
+            if (nestedVerdict.blocked) return nestedVerdict;
           }
           break;
         }
@@ -1338,7 +1349,7 @@ function isShellScriptBlocked(
     }
   }
 
-  return false;
+  return { blocked: false };
 }
 
 function evaluateGitArgsInternal(
@@ -1350,7 +1361,7 @@ function evaluateGitArgsInternal(
   visitedAliases: ReadonlySet<string>,
   aliasDepth: number,
   shellDepth: number,
-  aliasCache: Map<string, Map<string, string> | null>,
+  aliasCache: Map<string, EffectiveAliasesQueryResult>,
 ): ParsedGitInvocation {
   const scanned = scanGitArgs(args, env, inheritedAliases);
   if (scanned.infoOnly || scanned.unknownGlobalOption || !scanned.subcommand) {
@@ -1380,17 +1391,23 @@ function evaluateGitArgsInternal(
   }
 
   const effectiveContextArgs = [...inheritedContextArgs, ...scanned.globalContextArgs];
-  const effectiveAliases = queryEffectiveGitAliases(
+  const queryResult = queryEffectiveGitAliases(
     effectiveContextArgs,
     env,
     options.realGitPath,
     options.cwd,
     aliasCache,
   );
-  const aliasValue =
-    effectiveAliases !== null
-      ? effectiveAliases.get(lower)
-      : scanned.inlineAliases.get(lower);
+  if (!queryResult.skipped && !queryResult.ok) {
+    return {
+      subcommand: sub,
+      blocked: true,
+      diagnostic: queryResult.diagnostic,
+    };
+  }
+  const aliasValue = queryResult.skipped
+    ? scanned.inlineAliases.get(lower)
+    : queryResult.aliases.get(lower);
 
   if (aliasValue === undefined) {
     return { subcommand: sub, blocked: false };
@@ -1405,7 +1422,7 @@ function evaluateGitArgsInternal(
   }
 
   if (trimmedStart.startsWith('!')) {
-    const blocked = isShellScriptBlocked(
+    const verdict = isShellScriptBlocked(
       trimmedStart.slice(1),
       effectiveContextArgs,
       scanned.inlineAliases,
@@ -1416,8 +1433,8 @@ function evaluateGitArgsInternal(
       shellDepth + 1,
       aliasCache,
     );
-    return blocked
-      ? { subcommand: sub, blocked: true, matchedAlias: lower }
+    return verdict.blocked
+      ? { subcommand: sub, blocked: true, matchedAlias: lower, diagnostic: verdict.diagnostic }
       : { subcommand: sub, blocked: false };
   }
 
@@ -1438,7 +1455,12 @@ function evaluateGitArgsInternal(
     aliasCache,
   );
   if (expandedResult.blocked) {
-    return { subcommand: sub, blocked: true, matchedAlias: expandedResult.matchedAlias ?? lower };
+    return {
+      subcommand: sub,
+      blocked: true,
+      matchedAlias: expandedResult.matchedAlias ?? lower,
+      diagnostic: expandedResult.diagnostic,
+    };
   }
   return { subcommand: sub, blocked: false };
 }
@@ -2406,8 +2428,9 @@ function parseHeredocSpec(input, startIdx) {
     delimiter += ch;
     idx += 1;
   }
+  const hasToken = delimiter.length > 0 || quoted;
   return {
-    spec: delimiter.length > 0 ? { delimiter, quoted, stripTabs } : null,
+    spec: hasToken ? { delimiter, quoted, stripTabs } : null,
     nextIdx: idx,
   };
 }
@@ -2721,18 +2744,22 @@ function scanGitArgs(args, env, inheritedAliases) {
 }
 
 function queryEffectiveGitAliases(globalContextArgs, env, realGit, cache) {
-  if (!realGit) return null;
+  if (!realGit) return { skipped: true };
   const cacheKey = JSON.stringify(globalContextArgs);
   if (cache.has(cacheKey)) return cache.get(cacheKey);
   const res = spawnSync(realGit, [...globalContextArgs, 'config', '--get-regexp', '-z', '^alias\\\\.'], {
     env,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
-  if (res.status !== 0 && res.status !== 1) {
-    cache.set(cacheKey, null);
-    return null;
+  if (res.error || (res.status !== 0 && res.status !== 1)) {
+    const stderrText = typeof res.stderr === 'string' ? res.stderr.trim() : '';
+    const diagnostic =
+      stderrText || (res.error ? res.error.message : 'git config exited with status ' + String(res.status));
+    const failed = { ok: false, diagnostic };
+    cache.set(cacheKey, failed);
+    return failed;
   }
   const aliases = new Map();
   if (res.status === 0 && typeof res.stdout === 'string') {
@@ -2747,18 +2774,18 @@ function queryEffectiveGitAliases(globalContextArgs, env, realGit, cache) {
       }
     }
   }
-  cache.set(cacheKey, aliases);
-  return aliases;
+  const okRes = { ok: true, aliases };
+  cache.set(cacheKey, okRes);
+  return okRes;
 }
 
 function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth, aliasCache) {
-  if (shellDepth >= MAX_SHELL_DEPTH) return true;
+  if (shellDepth >= MAX_SHELL_DEPTH) return { blocked: true };
   const { commands, substitutions } = lexShellCommands(script);
 
   for (const sub of substitutions) {
-    if (isShellScriptBlocked(sub, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth + 1, aliasCache)) {
-      return true;
-    }
+    const subVerdict = isShellScriptBlocked(sub, contextArgs, inlineAliases, env, realGit, visitedAliases, aliasDepth, shellDepth + 1, aliasCache);
+    if (subVerdict.blocked) return subVerdict;
   }
 
   for (const words of commands) {
@@ -2824,24 +2851,21 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
       cmdBase === 'git-send-pack' ||
       cmdBase === 'git-send-pack.exe'
     ) {
-      return true;
+      return { blocked: true };
     }
     if (cmdBase === 'git' || cmdBase === 'git.exe') {
-      if (
-        shouldBlockArgs(
-          cmdArgs,
-          cmdEnv,
-          realGit,
-          contextArgs,
-          cmdEnv === env ? inlineAliases : undefined,
-          visitedAliases,
-          aliasDepth + 1,
-          shellDepth + 1,
-          cmdEnv === env ? aliasCache : new Map(),
-        )
-      ) {
-        return true;
-      }
+      const innerVerdict = shouldBlockArgs(
+        cmdArgs,
+        cmdEnv,
+        realGit,
+        contextArgs,
+        cmdEnv === env ? inlineAliases : undefined,
+        visitedAliases,
+        aliasDepth + 1,
+        shellDepth + 1,
+        cmdEnv === env ? aliasCache : new Map(),
+      );
+      if (innerVerdict.blocked) return innerVerdict;
       continue;
     }
     if (SHELL_INTERPRETER_NAMES.has(cmdBase) || cmdBase === 'sh.exe' || cmdBase === 'bash.exe') {
@@ -2850,9 +2874,8 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
         if (flag === '--') break;
         if (flag === '-c' || (/^-[A-Za-z]*c[A-Za-z]*$/.test(flag) && !flag.startsWith('--'))) {
           const nested = cmdArgs[j + 1];
-          if (
-            typeof nested === 'string' &&
-            isShellScriptBlocked(
+          if (typeof nested === 'string') {
+            const nestedVerdict = isShellScriptBlocked(
               nested,
               contextArgs,
               inlineAliases,
@@ -2862,9 +2885,8 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
               aliasDepth,
               shellDepth + 1,
               cmdEnv === env ? aliasCache : new Map(),
-            )
-          ) {
-            return true;
+            );
+            if (nestedVerdict.blocked) return nestedVerdict;
           }
           break;
         }
@@ -2877,9 +2899,8 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
         const flag = cmdArgs[j].toLowerCase();
         if (flag === '/c' || flag === '/k') {
           const nested = cmdArgs.slice(j + 1).join(' ');
-          if (
-            nested &&
-            isShellScriptBlocked(
+          if (nested) {
+            const nestedVerdict = isShellScriptBlocked(
               nested,
               contextArgs,
               inlineAliases,
@@ -2889,16 +2910,15 @@ function isShellScriptBlocked(script, contextArgs, inlineAliases, env, realGit, 
               aliasDepth,
               shellDepth + 1,
               cmdEnv === env ? aliasCache : new Map(),
-            )
-          ) {
-            return true;
+            );
+            if (nestedVerdict.blocked) return nestedVerdict;
           }
           break;
         }
       }
     }
   }
-  return false;
+  return { blocked: false };
 }
 
 function shouldBlockArgs(
@@ -2913,25 +2933,30 @@ function shouldBlockArgs(
   aliasCache = new Map(),
 ) {
   const scanned = scanGitArgs(args, env, inheritedAliases);
-  if (scanned.infoOnly || scanned.unknownGlobalOption || !scanned.subcommand) return false;
+  if (scanned.infoOnly || scanned.unknownGlobalOption || !scanned.subcommand) return { blocked: false };
 
   const sub = scanned.subcommand;
   const lower = sub.toLowerCase();
-  if (BLOCKED_SUBCOMMANDS.has(lower)) return true;
-  if (SAFE_GIT_BUILTINS.has(sub)) return false;
-  if (visitedAliases.has(lower)) return false;
-  if (aliasDepth >= MAX_ALIAS_DEPTH) return true;
+  if (BLOCKED_SUBCOMMANDS.has(lower)) return { blocked: true };
+  if (SAFE_GIT_BUILTINS.has(sub)) return { blocked: false };
+  if (visitedAliases.has(lower)) return { blocked: false };
+  if (aliasDepth >= MAX_ALIAS_DEPTH) return { blocked: true };
 
   const effectiveContextArgs = [...inheritedContextArgs, ...scanned.globalContextArgs];
-  const effectiveAliases = queryEffectiveGitAliases(effectiveContextArgs, env, realGit, aliasCache);
-  const aliasValue = effectiveAliases !== null ? effectiveAliases.get(lower) : scanned.inlineAliases.get(lower);
-  if (aliasValue === undefined) return false;
+  const queryResult = queryEffectiveGitAliases(effectiveContextArgs, env, realGit, aliasCache);
+  if (!queryResult.skipped && !queryResult.ok) {
+    return { blocked: true, diagnostic: queryResult.diagnostic };
+  }
+  const aliasValue = queryResult.skipped
+    ? scanned.inlineAliases.get(lower)
+    : queryResult.aliases.get(lower);
+  if (aliasValue === undefined) return { blocked: false };
 
   const nextVisited = new Set(visitedAliases);
   nextVisited.add(lower);
 
   const trimmedStart = aliasValue.trimStart();
-  if (!trimmedStart) return false;
+  if (!trimmedStart) return { blocked: false };
   if (trimmedStart.startsWith('!')) {
     return isShellScriptBlocked(
       trimmedStart.slice(1),
@@ -2947,7 +2972,7 @@ function shouldBlockArgs(
   }
 
   const expandedArgs = splitGitAliasArgs(aliasValue);
-  if (!expandedArgs || expandedArgs.length === 0) return false;
+  if (!expandedArgs || expandedArgs.length === 0) return { blocked: false };
 
   return shouldBlockArgs(
     [...expandedArgs, ...scanned.subcommandArgs],
@@ -2994,9 +3019,15 @@ function findRealGit(env) {
 
 const argv = process.argv.slice(2);
 const realGit = findRealGit(process.env);
-if (isBlockingEnabled(process.env) && shouldBlockArgs(argv, process.env, realGit)) {
-  process.stderr.write(BLOCK_MESSAGE + '\\n');
-  process.exit(BLOCK_EXIT_CODE);
+if (isBlockingEnabled(process.env)) {
+  const verdict = shouldBlockArgs(argv, process.env, realGit);
+  if (verdict.blocked) {
+    if (verdict.diagnostic) {
+      process.stderr.write('[24hours guardrail] alias verification failed: ' + verdict.diagnostic + '\\n');
+    }
+    process.stderr.write(BLOCK_MESSAGE + '\\n');
+    process.exit(BLOCK_EXIT_CODE);
+  }
 }
 
 if (!realGit) {
@@ -3169,21 +3200,22 @@ unset _24h_user_zdotdir TWENTYFOUR_MANAGED_ZDOTDIR TWENTYFOUR_ORIG_ZDOTDIR TWENT
   writeFileSync(join(zshDir, '.zlogin'), zshLoginScript, 'utf8');
 
   const bashEnvPath = join(bashDir, 'env.sh');
-  const bashEnvScript = `# 24hours managed BASH_ENV hook (runs for bash -c and bash -l -c after profile/rc)
-_24h_orig_bash_env="\${TWENTYFOUR_ORIG_BASH_ENV:-}"
-_24h_has_orig_bash_env="\${TWENTYFOUR_HAS_ORIG_BASH_ENV:-0}"
-_24h_managed_bash_env="\${TWENTYFOUR_MANAGED_BASH_ENV:-}"
-if [ "$_24h_has_orig_bash_env" = "1" ]; then
-  export BASH_ENV="$_24h_orig_bash_env"
-else
-  unset BASH_ENV
-fi
-unset TWENTYFOUR_ORIG_BASH_ENV TWENTYFOUR_HAS_ORIG_BASH_ENV TWENTYFOUR_MANAGED_BASH_ENV
-if [ "$_24h_has_orig_bash_env" = "1" ] && [ -n "$_24h_orig_bash_env" ] && [ "$_24h_orig_bash_env" != "$_24h_managed_bash_env" ] && [ -r "$_24h_orig_bash_env" ]; then
-  . "$_24h_orig_bash_env"
+  const bashEnvScript = `# 24hours managed BASH_ENV hook (runs for bash -c and bash -l -c after profile/rc; persists across nested subshells)
+if [ -z "\${_24H_BASH_ENV_SOURCING_ORIG:-}" ]; then
+  _24h_orig_bash_env="\${TWENTYFOUR_ORIG_BASH_ENV:-}"
+  _24h_has_orig_bash_env="\${TWENTYFOUR_HAS_ORIG_BASH_ENV:-0}"
+  _24h_managed_bash_env="\${TWENTYFOUR_MANAGED_BASH_ENV:-}"
+  if [ "$_24h_has_orig_bash_env" = "1" ] && [ -n "$_24h_orig_bash_env" ] && [ "$_24h_orig_bash_env" != "$_24h_managed_bash_env" ] && [ -r "$_24h_orig_bash_env" ]; then
+    export _24H_BASH_ENV_SOURCING_ORIG=1
+    . "$_24h_orig_bash_env"
+    unset _24H_BASH_ENV_SOURCING_ORIG
+  fi
+  if [ -n "$_24h_managed_bash_env" ]; then
+    export BASH_ENV="$_24h_managed_bash_env"
+  fi
+  unset _24h_orig_bash_env _24h_has_orig_bash_env _24h_managed_bash_env
 fi
 ${BASH_PREPEND_PATH_BLOCK}
-unset _24h_orig_bash_env _24h_has_orig_bash_env _24h_managed_bash_env
 `;
   writeFileSync(bashEnvPath, bashEnvScript, 'utf8');
 

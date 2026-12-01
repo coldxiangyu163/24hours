@@ -1049,9 +1049,14 @@ export class DaemonStore {
           }
         }
       } else {
-        const revertRepoDerived = currentBlockGitPushSource === 'repo_trust';
-        const nextBlockGitPush = revertRepoDerived ? true : (existing.blockGitPush ?? true);
-        const nextBlockGitPushSource = revertRepoDerived ? 'default' : currentBlockGitPushSource;
+        const shouldRevertToProtected =
+          currentBlockGitPushSource === 'repo_trust' ||
+          (currentBlockGitPushSource === 'default' &&
+            existing.repoConfigTrusted === true &&
+            existing.blockGitPush === false &&
+            repoCfg?.blockGitPush === false);
+        const nextBlockGitPush = shouldRevertToProtected ? true : (existing.blockGitPush ?? true);
+        const nextBlockGitPushSource = shouldRevertToProtected ? 'default' : currentBlockGitPushSource;
         this.db
           .prepare(
             `UPDATE workspaces

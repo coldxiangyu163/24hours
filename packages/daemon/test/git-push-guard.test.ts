@@ -374,6 +374,10 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       { args: ['-c', 'alias.subst=!echo $(git push origin main)', 'subst'] },
       // Unquoted heredoc containing $(git push origin main) MUST be blocked (126)!
       { args: ['-c', 'alias.hdoc_exec=!cat <<EOF\n$(git push origin main)\nEOF', 'hdoc_exec'] },
+      // Command AFTER empty-delimiter heredoc body MUST still be parsed and blocked (126)!
+      {
+        args: ['-c', "alias.hd_after_empty=!cat <<''\ngit push is blocked\n\ngit push origin main", 'hd_after_empty'],
+      },
       {
         args: [
           '-c',
@@ -400,6 +404,14 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       },
       {
         args: ['-c', "alias.hd4=!cat <<-'EOF'\n\tgit push is blocked\n\tEOF", 'hd4'],
+        expectedOut: 'git push is blocked',
+      },
+      {
+        args: ['-c', "alias.hd5=!cat <<''\ngit push is blocked\n\n", 'hd5'],
+        expectedOut: 'git push is blocked',
+      },
+      {
+        args: ['-c', 'alias.hd6=!cat <<""\ngit push is blocked\n\n', 'hd6'],
         expectedOut: 'git push is blocked',
       },
     ];
@@ -858,6 +870,22 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     );
     expect(String(childBashLoginC.stdout).trim()).toBe(`${expectedGitShim}|1`);
     expect(readFileSync(rcCounterLog, 'utf8').trim().split(/\r?\n/)).toHaveLength(1);
+
+    // 1c. Two-level nested `bash -l -c 'bash -l -c ...'` preserves BASH_ENV and keeps managed git first at depth 2!
+    const nestedBashRun = spawnSync(
+      bashBin!,
+      [
+        '-l',
+        '-c',
+        `${bashBin!} -l -c 'printf "%s\\n" "$(command -v git)"; git push origin main'`,
+      ],
+      { cwd: workRepo, env: nonShellEnv, encoding: 'utf8' },
+    );
+    expect(nestedBashRun.status, `nested bash stderr: ${nestedBashRun.stderr}`).toBe(
+      GIT_SHIM_BLOCK_EXIT_CODE,
+    );
+    expect(String(nestedBashRun.stdout).trim()).toBe(expectedGitShim);
+    expect(String(nestedBashRun.stderr)).toContain(GIT_SHIM_BLOCK_MESSAGE);
 
     // 2. Linux default non-login interactive `bash` (args: []) -> rewritten to `--rcfile bashrc.sh`, .bashrc runs ONCE, login_shell=0, selects managed git!
     rmSync(rcCounterLog, { force: true });
@@ -1381,5 +1409,189 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
     const reopened = openDaemonDatabase(dbV10Path);
     expect(reopened.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     reopened.close();
+  });
+
+  it('fails closed with stderr diagnostic when git alias batch query fails (exit 128) vs allows through when no aliases exist (exit 1)', () => {
+    const dataDir = makeTempDir('24h-alias-fail-data-');
+    const fakeBinDir = makeTempDir('24h-fake-git-');
+    const shim = ensureGitShim(dataDir, { isElectron: false });
+
+    const fakeFailGit = join(fakeBinDir, 'git-fail');
+    writeFileSync(
+      fakeFailGit,
+      '#!/bin/sh\necho "fatal: bad config line 1 in file .git/config" >&2\nexit 128\n',
+      'utf8',
+    );
+    chmodSync(fakeFailGit, 0o755);
+
+    const fakeNoAliasGit = join(fakeBinDir, 'git-noalias');
+    writeFileSync(
+      fakeNoAliasGit,
+      '#!/bin/sh\nif [ "$1" = "config" ]; then\n  exit 1\nfi\necho "backend-reached:$*"\nexit 42\n',
+      'utf8',
+    );
+    chmodSync(fakeNoAliasGit, 0o755);
+
+    // Direct TypeScript parseGitSubcommand verification
+    const tsFail = parseGitSubcommand(['customcmd'], {}, { realGitPath: fakeFailGit });
+    expect(tsFail.blocked).toBe(true);
+    expect(tsFail.diagnostic).toContain('bad config line 1');
+
+    const tsNoAlias = parseGitSubcommand(['customcmd'], {}, { realGitPath: fakeNoAliasGit });
+    expect(tsNoAlias.blocked).toBe(false);
+
+    const runners = [
+      {
+        name: 'posix-shim',
+        run: (args: string[], env: NodeJS.ProcessEnv) =>
+          spawnSync(shim.posixShimPath, args, { env, encoding: 'utf8' }),
+      },
+      {
+        name: 'node-shim',
+        run: (args: string[], env: NodeJS.ProcessEnv) =>
+          spawnSync(process.execPath, [shim.nodeShimPath, ...args], { env, encoding: 'utf8' }),
+      },
+    ];
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${shim.binDir}:${process.env.PATH ?? ''}`,
+      [HOOK_ENV_VARS.PANE_ID]: 'pane_fail_closed',
+      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1',
+    };
+
+    for (const runner of runners) {
+      const failRes = runner.run(['customcmd'], {
+        ...baseEnv,
+        [HOOK_ENV_VARS.REAL_GIT]: fakeFailGit,
+      });
+      expect(failRes.status, `[${runner.name}] expected 126 on alias query failure`).toBe(
+        GIT_SHIM_BLOCK_EXIT_CODE,
+      );
+      expect(String(failRes.stderr)).toContain('bad config line 1');
+      expect(String(failRes.stderr)).toContain(GIT_SHIM_BLOCK_MESSAGE);
+
+      const noAliasRes = runner.run(['customcmd'], {
+        ...baseEnv,
+        [HOOK_ENV_VARS.REAL_GIT]: fakeNoAliasGit,
+      });
+      expect(noAliasRes.status, `[${runner.name}] expected passthrough 42 when exit 1 (no alias)`).toBe(42);
+      expect(String(noAliasRes.stdout)).toContain('backend-reached:customcmd');
+    }
+  });
+
+  it('blocks runtime-added dynamic remote + pushurl inside an already-running managed PTY and restores blockGitPush=true when revoking trust on an upgraded R1 v10 trusted DB', async () => {
+    // Part A: Dynamic remote + pushurl added AFTER pane start inside a running managed PTY
+    const ptyDataDir = makeTempDir('24h-dyn-remote-data-');
+    const dynRepo = initTempGitRepo('main');
+    const dynReadBare = makeTempDir('24h-dyn-read-bare-');
+    const dynWriteBare = makeTempDir('24h-dyn-write-bare-');
+    realGit(dynReadBare, ['init', '--bare']);
+    realGit(dynWriteBare, ['init', '--bare']);
+
+    const ptyDaemon = await startDaemonServer({
+      port: 0,
+      dataDir: ptyDataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(ptyDaemon);
+
+    const dynWs = ptyDaemon.store.createWorkspace({
+      name: 'Dynamic Remote PTY WS',
+      repoPath: dynRepo,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Shell',
+          role: 'dev',
+          adapterId: 'shell',
+          command: '/bin/sh',
+          args: [],
+          cwd: dynRepo,
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    const dynPane = dynWs.panes[0]!;
+    const dynResultFile = join(ptyDataDir, 'dyn-push-exit.txt');
+    ptyDaemon.ptyManager.startPane(dynWs.id, dynPane.id);
+    await new Promise((r) => setTimeout(r, 250));
+    ptyDaemon.ptyManager.writeInput(
+      dynPane.id,
+      `git remote add dyn "${dynReadBare}" && git config remote.dyn.pushurl "${dynWriteBare}" && (git push dyn main; echo $? > "${dynResultFile}")\r`,
+    );
+    const dynExit = (await waitForFileContent(dynResultFile)).trim();
+    expect(dynExit).toBe(String(GIT_SHIM_BLOCK_EXIT_CODE));
+    expect(realGit(dynReadBare, ['branch'])).toBe('');
+    expect(realGit(dynWriteBare, ['branch'])).toBe('');
+
+    // Part B: R1 v10 trusted DB (repo_config_trusted=1, block_git_push=0, no block_git_push_source) upgraded to v11 -> revoke trust restores blockGitPush=true!
+    const upgradeDir = makeTempDir('24h-r1v10-trusted-upgrade-');
+    const upgradeDataDir = join(upgradeDir, 'data');
+    mkdirSync(upgradeDataDir, { recursive: true });
+    const upgradeDbPath = join(upgradeDir, 'r1-v10-trusted.db');
+    const repoWithDisable = initTempGitRepo('main');
+    mkdirSync(join(repoWithDisable, '.24hours'), { recursive: true });
+    writeFileSync(
+      join(repoWithDisable, '.24hours', 'workspace.json'),
+      JSON.stringify({ blockGitPush: false }, null, 2),
+      'utf8',
+    );
+
+    // Build a full real R1 v10 DB (all tables intact, no block_git_push_source column, schema_version=10)
+    const seedDb = openDaemonDatabase(upgradeDbPath);
+    seedDb.close();
+    const r1Db = new DatabaseSync(upgradeDbPath);
+    r1Db.exec(`
+      ALTER TABLE workspaces DROP COLUMN block_git_push_source;
+      DELETE FROM schema_migrations WHERE version >= 11;
+      UPDATE meta SET value = '10' WHERE key = 'schema_version';
+    `);
+    r1Db
+      .prepare(
+        `INSERT INTO workspaces (
+          id, name, repo_path, block_git_push, repo_config_trusted, created_at, updated_at
+        ) VALUES (?, ?, ?, 0, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+      )
+      .run('ws_r1_trusted', 'R1 V10 Trusted WS', repoWithDisable);
+    r1Db.close();
+
+    const upgradedDaemon = await startDaemonServer({
+      port: 0,
+      dataDir: upgradeDataDir,
+      dbPath: upgradeDbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(upgradedDaemon);
+
+    const beforeRevoke = upgradedDaemon.store.getWorkspace('ws_r1_trusted');
+    expect(beforeRevoke?.repoConfigTrusted).toBe(true);
+    expect(beforeRevoke?.blockGitPush).toBe(false);
+
+    const revokeRes = await fetch(
+      `${upgradedDaemon.url}${API_ROUTES.workspaceTrustConfig('ws_r1_trusted')}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trust: false }),
+      },
+    );
+    expect(revokeRes.status).toBe(200);
+    const { workspace: afterRevoke } = (await revokeRes.json()) as { workspace: WorkspaceConfig };
+    expect(afterRevoke.repoConfigTrusted).toBe(false);
+    expect(afterRevoke.blockGitPush).toBe(true);
+
+    // Confirm persisted across re-read
+    const rereadRes = await fetch(`${upgradedDaemon.url}${API_ROUTES.workspace('ws_r1_trusted')}`);
+    expect(rereadRes.status).toBe(200);
+    const { workspace: reread } = (await rereadRes.json()) as { workspace: WorkspaceConfig };
+    expect(reread.repoConfigTrusted).toBe(false);
+    expect(reread.blockGitPush).toBe(true);
   });
 });
