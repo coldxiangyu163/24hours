@@ -22,7 +22,12 @@ import {
   type WorkspaceGitChangesResponse,
 } from '@24hours/shared';
 import { runMigrations } from '../src/db.js';
-import { computeSynthesisKey } from '../src/handoffMessage.js';
+import {
+  ALL_REVIEWERS_REPORTED_TAIL,
+  LEGACY_ALL_REVIEWERS_REPORTED_TAIL,
+  computeSynthesisKey,
+  formatCollectedReviews,
+} from '../src/handoffMessage.js';
 import { execFileCapture } from '../src/execUtil.js';
 import { parseGitPorcelainZ } from '../src/gitManager.js';
 import {
@@ -1335,7 +1340,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(r2.handoff?.toPaneId).toBe(advisorPane.id);
     expect(r2.handoff?.message).toContain(`${reviewA.name}=approved (Logic looks clean)`);
     expect(r2.handoff?.message).toContain(`${reviewB.name}=approved (Security checks pass)`);
-    expect(r2.handoff?.message).toContain('All reviewers reported');
+    expect(r2.handoff?.message).toContain(ALL_REVIEWERS_REPORTED_TAIL);
     expect(daemon.store.listHandoffs(ws.id, { taskId: task.id })).toHaveLength(1);
 
     const r3 = await record(advisorPane.id, 'approved', 'Ready for merge', { headSha: sha });
@@ -1767,7 +1772,47 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(retry.verdict).toEqual(complete.verdict);
   });
 
-  it.each(['single SHA', 'distinct texts', 'ambiguous texts', 'unmatched text'] as const)(
+  it('appends the concise triage anchor only when all reviewers have reported without changing synthesis keys', () => {
+    const panes = [
+      { id: 'rev-a', name: 'Review A' },
+      { id: 'rev-b', name: 'Review B' },
+    ];
+    const partialVotes = new Map([
+      [
+        'rev-a',
+        {
+          round: 1,
+          decision: 'changes_requested' as const,
+          reviewerPaneId: 'rev-a',
+          headSha: 'a'.repeat(40),
+          summary: 'Fix null crash',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    ]);
+    const partialText = formatCollectedReviews(panes, partialVotes);
+    expect(partialText).toContain('Pending reviewers: Review B.');
+    expect(partialText).not.toContain(ALL_REVIEWERS_REPORTED_TAIL);
+
+    const completeVotes = new Map(partialVotes);
+    completeVotes.set('rev-b', {
+      round: 1,
+      decision: 'approved',
+      reviewerPaneId: 'rev-b',
+      headSha: 'a'.repeat(40),
+      summary: 'Looks good',
+      createdAt: '2026-01-01T00:01:00.000Z',
+    });
+    const completeText = formatCollectedReviews(panes, completeVotes);
+    expect(completeText).toContain(ALL_REVIEWERS_REPORTED_TAIL);
+    expect(completeText).toContain('verify real production blockers');
+    expect(completeText).toContain('downgrade synthetic/non-blocking nits');
+    expect(completeText).toContain('keep any rework brief concise');
+    // Synthesis key depends only on round, headSha, and sorted [paneId, decision, summary]
+    expect(computeSynthesisKey(1, 'a'.repeat(40), panes, completeVotes)).toMatch(/^[\da-f]{64}$/);
+  });
+
+  it.each(['single SHA', 'legacy tail', 'distinct texts', 'ambiguous texts', 'unmatched text'] as const)(
     'recovers v6 receipts from complete vote text across colliding timestamps (%s)', async (scenario) => {
       const { daemon, ws, task, sha, reviewA, reviewB, advisorPane, record, startLocalPane } = await createSynthesisReview();
       const db = daemon.database.db;
@@ -1784,14 +1829,20 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       expect(first.handoff?.deliveryStatus).toBe('delivered');
       vi.setSystemTime(new Date(collision));
       const oldMessage = first.handoff!.message.replace('.\nCollected verdicts', '. Collected verdicts');
+      const storedMessage =
+        scenario === 'unmatched text'
+          ? oldMessage.replace('All reviewers reported', 'Historical wording')
+          : scenario === 'legacy tail'
+            ? oldMessage.replace(ALL_REVIEWERS_REPORTED_TAIL, LEGACY_ALL_REVIEWERS_REPORTED_TAIL)
+            : oldMessage;
       db.prepare('UPDATE handoffs SET created_at = ?, delivered_at = ?, message = ? WHERE id = ?').run(
-        collision, collision, scenario === 'unmatched text' ? oldMessage.replace('All reviewers reported', 'Historical wording') : oldMessage,
+        collision, collision, storedMessage,
         first.handoff!.id,
       );
       const nextSha = 'c'.repeat(40);
       const nextSummary = scenario === 'ambiguous texts' ? 'First B' : 'Second B';
       let failed: RecordReviewResponse | undefined;
-      if (scenario !== 'single SHA') {
+      if (scenario !== 'single SHA' && scenario !== 'legacy tail') {
         daemon.ptyManager.stopPane(ws.id, advisorPane.id);
         await record(reviewA.id, 'approved', 'A checked', { headSha: nextSha });
         failed = await record(reviewB.id, 'approved', nextSummary, { headSha: nextSha });

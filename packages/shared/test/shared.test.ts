@@ -1604,4 +1604,37 @@ describe('@24hours/shared contracts', () => {
       expect(isPaneBufferReadMode(bad)).toBe(false);
     }
   });
+
+  it('embeds reachable-blocker review boundaries and concise handoff discipline into default Squad templates', () => {
+    const templates = [DEFAULT_SQUAD_TEMPLATE, SQUAD_DUAL_REVIEW_TEMPLATE];
+    for (const template of templates) {
+      const devPanes = template.panes.filter((p) => p.role === 'dev');
+      const reviewPanes = template.panes.filter((p) => p.role === 'review');
+      const advisorPanes = template.panes.filter((p) => p.role === 'advisor');
+
+      expect(devPanes.length).toBeGreaterThan(0);
+      expect(reviewPanes.length).toBeGreaterThan(0);
+      expect(advisorPanes.length).toBeGreaterThan(0);
+
+      for (const dev of devPanes) {
+        expect(dev.systemPrompt).toContain('minimal safe implementation');
+        expect(dev.systemPrompt).toContain('escalate to Advisor');
+      }
+
+      for (const rev of reviewPanes) {
+        expect(rev.systemPrompt?.toLowerCase()).not.toContain('edge cases');
+        expect(rev.systemPrompt).toContain('normal production paths');
+        expect(rev.systemPrompt).toContain('SHOULD/NIT');
+        expect(rev.systemPrompt).toContain('unmerged commits');
+        expect(rev.systemPrompt).toContain('approved');
+      }
+
+      for (const adv of advisorPanes) {
+        expect(adv.systemPrompt).toContain('concise');
+        expect(adv.systemPrompt).toContain('assign');
+        expect(adv.systemPrompt).toContain('rework');
+        expect(adv.systemPrompt).toMatch(/filter(?:ing)?\/downgrad(?:e|ing)/i);
+      }
+    }
+  });
 });
