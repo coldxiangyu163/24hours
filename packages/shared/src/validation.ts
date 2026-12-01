@@ -30,22 +30,25 @@ import {
   TASK_SOURCES,
   type DeliveryBlockedErrorCode,
 } from './constants.js';
-import type {
-  CreateHandoffRequest,
-  CreatePaneRequest,
-  CreatePatrolRequest,
-  CreateTaskRequest,
-  CreateWorkspaceRequest,
-  InspectRepoRequest,
-  MergeTaskRequest,
-  RecordReviewRequest,
-  SendPaneMessageRequest,
-  TransferTaskRequest,
-  TrustRepoConfigRequest,
-  UpdatePaneRequest,
-  UpdatePatrolRequest,
-  UpdateTaskRequest,
-  UpdateWorkspaceRequest,
+import {
+  INSTALL_TARGETS,
+  type CreateHandoffRequest,
+  type CreatePaneRequest,
+  type CreatePatrolRequest,
+  type CreateTaskRequest,
+  type CreateWorkspaceRequest,
+  type InspectRepoRequest,
+  type InstallCliAndSkillsRequest,
+  type InstallTarget,
+  type MergeTaskRequest,
+  type RecordReviewRequest,
+  type SendPaneMessageRequest,
+  type TransferTaskRequest,
+  type TrustRepoConfigRequest,
+  type UpdatePaneRequest,
+  type UpdatePatrolRequest,
+  type UpdateTaskRequest,
+  type UpdateWorkspaceRequest,
 } from './types/api.js';
 import type {
   AlertKind,
@@ -1343,6 +1346,68 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
     default:
       return false;
   }
+}
+
+export function isInstallTarget(value: unknown): value is InstallTarget {
+  return typeof value === 'string' && (INSTALL_TARGETS as readonly string[]).includes(value);
+}
+
+export function validateInstallCliAndSkillsRequest(
+  input: unknown,
+): ValidationResult<InstallCliAndSkillsRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+
+  if (!isInstallTarget(input.target)) {
+    errors.push(`target must be one of: ${INSTALL_TARGETS.join(', ')}.`);
+  }
+  if (input.force !== undefined && typeof input.force !== 'boolean') {
+    errors.push('force must be a boolean.');
+  }
+  if (input.forcePaths !== undefined) {
+    if (
+      !Array.isArray(input.forcePaths) ||
+      input.forcePaths.length === 0 ||
+      input.forcePaths.some((p) => !isNonEmptyString(p) || p.includes('\0'))
+    ) {
+      errors.push('forcePaths must be a non-empty array of valid path strings.');
+    }
+  }
+  if (input.copy !== undefined && typeof input.copy !== 'boolean') {
+    errors.push('copy must be a boolean.');
+  }
+  if (input.skillTargets !== undefined) {
+    if (
+      !Array.isArray(input.skillTargets) ||
+      input.skillTargets.length === 0 ||
+      input.skillTargets.some((t) => !isNonEmptyString(t) || t.includes('\0'))
+    ) {
+      errors.push('skillTargets must be a non-empty array of valid path strings.');
+    }
+  }
+  if (input.binDir !== undefined) {
+    if (!isNonEmptyString(input.binDir) || input.binDir.includes('\0')) {
+      errors.push('binDir must be a non-empty valid path string.');
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const data: InstallCliAndSkillsRequest = {
+    target: input.target as InstallTarget,
+    ...(input.force !== undefined ? { force: input.force as boolean } : {}),
+    ...(input.forcePaths !== undefined
+      ? { forcePaths: (input.forcePaths as string[]).map((p) => p.trim()) }
+      : {}),
+    ...(input.copy !== undefined ? { copy: input.copy as boolean } : {}),
+    ...(input.skillTargets !== undefined
+      ? { skillTargets: (input.skillTargets as string[]).map((s) => s.trim()) }
+      : {}),
+    ...(input.binDir !== undefined ? { binDir: (input.binDir as string).trim() } : {}),
+  };
+  return { ok: true, data };
 }
 
 export function parseWsClientMessage(raw: string): ValidationResult<WsClientMessage> {

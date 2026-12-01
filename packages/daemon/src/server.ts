@@ -3,11 +3,20 @@ import { homedir } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
+  InstallConflictError,
+  InstallSourceUnavailableError,
+  executeCliAndSkillsInstall,
+  inspectCliAndSkillsStatus,
+  type InspectCliAndSkillsOptions,
+} from '@24hours/cli/install';
+import {
   API_ROUTES,
   APP_VERSION,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   DEFAULT_MERGE_AUTHORITY,
+  INSTALL_CONFLICT_ERROR_CODE,
+  INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
   MAX_GIT_COMMITS_LIMIT,
   PANE_BUFFER_READ_MODES,
   SQUAD_TEMPLATES,
@@ -22,6 +31,7 @@ import {
   validateCreateTaskRequest,
   validateCreateWorkspaceRequest,
   validateInspectRepoRequest,
+  validateInstallCliAndSkillsRequest,
   validateMergeRequest,
   validateRecordReviewRequest,
   validateSendPaneMessageRequest,
@@ -38,6 +48,7 @@ import {
   type GetAdaptersResponse,
   type HandoffEvent,
   type HookEventPayload,
+  type InstallCliAndSkillsResponse,
   type ListWorkspacesResponse,
   type PatrolConfig,
   type PatrolRun,
@@ -90,6 +101,8 @@ export interface DaemonServerOptions {
   shortTmpBaseDir?: string;
   /** Optional timeout override for `worktreeSetupCommand` (defaults to `DEFAULT_WORKTREE_SETUP_TIMEOUT_MS`). */
   worktreeSetupTimeoutMs?: number;
+  /** Optional isolated overrides for `/api/install/*` inspection & installation (used in tests). */
+  installOptions?: InspectCliAndSkillsOptions;
 }
 
 export interface DaemonServerHandle {
@@ -834,6 +847,100 @@ export async function startDaemonServer(
       const result = await scanner.listModels(parts[2], { refresh: refresh === '1' || refresh === 'true' });
       sendJson(res, 200, result, corsHeaders);
       return;
+    }
+
+    // 4b. Global CLI & Agent Skill installation status (read-only) and explicit install
+    if (method === 'GET' && pathname === API_ROUTES.CLI_INSTALL_STATUS) {
+      const cliShim = ptyManager.getCliShim();
+      const overrides = options.installOptions ?? {};
+      const platform = overrides.platform ?? process.platform;
+      const effectiveShimPath =
+        overrides.shimPath ??
+        (overrides.dataDir
+          ? undefined
+          : platform === 'win32'
+            ? cliShim.windowsShimPath
+            : cliShim.posixShimPath);
+      const status = inspectCliAndSkillsStatus({
+        dataDir,
+        entryPath: cliShim.cliEntryPath,
+        ...(effectiveShimPath ? { shimPath: effectiveShimPath } : {}),
+        ...overrides,
+      });
+      sendJson(res, 200, status, corsHeaders);
+      return;
+    }
+
+    if (method === 'POST' && pathname === API_ROUTES.CLI_INSTALL) {
+      const raw = await readJsonBody(req);
+      const validated = validateInstallCliAndSkillsRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return;
+      }
+
+      const cliShim = ptyManager.getCliShim();
+      const overrides = options.installOptions ?? {};
+      const platform = overrides.platform ?? process.platform;
+      const effectiveShimPath =
+        overrides.shimPath ??
+        (overrides.dataDir
+          ? undefined
+          : platform === 'win32'
+            ? cliShim.windowsShimPath
+            : cliShim.posixShimPath);
+      const installOpts: InspectCliAndSkillsOptions = {
+        dataDir,
+        entryPath: cliShim.cliEntryPath,
+        ...(effectiveShimPath ? { shimPath: effectiveShimPath } : {}),
+        ...overrides,
+      };
+
+      try {
+        const result = executeCliAndSkillsInstall(validated.data, installOpts);
+        const payload: InstallCliAndSkillsResponse = {
+          ok: true,
+          ...(result.cli ? { cli: result.cli } : {}),
+          ...(result.skill ? { skill: result.skill } : {}),
+          status: result.status,
+        };
+        sendJson(res, 200, payload, corsHeaders);
+        return;
+      } catch (err) {
+        if (err instanceof InstallConflictError) {
+          sendError(
+            res,
+            409,
+            INSTALL_CONFLICT_ERROR_CODE,
+            err.message,
+            {
+              conflicts: err.conflicts,
+              status: inspectCliAndSkillsStatus(installOpts),
+            },
+            corsHeaders,
+          );
+          return;
+        }
+        if (err instanceof InstallSourceUnavailableError) {
+          sendError(
+            res,
+            400,
+            INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
+            err.message,
+            undefined,
+            corsHeaders,
+          );
+          return;
+        }
+        throw err;
+      }
     }
 
     // 5a. Inspect repository before workspace creation (MUST precede /api/workspaces/:wid)

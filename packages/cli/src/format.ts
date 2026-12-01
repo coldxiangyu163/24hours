@@ -18,6 +18,7 @@ import type {
   WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import type { InstallCliBinResult, InstallSkillResult } from './install.js';
+import { buildWindowsAddToPathCommand } from './install.js';
 
 export type EnrichedAdapter = CliAdapterPreset & {
   available?: boolean;
@@ -581,9 +582,15 @@ export function formatSkillInstallResult(result: InstallSkillResult): string {
 }
 
 export function formatCliBinInstallResult(result: InstallCliBinResult): string {
+  const targetDisplay =
+    result.target === result.source ? result.target : `${result.target} -> ${result.source}`;
+  const pathHint =
+    process.platform === 'win32'
+      ? `${result.dir} is NOT on PATH — run in PowerShell: ${buildWindowsAddToPathCommand(result.dir)}`
+      : `${result.dir} is NOT on PATH — add: export PATH="${result.dir}:$PATH"`;
   const lines = [
-    `24h CLI binary (${result.status}): ${result.target} -> ${result.source}`,
-    `  PATH check: ${result.onPath ? `${result.dir} is on PATH` : `${result.dir} is NOT on PATH — add: export PATH="${result.dir}:$PATH"`}`,
+    `24h CLI binary (${result.status}): ${targetDisplay}`,
+    `  PATH check: ${result.onPath ? `${result.dir} is on PATH` : pathHint}`,
   ];
   return lines.join('\n');
 }

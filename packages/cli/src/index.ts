@@ -106,12 +106,25 @@ import {
   type EnrichedAdapter,
 } from './format.js';
 import {
+  AGENT_SKILL_ROOT_CATALOG,
   DEFAULT_AGENT_SKILL_ROOTS,
+  InstallConflictError,
+  InstallSourceUnavailableError,
+  buildWindowsAddToPathCommand,
+  collectInstallConflicts,
+  ensureCliShim,
+  executeCliAndSkillsInstall,
+  inspectCliAndSkillsStatus,
+  inspectCliBinStatus,
+  inspectSkillTargetsStatus,
   installCliBin,
   installSkill,
+  isManagedCliShimContent,
+  isPackagedOrEphemeralPath,
   readSkillMarkdown,
   resolveSkillDir,
   resolveSkillFilePath,
+  syncDurableCliRuntime,
 } from './install.js';
 
 export { parseCliArgs, CliUsageError } from './args.js';
@@ -127,12 +140,25 @@ export {
   resolveWorkspaceRef,
 } from './client.js';
 export {
+  AGENT_SKILL_ROOT_CATALOG,
   DEFAULT_AGENT_SKILL_ROOTS,
+  InstallConflictError,
+  InstallSourceUnavailableError,
+  buildWindowsAddToPathCommand,
+  collectInstallConflicts,
+  ensureCliShim,
+  executeCliAndSkillsInstall,
+  inspectCliAndSkillsStatus,
+  inspectCliBinStatus,
+  inspectSkillTargetsStatus,
   installCliBin,
   installSkill,
+  isManagedCliShimContent,
+  isPackagedOrEphemeralPath,
   readSkillMarkdown,
   resolveSkillDir,
   resolveSkillFilePath,
+  syncDurableCliRuntime,
 } from './install.js';
 
 export interface CliRuntimeOptions {
@@ -198,9 +224,9 @@ export function buildHelpText(baseUrl: string): string {
     '  24h alerts [list [--all] | ack <alertId|all>]',
     '      Inspect and acknowledge workspace alerts.',
     '  24h skill [show | path | install [--target <dir>] [--copy] [--force] [--dry-run]]',
-    '      Print, locate, or install the canonical 24hours Agent Skill.',
+    '      Print, locate, or install the canonical 24hours Agent Skill (auto-defaults to copy in packaged builds, symlink in source checkouts).',
     '  24h install-bin [--dir <dir>] [--force] [--dry-run]',
-    '      Symlink the built 24h CLI binary into ~/.local/bin/24h (or --dir).',
+    '      Install 24h CLI into ~/.local/bin/24h (or --dir), routing packaged/Electron builds via the stable <dataDir>/bin/24h shim.',
     '  24h hook <event> [--detail <text>]',
     '      Scoped lifecycle hook reporter (silent no-op outside 24hours-managed panes).',
     '  24h help',
@@ -424,10 +450,11 @@ export async function runCli(
       if (sub === 'install') {
         const result = installSkill({
           targets: getStringListOption(options, 'target'),
-          copy: getBoolOption(options, 'copy'),
+          copy: options.copy !== undefined ? getBoolOption(options, 'copy') : undefined,
           force: getBoolOption(options, 'force'),
           dryRun: getBoolOption(options, 'dry-run'),
-          homeDir: env.HOME,
+          homeDir: env.HOME || undefined,
+          env,
         });
         printOutput(globals.json, result, formatSkillInstallResult(result));
         return 0;
@@ -442,8 +469,9 @@ export async function runCli(
         dir: getStringOption(options, 'dir'),
         force: getBoolOption(options, 'force'),
         dryRun: getBoolOption(options, 'dry-run'),
-        homeDir: env.HOME,
+        homeDir: env.HOME || undefined,
         pathEnv: env.PATH,
+        env,
       });
       printOutput(globals.json, result, formatCliBinInstallResult(result));
       return 0;

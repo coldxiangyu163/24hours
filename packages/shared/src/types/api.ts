@@ -45,6 +45,8 @@ export const API_ROUTES = {
   HEALTH: '/api/health',
   ADAPTERS: '/api/adapters',
   adapterModels: (adapterId: AdapterId) => `/api/adapters/${encodeURIComponent(adapterId)}/models`,
+  CLI_INSTALL_STATUS: '/api/install/status',
+  CLI_INSTALL: '/api/install',
   WORKSPACES: '/api/workspaces',
   WORKSPACES_INSPECT_REPO: '/api/workspaces/inspect-repo',
   HOOK_EVENT: '/api/hooks/event',
@@ -138,6 +140,130 @@ export interface GetAdapterModelsResponse {
   cached?: boolean;
   checkedAt: string;
   warning?: string;
+}
+
+// --- Global CLI & Agent Skill Installation ---
+
+export const INSTALL_TARGETS = ['cli', 'skill', 'both'] as const;
+export type InstallTarget = (typeof INSTALL_TARGETS)[number];
+
+export type CliBinInstallState =
+  | 'installed'
+  | 'outdated'
+  | 'not-installed'
+  | 'conflict'
+  | 'unavailable';
+
+export type AgentSkillInstallState =
+  | 'installed'
+  | 'outdated'
+  | 'not-installed'
+  | 'conflict';
+
+export type SkillInstallMode = 'symlink' | 'copy';
+export type CliInstallMode = 'symlink' | 'wrapper';
+
+export interface GlobalCliInstallStatus {
+  status: CliBinInstallState;
+  /** Expected global CLI path, e.g. ~/.local/bin/24h (or 24h.cmd on Windows). */
+  target: string;
+  /** Directory containing target, e.g. ~/.local/bin. */
+  dir: string;
+  /** Source binary or stable <dataDir>/bin/24h shim that target points to / invokes. */
+  source: string;
+  /** Stable <dataDir>/bin/24h (or 24h.cmd) shim path when routed through dataDir. */
+  shimPath?: string;
+  /** Underlying CLI entrypoint (dist/index.js). */
+  entryPath: string;
+  /** Whether `dir` is currently present in PATH. */
+  onPath: boolean;
+  /** Installation mechanism used for the target binary. */
+  mode: CliInstallMode;
+  /** Current symlink destination or existing file detail when installed/outdated/conflict. */
+  existingTarget?: string;
+  /** Human-readable conflict or unavailability reason. */
+  conflictReason?: string;
+}
+
+export interface AgentSkillTargetStatus {
+  /** Display label for the agent (e.g. "Claude Code", "Codex", "Gemini CLI"). */
+  agent: string;
+  /** Relative root under homeDir (e.g. ".claude/skills") or custom root path. */
+  root: string;
+  /** Full installation destination path (e.g. ~/.claude/skills/24hours). */
+  target: string;
+  /** Whether the agent's skill root directory (or parent dir) was detected on disk. */
+  detected: boolean;
+  status: AgentSkillInstallState;
+  /** Mode currently installed on disk, or null if absent. */
+  installedMode: SkillInstallMode | null;
+  /** Default mode for installing/updating on this runtime ('copy' when packaged, 'symlink' in repo). */
+  recommendedMode: SkillInstallMode;
+  /** Existing symlink target when target is a symlink. */
+  existingTarget?: string;
+  /** Human-readable conflict reason when status === 'conflict'. */
+  conflictReason?: string;
+}
+
+export interface CliInstallCommands {
+  installCli: string;
+  installSkill: string;
+  addToPath?: string;
+}
+
+export interface CliInstallStatusResponse {
+  platform: string;
+  packaged: boolean;
+  cli: GlobalCliInstallStatus;
+  skillSource: string;
+  skillSourceAvailable: boolean;
+  defaultSkillMode: SkillInstallMode;
+  skills: AgentSkillTargetStatus[];
+  commands: CliInstallCommands;
+}
+
+export interface InstallCliAndSkillsRequest {
+  target: InstallTarget;
+  force?: boolean;
+  /** Optional explicit allowlist of conflict target paths confirmed for overwrite. */
+  forcePaths?: string[];
+  copy?: boolean;
+  skillTargets?: string[];
+  binDir?: string;
+}
+
+export interface CliInstallActionResult {
+  target: string;
+  source: string;
+  dir: string;
+  onPath: boolean;
+  mode: CliInstallMode;
+  status: 'linked' | 'written' | 'up-to-date' | 'would-link' | 'would-write';
+}
+
+export interface SkillInstallActionEntry {
+  target: string;
+  mode: SkillInstallMode;
+  status: 'linked' | 'copied' | 'up-to-date' | 'would-link' | 'would-copy';
+}
+
+export interface SkillInstallActionResult {
+  source: string;
+  entries: SkillInstallActionEntry[];
+}
+
+export interface InstallConflictDetail {
+  kind: 'cli' | 'skill';
+  target: string;
+  reason: string;
+  existingTarget?: string;
+}
+
+export interface InstallCliAndSkillsResponse {
+  ok: boolean;
+  cli?: CliInstallActionResult;
+  skill?: SkillInstallActionResult;
+  status: CliInstallStatusResponse;
 }
 
 // --- Workspaces ---
