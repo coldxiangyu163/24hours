@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,7 +14,8 @@ import {
 } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   APP_VERSION,
@@ -45,10 +48,13 @@ import {
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import {
+  inspectCliAndSkillsStatus,
   installCliBin,
   installSkill,
+  isPackagedOrEphemeralPath,
   parseCliArgs,
   resolvePaneTarget,
+  resolveSkillDir,
   runCli,
 } from '../src/index.js';
 
@@ -2080,6 +2086,229 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       });
       expect(binAgain.status).toBe('up-to-date');
       expect(binAgain.onPath).toBe(false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves packaged cli/skills/24hours, defaults packaged skills to copy, and stabilizes packaged/AppImage CLI installs via <dataDir>/bin/24h', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), '24h-packaged-install-test-'));
+    try {
+      // Simulate packaged AppImage layout: <tmp>/.mount_24hourABC/resources/cli/{dist/index.js, skills/24hours/SKILL.md}
+      const mountDir = join(tmpRoot, '.mount_24hourABC');
+      const resourcesDir = join(mountDir, 'resources');
+      const cliDistDir = join(resourcesDir, 'cli', 'dist');
+      const bundledSkillDir = join(resourcesDir, 'cli', 'skills', '24hours');
+      mkdirSync(cliDistDir, { recursive: true });
+      mkdirSync(bundledSkillDir, { recursive: true });
+
+      const packagedEntry = join(cliDistDir, 'index.js');
+      writeFileSync(packagedEntry, '#!/usr/bin/env node\nconsole.log("packaged");\n', 'utf8');
+      writeFileSync(
+        join(bundledSkillDir, 'SKILL.md'),
+        '---\nname: 24hours\n---\n# Packaged Skill v1\n',
+        'utf8',
+      );
+
+      // 1. Packaged resource detection & SKILL.md resolution
+      expect(isPackagedOrEphemeralPath(bundledSkillDir)).toBe(true);
+      expect(isPackagedOrEphemeralPath(packagedEntry)).toBe(true);
+      expect(isPackagedOrEphemeralPath('/workspace/repo/skills/24hours', { env: {} })).toBe(false);
+      expect(
+        isPackagedOrEphemeralPath('/workspace/repo/skills/24hours', {
+          env: { APPIMAGE: '/opt/24hours.AppImage' },
+        }),
+      ).toBe(true);
+      expect(
+        isPackagedOrEphemeralPath('/Applications/24hours.app/Contents/Resources/cli/skills/24hours', {
+          env: {},
+        }),
+      ).toBe(true);
+
+      expect(resolveSkillDir({ entryPath: packagedEntry })).toBe(realpathSync(bundledSkillDir));
+      expect(resolveSkillDir({ resourcesPath: resourcesDir })).toBe(realpathSync(bundledSkillDir));
+
+      // 2. Packaged installSkill defaults to safe copy mode (not symlink into ephemeral mount)
+      const fakeHome = join(tmpRoot, 'home');
+      const dataDir = join(tmpRoot, 'data');
+      const claudeSkills = join(fakeHome, '.claude', 'skills');
+      mkdirSync(claudeSkills, { recursive: true });
+
+      const copiedRes = installSkill({
+        homeDir: fakeHome,
+        entryPath: packagedEntry,
+        env: {},
+      });
+      expect(copiedRes.entries).toHaveLength(1);
+      expect(copiedRes.entries[0]?.mode).toBe('copy');
+      expect(copiedRes.entries[0]?.status).toBe('copied');
+      const installedSkillPath = join(claudeSkills, '24hours');
+      expect(lstatSync(installedSkillPath).isSymbolicLink()).toBe(false);
+      expect(readFileSync(join(installedSkillPath, 'SKILL.md'), 'utf8')).toContain(
+        'Packaged Skill v1',
+      );
+
+      // Byte-identical copy re-run is idempotent ('up-to-date')
+      const idempCopy = installSkill({
+        homeDir: fakeHome,
+        entryPath: packagedEntry,
+        env: {},
+      });
+      expect(idempCopy.entries[0]?.status).toBe('up-to-date');
+
+      // Modified target directory is protected against silent overwrite unless force: true
+      writeFileSync(join(installedSkillPath, 'SKILL.md'), '# Modified locally\n', 'utf8');
+      expect(() =>
+        installSkill({
+          homeDir: fakeHome,
+          entryPath: packagedEntry,
+          env: {},
+        }),
+      ).toThrow(/Refusing to overwrite/);
+
+      const forcedCopy = installSkill({
+        homeDir: fakeHome,
+        entryPath: packagedEntry,
+        env: {},
+        force: true,
+      });
+      expect(forcedCopy.entries[0]?.status).toBe('copied');
+      expect(readFileSync(join(installedSkillPath, 'SKILL.md'), 'utf8')).toContain(
+        'Packaged Skill v1',
+      );
+
+      // 3. Packaged / Electron installCliBin links ~/.local/bin/24h -> stable <dataDir>/bin/24h (with ELECTRON_RUN_AS_NODE=1)
+      const globalBinDir = join(fakeHome, '.local', 'bin');
+      const cliRes = installCliBin({
+        dir: globalBinDir,
+        homeDir: fakeHome,
+        dataDir,
+        entryPath: packagedEntry,
+        execPath: join(mountDir, '24hours'),
+        env: { ELECTRON_RUN_AS_NODE: '1', PATH: `${globalBinDir}:/usr/bin` },
+      });
+      const expectedShim = join(dataDir, 'bin', '24h');
+      expect(cliRes.status).toBe('linked');
+      expect(cliRes.onPath).toBe(true);
+      expect(cliRes.source).toBe(realpathSync(expectedShim));
+      expect(readlinkSync(join(globalBinDir, '24h'))).toBe(realpathSync(expectedShim));
+      // Must NOT symlink directly into the ephemeral .mount_* directory
+      expect(readlinkSync(join(globalBinDir, '24h'))).not.toContain('.mount_');
+
+      const shimContent = readFileSync(expectedShim, 'utf8');
+      expect(shimContent).toContain('export ELECTRON_RUN_AS_NODE=1');
+      expect(shimContent).toContain(realpathSync(packagedEntry));
+
+      // Relaunching from a new AppImage mount path reports 'outdated' and updates shim in-place without force
+      const nextMountDir = join(tmpRoot, '.mount_24hourXYZ');
+      const nextEntry = join(nextMountDir, 'resources', 'cli', 'dist', 'index.js');
+      mkdirSync(join(nextMountDir, 'resources', 'cli', 'dist'), { recursive: true });
+      writeFileSync(nextEntry, '#!/usr/bin/env node\nconsole.log("packaged-v2");\n', 'utf8');
+
+      const statusBeforeRefresh = inspectCliAndSkillsStatus({
+        homeDir: fakeHome,
+        dataDir,
+        binDir: globalBinDir,
+        entryPath: nextEntry,
+        skillSourceDir: bundledSkillDir,
+        execPath: join(nextMountDir, '24hours'),
+        env: { ELECTRON_RUN_AS_NODE: '1', PATH: `${globalBinDir}:/usr/bin` },
+      });
+      expect(statusBeforeRefresh.packaged).toBe(true);
+      expect(statusBeforeRefresh.defaultSkillMode).toBe('copy');
+      expect(statusBeforeRefresh.cli.status).toBe('outdated');
+      expect(statusBeforeRefresh.cli.shimPath).toBe(expectedShim);
+
+      const refreshed = installCliBin({
+        dir: globalBinDir,
+        homeDir: fakeHome,
+        dataDir,
+        entryPath: nextEntry,
+        execPath: join(nextMountDir, '24hours'),
+        env: { ELECTRON_RUN_AS_NODE: '1', PATH: `${globalBinDir}:/usr/bin` },
+      });
+      expect(refreshed.status).toBe('linked');
+      expect(readFileSync(expectedShim, 'utf8')).toContain(realpathSync(nextEntry));
+
+      // 4. Windows wrapper mode writes 24h.cmd with ELECTRON_RUN_AS_NODE=1 and guards conflicts
+      const winBinDir = join(tmpRoot, 'win-bin');
+      const winRes = installCliBin({
+        dir: winBinDir,
+        homeDir: fakeHome,
+        dataDir: join(tmpRoot, 'win-data'),
+        entryPath: packagedEntry,
+        platform: 'win32',
+        isElectron: true,
+        execPath: 'C:\\Program Files\\24hours\\24hours.exe',
+        pathEnv: `${winBinDir};C:\\Windows\\System32`,
+      });
+      expect(winRes.mode).toBe('wrapper');
+      expect(winRes.status).toBe('written');
+      expect(winRes.onPath).toBe(true);
+      const winCmdContent = readFileSync(join(winBinDir, '24h.cmd'), 'utf8');
+      expect(winCmdContent).toContain('set "ELECTRON_RUN_AS_NODE=1"');
+      expect(winCmdContent).toContain('C:\\Program Files\\24hours\\24hours.exe');
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('executes standalone packaged resources/cli bundle (matching electron-builder extraResources) for --skill and skill install without monorepo access', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), '24h-standalone-resources-'));
+    try {
+      const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+      const resourcesCli = join(tmpRoot, 'resources', 'cli');
+      mkdirSync(join(resourcesCli, 'node_modules', '@24hours', 'shared'), { recursive: true });
+
+      cpSync(join(repoRoot, 'packages', 'cli', 'package.json'), join(resourcesCli, 'package.json'));
+      cpSync(join(repoRoot, 'packages', 'cli', 'dist'), join(resourcesCli, 'dist'), {
+        recursive: true,
+      });
+      cpSync(
+        join(repoRoot, 'packages', 'shared', 'package.json'),
+        join(resourcesCli, 'node_modules', '@24hours', 'shared', 'package.json'),
+      );
+      cpSync(
+        join(repoRoot, 'packages', 'shared', 'dist'),
+        join(resourcesCli, 'node_modules', '@24hours', 'shared', 'dist'),
+        { recursive: true },
+      );
+      cpSync(join(repoRoot, 'skills', '24hours'), join(resourcesCli, 'skills', '24hours'), {
+        recursive: true,
+      });
+
+      const entry = join(resourcesCli, 'dist', 'index.js');
+      const fakeHome = join(tmpRoot, 'home');
+      const targetRoot = join(fakeHome, '.claude', 'skills');
+      mkdirSync(targetRoot, { recursive: true });
+      const cleanEnv = { PATH: process.env.PATH ?? '', HOME: fakeHome };
+
+      const skillOut = execFileSync(process.execPath, [entry, '--skill'], {
+        cwd: tmpRoot,
+        env: cleanEnv,
+        encoding: 'utf8',
+      });
+      expect(skillOut).toContain('name: 24hours');
+      expect(skillOut).toContain('24h install-bin');
+
+      const installOut = execFileSync(
+        process.execPath,
+        [entry, 'skill', 'install', '--json'],
+        {
+          cwd: tmpRoot,
+          env: cleanEnv,
+          encoding: 'utf8',
+        },
+      );
+      const parsed = JSON.parse(installOut) as {
+        source: string;
+        entries: Array<{ target: string; mode: string; status: string }>;
+      };
+      expect(parsed.source).toBe(realpathSync(join(resourcesCli, 'skills', '24hours')));
+      expect(parsed.entries).toHaveLength(1);
+      expect(parsed.entries[0]?.mode).toBe('copy');
+      expect(parsed.entries[0]?.status).toBe('copied');
+      expect(lstatSync(join(targetRoot, '24hours')).isSymbolicLink()).toBe(false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

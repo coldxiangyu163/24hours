@@ -3,6 +3,7 @@ import {
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
+  type CliInstallStatusResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type CreatePaneRequest,
@@ -14,6 +15,8 @@ import {
   type DeleteResponse,
   type GetAdapterModelsResponse,
   type InspectRepoResponse,
+  type InstallCliAndSkillsRequest,
+  type InstallCliAndSkillsResponse,
   type ListAlertsResponse,
   type ListHandoffsResponse,
   type ListPanesResponse,
@@ -142,6 +145,21 @@ export class DaemonApiClient {
   getAdapterModels(adapterId: AdapterId, refresh = false): Promise<GetAdapterModelsResponse> {
     const path = API_ROUTES.adapterModels(adapterId);
     return this.request<GetAdapterModelsResponse>(refresh ? `${path}?refresh=1` : path);
+  }
+
+  getCliInstallStatus(): Promise<CliInstallStatusResponse> {
+    return this.request<CliInstallStatusResponse>(API_ROUTES.CLI_INSTALL_STATUS, {
+      cache: 'no-store',
+    });
+  }
+
+  installCliAndSkills(
+    payload: InstallCliAndSkillsRequest,
+  ): Promise<InstallCliAndSkillsResponse> {
+    return this.request<InstallCliAndSkillsResponse>(API_ROUTES.CLI_INSTALL, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   }
 
   // --- Workspaces ---

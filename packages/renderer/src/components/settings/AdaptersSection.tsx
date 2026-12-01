@@ -5,6 +5,7 @@ import { useAppStore } from '../../store/appStore';
 import { getAdapterBadges, type DetectedAdapter } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
+import { CliInstallCard } from './CliInstallCard';
 
 export function formatDisplayBinaryPath(binaryPath: string): string {
   return binaryPath
@@ -202,6 +203,8 @@ export function AdaptersSection() {
           </div>
         )}
       </div>
+
+      <CliInstallCard />
     </section>
   );
 }

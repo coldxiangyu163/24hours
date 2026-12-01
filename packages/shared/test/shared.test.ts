@@ -18,6 +18,9 @@ import {
   DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
   DELIVERY_BLOCKED_ERROR_CODES,
   HOOK_ENV_VARS,
+  INSTALL_CONFLICT_ERROR_CODE,
+  INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
+  INSTALL_TARGETS,
   KANBAN_COLUMNS,
   MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
@@ -39,6 +42,7 @@ import {
   getDraftShieldRemainingMs,
   getSquadTemplate,
   isDraftShieldActive,
+  isInstallTarget,
   isMergeAuthority,
   isPaneBlockedForAutomatedDelivery,
   isPaneBufferReadMode,
@@ -60,6 +64,7 @@ import {
   validateCreateTaskRequest,
   validateCreateWorkspaceRequest,
   validateInspectRepoRequest,
+  validateInstallCliAndSkillsRequest,
   validateMergeRequest,
   validateSendPaneMessageRequest,
   validateTrustRepoConfigRequest,
@@ -1636,5 +1641,48 @@ describe('@24hours/shared contracts', () => {
         expect(adv.systemPrompt).toMatch(/filter(?:ing)?\/downgrad(?:e|ing)/i);
       }
     }
+  });
+
+  it('exports install routes, error codes, and validates CLI & Skill install requests', () => {
+    expect(API_ROUTES.CLI_INSTALL_STATUS).toBe('/api/install/status');
+    expect(API_ROUTES.CLI_INSTALL).toBe('/api/install');
+    expect(INSTALL_CONFLICT_ERROR_CODE).toBe('INSTALL_CONFLICT');
+    expect(INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE).toBe('INSTALL_SOURCE_UNAVAILABLE');
+    expect(INSTALL_TARGETS).toEqual(['cli', 'skill', 'both']);
+
+    for (const target of INSTALL_TARGETS) {
+      expect(isInstallTarget(target)).toBe(true);
+      expect(validateInstallCliAndSkillsRequest({ target }).ok).toBe(true);
+    }
+
+    const rich = validateInstallCliAndSkillsRequest({
+      target: 'both',
+      force: true,
+      copy: false,
+      skillTargets: [' ~/.claude/skills '],
+      binDir: ' ~/.local/bin ',
+    });
+    expect(rich).toEqual({
+      ok: true,
+      data: {
+        target: 'both',
+        force: true,
+        copy: false,
+        skillTargets: ['~/.claude/skills'],
+        binDir: '~/.local/bin',
+      },
+    });
+
+    expect(isInstallTarget('all')).toBe(false);
+    expect(validateInstallCliAndSkillsRequest(null).ok).toBe(false);
+    expect(validateInstallCliAndSkillsRequest({ target: 'all' }).ok).toBe(false);
+    expect(validateInstallCliAndSkillsRequest({ target: 'cli', force: 'yes' }).ok).toBe(false);
+    expect(validateInstallCliAndSkillsRequest({ target: 'skill', copy: 1 }).ok).toBe(false);
+    expect(validateInstallCliAndSkillsRequest({ target: 'skill', skillTargets: [] }).ok).toBe(false);
+    expect(
+      validateInstallCliAndSkillsRequest({ target: 'skill', skillTargets: ['bad\0path'] }).ok,
+    ).toBe(false);
+    expect(validateInstallCliAndSkillsRequest({ target: 'cli', binDir: '' }).ok).toBe(false);
+    expect(validateInstallCliAndSkillsRequest({ target: 'cli', binDir: 'bad\0dir' }).ok).toBe(false);
   });
 });

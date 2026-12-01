@@ -581,8 +581,10 @@ export function formatSkillInstallResult(result: InstallSkillResult): string {
 }
 
 export function formatCliBinInstallResult(result: InstallCliBinResult): string {
+  const targetDisplay =
+    result.target === result.source ? result.target : `${result.target} -> ${result.source}`;
   const lines = [
-    `24h CLI binary (${result.status}): ${result.target} -> ${result.source}`,
+    `24h CLI binary (${result.status}): ${targetDisplay}`,
     `  PATH check: ${result.onPath ? `${result.dir} is on PATH` : `${result.dir} is NOT on PATH — add: export PATH="${result.dir}:$PATH"`}`,
   ];
   return lines.join('\n');

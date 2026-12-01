@@ -33,6 +33,13 @@ files:
       - 'dist/**/*'
       - '!**/*.map'
       - '!**/*.d.ts'
+  - from: packages/cli
+    to: node_modules/@24hours/cli
+    filter:
+      - 'package.json'
+      - 'dist/**/*'
+      - '!**/*.map'
+      - '!**/*.d.ts'
   - from: packages/daemon/node_modules/@xterm/headless
     to: node_modules/@xterm/headless
     filter:
@@ -89,6 +96,10 @@ extraResources:
       - 'dist/**/*'
       - '!**/*.map'
       - '!**/*.d.ts'
+  - from: skills/24hours
+    to: cli/skills/24hours
+    filter:
+      - '**/*'
   - from: build
     to: build
     filter:

@@ -44,6 +44,9 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@24hours/cli':
+        specifier: workspace:*
+        version: link:../cli
       '@24hours/shared':
         specifier: workspace:*
         version: link:../shared

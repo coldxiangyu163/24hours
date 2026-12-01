@@ -1,6 +1,7 @@
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { MenuItemConstructorOptions } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1025,5 +1026,20 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
 
     const openMissing = await openLocalAttachmentPath(join(tempDir, 'missing.png'));
     expect(openMissing.ok).toBe(false);
+  });
+
+  it('bundles skills/24hours into resources/cli/skills/24hours and maps @24hours/cli into app.asar in electron-builder.yml', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const builderYaml = readFileSync(join(repoRoot, 'electron-builder.yml'), 'utf8');
+
+    // app.asar node_modules maps @24hours/cli so embedded @24hours/daemon resolves @24hours/cli/install
+    expect(builderYaml).toMatch(/from:\s+packages\/cli\r?\n\s+to:\s+node_modules\/@24hours\/cli/);
+
+    // extraResources ships standalone CLI + @24hours/shared + canonical skills/24hours/SKILL.md
+    expect(builderYaml).toMatch(/from:\s+packages\/cli\r?\n\s+to:\s+cli/);
+    expect(builderYaml).toMatch(
+      /from:\s+packages\/shared\r?\n\s+to:\s+cli\/node_modules\/@24hours\/shared/,
+    );
+    expect(builderYaml).toMatch(/from:\s+skills\/24hours\r?\n\s+to:\s+cli\/skills\/24hours/);
   });
 });

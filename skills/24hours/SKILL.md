@@ -127,8 +127,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h patrols delete <id-or-name> --yes` | Delete a patrol |
 | `24h alerts [list [--all]]` | List unacknowledged alerts (or all with `--all`) |
 | `24h alerts ack <alertId\|all>` | Acknowledge one alert or `all` |
-| `24h --skill` / `24h skill [show\|path\|install]` | Print, locate, or install this Agent Skill (`--target`, `--copy`, `--force`, `--dry-run`) |
-| `24h install-bin [--dir <dir>] [--force] [--dry-run]` | Symlink `24h` CLI into `~/.local/bin/24h` |
+| `24h --skill` / `24h skill [show\|path\|install]` | Print, locate, or install this Agent Skill (`--target`, `--copy`, `--force`, `--dry-run`; defaults to `copy` in packaged builds and `symlink` in source checkouts) |
+| `24h install-bin [--dir <dir>] [--force] [--dry-run]` | Install `24h` CLI into `~/.local/bin/24h` (routes packaged/Electron builds via the stable `<dataDir>/bin/24h` shim with `ELECTRON_RUN_AS_NODE=1`) |
 
 ### Delete a task
 

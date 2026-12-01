@@ -22,6 +22,11 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type * as NodePty from 'node-pty';
 import {
+  ensureCliShim as ensureSharedCliShim,
+  type EnsureCliShimOptions,
+  type EnsureCliShimResult,
+} from '@24hours/cli/install';
+import {
   BRACKETED_PASTE,
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
@@ -1176,10 +1181,6 @@ function escapePosixSingleQuotes(value: string): string {
   return value.replace(/'/g, "'\\''");
 }
 
-function escapeWindowsBatchPercent(value: string): string {
-  return value.replace(/%/g, '%%');
-}
-
 function quoteForWindowsCmd(arg: string): string {
   if (arg.length === 0) return '""';
   if (!/[\s"&|<>^()%]/.test(arg)) return arg;
@@ -1388,54 +1389,9 @@ export function resolveDefaultCliEntryPath(): string {
 export function ensureCliShim(
   dataDir: string,
   cliEntryPath?: string,
-  options: { isElectron?: boolean; execPath?: string } = {},
-): {
-  binDir: string;
-  posixShimPath: string;
-  windowsShimPath: string;
-  cliEntryPath: string;
-} {
-  const binDir = join(resolve(dataDir), 'bin');
-  mkdirSync(binDir, { recursive: true });
-
-  const resolvedCliEntry = resolve(cliEntryPath || resolveDefaultCliEntryPath());
-  const execPath = options.execPath ?? process.execPath;
-  const isElectron = options.isElectron ?? Boolean(process.versions.electron);
-
-  const posixShimPath = join(binDir, '24h');
-  const posixLines = [
-    '#!/bin/sh',
-    ...(isElectron ? ['export ELECTRON_RUN_AS_NODE=1'] : []),
-    `exec '${escapePosixSingleQuotes(execPath)}' '${escapePosixSingleQuotes(resolvedCliEntry)}' "$@"`,
-    '',
-  ];
-  writeFileSync(posixShimPath, posixLines.join('\n'), 'utf8');
-  if (process.platform !== 'win32') {
-    try {
-      chmodSync(posixShimPath, 0o755);
-    } catch {
-      // ignore chmod errors on restricted filesystems
-    }
-  }
-
-  const windowsShimPath = join(binDir, '24h.cmd');
-  const winExec = escapeWindowsBatchPercent(execPath);
-  const winEntry = escapeWindowsBatchPercent(resolvedCliEntry);
-  const winLines = [
-    '@echo off',
-    'setlocal',
-    ...(isElectron ? ['set "ELECTRON_RUN_AS_NODE=1"'] : []),
-    `"${winExec}" "${winEntry}" %*`,
-    '',
-  ];
-  writeFileSync(windowsShimPath, winLines.join('\r\n'), 'utf8');
-
-  return {
-    binDir,
-    posixShimPath,
-    windowsShimPath,
-    cliEntryPath: resolvedCliEntry,
-  };
+  options: EnsureCliShimOptions = {},
+): EnsureCliShimResult {
+  return ensureSharedCliShim(dataDir, cliEntryPath || resolveDefaultCliEntryPath(), options);
 }
 
 function supportsLiveProcessTreeProbe(platform: NodeJS.Platform): boolean {
@@ -1539,6 +1495,7 @@ export class PtyManager {
   private daemonUrl: string;
   private readonly authToken?: string;
   private readonly platform: NodeJS.Platform;
+  private readonly cliShim: EnsureCliShimResult;
   private readonly cliBinDir: string;
   private readonly realGitPath?: string;
   private readonly windowsNativeGitExePath?: string;
@@ -1569,6 +1526,7 @@ export class PtyManager {
     this.callbacks = options.callbacks ?? {};
 
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
+    this.cliShim = shim;
     this.cliBinDir = shim.binDir;
 
     const gitShim = ensureGitShim(this.dataDir, {
@@ -1605,6 +1563,10 @@ export class PtyManager {
 
   getCliBinDir(): string {
     return this.cliBinDir;
+  }
+
+  getCliShim(): EnsureCliShimResult {
+    return this.cliShim;
   }
 
   getRealGitPath(): string | undefined {

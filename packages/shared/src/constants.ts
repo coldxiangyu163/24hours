@@ -153,6 +153,9 @@ export const DELIVERY_BLOCKED_ERROR_CODES = {
 export type DeliveryBlockedErrorCode =
   (typeof DELIVERY_BLOCKED_ERROR_CODES)[keyof typeof DELIVERY_BLOCKED_ERROR_CODES];
 
+export const INSTALL_CONFLICT_ERROR_CODE = 'INSTALL_CONFLICT' as const;
+export const INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE = 'INSTALL_SOURCE_UNAVAILABLE' as const;
+
 export const PATROL_KINDS = ['command', 'git_status', 'http_poll', 'issue_poll'] as const;
 export const PATROL_OUTCOMES = ['quiet', 'triggered', 'error', 'skipped'] as const;
 
