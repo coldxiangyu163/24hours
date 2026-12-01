@@ -5,6 +5,8 @@ import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   HANDOFF_KINDS,
   KANBAN_COLUMNS,
+  MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   MAX_PTY_COLS,
   MAX_PTY_ROWS,
   MAX_WORKTREE_LINK_PATH_LENGTH,
@@ -12,6 +14,8 @@ import {
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
   MERGE_AUTHORITIES,
   MERGE_STRATEGIES,
+  MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
+  MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   MIN_PTY_DIMENSION,
   PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
@@ -307,6 +311,52 @@ export function isGitSha(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-fA-F]{7,40}$/.test(value.trim());
 }
 
+export function isValidAdvisorWatchdogIntervalSeconds(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS &&
+    value <= MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS
+  );
+}
+
+export function isValidAdvisorWatchdogCooldownSeconds(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS &&
+    value <= MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS
+  );
+}
+
+function validateAdvisorWatchdogFields(
+  input: Record<string, unknown>,
+  errors: string[],
+): void {
+  if (
+    input.advisorWatchdogEnabled !== undefined &&
+    typeof input.advisorWatchdogEnabled !== 'boolean'
+  ) {
+    errors.push('advisorWatchdogEnabled must be a boolean.');
+  }
+  if (
+    input.advisorWatchdogIntervalSeconds !== undefined &&
+    !isValidAdvisorWatchdogIntervalSeconds(input.advisorWatchdogIntervalSeconds)
+  ) {
+    errors.push(
+      `advisorWatchdogIntervalSeconds must be an integer between ${MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS} and ${MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS}.`,
+    );
+  }
+  if (
+    input.advisorWatchdogCooldownSeconds !== undefined &&
+    !isValidAdvisorWatchdogCooldownSeconds(input.advisorWatchdogCooldownSeconds)
+  ) {
+    errors.push(
+      `advisorWatchdogCooldownSeconds must be an integer between ${MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS} and ${MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS}.`,
+    );
+  }
+}
+
 /**
  * Validates and normalizes a single repository-relative POSIX path for worktree hard-link pre-warming.
  * Rejects empty/whitespace strings, control characters (including NUL), lengths > 256,
@@ -543,6 +593,7 @@ export function validateCreateWorkspaceRequest(
   if (input.stallTimeoutMs !== undefined && !isNonNegativeInt(input.stallTimeoutMs)) {
     errors.push('stallTimeoutMs must be a non-negative integer.');
   }
+  validateAdvisorWatchdogFields(input, errors);
   if (input.worktreeEnabled !== undefined && typeof input.worktreeEnabled !== 'boolean') {
     errors.push('worktreeEnabled must be a boolean.');
   }
@@ -655,6 +706,7 @@ export function validateUpdateWorkspaceRequest(
   ) {
     errors.push('stallTimeoutMs must be 0 (disabled) or an integer >= 1000.');
   }
+  validateAdvisorWatchdogFields(input, errors);
   if (input.verifyCommands !== undefined) {
     validateVerifyCommands(input.verifyCommands, errors);
   }

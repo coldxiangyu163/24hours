@@ -145,6 +145,24 @@ export const SETTINGS_EN = {
   'settings.policy.autoStartPanes': 'Auto-start Squad Panes',
   'settings.policy.autoStartPanesHint':
     'Launch configured CLI panes automatically when this workspace boots.',
+  'settings.policy.advisorWatchdogSection': 'Advisor Auto-Recovery',
+  'settings.policy.advisorWatchdog': 'Advisor Idle Auto-Wake Watchdog',
+  'settings.policy.advisorWatchdogHint':
+    'Off by default (0 tokens when idle). Periodically checks for stalled in-flight work and wakes an idle Advisor pane with a concise status summary.',
+  'settings.policy.advisorWatchdogBoundary':
+    'Guardrails: only monitors unarchived active, review, Advisor-mergeable ready tasks, and inbox tasks explicitly assigned to Advisor (requires Advisor idle >= 60s, outside Draft Shield, no actively working dev/review pane, and no unacknowledged human-blocking alert). Never starts or touches unassigned inbox drafts.',
+  'settings.policy.advisorWatchdogInterval': 'Check Interval',
+  'settings.policy.advisorWatchdogIntervalUnit': 'sec',
+  'settings.policy.advisorWatchdogIntervalHint':
+    'How often to check guard conditions (integer {min}–{max} sec, default 120).',
+  'settings.policy.advisorWatchdogIntervalError':
+    'Check interval must be an integer between {min} and {max} seconds.',
+  'settings.policy.advisorWatchdogCooldown': 'Wake Cooldown',
+  'settings.policy.advisorWatchdogCooldownUnit': 'sec',
+  'settings.policy.advisorWatchdogCooldownHint':
+    'Minimum wait between consecutive Advisor wakes (integer {min}–{max} sec, default 600).',
+  'settings.policy.advisorWatchdogCooldownError':
+    'Wake cooldown must be an integer between {min} and {max} seconds.',
   'settings.policy.mergeGate': 'Merge Gate & Verification',
   'settings.policy.mergeAuthority': 'Merge Authority',
   'settings.policy.mergeAuthorityHint':

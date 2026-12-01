@@ -135,6 +135,24 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.worktreeBaseDirHint': '自定义任务 Worktree 存放目录，默认为 .24hours/worktrees。',
   'settings.policy.autoStartPanes': '启动时自动拉起终端',
   'settings.policy.autoStartPanesHint': '工作区启动时自动拉起已配置的 CLI 窗格。',
+  'settings.policy.advisorWatchdogSection': 'Advisor 自愈巡检',
+  'settings.policy.advisorWatchdog': 'Advisor 空闲巡检自愈',
+  'settings.policy.advisorWatchdogHint':
+    '默认关闭（空闲 0 Token）。定期检查是否存在停滞或待续接任务，并在满足全部守卫条件时向空闲 Advisor 发送简明摘要以恢复协同。',
+  'settings.policy.advisorWatchdogBoundary':
+    '安全边界：仅监控未归档的 active、review、可由 Advisor 合并的 ready 任务，以及明确指派给 Advisor 的 inbox 任务（需同时满足 Advisor 空闲静默 >= 60 秒、未命中输入防打断保护、无正在正常运行的 dev/review 窗格、无未消警人工阻塞告警）；绝不擅自启动或触碰未指派的 inbox 草稿。',
+  'settings.policy.advisorWatchdogInterval': '检查间隔',
+  'settings.policy.advisorWatchdogIntervalUnit': '秒',
+  'settings.policy.advisorWatchdogIntervalHint':
+    '巡检守卫条件的周期（{min}–{max} 秒整数，默认 120）。',
+  'settings.policy.advisorWatchdogIntervalError':
+    '检查间隔必须为 {min} 到 {max} 之间的整数秒。',
+  'settings.policy.advisorWatchdogCooldown': '唤醒冷却',
+  'settings.policy.advisorWatchdogCooldownUnit': '秒',
+  'settings.policy.advisorWatchdogCooldownHint':
+    '两次实际唤醒 Advisor 之间的最短间隔（{min}–{max} 秒整数，默认 600）。',
+  'settings.policy.advisorWatchdogCooldownError':
+    '唤醒冷却必须为 {min} 到 {max} 之间的整数秒。',
   'settings.policy.mergeGate': '合并门禁与校验',
   'settings.policy.mergeAuthority': '合并权限',
   'settings.policy.mergeAuthorityHint': '控制谁可执行绑定 HEAD SHA 的本地合并（绝不执行远程 push）。',

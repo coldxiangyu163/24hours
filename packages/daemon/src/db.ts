@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 12 as const;
+export const LATEST_SCHEMA_VERSION = 13 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS workspaces (
   max_review_rounds INTEGER NOT NULL DEFAULT 2,
   draft_wait_ms INTEGER NOT NULL DEFAULT 15000,
   stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
+  advisor_watchdog_enabled INTEGER NOT NULL DEFAULT 0,
+  advisor_watchdog_enabled_source TEXT NOT NULL DEFAULT 'default',
+  advisor_watchdog_interval_seconds INTEGER NOT NULL DEFAULT 120,
+  advisor_watchdog_cooldown_seconds INTEGER NOT NULL DEFAULT 600,
   verify_commands_json TEXT NOT NULL DEFAULT '[]',
   auto_start_panes INTEGER NOT NULL DEFAULT 0,
   last_task_seq INTEGER NOT NULL DEFAULT 0,
@@ -455,6 +459,32 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         `TEXT NOT NULL DEFAULT 'default'`,
       );
       addColumnIfMissing(db, 'workspaces', 'short_tmp_dir_enabled', 'INTEGER NOT NULL DEFAULT 1');
+    },
+  },
+  {
+    version: 13,
+    name: 'workspace_advisor_watchdog',
+    up: (db) => {
+      if (!hasTable(db, 'workspaces')) return;
+      addColumnIfMissing(db, 'workspaces', 'advisor_watchdog_enabled', 'INTEGER NOT NULL DEFAULT 0');
+      addColumnIfMissing(
+        db,
+        'workspaces',
+        'advisor_watchdog_enabled_source',
+        `TEXT NOT NULL DEFAULT 'default'`,
+      );
+      addColumnIfMissing(
+        db,
+        'workspaces',
+        'advisor_watchdog_interval_seconds',
+        'INTEGER NOT NULL DEFAULT 120',
+      );
+      addColumnIfMissing(
+        db,
+        'workspaces',
+        'advisor_watchdog_cooldown_seconds',
+        'INTEGER NOT NULL DEFAULT 600',
+      );
     },
   },
 ];

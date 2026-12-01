@@ -273,6 +273,8 @@ export const SHELL_EN = {
   'banners.pausedPatrols': 'patrols',
   'banners.pausedDisablesBlockGitPush': 'blockGitPush: false (disables managed git push guardrail)',
   'banners.pausedWorktreeSetupCommand': 'worktreeSetupCommand (executes on new task worktrees)',
+  'banners.pausedEnablesAdvisorWatchdog':
+    'advisorWatchdogEnabled: true (auto-wakes idle Advisor pane)',
   'banners.nonLoopbackHostFallback': 'a non-loopback host',
   'banners.insecureTitlePrefix': 'HIGH SECURITY RISK: Daemon is exposed on ',
   'banners.insecureTitleMiddle': ' without ',

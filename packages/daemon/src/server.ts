@@ -51,6 +51,7 @@ import {
   type WsServerEvent,
 } from '@24hours/shared';
 import { openDaemonDatabase, type DaemonDatabase } from './db.js';
+import { AdvisorWatchdog } from './advisorWatchdog.js';
 import { DaemonHttpError } from './errors.js';
 import { GitManager } from './gitManager.js';
 import { Orchestrator } from './orchestrator.js';
@@ -75,6 +76,12 @@ export interface DaemonServerOptions {
   stallCheckIntervalMs?: number;
   restartBackoffBaseMs?: number;
   enablePatrolScheduler?: boolean;
+  /** Enable automatic background scheduling for the guarded Advisor idle watchdog (default `true`). */
+  enableAdvisorWatchdog?: boolean;
+  /** Optional wall-clock override for AdvisorWatchdog (for deterministic tests). */
+  advisorWatchdogNow?: () => number;
+  /** Optional continuous silence threshold override for AdvisorWatchdog (defaults to 60_000ms). */
+  advisorWatchdogSilenceMs?: number;
   /** Auto-start panes for workspaces configured with `autoStartPanes: true` on daemon startup (default `true`). */
   enableAutoStartPanes?: boolean;
   /** Optional isolated parent directory for 24hours short TMPDIR allocations. */
@@ -94,6 +101,7 @@ export interface DaemonServerHandle {
   gitManager: GitManager;
   orchestrator: Orchestrator;
   patrolEngine: PatrolEngine;
+  advisorWatchdog: AdvisorWatchdog;
   dataDir: string;
   host: string;
   port: number;
@@ -700,6 +708,15 @@ export async function startDaemonServer(
     },
   });
 
+  const advisorWatchdog = new AdvisorWatchdog({
+    store,
+    ptyManager,
+    orchestrator,
+    schedulerEnabled: options.enableAdvisorWatchdog ?? true,
+    now: options.advisorWatchdogNow,
+    silenceThresholdMs: options.advisorWatchdogSilenceMs,
+  });
+
   const handleApiRequest = async (
     req: IncomingMessage,
     res: ServerResponse,
@@ -903,6 +920,7 @@ export async function startDaemonServer(
         for (const patrol of workspace.patrols) {
           patrolEngine.syncPatrol(patrol);
         }
+        advisorWatchdog.syncWorkspace(workspace);
         broadcastWorkspaceUpdated(workspace.id, 'created', workspace);
         if (workspace.autoStartPanes && enableAutoStartPanes) {
           for (const pane of workspace.panes) {
@@ -977,6 +995,7 @@ export async function startDaemonServer(
             );
             return;
           }
+          advisorWatchdog.syncWorkspace(updated);
           broadcastWorkspaceUpdated(workspaceId, 'updated', updated);
           broadcastBoardUpdated(workspaceId, 'workspace_updated');
           sendJson(res, 200, { workspace: updated }, corsHeaders);
@@ -984,6 +1003,7 @@ export async function startDaemonServer(
         }
         if (method === 'DELETE') {
           patrolEngine.removeWorkspacePatrols(workspaceId);
+          advisorWatchdog.removeWorkspace(workspaceId);
           ptyManager.stopWorkspacePanes(workspaceId);
           shortTmpDirManager.cleanupWorkspaceTmpDirs(workspaceId);
           const deleted = store.deleteWorkspace(workspaceId);
@@ -1028,6 +1048,7 @@ export async function startDaemonServer(
           patrolEngine.syncPatrol(patrol);
           broadcastPatrolUpdated(workspaceId, patrol.id, 'created', patrol);
         }
+        advisorWatchdog.syncWorkspace(result.workspace);
         broadcastWorkspaceUpdated(workspaceId, 'updated', result.workspace);
         broadcastBoardUpdated(workspaceId, 'workspace_updated');
         sendJson(res, 200, { workspace: result.workspace }, corsHeaders);
@@ -2174,6 +2195,7 @@ export async function startDaemonServer(
   const actualUrl = normalizeInternalDaemonUrl(host, actualPort);
   ptyManager.setDaemonUrl(actualUrl);
   patrolEngine.start();
+  advisorWatchdog.start();
 
   // Honor `autoStartPanes: true` for persisted workspaces on daemon startup
   if (enableAutoStartPanes) {
@@ -2200,11 +2222,13 @@ export async function startDaemonServer(
     gitManager,
     orchestrator,
     patrolEngine,
+    advisorWatchdog,
     dataDir,
     host,
     port: actualPort,
     url: actualUrl,
     async stop() {
+      advisorWatchdog.stop();
       patrolEngine.stop();
       ptyManager.stopAll();
       shortTmpDirManager.cleanupAll();
