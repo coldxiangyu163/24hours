@@ -39,6 +39,7 @@ import {
   stripAnsi,
   type HandoffDeliveryStatus,
   type HookEventPayload,
+  type PaneBufferReadMode,
   type PaneBufferResponse,
   type PaneConfig,
   type PaneDeliveryMode,
@@ -65,7 +66,11 @@ import {
 import type { CliScanner } from './scanner.js';
 import { ShortTmpDirManager } from './shortTmpDir.js';
 import type { DaemonStore } from './store.js';
-import { TerminalMirror, type PaneSnapshot } from './terminalMirror.js';
+import {
+  TerminalMirror,
+  type MirrorBufferReadMode,
+  type PaneSnapshot,
+} from './terminalMirror.js';
 
 export {
   applyManagedShellInit,
@@ -734,7 +739,10 @@ export class ScrollbackBuffer {
     return `${completed}\n${this.partial}`;
   }
 
-  getTail(lineCount?: number): { lines: string[]; cleanLines: string[]; raw: string } {
+  getTail(
+    lineCount?: number,
+    options: { omitEmptyTrailingPartial?: boolean } = {},
+  ): { lines: string[]; cleanLines: string[]; raw: string } {
     const active = this.activeLineCount();
     if (active === 0 && this.partial.length === 0) {
       return { lines: [], cleanLines: [], raw: '' };
@@ -745,8 +753,14 @@ export class ScrollbackBuffer {
         ? Math.min(Math.floor(lineCount), this.maxLines)
         : this.maxLines;
 
-    // Total logical lines mirrors `raw.replace(/\r\n/g, '\n').split('\n')`
-    const allLinesCount = active + 1;
+    // Total logical lines mirrors `raw.replace(/\r\n/g, '\n').split('\n')`,
+    // unless `omitEmptyTrailingPartial` excludes the empty slot after a trailing `\n`.
+    const includePartial = !(
+      options.omitEmptyTrailingPartial === true &&
+      active > 0 &&
+      this.partial.length === 0
+    );
+    const allLinesCount = includePartial ? active + 1 : active;
     const sliceStartOffset = Math.max(0, allLinesCount - limit);
 
     const rawLines: string[] = [];
@@ -1848,6 +1862,57 @@ export class PtyManager {
     }
     return {
       paneId,
+      lines: tail.cleanLines,
+      cleanLines: tail.cleanLines,
+    };
+  }
+
+  /**
+   * Reads pane output using the server-side headless terminal mirror when active (`unwrapped`,
+   * `recent`, or `visible`), falling back smoothly to `ScrollbackBuffer` (`mode: 'raw'`) when
+   * raw output is requested, the pane is stopped, or the mirror is unavailable/timed out.
+   */
+  async readPaneBuffer(
+    paneId: string,
+    lines?: number,
+    options: { mode?: PaneBufferReadMode; raw?: boolean } = {},
+  ): Promise<PaneBufferResponse> {
+    if (options.raw === true || options.mode === 'raw') {
+      return {
+        ...this.getPaneBuffer(paneId, lines, { raw: true }),
+        mode: 'raw',
+      };
+    }
+
+    const requestedMode: MirrorBufferReadMode = options.mode ?? 'unwrapped';
+    const session = this.sessions.get(paneId);
+    const activeMirror =
+      session && session.ptyProcess && session.state.status !== 'exited'
+        ? session.mirror
+        : undefined;
+
+    if (activeMirror && session) {
+      const mirrorLines = await activeMirror.readLines(session.seq, {
+        mode: requestedMode,
+        lines,
+      });
+      if (mirrorLines !== null) {
+        return {
+          paneId,
+          mode: requestedMode,
+          lines: mirrorLines,
+          cleanLines: mirrorLines,
+        };
+      }
+    }
+
+    if (!session) {
+      return { paneId, mode: 'raw', lines: [], cleanLines: [] };
+    }
+    const tail = session.scrollback.getTail(lines, { omitEmptyTrailingPartial: true });
+    return {
+      paneId,
+      mode: 'raw',
       lines: tail.cleanLines,
       cleanLines: tail.cleanLines,
     };

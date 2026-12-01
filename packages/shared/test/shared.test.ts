@@ -28,6 +28,7 @@ import {
   MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   PANE_BLOCKED_ERROR_CODE,
+  PANE_BUFFER_READ_MODES,
   PANE_STATUSES,
   PANE_WAITING_INPUT_ERROR_CODE,
   REVIEW_MODES,
@@ -40,6 +41,7 @@ import {
   isDraftShieldActive,
   isMergeAuthority,
   isPaneBlockedForAutomatedDelivery,
+  isPaneBufferReadMode,
   isReviewMode,
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
@@ -1590,6 +1592,16 @@ describe('@24hours/shared contracts', () => {
           allowWhenBlocked: bad,
         }).ok,
       ).toBe(false);
+    }
+  });
+
+  it('exports PaneBufferReadMode constants and type guard', () => {
+    expect(PANE_BUFFER_READ_MODES).toEqual(['unwrapped', 'recent', 'visible', 'raw']);
+    for (const mode of PANE_BUFFER_READ_MODES) {
+      expect(isPaneBufferReadMode(mode)).toBe(true);
+    }
+    for (const bad of ['', 'UNWRAPPED', 'clean', 'scrollback', null, undefined, 123, {}]) {
+      expect(isPaneBufferReadMode(bad)).toBe(false);
     }
   });
 });

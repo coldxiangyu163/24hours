@@ -460,13 +460,25 @@ export interface SendPaneMessageResponse {
   handoff: HandoffEvent;
 }
 
+export const PANE_BUFFER_READ_MODES = ['unwrapped', 'recent', 'visible', 'raw'] as const;
+export type PaneBufferReadMode = (typeof PANE_BUFFER_READ_MODES)[number];
+
+export function isPaneBufferReadMode(value: unknown): value is PaneBufferReadMode {
+  return (
+    typeof value === 'string' &&
+    (PANE_BUFFER_READ_MODES as readonly string[]).includes(value)
+  );
+}
+
 export interface PaneBufferResponse {
   paneId: string;
-  /** Terminal output lines (ANSI-stripped by default; raw when `raw=1` is requested). */
+  /** Effective buffer read mode (`unwrapped`, `recent`, `visible`, or `raw`). */
+  mode?: PaneBufferReadMode;
+  /** Terminal output lines (mirror-rendered clean lines by default; raw ANSI lines when `raw=1` or `mode=raw`). */
   lines: string[];
   /** Explicit ANSI-stripped lines view. */
   cleanLines?: string[];
-  /** Raw ANSI-preserving terminal output (included when requested via `raw=1`). */
+  /** Raw ANSI-preserving terminal output (included when requested via `raw=1` / `ansi=1` / `mode=raw`). */
   raw?: string;
 }
 

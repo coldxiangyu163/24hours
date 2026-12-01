@@ -10,11 +10,13 @@ import {
   HOOK_ENV_VARS,
   KANBAN_COLUMNS,
   MERGE_STRATEGIES,
+  PANE_BUFFER_READ_MODES,
   PATROL_KINDS,
   TASK_PRIORITIES,
   isGitSha,
   isHandoffKind,
   isMergeStrategy,
+  isPaneBufferReadMode,
   isTaskPriority,
   isTaskStatus,
   stripAnsi,
@@ -36,6 +38,7 @@ import {
   type ListTasksResponse,
   type ListWorkspacesResponse,
   type MergeTaskRequest,
+  type PaneBufferReadMode,
   type PaneBufferResponse,
   type PaneRuntimeResponse,
   type PaneRuntimeState,
@@ -168,8 +171,8 @@ export function buildHelpText(baseUrl: string): string {
     '      Show live status of all panes in the workspace.',
     '  24h panes [list | start <pane|all> | stop <pane|all> | restart <pane|all> | interrupt <pane>]',
     '      Inspect or control interactive PTY panes in the workspace.',
-    '  24h read <role-or-pane-id> [--lines 80] [--ansi]',
-    '      Read ANSI-stripped scrollback lines from another pane (use --ansi / --raw for raw ANSI stream).',
+    '  24h read <role-or-pane-id> [--lines 80] [--mode unwrapped|recent|visible|raw] [--ansi]',
+    '      Read clean mirror-rendered output from another pane (default: unwrapped; or recent|visible|raw; --ansi/--raw for raw ANSI stream).',
     '  24h send <role-or-pane-id> <message...> [--task <id|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]',
     '      Send text/attachments to another pane (respects Draft Shield and waiting_input/blocked guard unless --force; --queue queues if stopped).',
     '  24h handoff <to-role-or-pane-id> <message...> [--task <id|#N>] [--kind <kind>] [--attach <path>] [--if-idle] [--force] [--queue]',
@@ -690,19 +693,39 @@ export async function runCli(
       );
     }
 
-    // --- 24h read <role-or-pane-id> [--lines 80] [--ansi] ---
+    // --- 24h read <role-or-pane-id> [--lines 80] [--mode unwrapped|recent|visible|raw] [--ansi] ---
     if (command === 'read') {
       const selector = rest[0];
       if (!selector) {
-        throw new CliUsageError('Usage: 24h read <role-or-pane-id> [--lines 80] [--ansi]');
+        throw new CliUsageError(
+          'Usage: 24h read <role-or-pane-id> [--lines 80] [--mode unwrapped|recent|visible|raw] [--ansi]',
+        );
       }
       const linesCount = getPositiveIntOption(options, 'lines', 80)!;
-      const includeAnsi = getBoolOption(options, 'ansi') || getBoolOption(options, 'raw');
+      const modeRaw = getStringOption(options, 'mode');
+      if (modeRaw !== undefined && !isPaneBufferReadMode(modeRaw)) {
+        throw new CliUsageError(
+          `Invalid --mode "${modeRaw}". Valid modes: ${PANE_BUFFER_READ_MODES.join(', ')}.`,
+        );
+      }
+      const explicitAnsiFlag = getBoolOption(options, 'ansi') || getBoolOption(options, 'raw');
+      if (explicitAnsiFlag && modeRaw !== undefined && modeRaw !== 'raw') {
+        throw new CliUsageError(
+          `Cannot combine --ansi/--raw with --mode ${modeRaw}. Use --mode raw or omit --ansi/--raw.`,
+        );
+      }
+      const effectiveMode: PaneBufferReadMode = explicitAnsiFlag
+        ? 'raw'
+        : (modeRaw ?? 'unwrapped');
+      const includeAnsi = effectiveMode === 'raw';
       const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
       const panes = await client.listPanes(workspaceId);
       const target = resolvePaneTarget(panes, selector);
 
-      const query = new URLSearchParams({ lines: String(linesCount) });
+      const query = new URLSearchParams({
+        lines: String(linesCount),
+        mode: effectiveMode,
+      });
       if (includeAnsi) {
         query.set('raw', '1');
       }
