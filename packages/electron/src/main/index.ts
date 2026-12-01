@@ -281,8 +281,17 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   mainWindow = win;
 
   let revealed = false;
+  let pendingInitialMaximize = Boolean(restored.isMaximized);
   let fullscreenBlocksPersistence = false;
   let saveBoundsTimer: NodeJS.Timeout | null = null;
+
+  const applyPendingInitialMaximize = () => {
+    if (!pendingInitialMaximize || mainWindow !== win || win.isDestroyed()) return;
+    pendingInitialMaximize = false;
+    if (!win.isMaximized()) {
+      win.maximize();
+    }
+  };
 
   const cancelWindowStateSave = () => {
     if (saveBoundsTimer === null) return;
@@ -355,18 +364,18 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   const revealWindow = () => {
     if (revealed || mainWindow !== win || win.isDestroyed()) return;
     clearTimeout(revealTimer);
-    revealed = true;
     if (initialShowMode === 'hidden') {
+      revealed = true;
       scheduleTrayWindowSuspend(win);
       return;
     }
     if (initialShowMode === 'minimized') {
+      revealed = true;
       win.minimize();
       return;
     }
-    if (restored.isMaximized) {
-      win.maximize();
-    }
+    applyPendingInitialMaximize();
+    revealed = true;
     win.show();
     win.focus();
     scheduleSaveWindowState();
@@ -379,7 +388,10 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   win.on('maximize', scheduleSaveWindowState);
   win.on('unmaximize', scheduleSaveWindowState);
   win.on('minimize', cancelWindowStateSave);
-  win.on('restore', scheduleSaveWindowState);
+  win.on('restore', () => {
+    applyPendingInitialMaximize();
+    scheduleSaveWindowState();
+  });
   win.on('enter-full-screen', () => {
     suspendFullscreenPersistence();
     notifyWindowFullScreenChange(win, true);
@@ -395,10 +407,11 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   });
   win.on('show', () => {
     clearTimeout(revealTimer);
-    revealed = true;
     cancelTrayWindowSuspend();
     isWindowSuspendedInTray = false;
     stopBackgroundAlertWatcher();
+    applyPendingInitialMaximize();
+    revealed = true;
     scheduleSaveWindowState();
   });
   win.on('close', (event) => {
@@ -670,8 +683,8 @@ function registerIpcHandlers(): void {
     async (_event, patch?: Partial<DesktopPreferences>): Promise<DesktopPreferences> => {
       const result = applyDesktopPreferencesPatch(desktopConfig, patch, {
         saveConfig: (next) => {
+          saveDesktopConfig(next, undefined, { throwOnError: true });
           desktopConfig = next;
-          saveDesktopConfig(next);
           if (!desktopConfig.minimizeToTrayOnClose || !desktopConfig.suspendWindowInTray) {
             cancelTrayWindowSuspend();
           } else if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app, screen, type Rectangle } from 'electron';
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@24hours/shared';
@@ -204,13 +204,33 @@ export function applyDesktopPreferencesPatch(
   }
 
   if (patch && typeof patch.launchAtLogin === 'boolean') {
+    const prevLaunchAtLogin = nextConfig.launchAtLogin;
     deps.applyLaunchAtLogin(patch.launchAtLogin);
-    if (nextConfig.launchAtLogin !== patch.launchAtLogin) {
-      nextConfig = {
+    if (prevLaunchAtLogin !== patch.launchAtLogin) {
+      const updatedWithAutoLaunch: DesktopConfig = {
         ...nextConfig,
         launchAtLogin: patch.launchAtLogin,
       };
-      deps.saveConfig(nextConfig);
+      try {
+        deps.saveConfig(updatedWithAutoLaunch);
+      } catch (saveErr) {
+        let rollbackError: unknown;
+        try {
+          deps.applyLaunchAtLogin(prevLaunchAtLogin);
+        } catch (err) {
+          rollbackError = err;
+        }
+        if (rollbackError) {
+          const saveDetail = saveErr instanceof Error ? saveErr.message : String(saveErr);
+          const rollbackDetail =
+            rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          throw new Error(
+            `${saveDetail} (failed to roll back system login item: ${rollbackDetail})`,
+          );
+        }
+        throw saveErr;
+      }
+      nextConfig = updatedWithAutoLaunch;
       changed = true;
     }
   }
@@ -294,14 +314,19 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
   }
 }
 
+export interface SaveDesktopConfigOptions {
+  throwOnError?: boolean;
+}
+
 export function saveDesktopConfig(
   config: DesktopConfig,
   configPath: string = getDesktopConfigPath(),
+  options?: SaveDesktopConfigOptions,
 ): void {
+  const tmpPath = `${configPath}.tmp`;
   try {
     mkdirSync(dirname(configPath), { recursive: true });
     const serialized = `${JSON.stringify(config, null, 2)}\n`;
-    const tmpPath = `${configPath}.tmp`;
     const isPosix = process.platform !== 'win32';
     writeFileSync(
       tmpPath,
@@ -325,10 +350,25 @@ export function saveDesktopConfig(
       );
     }
     if (isPosix) {
-      chmodSync(configPath, 0o600);
+      try {
+        chmodSync(configPath, 0o600);
+      } catch {
+        // Best-effort permission tighten on filesystems supporting POSIX chmod
+      }
     }
-  } catch {
-    // Non-fatal: do not crash app if userData is read-only
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) {
+        rmSync(tmpPath, { force: true });
+      }
+    } catch {
+      // Ignore temp cleanup errors
+    }
+    if (options?.throwOnError) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to save desktop preferences (${configPath}): ${detail}`);
+    }
+    // Non-fatal by default: do not crash app if userData is read-only
   }
 }
 

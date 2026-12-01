@@ -337,13 +337,47 @@ describe('Cross-platform auto-launch, --hidden detection & desktop config launch
     const okResult = applyDesktopPreferencesPatch(current, { launchAtLogin: true }, {
       saveConfig: (next) => {
         current = next;
-        saveDesktopConfig(next, configPath);
+        saveDesktopConfig(next, configPath, { throwOnError: true });
       },
       applyLaunchAtLogin,
     });
     expect(applyLaunchAtLogin).toHaveBeenCalledExactlyOnceWith(true);
     expect(okResult.config.launchAtLogin).toBe(true);
     expect(loadDesktopConfig(configPath).launchAtLogin).toBe(true);
+
+    // Default saveDesktopConfig remains non-fatal on unwritable paths (e.g. window bounds saves)
+    const blockingParent = join(tempDir, 'config-blocker-file');
+    writeFileSync(blockingParent, 'not-a-directory', 'utf8');
+    const unwritableConfigPath = join(blockingParent, 'desktop-config.json');
+    expect(() => saveDesktopConfig(current, unwritableConfigPath)).not.toThrow();
+
+    // Strict PREFS_SET save throws on unwritable config AND rolls back the Linux autostart .desktop entry
+    const xdgDir = join(tempDir, 'xdg-rollback');
+    const desktopPath = resolveLinuxAutostartDesktopPath({ XDG_CONFIG_HOME: xdgDir }, tempDir);
+    let rollbackCurrent = structuredClone(DEFAULT_DESKTOP_CONFIG);
+    expect(() =>
+      applyDesktopPreferencesPatch(
+        rollbackCurrent,
+        { launchAtLogin: true },
+        {
+          saveConfig: (next) => {
+            saveDesktopConfig(next, unwritableConfigPath, { throwOnError: true });
+            rollbackCurrent = next;
+          },
+          applyLaunchAtLogin: (enabled) => {
+            applyLaunchAtLoginSetting(enabled, {
+              platform: 'linux',
+              isPackaged: true,
+              env: { XDG_CONFIG_HOME: xdgDir },
+              homeDir: tempDir,
+              execPath: '/usr/bin/24hours',
+            });
+          },
+        },
+      ),
+    ).toThrow(/Failed to save desktop preferences/);
+    expect(rollbackCurrent.launchAtLogin).toBe(false);
+    expect(existsSync(desktopPath)).toBe(false);
   });
 
   it('detects --hidden flag on all platforms and macOS login-item hidden/login launch flags', () => {

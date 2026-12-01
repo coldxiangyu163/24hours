@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type * as DesktopConfig from '../src/main/config.js';
+import { TRAY_SUSPEND_GRACE_MS } from '../src/main/tray.js';
 import { IPC_CHANNELS } from '../src/shared/ipc.js';
 
 type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -26,6 +27,7 @@ const {
     destroyed: boolean;
     visible: boolean;
     minimized: boolean;
+    maximized: boolean;
     crashed: boolean;
     listeners: Map<string, EventListener[]>;
     onceListeners: Map<string, EventListener[]>;
@@ -35,6 +37,7 @@ const {
     focus: ReturnType<typeof vi.fn>;
     restore: ReturnType<typeof vi.fn>;
     minimize: ReturnType<typeof vi.fn>;
+    maximize: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
   }>,
   createdTrays: [] as Array<{
@@ -59,6 +62,7 @@ vi.mock('electron', () => {
     destroyed = false;
     visible = false;
     minimized = false;
+    maximized = false;
     crashed = false;
     listeners = new Map<string, EventListener[]>();
     onceListeners = new Map<string, EventListener[]>();
@@ -93,9 +97,11 @@ vi.mock('electron', () => {
     isDestroyed = vi.fn(() => this.destroyed);
     isVisible = vi.fn(() => this.visible);
     isMinimized = vi.fn(() => this.minimized);
-    isMaximized = vi.fn(() => false);
+    isMaximized = vi.fn(() => this.maximized);
     isResizable = vi.fn(() => true);
     isFullScreen = vi.fn(() => false);
+    getBounds = vi.fn(() => ({ x: 100, y: 80, width: 1440, height: 900 }));
+    getNormalBounds = vi.fn(() => ({ x: 100, y: 80, width: 1440, height: 900 }));
     show = vi.fn(() => {
       this.visible = true;
       for (const listener of this.listeners.get('show') ?? []) {
@@ -118,7 +124,12 @@ vi.mock('electron', () => {
         listener();
       }
     });
-    maximize = vi.fn();
+    maximize = vi.fn(() => {
+      this.maximized = true;
+      for (const listener of this.listeners.get('maximize') ?? []) {
+        listener();
+      }
+    });
     destroy = vi.fn(() => {
       if (this.destroyed) return;
       this.destroyed = true;
@@ -206,7 +217,10 @@ vi.mock('../src/main/config.js', async (importOriginal) => {
   const config = await importOriginal<typeof DesktopConfig>();
   return {
     ...config,
-    loadDesktopConfig: () => structuredClone(config.DEFAULT_DESKTOP_CONFIG),
+    loadDesktopConfig: () => ({
+      ...structuredClone(config.DEFAULT_DESKTOP_CONFIG),
+      window: { ...config.DEFAULT_WINDOW_STATE, isMaximized: true },
+    }),
     saveDesktopConfig,
   };
 });
@@ -234,7 +248,7 @@ vi.mock('../src/main/autoLaunch.js', () => ({
   applyLaunchAtLoginSetting,
 }));
 
-it('keeps --hidden boot and --hidden second-instance silent, preserves hidden/minimized state on crash recovery, and allows manual reopen after give_up', async () => {
+it('keeps --hidden boot silent, preserves maximized state across hidden/tray-suspend wake, rolls back login item on PREFS_SET write error, and rate-limits crash recovery', async () => {
   vi.stubEnv('DISPLAY', ':0');
   vi.stubEnv('ELECTRON_RENDERER_URL', undefined);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -257,19 +271,46 @@ it('keeps --hidden boot and --hidden second-instance silent, preserves hidden/mi
     expect(createdWindows).toHaveLength(0);
     expect(applyLaunchAtLoginSetting).not.toHaveBeenCalled();
 
-    // 2. Non-autostart PREFS_SET never touches OS login items; explicit launchAtLogin patch invokes it
+    // 2. Non-autostart PREFS_SET never touches OS login items
     await ipcHandlers.get(IPC_CHANNELS.PREFS_SET)!(null, { locale: 'zh-CN' });
     expect(applyLaunchAtLoginSetting).not.toHaveBeenCalled();
 
+    // 3. PREFS_SET config save failure throws, rolls back OS login item, and keeps in-memory launchAtLogin consistent
+    saveDesktopConfig.mockImplementationOnce(() => {
+      throw new Error('Failed to save desktop preferences: EACCES');
+    });
+    await expect(
+      ipcHandlers.get(IPC_CHANNELS.PREFS_SET)!(null, { launchAtLogin: true }),
+    ).rejects.toThrow(/Failed to save desktop preferences: EACCES/);
+    expect(applyLaunchAtLoginSetting).toHaveBeenNthCalledWith(1, true);
+    expect(applyLaunchAtLoginSetting).toHaveBeenNthCalledWith(2, false);
+    await expect(ipcHandlers.get(IPC_CHANNELS.PREFS_GET)!(null)).resolves.toMatchObject({
+      launchAtLogin: false,
+      locale: 'zh-CN',
+    });
+
+    // Succeeding explicit launchAtLogin patch saves with throwOnError: true and updates state
+    applyLaunchAtLoginSetting.mockClear();
     const updatedPrefs = await ipcHandlers.get(IPC_CHANNELS.PREFS_SET)!(null, {
       launchAtLogin: true,
     });
     expect(applyLaunchAtLoginSetting).toHaveBeenCalledExactlyOnceWith(true);
+    expect(saveDesktopConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ launchAtLogin: true }),
+      undefined,
+      { throwOnError: true },
+    );
     expect(updatedPrefs).toMatchObject({ launchAtLogin: true, locale: 'zh-CN' });
 
     const emitSecondInstance = (commandLine: string[]) => {
       for (const listener of appListeners.get('second-instance') ?? []) {
         listener({}, commandLine, '/');
+      }
+    };
+
+    const emitTrayClick = () => {
+      for (const listener of createdTrays[0]!.listeners.get('click') ?? []) {
+        listener();
       }
     };
 
@@ -292,74 +333,100 @@ it('keeps --hidden boot and --hidden second-instance silent, preserves hidden/mi
       }
     };
 
-    // 3. second-instance with --hidden stays silent and does NOT create/show/focus a window
+    // 4. second-instance with --hidden stays silent and does NOT create/show/focus a window
     emitSecondInstance(['24hours', '--hidden']);
     expect(createdWindows).toHaveLength(0);
 
-    // 4. Normal second-instance immediately creates, shows, and focuses mainWindow
+    // 5. Normal second-instance wakes from --hidden, restores saved isMaximized: true, and persists it without overwriting
     emitSecondInstance(['24hours']);
     expect(createdWindows).toHaveLength(1);
     expect(createdWindows[0]!.show).toHaveBeenCalled();
+    expect(createdWindows[0]!.maximize).toHaveBeenCalledTimes(1);
+    expect(createdWindows[0]!.maximized).toBe(true);
     expect(createdWindows[0]!.focus).toHaveBeenCalled();
     expect(bgWatcherStop).toHaveBeenCalled();
 
-    // 5. Ignored reasons (clean-exit, killed) do not recreate the window or touch the daemon
-    emitRendererGone(0, 'clean-exit', 0);
-    emitRendererGone(0, 'killed', 9);
-    expect(createdWindows).toHaveLength(1);
+    saveDesktopConfig.mockClear();
+    vi.advanceTimersByTime(300);
+    expect(saveDesktopConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        window: expect.objectContaining({ isMaximized: true }),
+      }),
+    );
 
-    // 6. Crash #1 while visible -> recreates foreground window and shows/focuses on ready-to-show
-    emitRendererGone(0, 'crashed', 139);
-    expect(createdWindows).toHaveLength(2);
+    // 6. Hide to tray -> 30s suspend destroys window -> tray click wake STILL restores & preserves isMaximized: true
+    createdWindows[0]!.hide();
+    vi.advanceTimersByTime(TRAY_SUSPEND_GRACE_MS + 10);
     expect(createdWindows[0]!.destroyed).toBe(true);
-    emitReadyToShow(1);
-    expect(createdWindows[1]!.show).toHaveBeenCalledTimes(1);
-    expect(createdWindows[1]!.focus).toHaveBeenCalledTimes(1);
+    expect(appQuit).not.toHaveBeenCalled();
 
-    // 7. Crash #2 while hidden in tray -> recreates silently without show/focus stealing
-    createdWindows[1]!.hide();
-    emitRendererGone(1, 'oom', 137);
+    emitTrayClick();
+    expect(createdWindows).toHaveLength(2);
+    expect(createdWindows[1]!.maximize).toHaveBeenCalledTimes(1);
+    expect(createdWindows[1]!.maximized).toBe(true);
+    saveDesktopConfig.mockClear();
+    vi.advanceTimersByTime(300);
+    expect(saveDesktopConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        window: expect.objectContaining({ isMaximized: true }),
+      }),
+    );
+
+    // 7. Ignored reasons (clean-exit, killed) do not recreate the window or touch the daemon
+    emitRendererGone(1, 'clean-exit', 0);
+    emitRendererGone(1, 'killed', 9);
+    expect(createdWindows).toHaveLength(2);
+
+    // 8. Crash #1 while visible -> recreates foreground window and shows/focuses on ready-to-show
+    emitRendererGone(1, 'crashed', 139);
     expect(createdWindows).toHaveLength(3);
     expect(createdWindows[1]!.destroyed).toBe(true);
     emitReadyToShow(2);
-    expect(createdWindows[2]!.show).not.toHaveBeenCalled();
-    expect(createdWindows[2]!.focus).not.toHaveBeenCalled();
+    expect(createdWindows[2]!.show).toHaveBeenCalledTimes(1);
+    expect(createdWindows[2]!.focus).toHaveBeenCalledTimes(1);
 
-    // 8. Crash #3 while minimized -> recreates minimized without show/focus stealing
-    createdWindows[2]!.show();
-    createdWindows[2]!.minimize();
-    emitRendererGone(2, 'abnormal-exit', 1);
+    // 9. Crash #2 while hidden in tray -> recreates silently without show/focus stealing
+    createdWindows[2]!.hide();
+    emitRendererGone(2, 'oom', 137);
     expect(createdWindows).toHaveLength(4);
     expect(createdWindows[2]!.destroyed).toBe(true);
     emitReadyToShow(3);
-    expect(createdWindows[3]!.minimize).toHaveBeenCalledTimes(1);
     expect(createdWindows[3]!.show).not.toHaveBeenCalled();
     expect(createdWindows[3]!.focus).not.toHaveBeenCalled();
 
-    // 9. Crash #4 within 5 minutes hits give_up: stops auto-recreation, cleans up dead window into tray without quitting/stopping daemon
-    emitRendererGone(3, 'crashed', 139);
-    expect(createdWindows).toHaveLength(4);
+    // 10. Crash #3 while minimized -> recreates minimized without show/focus stealing
+    createdWindows[3]!.show();
+    createdWindows[3]!.minimize();
+    emitRendererGone(3, 'abnormal-exit', 1);
+    expect(createdWindows).toHaveLength(5);
     expect(createdWindows[3]!.destroyed).toBe(true);
+    emitReadyToShow(4);
+    expect(createdWindows[4]!.minimize).toHaveBeenCalledTimes(1);
+    expect(createdWindows[4]!.show).not.toHaveBeenCalled();
+    expect(createdWindows[4]!.focus).not.toHaveBeenCalled();
+
+    // 11. Crash #4 within 5 minutes hits give_up: stops auto-recreation, cleans up dead window into tray without quitting/stopping daemon
+    emitRendererGone(4, 'crashed', 139);
+    expect(createdWindows).toHaveLength(5);
+    expect(createdWindows[4]!.destroyed).toBe(true);
     expect(daemonStop).not.toHaveBeenCalled();
     expect(appQuit).not.toHaveBeenCalled();
 
-    // 10. Manual reopen via tray click after give_up opens a fresh healthy window reconnecting to daemon
-    for (const listener of createdTrays[0]!.listeners.get('click') ?? []) {
-      listener();
-    }
-    expect(createdWindows).toHaveLength(5);
-    expect(createdWindows[4]!.crashed).toBe(false);
-    expect(createdWindows[4]!.show).toHaveBeenCalled();
-    expect(createdWindows[4]!.focus).toHaveBeenCalled();
-
-    // 11. Normal second-instance also replaces a crashed window cleanly if webContents.isCrashed() is true
-    createdWindows[4]!.crashed = true;
-    emitSecondInstance(['24hours']);
+    // 12. Manual reopen via tray click after give_up opens a fresh healthy window reconnecting to daemon
+    emitTrayClick();
     expect(createdWindows).toHaveLength(6);
-    expect(createdWindows[4]!.destroyed).toBe(true);
     expect(createdWindows[5]!.crashed).toBe(false);
     expect(createdWindows[5]!.show).toHaveBeenCalled();
     expect(createdWindows[5]!.focus).toHaveBeenCalled();
+
+    // 13. Normal second-instance also replaces a crashed window cleanly if webContents.isCrashed() is true
+    createdWindows[5]!.crashed = true;
+    emitSecondInstance(['24hours']);
+    expect(createdWindows).toHaveLength(7);
+    expect(createdWindows[5]!.destroyed).toBe(true);
+    expect(createdWindows[6]!.crashed).toBe(false);
+    expect(createdWindows[6]!.show).toHaveBeenCalled();
+    expect(createdWindows[6]!.focus).toHaveBeenCalled();
     expect(daemonStop).not.toHaveBeenCalled();
     expect(appQuit).not.toHaveBeenCalled();
   } finally {
