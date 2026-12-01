@@ -217,6 +217,83 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
       .get(created.id) as { advisor_watchdog_enabled_source: string };
     expect(provenanceRow.advisor_watchdog_enabled_source).toBe('repo_trust');
 
+    // 3b. Re-trusting after .24hours/workspace.json updates interval/cooldown syncs latest repo values
+    writeFileSync(
+      join(repoDir, '.24hours', 'workspace.json'),
+      JSON.stringify(
+        {
+          advisorWatchdogEnabled: true,
+          advisorWatchdogIntervalSeconds: 90,
+          advisorWatchdogCooldownSeconds: 240,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const reTrustUpdatedRes = await fetch(`${daemon.url}/api/workspaces/${created.id}/trust-config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trust: true }),
+    });
+    expect(reTrustUpdatedRes.status).toBe(200);
+    const reTrustedUpdated = ((await reTrustUpdatedRes.json()) as { workspace: WorkspaceConfig })
+      .workspace;
+    expect(reTrustedUpdated.advisorWatchdogEnabled).toBe(true);
+    expect(reTrustedUpdated.advisorWatchdogIntervalSeconds).toBe(90);
+    expect(reTrustedUpdated.advisorWatchdogCooldownSeconds).toBe(240);
+    expect(daemon.advisorWatchdog.getScheduledIntervalMs(created.id)).toBe(90_000);
+
+    // 3c. Re-trusting after .24hours/workspace.json switches advisorWatchdogEnabled back to false disables it & stops timer
+    writeFileSync(
+      join(repoDir, '.24hours', 'workspace.json'),
+      JSON.stringify(
+        {
+          advisorWatchdogEnabled: false,
+          advisorWatchdogIntervalSeconds: 120,
+          advisorWatchdogCooldownSeconds: 600,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const reTrustFalseRes = await fetch(`${daemon.url}/api/workspaces/${created.id}/trust-config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trust: true }),
+    });
+    expect(reTrustFalseRes.status).toBe(200);
+    const reTrustedFalse = ((await reTrustFalseRes.json()) as { workspace: WorkspaceConfig })
+      .workspace;
+    expect(reTrustedFalse.advisorWatchdogEnabled).toBe(false);
+    expect(reTrustedFalse.advisorWatchdogIntervalSeconds).toBe(120);
+    expect(reTrustedFalse.advisorWatchdogCooldownSeconds).toBe(600);
+    expect(daemon.advisorWatchdog.hasTimer(created.id)).toBe(false);
+
+    // Restore advisorWatchdogEnabled: true in repo config and re-trust before testing revoke
+    writeFileSync(
+      join(repoDir, '.24hours', 'workspace.json'),
+      JSON.stringify(
+        {
+          advisorWatchdogEnabled: true,
+          advisorWatchdogIntervalSeconds: 45,
+          advisorWatchdogCooldownSeconds: 180,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const reTrustTrueRes = await fetch(`${daemon.url}/api/workspaces/${created.id}/trust-config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trust: true }),
+    });
+    expect(reTrustTrueRes.status).toBe(200);
+    expect(daemon.advisorWatchdog.hasTimer(created.id)).toBe(true);
+    expect(daemon.advisorWatchdog.getScheduledIntervalMs(created.id)).toBe(45_000);
+
     // 4. Revoking trust reverts repo_trust advisorWatchdogEnabled back to false & clears timer
     const revokeRes = await fetch(`${daemon.url}/api/workspaces/${created.id}/trust-config`, {
       method: 'POST',
@@ -229,11 +306,15 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     expect(revoked.advisorWatchdogEnabled).toBe(false);
     expect(daemon.advisorWatchdog.hasTimer(created.id)).toBe(false);
 
-    // 5. Explicit local override survives subsequent trust revocation
+    // 5. Explicit local override survives subsequent trust revocation and re-trust
     const localEnableRes = await fetch(`${daemon.url}/api/workspaces/${created.id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ advisorWatchdogEnabled: true }),
+      body: JSON.stringify({
+        advisorWatchdogEnabled: true,
+        advisorWatchdogIntervalSeconds: 75,
+        advisorWatchdogCooldownSeconds: 300,
+      }),
     });
     expect(localEnableRes.status).toBe(200);
     expect(daemon.advisorWatchdog.hasTimer(created.id)).toBe(true);
@@ -248,6 +329,33 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
       .workspace;
     expect(afterLocalRevoke.advisorWatchdogEnabled).toBe(true);
     expect(daemon.advisorWatchdog.hasTimer(created.id)).toBe(true);
+
+    // Re-trusting with a local override must not overwrite local enabled/interval/cooldown
+    writeFileSync(
+      join(repoDir, '.24hours', 'workspace.json'),
+      JSON.stringify(
+        {
+          advisorWatchdogEnabled: false,
+          advisorWatchdogIntervalSeconds: 180,
+          advisorWatchdogCooldownSeconds: 900,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const reTrustLocalRes = await fetch(`${daemon.url}/api/workspaces/${created.id}/trust-config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trust: true }),
+    });
+    expect(reTrustLocalRes.status).toBe(200);
+    const afterLocalReTrust = ((await reTrustLocalRes.json()) as { workspace: WorkspaceConfig })
+      .workspace;
+    expect(afterLocalReTrust.advisorWatchdogEnabled).toBe(true);
+    expect(afterLocalReTrust.advisorWatchdogIntervalSeconds).toBe(75);
+    expect(afterLocalReTrust.advisorWatchdogCooldownSeconds).toBe(300);
+    expect(daemon.advisorWatchdog.getScheduledIntervalMs(created.id)).toBe(75_000);
   });
 
   it('enforces all 6 guards strictly: disabled/stopped, silence >=60s, Draft Shield backoff, cooldown, actionable task rules, active vs stalled team panes, and human-blocking alerts', async () => {
@@ -332,6 +440,7 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     const lastAdvisorActivityMs = Math.max(
       Date.parse(daemon.ptyManager.getPaneState(advisorPane).startedAt ?? '0'),
       Date.parse(daemon.ptyManager.getPaneState(advisorPane).lastOutputAt ?? '0'),
+      daemon.ptyManager.getPaneIdleSinceMs(advisorPane.id) ?? 0,
     );
     fakeNowMs = lastAdvisorActivityMs + 59_999;
     expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
@@ -385,6 +494,14 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
       expect(readyWake.handoff.message).not.toContain(devInbox.title);
     }
 
+    // Wait briefly for deferred CR submit timer to flush so pending delivery clears cleanly
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
+
     // Guard 3: Cooldown blocks immediate re-wake and 599.999s re-wake
     expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
       outcome: 'skipped',
@@ -408,6 +525,12 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     daemon.store.updateWorkspace(ws.id, { mergeAuthority: 'either' });
     const eitherWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
     expect(eitherWake.outcome).toBe('woke');
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
 
     // Reset back to mergeAuthority='human' and test inbox explicitly assigned to Advisor
     daemon.store.updateWorkspace(ws.id, { mergeAuthority: 'human' });
@@ -424,6 +547,12 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
       expect(advisorInboxWake.actionableTaskIds).toEqual([advisorInbox.id]);
       expect(advisorInboxWake.handoff.message).toContain(`#${advisorInbox.seq} (inbox)`);
     }
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
 
     // Guard 5: Active dev or review pane (working && !stalled) MUST block waking Advisor
     const activeTask = daemon.store.createTask(ws.id, {
@@ -479,6 +608,12 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     }
 
     // Set Dev back to idle for Guard 6 tests
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
     daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
     fakeNowMs += 600_000;
 
@@ -514,6 +649,12 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     daemon.store.acknowledgeAlert(ws.id, escalatedAlert.id);
     const postAckWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
     expect(postAckWake.outcome).toBe('woke');
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
   });
 
   it('backs off cleanly during Draft Shield without consuming cooldown or corrupting subsequent delivery, and preserves cooldown across restarts', async () => {
@@ -646,7 +787,19 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     // Let deferred CR prompt-submit timer flush cleanly before daemon teardown
     await new Promise((resolve) => setTimeout(resolve, 150));
 
-    // Fresh AdvisorWatchdog instance (simulating daemon restart) honors persisted cooldown
+    // Fresh AdvisorWatchdog instance (simulating daemon restart) honors persisted cooldown even after >100 ordinary handoffs
+    for (let i = 0; i < 115; i += 1) {
+      daemon.store.createHandoff({
+        workspaceId: ws.id,
+        taskId: reviewTask.id,
+        fromRole: 'dev',
+        toPaneId: customPane.id,
+        toRole: 'custom',
+        kind: 'review_request',
+        message: `ordinary handoff #${i}`,
+        deliveryStatus: 'delivered',
+      });
+    }
     const restartedWatchdog = new AdvisorWatchdog({
       store: daemon.store,
       ptyManager: daemon.ptyManager,
@@ -659,6 +812,192 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
       outcome: 'skipped',
       reason: 'cooldown_active',
     });
+  });
+
+  it('enforces live PTY liveness, idleSinceMs after silent working->Stop, pending-delivery skip, and delivered-only cooldown/timeline accounting', async () => {
+    const root = createTempDir('24h-t27-r2-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    let fakeNowMs = Date.now();
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: false,
+      advisorWatchdogNow: () => fakeNowMs,
+      silenceIdleMs: 120,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'R2 Regression Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      draftWaitMs: 15_000,
+      advisorWatchdogEnabled: true,
+      advisorWatchdogCooldownSeconds: 600,
+      panes: [
+        makeQuietNodePane('Advisor', 'advisor', 0),
+        makeQuietNodePane('Dev', 'dev', 1),
+      ],
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const activeTask = daemon.store.createTask(ws.id, {
+      title: 'R2 guard verification',
+      status: 'active',
+    })!;
+
+    // 1a. Stopped Advisor with a late hook marking it 'idle' must NOT be treated as running
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'hook');
+    expect(daemon.ptyManager.isPaneRunning(advisorPane.id)).toBe(false);
+    fakeNowMs = Date.now() + 120_000;
+    expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+      outcome: 'skipped',
+      reason: 'no_running_advisor',
+    });
+
+    // 1b. Stopped Dev with a late hook marking it 'working' must NOT block a live idle Advisor
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'working', 'hook');
+    expect(daemon.ptyManager.isPaneRunning(devPane.id)).toBe(false);
+
+    // Start live Advisor PTY
+    daemon.ptyManager.startPane(ws.id, advisorPane.id);
+    expect(daemon.ptyManager.isPaneRunning(advisorPane.id)).toBe(true);
+    const startedAtMs = Date.parse(daemon.ptyManager.getPaneState(advisorPane).startedAt!);
+
+    // 2. Silent working -> Stop transition resets continuous idle timer to the transition timestamp
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'working', 'hook');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: advisorPane.id,
+      event: 'Stop',
+    });
+    const idleSinceMs = daemon.ptyManager.getPaneIdleSinceMs(advisorPane.id)!;
+    expect(idleSinceMs).toBeGreaterThan(startedAtMs);
+
+    // 1ms after Stop (even if startedAt + 60s were met), must skip as advisor_not_silent_long_enough
+    fakeNowMs = idleSinceMs + 1;
+    expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+      outcome: 'skipped',
+      reason: 'advisor_not_silent_long_enough',
+    });
+    fakeNowMs = idleSinceMs + 59_999;
+    expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+      outcome: 'skipped',
+      reason: 'advisor_not_silent_long_enough',
+    });
+
+    // 3. Only deliveryStatus === 'delivered' records cooldown & TaskEvent (queued/deferred/failed do NOT)
+    fakeNowMs = idleSinceMs + 60_000;
+    for (const [status, expectedReason] of [
+      ['queued', 'delivery_deferred'],
+      ['waiting_idle', 'delivery_deferred'],
+      ['waiting_draft_shield', 'draft_shield_active'],
+      ['failed', 'delivery_failed'],
+    ] as const) {
+      const stubOrchestrator = {
+        sendToPane: async () =>
+          daemon.store.createHandoff({
+            workspaceId: ws.id,
+            taskId: activeTask.id,
+            fromRole: 'daemon',
+            toPaneId: advisorPane.id,
+            toRole: 'advisor',
+            kind: 'patrol_wake',
+            message: `${ADVISOR_WATCHDOG_MESSAGE_PREFIX} simulated ${status}`,
+            deliveryStatus: status,
+          }),
+      };
+      const watchdog = new AdvisorWatchdog({
+        store: daemon.store,
+        ptyManager: daemon.ptyManager,
+        orchestrator: stubOrchestrator as unknown as typeof daemon.orchestrator,
+        schedulerEnabled: false,
+        now: () => fakeNowMs,
+      });
+
+      const res = await watchdog.tickWorkspace(ws.id);
+      expect(res).toMatchObject({ outcome: 'skipped', reason: expectedReason });
+      expect(watchdog.getLastWakeAtMs(ws.id)).toBeUndefined();
+      expect(
+        daemon.store.listTaskEvents(activeTask.id).filter((ev) => ev.actor === 'advisor-watchdog'),
+      ).toHaveLength(0);
+    }
+
+    // Also confirm none of those non-delivered DB handoffs falsely trigger persisted cooldown
+    expect(
+      daemon.store.getLatestAdvisorWatchdogWakeAt(ws.id, ADVISOR_WATCHDOG_MESSAGE_PREFIX),
+    ).toBeUndefined();
+
+    // 1c. Live Advisor with pending automated delivery/submit queue skips tick with advisor_delivery_pending
+    // Trigger a real wake -> immediately while its CR submit timer is active, next tick skips as advisor_delivery_pending
+    const liveWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+    expect(liveWake.outcome).toBe('woke');
+    if (daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id)) {
+      const whilePending = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(whilePending).toMatchObject({
+        outcome: 'skipped',
+        reason: 'advisor_delivery_pending',
+      });
+    }
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
+    // And verify an explicitly queued delivery (e.g., pending waitForIdle / draft shield via ptyManager) also skips cleanly
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'working', 'manual');
+    daemon.ptyManager.sendAutomatedMessage({
+      workspaceId: ws.id,
+      paneId: advisorPane.id,
+      handoffId: 'hof_pending_test',
+      text: 'existing queued handoff',
+      submit: true,
+      waitForIdle: true,
+      respectDraftShield: false,
+      onUpdate: () => {},
+    });
+    expect(daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id)).toBe(true);
+    // Force a mock idle state check while pending delivery exists
+    const fakePendingPty = {
+      listWorkspacePaneStates: () => [
+        {
+          ...daemon.ptyManager.getPaneState(advisorPane),
+          status: 'idle' as const,
+          lastOutputAt: undefined,
+          lastHumanInputAt: undefined,
+        },
+      ],
+      isPaneRunning: () => true,
+      hasPendingAutomatedDeliveries: () => true,
+      getPaneIdleSinceMs: () => idleSinceMs,
+    };
+    const pendingWatchdog = new AdvisorWatchdog({
+      store: daemon.store,
+      ptyManager: fakePendingPty as unknown as typeof daemon.ptyManager,
+      orchestrator: daemon.orchestrator,
+      schedulerEnabled: false,
+      now: () => fakeNowMs + 700_000,
+    });
+    expect(await pendingWatchdog.tickWorkspace(ws.id)).toMatchObject({
+      outcome: 'skipped',
+      reason: 'advisor_delivery_pending',
+    });
+    // Cleanly drain/cancel pending test delivery before teardown
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
   });
 
   it('syncs scheduler intervals on workspace PATCH/DELETE and tears down all timers cleanly on stop()', async () => {

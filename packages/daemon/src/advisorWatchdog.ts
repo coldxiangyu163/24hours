@@ -51,12 +51,14 @@ export type AdvisorWatchdogSkipReason =
   | 'no_running_advisor'
   | 'advisor_working'
   | 'advisor_not_idle'
+  | 'advisor_delivery_pending'
   | 'draft_shield_active'
   | 'advisor_not_silent_long_enough'
   | 'cooldown_active'
   | 'no_actionable_tasks'
   | 'team_working'
   | 'human_blocked_alert'
+  | 'delivery_deferred'
   | 'delivery_failed';
 
 export type AdvisorWatchdogTickResult =
@@ -113,11 +115,15 @@ function isPaneDraftShielded(
   return protectedUntilMs !== undefined && protectedUntilMs > nowMs;
 }
 
-function getPaneLastActivityMs(pane: PaneRuntimeState): number | undefined {
+function getPaneLastActivityMs(
+  pane: PaneRuntimeState,
+  idleSinceMs?: number,
+): number | undefined {
   const candidates = [
     parseTimestampMs(pane.lastOutputAt),
     parseTimestampMs(pane.lastHumanInputAt),
     parseTimestampMs(pane.startedAt),
+    idleSinceMs !== undefined && Number.isFinite(idleSinceMs) ? idleSinceMs : undefined,
   ].filter((value): value is number => value !== undefined);
   if (candidates.length === 0) return undefined;
   return Math.max(...candidates);
@@ -308,26 +314,47 @@ export class AdvisorWatchdog {
     }
   }
 
+  private isPaneAlive(pane: PaneRuntimeState): boolean {
+    if (pane.status === 'exited') return false;
+    if (typeof this.ptyManager.isPaneRunning === 'function') {
+      return this.ptyManager.isPaneRunning(pane.paneId);
+    }
+    return typeof pane.pid === 'number' && Number.isInteger(pane.pid) && pane.pid > 0;
+  }
+
+  private hasPendingDeliveries(paneId: string): boolean {
+    return typeof this.ptyManager.hasPendingAutomatedDeliveries === 'function'
+      ? this.ptyManager.hasPendingAutomatedDeliveries(paneId)
+      : false;
+  }
+
+  private getIdleSinceMs(paneId: string): number | undefined {
+    return typeof this.ptyManager.getPaneIdleSinceMs === 'function'
+      ? this.ptyManager.getPaneIdleSinceMs(paneId)
+      : undefined;
+  }
+
   private resolveLastWakeAtMs(workspaceId: string, nowMs: number): number | undefined {
     const inMemory = this.lastWakeAtMs.get(workspaceId);
-    if (inMemory !== undefined) return inMemory;
+    const persistedIso = this.store.getLatestAdvisorWatchdogWakeAt(
+      workspaceId,
+      ADVISOR_WATCHDOG_MESSAGE_PREFIX,
+    );
+    const persistedMs = parseTimestampMs(persistedIso);
+    const validPersistedMs =
+      persistedMs !== undefined && persistedMs <= nowMs ? persistedMs : undefined;
 
-    const recentHandoffs = this.store.listHandoffs(workspaceId, { limit: 100 });
-    for (const handoff of recentHandoffs) {
-      if (
-        handoff.fromRole === 'daemon' &&
-        handoff.kind === 'patrol_wake' &&
-        handoff.toRole === 'advisor' &&
-        handoff.deliveryStatus !== 'failed' &&
-        handoff.deliveryStatus !== 'cancelled' &&
-        handoff.message.startsWith(ADVISOR_WATCHDOG_MESSAGE_PREFIX)
-      ) {
-        const ts = parseTimestampMs(handoff.deliveredAt ?? handoff.createdAt);
-        if (ts !== undefined && ts <= nowMs) {
-          this.lastWakeAtMs.set(workspaceId, ts);
-          return ts;
-        }
+    if (inMemory !== undefined && validPersistedMs !== undefined) {
+      const latest = Math.max(inMemory, validPersistedMs);
+      if (latest > inMemory) {
+        this.lastWakeAtMs.set(workspaceId, latest);
       }
+      return latest;
+    }
+    if (inMemory !== undefined) return inMemory;
+    if (validPersistedMs !== undefined) {
+      this.lastWakeAtMs.set(workspaceId, validPersistedMs);
+      return validPersistedMs;
     }
     return undefined;
   }
@@ -342,7 +369,7 @@ export class AdvisorWatchdog {
 
     this.inFlight.add(workspaceId);
     try {
-      // Guard 1: Workspace enabled + running Advisor pane
+      // Guard 1: Workspace enabled + live running Advisor PTY pane
       const workspace = this.store.getWorkspace(workspaceId);
       if (!workspace) {
         return { outcome: 'skipped', workspaceId, reason: 'workspace_not_found' };
@@ -353,7 +380,7 @@ export class AdvisorWatchdog {
 
       const paneStates = this.ptyManager.listWorkspacePaneStates(workspaceId);
       const runningAdvisors = paneStates.filter(
-        (pane) => pane.role === 'advisor' && pane.status !== 'exited',
+        (pane) => pane.role === 'advisor' && this.isPaneAlive(pane),
       );
       if (runningAdvisors.length === 0) {
         return { outcome: 'skipped', workspaceId, reason: 'no_running_advisor' };
@@ -370,18 +397,24 @@ export class AdvisorWatchdog {
         return { outcome: 'skipped', workspaceId, reason: 'advisor_not_idle' };
       }
 
-      // Guard 2: Advisor idle/done, outside Draft Shield, and continuously silent >= 60s
+      // Guard 2: Advisor idle/done, outside Draft Shield, no pending deliveries, and continuously silent >= 60s
       const nowMs = this.now();
       const draftWaitMs = workspace.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
       const readyAdvisors: PaneRuntimeState[] = [];
       let blockedByDraftShield = false;
+      let blockedByPendingDelivery = false;
 
       for (const advisor of idleAdvisors) {
         if (isPaneDraftShielded(advisor, draftWaitMs, nowMs)) {
           blockedByDraftShield = true;
           continue;
         }
-        const lastActivityMs = getPaneLastActivityMs(advisor);
+        if (this.hasPendingDeliveries(advisor.paneId)) {
+          blockedByPendingDelivery = true;
+          continue;
+        }
+        const idleSinceMs = this.getIdleSinceMs(advisor.paneId);
+        const lastActivityMs = getPaneLastActivityMs(advisor, idleSinceMs);
         if (lastActivityMs === undefined || nowMs - lastActivityMs < this.silenceThresholdMs) {
           continue;
         }
@@ -392,12 +425,16 @@ export class AdvisorWatchdog {
         return {
           outcome: 'skipped',
           workspaceId,
-          reason: blockedByDraftShield ? 'draft_shield_active' : 'advisor_not_silent_long_enough',
+          reason: blockedByDraftShield
+            ? 'draft_shield_active'
+            : blockedByPendingDelivery
+              ? 'advisor_delivery_pending'
+              : 'advisor_not_silent_long_enough',
           advisorPaneId: idleAdvisors[0]?.paneId,
         };
       }
 
-      // Guard 3: Cooldown window since last actual watchdog wake
+      // Guard 3: Cooldown window since last actual delivered watchdog wake
       const cooldownSeconds =
         workspace.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
       const cooldownMs = cooldownSeconds * 1000;
@@ -437,7 +474,7 @@ export class AdvisorWatchdog {
         };
       }
 
-      // Guard 5: No associated dev/review (or actionable-task-bound) pane actively working (unless stalled)
+      // Guard 5: No live associated dev/review (or actionable-task-bound) pane actively working (unless stalled)
       const actionableAssignedPaneIds = new Set(
         actionableTasks
           .map((task) => task.assignedPaneId)
@@ -452,7 +489,7 @@ export class AdvisorWatchdog {
           pane.role === 'review' ||
           actionableAssignedPaneIds.has(pane.paneId) ||
           (pane.activeTaskId !== undefined && actionableTaskIds.has(pane.activeTaskId));
-        return isAssociated && pane.status === 'working' && !pane.stalled;
+        return isAssociated && this.isPaneAlive(pane) && pane.status === 'working' && !pane.stalled;
       });
 
       if (workingAssociatedPanes.length > 0) {
@@ -511,14 +548,23 @@ export class AdvisorWatchdog {
         };
       }
 
-      if (handoff.deliveryStatus === 'failed' || handoff.deliveryStatus === 'cancelled') {
+      // Only record cooldown & task timeline event when delivery actually succeeded ('delivered')
+      if (handoff.deliveryStatus !== 'delivered') {
+        const reason: AdvisorWatchdogSkipReason =
+          handoff.deliveryStatus === 'waiting_draft_shield'
+            ? 'draft_shield_active'
+            : handoff.deliveryStatus === 'failed' || handoff.deliveryStatus === 'cancelled'
+              ? 'delivery_failed'
+              : 'delivery_deferred';
         return {
           outcome: 'skipped',
           workspaceId,
-          reason: 'delivery_failed',
+          reason,
           advisorPaneId: selectedAdvisor.paneId,
           handoff,
-          error: handoff.deliveryError ?? handoff.error ?? `Delivery ${handoff.deliveryStatus}`,
+          ...(reason === 'delivery_failed'
+            ? { error: handoff.deliveryError ?? handoff.error ?? `Delivery ${handoff.deliveryStatus}` }
+            : {}),
         };
       }
 

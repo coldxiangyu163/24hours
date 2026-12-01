@@ -126,7 +126,6 @@ export function GuardrailsSection() {
   const [advisorWatchdogEnabled, setAdvisorWatchdogEnabled] = useState(
     () => activeWorkspace?.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED,
   );
-  const [advisorWatchdogEnabledDirty, setAdvisorWatchdogEnabledDirty] = useState(false);
   const [advisorWatchdogIntervalText, setAdvisorWatchdogIntervalText] = useState(() =>
     String(
       activeWorkspace?.advisorWatchdogIntervalSeconds ??
@@ -167,7 +166,6 @@ export function GuardrailsSection() {
     setStallTimeoutDirty(false);
     setAutoStartPanes(ws.autoStartPanes);
     setAdvisorWatchdogEnabled(ws.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED);
-    setAdvisorWatchdogEnabledDirty(false);
     setAdvisorWatchdogIntervalText(
       String(ws.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS),
     );
@@ -348,6 +346,10 @@ export function GuardrailsSection() {
           ? 0
           : Math.max(1_000, Math.round(parsedStallMinutes * 60_000));
 
+      const initialAdvisorWatchdogEnabled =
+        activeWorkspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+      const advisorWatchdogEnabledChanged =
+        advisorWatchdogEnabled !== initialAdvisorWatchdogEnabled;
       const initialAdvisorWatchdogInterval =
         activeWorkspace.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
       const initialAdvisorWatchdogCooldown =
@@ -363,18 +365,18 @@ export function GuardrailsSection() {
           : {}),
         shortTmpDirEnabled,
         ...(blockGitPushDirty ? { blockGitPush } : {}),
-        ...(advisorWatchdogEnabledDirty ? { advisorWatchdogEnabled } : {}),
+        ...(advisorWatchdogEnabledChanged ? { advisorWatchdogEnabled } : {}),
         ...(advisorWatchdogEnabled &&
         advisorWatchdogIntervalValid &&
         parsedAdvisorWatchdogInterval !== null &&
-        (advisorWatchdogEnabledDirty ||
+        (advisorWatchdogEnabledChanged ||
           parsedAdvisorWatchdogInterval !== initialAdvisorWatchdogInterval)
           ? { advisorWatchdogIntervalSeconds: parsedAdvisorWatchdogInterval }
           : {}),
         ...(advisorWatchdogEnabled &&
         advisorWatchdogCooldownValid &&
         parsedAdvisorWatchdogCooldown !== null &&
-        (advisorWatchdogEnabledDirty ||
+        (advisorWatchdogEnabledChanged ||
           parsedAdvisorWatchdogCooldown !== initialAdvisorWatchdogCooldown)
           ? { advisorWatchdogCooldownSeconds: parsedAdvisorWatchdogCooldown }
           : {}),
@@ -786,10 +788,7 @@ export function GuardrailsSection() {
                 <Switch
                   data-testid="guardrails-advisor-watchdog-switch"
                   checked={advisorWatchdogEnabled}
-                  onChange={(checked) => {
-                    setAdvisorWatchdogEnabled(checked);
-                    setAdvisorWatchdogEnabledDirty(true);
-                  }}
+                  onChange={setAdvisorWatchdogEnabled}
                   aria-label={t('settings.policy.advisorWatchdog')}
                 />
               </div>

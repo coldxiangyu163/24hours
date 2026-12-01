@@ -204,6 +204,45 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
     expect(secondPayload.advisorWatchdogEnabled).toBe(false);
   });
 
+  it('omits advisorWatchdogEnabled after toggling on then back off and saving an unrelated edit (preserves default source)', async () => {
+    const updateWorkspaceMock = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: makeWorkspace({
+        advisorWatchdogEnabled: false,
+      }),
+      updateWorkspace: updateWorkspaceMock,
+    });
+
+    await act(async () => root.render(createElement(GuardrailsSection)));
+
+    const watchdogSwitch = get<HTMLButtonElement>('guardrails-advisor-watchdog-switch');
+    // Toggle ON then back OFF -> final value still equals initial value (false)
+    await act(async () => {
+      watchdogSwitch.click();
+    });
+    expect(watchdogSwitch.getAttribute('aria-checked')).toBe('true');
+    await act(async () => {
+      watchdogSwitch.click();
+    });
+    expect(watchdogSwitch.getAttribute('aria-checked')).toBe('false');
+
+    // Edit an unrelated field and save
+    await act(async () => {
+      setInputValue(get<HTMLInputElement>('guardrails-branch-input'), 'develop');
+    });
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+
+    expect(updateWorkspaceMock).toHaveBeenCalledTimes(1);
+    const payload = updateWorkspaceMock.mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload.defaultBranch).toBe('develop');
+    expect('advisorWatchdogEnabled' in payload).toBe(false);
+    expect('advisorWatchdogIntervalSeconds' in payload).toBe(false);
+    expect('advisorWatchdogCooldownSeconds' in payload).toBe(false);
+  });
+
   it('surfaces enablesAdvisorWatchdog in formatPausedRepoConfigFields and UntrustedRepoConfigBanner (en & zh-CN)', async () => {
     const summary: RepoConfigTrustSummary = {
       hasVerifyCommands: false,

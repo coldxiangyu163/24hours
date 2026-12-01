@@ -1119,14 +1119,33 @@ export class DaemonStore {
           ? 'repo_trust'
           : currentWorktreeSetupCommandSource;
 
-        const applyRepoAdvisorWatchdog =
-          repoCfg?.advisorWatchdogEnabled === true && currentAdvisorWatchdogSource !== 'local';
-        const nextAdvisorWatchdogEnabled = applyRepoAdvisorWatchdog
-          ? true
-          : (existing.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED);
-        const nextAdvisorWatchdogSource = applyRepoAdvisorWatchdog
-          ? 'repo_trust'
-          : currentAdvisorWatchdogSource;
+        let nextAdvisorWatchdogEnabled =
+          existing.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+        let nextAdvisorWatchdogSource = currentAdvisorWatchdogSource;
+        let nextAdvisorWatchdogIntervalSeconds =
+          existing.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
+        let nextAdvisorWatchdogCooldownSeconds =
+          existing.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
+
+        if (currentAdvisorWatchdogSource !== 'local') {
+          if (repoCfg?.advisorWatchdogEnabled === true) {
+            nextAdvisorWatchdogEnabled = true;
+            nextAdvisorWatchdogSource = 'repo_trust';
+          } else if (
+            repoCfg?.advisorWatchdogEnabled === false ||
+            currentAdvisorWatchdogSource === 'repo_trust'
+          ) {
+            nextAdvisorWatchdogEnabled = false;
+            nextAdvisorWatchdogSource = 'default';
+          }
+
+          if (isValidAdvisorWatchdogIntervalSeconds(repoCfg?.advisorWatchdogIntervalSeconds)) {
+            nextAdvisorWatchdogIntervalSeconds = repoCfg.advisorWatchdogIntervalSeconds;
+          }
+          if (isValidAdvisorWatchdogCooldownSeconds(repoCfg?.advisorWatchdogCooldownSeconds)) {
+            nextAdvisorWatchdogCooldownSeconds = repoCfg.advisorWatchdogCooldownSeconds;
+          }
+        }
 
         this.db
           .prepare(
@@ -1141,6 +1160,8 @@ export class DaemonStore {
                  worktree_setup_command_source = ?,
                  advisor_watchdog_enabled = ?,
                  advisor_watchdog_enabled_source = ?,
+                 advisor_watchdog_interval_seconds = ?,
+                 advisor_watchdog_cooldown_seconds = ?,
                  updated_at = ?
              WHERE id = ?`,
           )
@@ -1153,6 +1174,8 @@ export class DaemonStore {
             nextWorktreeSetupCommandSource,
             nextAdvisorWatchdogEnabled ? 1 : 0,
             nextAdvisorWatchdogSource,
+            nextAdvisorWatchdogIntervalSeconds,
+            nextAdvisorWatchdogCooldownSeconds,
             now,
             workspaceId,
           );
@@ -2159,6 +2182,33 @@ export class DaemonStore {
       .prepare('SELECT * FROM handoffs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?')
       .all(workspaceId, limit) as Row[];
     return rows.map((row) => this.mapHandoff(row));
+  }
+
+  /**
+   * Queries the timestamp of the most recent delivered Advisor watchdog wake in a workspace
+   * directly in SQLite so ordinary handoff volume never truncates cooldown persistence.
+   */
+  getLatestAdvisorWatchdogWakeAt(
+    workspaceId: string,
+    messagePrefix: string,
+  ): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(delivered_at, created_at) AS wake_at
+         FROM handoffs
+         WHERE workspace_id = ?
+           AND from_role = 'daemon'
+           AND kind = 'patrol_wake'
+           AND to_role = 'advisor'
+           AND delivery_status = 'delivered'
+           AND substr(message, 1, ?) = ?
+         ORDER BY COALESCE(delivered_at, created_at) DESC
+         LIMIT 1`,
+      )
+      .get(workspaceId, messagePrefix.length, messagePrefix) as
+      | { wake_at: string | null }
+      | undefined;
+    return row?.wake_at ?? undefined;
   }
 
   // --- Patrols & Patrol Runs ---
