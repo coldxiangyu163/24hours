@@ -680,6 +680,8 @@ interface PaneSession {
   lastLaunch?: { seq: number; cwd: string };
   worktreePath: string | null;
   activeBranchName?: string;
+  activeShortTmpDir?: string;
+  activeShortTmpLeaseId?: string;
   lastExplicitStatusAtMs: number;
   lastPromptSubmitAtMs: number;
   lastResizeAtMs: number;
@@ -1473,6 +1475,7 @@ export class PtyManager {
     opts: { cwd: string; taskId?: string },
   ): Record<string, string> {
     const blockGitPush = workspace.blockGitPush !== false;
+    this.assertGitPushGuardReady(blockGitPush);
     const shortTmpDirEnabled = workspace.shortTmpDirEnabled !== false;
     const shortTmpDir =
       shortTmpDirEnabled && opts.taskId
@@ -2357,6 +2360,14 @@ export class PtyManager {
     session: PaneSession,
     cwd: string,
   ): Record<string, string> {
+    return this.buildPaneEnvWithMeta(pane, session, cwd).env;
+  }
+
+  private buildPaneEnvWithMeta(
+    pane: PaneConfig,
+    session: PaneSession,
+    cwd: string,
+  ): { env: Record<string, string>; shortTmpDir?: string } {
     const preset = getAdapterPreset(pane.adapterId);
     const workspace = this.store.getWorkspace(pane.workspaceId);
     const blockGitPush = workspace?.blockGitPush !== false;
@@ -2429,7 +2440,20 @@ export class PtyManager {
         Array.from(pushUrlKeys),
       );
     }
-    return injectManagedShellEnv(withGitGuard, this.managedShellInit, this.cliBinDir, this.platform);
+    return {
+      env: injectManagedShellEnv(withGitGuard, this.managedShellInit, this.cliBinDir, this.platform),
+      shortTmpDir,
+    };
+  }
+
+  private releaseSessionShortTmpDir(session: PaneSession): void {
+    if (session.activeShortTmpDir && session.activeShortTmpLeaseId) {
+      const dir = session.activeShortTmpDir;
+      const leaseId = session.activeShortTmpLeaseId;
+      session.activeShortTmpDir = undefined;
+      session.activeShortTmpLeaseId = undefined;
+      this.shortTmpDirManager.releaseDir(dir, leaseId);
+    }
   }
 
   private hasSiblingPaneInSameCwd(pane: PaneConfig, resolvedCwd: string): boolean {
@@ -2598,7 +2622,7 @@ export class PtyManager {
       session.logFilePath = undefined;
     }
 
-    const baseEnv = this.buildPaneEnv(pane, session, cwd);
+    const { env: baseEnv, shortTmpDir } = this.buildPaneEnvWithMeta(pane, session, cwd);
     const shellWired = applyManagedShellInit(
       spawnSpec.command,
       spawnSpec.args,
@@ -2637,6 +2661,14 @@ export class PtyManager {
     this.disposeMirror(session);
     session.mirror = mirror;
 
+    this.releaseSessionShortTmpDir(session);
+    const shortTmpLeaseId = shortTmpDir ? `${pane.id}:${launchSeq}` : undefined;
+    if (shortTmpDir && shortTmpLeaseId) {
+      this.shortTmpDirManager.acquireDir(shortTmpDir, shortTmpLeaseId);
+      session.activeShortTmpDir = shortTmpDir;
+      session.activeShortTmpLeaseId = shortTmpLeaseId;
+    }
+
     session.hasLaunchedBefore = true;
     session.lastLaunch = { seq: launchSeq, cwd };
 
@@ -2672,6 +2704,13 @@ export class PtyManager {
     });
 
     proc.onExit(({ exitCode }) => {
+      if (shortTmpDir && shortTmpLeaseId) {
+        if (session.activeShortTmpLeaseId === shortTmpLeaseId) {
+          session.activeShortTmpDir = undefined;
+          session.activeShortTmpLeaseId = undefined;
+        }
+        this.shortTmpDirManager.releaseDir(shortTmpDir, shortTmpLeaseId);
+      }
       if (session.ptyProcess !== proc) return;
       this.handlePtyExit(session, exitCode);
     });
@@ -2967,6 +3006,7 @@ export class PtyManager {
 
     // Final capture in case the CLI flushed session logs right as it exited
     this.capturePaneSessionFromLog(session);
+    this.releaseSessionShortTmpDir(session);
     this.shortTmpDirManager.cleanupPaneTmpDir(workspaceId, paneId);
 
     session.state.pid = undefined;
@@ -3035,6 +3075,7 @@ export class PtyManager {
       } catch {
         // ignore
       }
+      this.releaseSessionShortTmpDir(session);
       this.cancelPendingDeliveries(session, 'Pane deleted');
       this.cancelStoppedQueue(session, 'Pane deleted');
       this.sessions.delete(paneId);

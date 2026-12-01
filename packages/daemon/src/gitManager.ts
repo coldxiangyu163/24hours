@@ -649,6 +649,80 @@ function isCanonicalPathStrictlyInside(candidate: string, canonicalRoot: string)
   return normCandidate.startsWith(prefix);
 }
 
+function isCanonicalPathEqualOrInside(candidate: string, canonicalRoot: string): boolean {
+  const isWin = process.platform === 'win32';
+  const normCandidate = isWin ? candidate.toLowerCase() : candidate;
+  const normRoot = isWin ? canonicalRoot.toLowerCase() : canonicalRoot;
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+/**
+ * Zero-copy worktree path cloner:
+ * - Linux: tries CoW `cp -a --reflink=always` first (Btrfs/XFS write isolation + zero extra blocks);
+ *   if unsupported (e.g. ext4), cleans partial output and falls back to `cp -al` hard-links
+ *   (never silently downgrading to full-byte copy on ext4), then Node recursive hard-link fallback.
+ * - macOS: tries APFS CoW `cp -cRP`, falling back to Node recursive hard-link.
+ * - Other platforms: uses Node `recursiveHardLinkOrCopy`.
+ */
+export async function cloneWorktreePathZeroCopy(
+  srcPath: string,
+  destPath: string,
+  wtRoot: string,
+  options: {
+    platform?: NodeJS.Platform;
+    execRunner?: (
+      file: string,
+      args: string[],
+      opts: { timeoutMs?: number },
+    ) => Promise<ExecFileCaptureResult>;
+    fallbackFn?: (src: string, dst: string) => void;
+  } = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const runExec = options.execRunner ?? execFileCapture;
+  const runFallback = options.fallbackFn ?? recursiveHardLinkOrCopy;
+
+  const cleanupPartial = () => {
+    if (!isCanonicalPathStrictlyInside(resolve(destPath), wtRoot)) return;
+    try {
+      lstatSync(destPath);
+      rmSync(destPath, { recursive: true, force: true });
+    } catch {
+      // ignore if already absent
+    }
+  };
+
+  if (platform === 'linux') {
+    const reflinkRes = await runExec('cp', ['-a', '--reflink=always', '--', srcPath, destPath], {
+      timeoutMs: 60_000,
+    });
+    if (reflinkRes.exitCode === 0) return;
+    cleanupPartial();
+
+    const hardlinkRes = await runExec('cp', ['-al', '--', srcPath, destPath], {
+      timeoutMs: 60_000,
+    });
+    if (hardlinkRes.exitCode === 0) return;
+    cleanupPartial();
+    runFallback(srcPath, destPath);
+    return;
+  }
+
+  if (platform === 'darwin') {
+    const cpRes = await runExec('cp', ['-cRP', '--', srcPath, destPath], {
+      timeoutMs: 60_000,
+    });
+    if (cpRes.exitCode === 0) return;
+    cleanupPartial();
+    runFallback(srcPath, destPath);
+    return;
+  }
+
+  runFallback(srcPath, destPath);
+}
+
 /**
  * Recursively hard-links a file or directory tree from `src` to `dst` using `lstatSync`
  * (never dereferencing symlinks). Relative symlinks (such as pnpm `node_modules/.pnpm`
@@ -1589,37 +1663,7 @@ export class GitManager {
     destPath: string,
     wtRoot: string,
   ): Promise<void> {
-    const cleanupPartial = () => {
-      if (!isCanonicalPathStrictlyInside(resolve(destPath), wtRoot)) return;
-      try {
-        lstatSync(destPath);
-        rmSync(destPath, { recursive: true, force: true });
-      } catch {
-        // ignore if already absent
-      }
-    };
-
-    if (process.platform === 'linux') {
-      const cpRes = await execFileCapture('cp', ['-al', '--', srcPath, destPath], {
-        timeoutMs: 60_000,
-      });
-      if (cpRes.exitCode === 0) return;
-      cleanupPartial();
-      recursiveHardLinkOrCopy(srcPath, destPath);
-      return;
-    }
-
-    if (process.platform === 'darwin') {
-      const cpRes = await execFileCapture('cp', ['-cRP', '--', srcPath, destPath], {
-        timeoutMs: 60_000,
-      });
-      if (cpRes.exitCode === 0) return;
-      cleanupPartial();
-      recursiveHardLinkOrCopy(srcPath, destPath);
-      return;
-    }
-
-    recursiveHardLinkOrCopy(srcPath, destPath);
+    await cloneWorktreePathZeroCopy(srcPath, destPath, wtRoot);
   }
 
   /**
@@ -1713,6 +1757,21 @@ export class GitManager {
           const realSrc = realpathSync.native(srcPath);
           if (!isCanonicalPathStrictlyInside(realSrc, repoRoot)) {
             const reason = `Resolved source path for "${relPath}" escapes repository root.`;
+            failedPaths.push({ path: relPath, reason });
+            this.emitWorktreePrepWarning(
+              workspace.id,
+              task,
+              `Worktree link path rejected: ${task.title}`,
+              `Rejected worktree link path "${relPath}": ${reason}`,
+              { kind: 'worktree_link_rejected', path: relPath, reason },
+            );
+            continue;
+          }
+          if (
+            isCanonicalPathEqualOrInside(wtRoot, realSrc) ||
+            isCanonicalPathEqualOrInside(realSrc, wtRoot)
+          ) {
+            const reason = `Source path "${relPath}" equals or contains the target worktree directory and cannot be linked into itself.`;
             failedPaths.push({ path: relPath, reason });
             this.emitWorktreePrepWarning(
               workspace.id,
@@ -1846,7 +1905,25 @@ export class GitManager {
     ) {
       let setupEnv: NodeJS.ProcessEnv;
       if (this.callbacks.buildWorktreeSetupEnv) {
-        setupEnv = this.callbacks.buildWorktreeSetupEnv(workspace, task, worktreePath);
+        try {
+          setupEnv = this.callbacks.buildWorktreeSetupEnv(workspace, task, worktreePath);
+        } catch (err: unknown) {
+          const reason = err instanceof Error ? err.message : String(err);
+          const code = err instanceof DaemonHttpError ? err.code : undefined;
+          this.emitWorktreePrepWarning(
+            workspace.id,
+            task,
+            `Worktree setup skipped: ${task.title}`,
+            `Skipped worktree setup command "${setupCommand.slice(0, 120)}": ${reason}`,
+            {
+              kind: 'worktree_setup_skipped',
+              command: setupCommand,
+              ...(code ? { code } : {}),
+              reason,
+            },
+          );
+          return;
+        }
       } else {
         setupEnv = { ...process.env };
         if (workspace.shortTmpDirEnabled !== false && this.callbacks.shortTmpDirManager) {

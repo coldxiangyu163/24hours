@@ -101,6 +101,8 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(host.textContent).toContain('Auto-isolate short TMPDIR');
     expect(host.textContent).toContain('Worktree Pre-warm Link Paths');
     expect(host.textContent).toContain('Worktree Setup Command');
+    expect(host.textContent).toContain('packages/app/node_modules');
+    expect(host.textContent).toContain('avoid writable build outputs');
 
     // Invalid paths show inline error and disable save
     for (const invalidVal of ['../secret', '/etc/passwd', '.git/hooks']) {
@@ -122,11 +124,12 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(host.textContent).toContain('自动隔离短 TMPDIR');
     expect(host.textContent).toContain('Worktree 预热硬链接路径');
     expect(host.textContent).toContain('Worktree 初始化命令');
+    expect(host.textContent).toContain('勿填可写构建产物');
     expect(get('guardrails-worktree-link-paths-error').textContent).toContain('无效的预热路径');
 
     // Fix to valid comma/newline-separated paths, set setup command, toggle short TMPDIR off
     await act(async () => {
-      setInputValue(linkPathsInput, 'node_modules, .venv\npackages/app/node_modules/');
+      setInputValue(linkPathsInput, 'node_modules, packages/shared/node_modules\npackages/app/node_modules/');
       setInputValue(setupInput, 'pnpm install --offline --frozen-lockfile');
       tmpSwitch.click();
     });
@@ -139,7 +142,11 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(updateWorkspaceMock).toHaveBeenCalledTimes(1);
     expect(updateWorkspaceMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        worktreeLinkPaths: ['node_modules', '.venv', 'packages/app/node_modules'],
+        worktreeLinkPaths: [
+          'node_modules',
+          'packages/shared/node_modules',
+          'packages/app/node_modules',
+        ],
         worktreeSetupCommand: 'pnpm install --offline --frozen-lockfile',
         shortTmpDirEnabled: false,
       }),

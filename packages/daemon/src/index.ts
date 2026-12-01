@@ -88,6 +88,7 @@ export {
 export type { PaneSnapshot } from './terminalMirror.js';
 export {
   GitManager,
+  cloneWorktreePathZeroCopy,
   parseGitPorcelainZ,
   parseUnifiedDiff,
   recursiveHardLinkOrCopy,
@@ -101,6 +102,7 @@ export {
   type WorktreeCleanupCheckResult,
 } from './gitManager.js';
 export {
+  MAX_SHORT_TMP_DIR_BYTES,
   ShortTmpDirManager,
   SHORT_TMP_DIR_NAME_PATTERN,
   resolveShortTmpBaseDir,

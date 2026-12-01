@@ -14,7 +14,9 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
 export const SHORT_TMP_DIR_NAME_PATTERN = /^24h-[0-9a-f]{6}$/;
+export const MAX_SHORT_TMP_DIR_BYTES = 32 as const;
 
+const SAMPLE_SHORT_TMP_DIR_NAME = '24h-000000';
 const MAX_CREATE_ATTEMPTS = 16;
 
 export interface ShortTmpDirManagerOptions {
@@ -40,9 +42,11 @@ function defaultIsWritableDir(dir: string): boolean {
 /**
  * Resolves the parent directory for 24hours short temporary directories:
  * - Explicit `options.baseDir` always wins (used for test isolation).
- * - On macOS (`darwin`), when `env.TMPDIR` is not explicitly set and `/tmp` is writable,
- *   prefers `/tmp` to avoid `/var/folders/...` exceeding 49 chars (Chromium AF_UNIX 108-byte limit).
- * - On other platforms (or when `TMPDIR` is explicitly set), uses the platform temp directory.
+ * - On POSIX platforms (`platform !== 'win32'`), when the inherited/default temp directory
+ *   combined with `/24h-xxxxxx` exceeds `MAX_SHORT_TMP_DIR_BYTES` (32 UTF-8 bytes — e.g.
+ *   macOS launchd `/var/folders/.../T/` or deep cache paths) and `/tmp` is writable,
+ *   automatically prefers `/tmp` to avoid Chromium/Electron AF_UNIX 108-byte socket failures.
+ * - Otherwise uses the inherited/platform temp directory.
  */
 export function resolveShortTmpBaseDir(options: ShortTmpDirManagerOptions = {}): string {
   if (options.baseDir && options.baseDir.trim().length > 0) {
@@ -53,27 +57,27 @@ export function resolveShortTmpBaseDir(options: ShortTmpDirManagerOptions = {}):
   const env = options.env ?? process.env;
   const isWritable = options.isWritableDir ?? defaultIsWritableDir;
 
-  if (platform === 'darwin') {
-    const explicitTmp = typeof env.TMPDIR === 'string' ? env.TMPDIR.trim() : '';
-    if (!explicitTmp && isWritable('/tmp')) {
-      return '/tmp';
-    }
-    if (explicitTmp) {
-      return resolve(explicitTmp);
-    }
-  }
-
+  let candidate = '';
   if (options.env && options.env !== process.env) {
-    const candidate =
+    const raw =
       platform === 'win32'
         ? env.TEMP || env.TMP || env.TMPDIR
         : env.TMPDIR || env.TMP || env.TEMP;
-    if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return resolve(candidate.trim());
+    candidate = typeof raw === 'string' && raw.trim().length > 0 ? resolve(raw.trim()) : '';
+  } else {
+    candidate = resolve(tmpdir());
+  }
+
+  if (platform !== 'win32') {
+    const projectedBytes = candidate
+      ? Buffer.byteLength(join(candidate, SAMPLE_SHORT_TMP_DIR_NAME), 'utf8')
+      : Number.POSITIVE_INFINITY;
+    if ((!candidate || projectedBytes > MAX_SHORT_TMP_DIR_BYTES) && isWritable('/tmp')) {
+      return '/tmp';
     }
   }
 
-  return tmpdir();
+  return candidate || resolve(tmpdir());
 }
 
 function normalizePathForCompare(p: string, platform: NodeJS.Platform): string {
@@ -90,6 +94,8 @@ export class ShortTmpDirManager {
   readonly platform: NodeJS.Platform;
 
   private readonly createdDirs = new Set<string>();
+  private readonly leases = new Map<string, Set<string>>();
+  private readonly deferredCleanupDirs = new Set<string>();
   private readonly taskDirs = new Map<string, string>();
   private readonly paneDirs = new Map<string, string>();
   private readonly workspaceTaskKeys = new Map<string, Set<string>>();
@@ -241,8 +247,43 @@ export class ShortTmpDirManager {
     return [...this.createdDirs];
   }
 
+  /** Registers an active process lease on `dirPath` so cleanup is deferred while in use. */
+  acquireDir(dirPath: string, ownerId: string): void {
+    if (!this.createdDirs.has(dirPath)) return;
+    let holders = this.leases.get(dirPath);
+    if (!holders) {
+      holders = new Set();
+      this.leases.set(dirPath, holders);
+    }
+    holders.add(ownerId);
+  }
+
+  /**
+   * Releases an active process lease on `dirPath`. If cleanup was deferred while this
+   * directory was in use and no active leases remain, immediately deletes it safely.
+   */
+  releaseDir(dirPath: string, ownerId: string): boolean {
+    const holders = this.leases.get(dirPath);
+    if (holders) {
+      holders.delete(ownerId);
+      if (holders.size === 0) {
+        this.leases.delete(dirPath);
+      }
+    }
+    if (this.deferredCleanupDirs.has(dirPath) && !this.isDirInUse(dirPath)) {
+      return this.cleanupDir(dirPath, { force: true });
+    }
+    return false;
+  }
+
+  isDirInUse(dirPath: string): boolean {
+    return (this.leases.get(dirPath)?.size ?? 0) > 0;
+  }
+
   private removeFromIndex(dirPath: string): void {
     this.createdDirs.delete(dirPath);
+    this.leases.delete(dirPath);
+    this.deferredCleanupDirs.delete(dirPath);
     for (const [k, v] of this.taskDirs.entries()) {
       if (v === dirPath) {
         this.taskDirs.delete(k);
@@ -269,9 +310,17 @@ export class ShortTmpDirManager {
    * 2. Basename strictly matches `/^24h-[0-9a-f]{6}$/`;
    * 3. Canonical parent (`realpathSync(dirname)`) equals canonical `baseDir`;
    * 4. `lstatSync(dirPath)` is a real directory (not a symlink) owned by current uid on POSIX.
+   *
+   * When active PTY leases still reference `dirPath` and `options.force` is not set,
+   * deletion is deferred until the last active holder exits/restarts or daemon shutdown.
    */
-  cleanupDir(dirPath: string): boolean {
+  cleanupDir(dirPath: string, options: { force?: boolean } = {}): boolean {
     if (!this.createdDirs.has(dirPath)) {
+      return false;
+    }
+
+    if (!options.force && this.isDirInUse(dirPath)) {
+      this.deferredCleanupDirs.add(dirPath);
       return false;
     }
 
@@ -341,11 +390,13 @@ export class ShortTmpDirManager {
   cleanupAll(): number {
     let cleaned = 0;
     for (const dir of [...this.createdDirs]) {
-      if (this.cleanupDir(dir)) {
+      if (this.cleanupDir(dir, { force: true })) {
         cleaned += 1;
       }
     }
     this.createdDirs.clear();
+    this.leases.clear();
+    this.deferredCleanupDirs.clear();
     this.taskDirs.clear();
     this.paneDirs.clear();
     this.workspaceTaskKeys.clear();

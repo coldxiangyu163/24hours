@@ -122,7 +122,7 @@ export const SETTINGS_EN = {
     'Isolate coding panes in a dedicated Git worktree per task branch.',
   'settings.policy.worktreeLinkPaths': 'Worktree Pre-warm Link Paths',
   'settings.policy.worktreeLinkPathsHint':
-    'Repository-relative POSIX paths (comma or newline separated, max 20) hard-linked into newly created worktrees without copying bytes (e.g. node_modules, .venv).',
+    'Repository-relative POSIX paths (comma or newline separated, max 20) for relocatable dependency directories (e.g. node_modules, packages/app/node_modules). Uses CoW reflink when supported or hard-links; avoid writable build outputs (e.g. dist) or path-bound .venv (create via Worktree Setup Command instead).',
   'settings.policy.worktreeLinkPathsPlaceholder': 'node_modules',
   'settings.policy.worktreeLinkPathInvalid': 'Invalid link path: {detail}',
   'settings.policy.worktreeSetupCommand': 'Worktree Setup Command',

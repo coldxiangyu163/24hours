@@ -17,11 +17,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   CliScanner,
   LATEST_SCHEMA_VERSION,
+  MAX_SHORT_TMP_DIR_BYTES,
   PtyManager,
   SHORT_TMP_DIR_NAME_PATTERN,
   ShortTmpDirManager,
   DaemonStore,
   GitManager,
+  cloneWorktreePathZeroCopy,
   listSchemaMigrations,
   openDaemonDatabase,
   recursiveHardLinkOrCopy,
@@ -111,7 +113,7 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
       const task = store.createTask(ws.id, { title: 'Pre-warm deps test' });
       const { worktreePath } = await gitManager.ensureTaskWorktree(ws, task);
 
-      // 1. Inode shared for hard-linked files (zero extra disk blocks)
+      // 1. Pre-warmed files exist with identical content; supports both CoW (independent inode + write isolation) and hard-link (shared inode)
       const wtPnpmFile = join(
         worktreePath,
         'node_modules',
@@ -122,11 +124,23 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
         'index.js',
       );
       expect(existsSync(wtPnpmFile)).toBe(true);
-      expect(statSync(wtPnpmFile).ino).toBe(statSync(pnpmFile).ino);
+      expect(readFileSync(wtPnpmFile, 'utf8')).toBe('export const ok = true;\n');
+      const mainIno = statSync(pnpmFile).ino;
+      const wtIno = statSync(wtPnpmFile).ino;
+      if (wtIno !== mainIno) {
+        // CoW filesystem (e.g. Btrfs/XFS reflink): modifying worktree file must not mutate main checkout
+        writeFileSync(wtPnpmFile, 'export const ok = false;\n', 'utf8');
+        expect(readFileSync(pnpmFile, 'utf8')).toBe('export const ok = true;\n');
+      } else {
+        expect(wtIno).toBe(mainIno);
+      }
 
       const wtSubFile = join(worktreePath, 'packages', 'app', 'node_modules', 'mod.txt');
       expect(existsSync(wtSubFile)).toBe(true);
-      expect(statSync(wtSubFile).ino).toBe(statSync(subFile).ino);
+      expect(readFileSync(wtSubFile, 'utf8')).toBe('sub-pkg-data\n');
+      if (statSync(wtSubFile).ino === statSync(subFile).ino) {
+        expect(statSync(wtSubFile).ino).toBe(statSync(subFile).ino);
+      }
 
       // 2. Relative symlinks preserved verbatim (not dereferenced)
       const wtPkgLink = join(worktreePath, 'node_modules', 'demo');
@@ -166,6 +180,43 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
       ).toBe('export const ok = true;\n');
       expect(lstatSync(join(fallbackDst, 'demo')).isSymbolicLink()).toBe(true);
       expect(readlinkSync(join(fallbackDst, 'demo'))).toBe('.pnpm/demo@1.0.0/node_modules/demo');
+
+      // 6. Linux CoW reflink-first -> hard-link fallback order (never plain full-byte cp on ext4)
+      const linuxReflinkCalls: string[][] = [];
+      let fallbackUsed = false;
+      await cloneWorktreePathZeroCopy('/repo/node_modules', '/wt/node_modules', '/wt', {
+        platform: 'linux',
+        execRunner: async (_file, args) => {
+          linuxReflinkCalls.push(args);
+          return { stdout: '', stderr: '', exitCode: 0 };
+        },
+        fallbackFn: () => {
+          fallbackUsed = true;
+        },
+      });
+      expect(linuxReflinkCalls).toEqual([
+        ['-a', '--reflink=always', '--', '/repo/node_modules', '/wt/node_modules'],
+      ]);
+      expect(fallbackUsed).toBe(false);
+
+      const linuxExt4Calls: string[][] = [];
+      await cloneWorktreePathZeroCopy('/repo/node_modules', '/wt/node_modules', '/wt', {
+        platform: 'linux',
+        execRunner: async (_file, args) => {
+          linuxExt4Calls.push(args);
+          return args.includes('--reflink=always')
+            ? { stdout: '', stderr: 'Operation not supported', exitCode: 1 }
+            : { stdout: '', stderr: '', exitCode: 0 };
+        },
+        fallbackFn: () => {
+          fallbackUsed = true;
+        },
+      });
+      expect(linuxExt4Calls).toEqual([
+        ['-a', '--reflink=always', '--', '/repo/node_modules', '/wt/node_modules'],
+        ['-al', '--', '/repo/node_modules', '/wt/node_modules'],
+      ]);
+      expect(fallbackUsed).toBe(false);
     } finally {
       db.close();
     }
@@ -211,6 +262,8 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
           'escape_dir',
           'escape_dir/secret.txt',
           'sub/escape_file',
+          '.24hours',
+          '.24hours/worktrees',
         ],
       };
 
@@ -220,9 +273,17 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
       expect(existsSync(join(worktreePath, 'escape_dir', 'secret.txt'))).toBe(false);
       expect(existsSync(join(worktreePath, 'sub', 'escape_file'))).toBe(false);
       expect(existsSync(join(worktreePath, 'outside-secret'))).toBe(false);
+      expect(existsSync(join(worktreePath, '.24hours'))).toBe(false);
       expect(readFileSync(join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET\n');
-      expect(createdAlerts.length).toBeGreaterThanOrEqual(7);
+      expect(createdAlerts.length).toBeGreaterThanOrEqual(9);
       expect(store.listAlerts(ws.id).every((a) => a.severity === 'warning')).toBe(true);
+      const taskEvents = store.listTaskEvents(task.id);
+      expect(
+        taskEvents.some(
+          (ev) =>
+            ev.payload?.kind === 'worktree_link_rejected' && ev.payload?.path === '.24hours',
+        ),
+      ).toBe(true);
     } finally {
       db.close();
     }
@@ -507,7 +568,8 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
   });
 
   it('allocates short 0700 TMPDIR (<32 chars under /tmp), injects/respects toggle in PTY env, enforces 4-point cleanup safety, and cleans up across all 4 lifecycle triggers', async () => {
-    // 1. macOS /tmp preference (without explicit TMPDIR)
+    // 1. POSIX /tmp fallback whenever projected <base>/24h-xxxxxx exceeds MAX_SHORT_TMP_DIR_BYTES (32 UTF-8 bytes)
+    expect(MAX_SHORT_TMP_DIR_BYTES).toBe(32);
     expect(
       resolveShortTmpBaseDir({
         platform: 'darwin',
@@ -518,10 +580,46 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
     expect(
       resolveShortTmpBaseDir({
         platform: 'darwin',
+        env: { TMPDIR: '/var/folders/ab/cdef0123456789abcdef0123456789/T/' },
+        isWritableDir: (d) => d === '/tmp',
+      }),
+    ).toBe('/tmp');
+    expect(
+      resolveShortTmpBaseDir({
+        platform: 'linux',
+        env: { TMPDIR: '/home/user/.cache/24h-long-project-cache/tmp' },
+        isWritableDir: (d) => d === '/tmp',
+      }),
+    ).toBe('/tmp');
+    expect(
+      resolveShortTmpBaseDir({
+        platform: 'linux',
+        env: { TMPDIR: '/tmp/中文长目录路径测试超过字节上限' },
+        isWritableDir: (d) => d === '/tmp',
+      }),
+    ).toBe('/tmp');
+    expect(
+      resolveShortTmpBaseDir({
+        platform: 'darwin',
         env: { TMPDIR: '/custom/tmp' },
         isWritableDir: () => true,
       }),
     ).toBe('/custom/tmp');
+    expect(
+      resolveShortTmpBaseDir({
+        platform: 'linux',
+        env: { TMPDIR: '/dev/shm' },
+        isWritableDir: () => true,
+      }),
+    ).toBe('/dev/shm');
+    expect(
+      resolveShortTmpBaseDir({
+        baseDir: '/explicit/very/long/isolated/test/directory',
+        platform: 'linux',
+        env: { TMPDIR: '/var/folders/ab/cdef0123456789/T/' },
+        isWritableDir: () => true,
+      }),
+    ).toBe('/explicit/very/long/isolated/test/directory');
 
     // 2. Real /tmp allocation: total length < 32, pattern 24h-[0-9a-f]{6}, mode 0700
     if (process.platform !== 'win32' && existsSync('/tmp')) {
@@ -793,6 +891,174 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
       expect(SHORT_TMP_DIR_NAME_PATTERN.test(basename(winEnv.TMPDIR!))).toBe(true);
     } finally {
       winPty.stopAll();
+      winDb.close();
+    }
+  });
+
+  it('defers task TMPDIR deletion while active PTYs still hold leases and skips Windows worktreeSetupCommand when git push guard is unavailable', async () => {
+    const root = createTempDir('24h-t26-r2-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    const shortTmpBase = join(root, 'stmp');
+    initGitRepo(repoDir);
+
+    // 1. Multi-lease unit check on ShortTmpDirManager
+    const leaseMgr = new ShortTmpDirManager({ baseDir: join(root, 'lease-base') });
+    const sharedDir = leaseMgr.ensureTaskTmpDir('ws_lease', 'task_lease');
+    leaseMgr.acquireDir(sharedDir, 'pane_1:1');
+    leaseMgr.acquireDir(sharedDir, 'pane_2:1');
+    expect(leaseMgr.cleanupTaskTmpDir('ws_lease', 'task_lease')).toBe(false);
+    expect(existsSync(sharedDir)).toBe(true);
+    expect(leaseMgr.releaseDir(sharedDir, 'pane_1:1')).toBe(false);
+    expect(existsSync(sharedDir)).toBe(true);
+    expect(leaseMgr.releaseDir(sharedDir, 'pane_2:1')).toBe(true);
+    expect(existsSync(sharedDir)).toBe(false);
+
+    // 2. Live PTY bound to a task: deleting task defers TMPDIR cleanup so running pane writes without ENOENT, then reclaims on exit
+    const handle = await startDaemonServer({
+      port: 0,
+      dbPath: ':memory:',
+      dataDir,
+      shortTmpBaseDir: shortTmpBase,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(handle);
+
+    const readyFlag = join(root, 'pty-ready.txt');
+    const writeTrigger = join(root, 'trigger-write.txt');
+    const writeDone = join(root, 'write-done.txt');
+    const exitTrigger = join(root, 'trigger-exit.txt');
+    const scriptPath = join(root, 'hold-tmpdir.sh');
+    writeFileSync(
+      scriptPath,
+      [
+        '#!/bin/sh',
+        `printf "%s" "$TMPDIR" > "${readyFlag}"`,
+        `while [ ! -f "${writeTrigger}" ]; do sleep 0.03; done`,
+        `printf "alive-ok" > "$TMPDIR/after-delete.tmp" && printf "OK" > "${writeDone}" || printf "FAIL" > "${writeDone}"`,
+        `while [ ! -f "${exitTrigger}" ]; do sleep 0.03; done`,
+        'exit 0',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+
+    const ws = handle.store.createWorkspace({
+      name: 'Deferred Cleanup Repo',
+      repoPath: repoDir,
+      worktreeEnabled: true,
+      shortTmpDirEnabled: true,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          command: '/bin/sh',
+          args: [scriptPath],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    const activeTask = handle.store.createTask(ws.id, { title: 'Task with running PTY' });
+    handle.ptyManager.setActiveTask(pane.id, activeTask.id);
+    handle.ptyManager.startPane(ws.id, pane.id);
+
+    let deadline = Date.now() + 4_000;
+    while (Date.now() < deadline && !existsSync(readyFlag)) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(existsSync(readyFlag)).toBe(true);
+    const taskTmpDir = readFileSync(readyFlag, 'utf8').trim();
+    expect(taskTmpDir).toBe(handle.shortTmpDirManager.getTaskTmpDir(ws.id, activeTask.id));
+    expect(existsSync(taskTmpDir)).toBe(true);
+
+    // Delete task while PTY is still running -> cleanup MUST be deferred
+    expect(handle.orchestrator.deleteTask(activeTask)).toBe(true);
+    expect(existsSync(taskTmpDir)).toBe(true);
+
+    // Running PTY can still write into $TMPDIR with zero ENOENT
+    writeFileSync(writeTrigger, 'go', 'utf8');
+    deadline = Date.now() + 4_000;
+    while (Date.now() < deadline && !existsSync(writeDone)) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(readFileSync(writeDone, 'utf8').trim()).toBe('OK');
+    expect(readFileSync(join(taskTmpDir, 'after-delete.tmp'), 'utf8')).toBe('alive-ok');
+
+    // Once the last holding PTY exits, deferred TMPDIR is automatically reclaimed
+    writeFileSync(exitTrigger, 'bye', 'utf8');
+    deadline = Date.now() + 4_000;
+    while (Date.now() < deadline && existsSync(taskTmpDir)) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(existsSync(taskTmpDir)).toBe(false);
+
+    // 3. Windows worktreeSetupCommand reuses blockGitPush readiness check when native git.exe launcher is unavailable
+    const winDb = openDaemonDatabase(':memory:');
+    const winStore = new DaemonStore(winDb);
+    const winAlerts: Array<{ title: string; message: string; severity: string }> = [];
+    const winTmpMgr = new ShortTmpDirManager({ baseDir: join(root, 'win-guard-tmp'), platform: 'win32' });
+    const winPtyNoCsc = new PtyManager({
+      store: winStore,
+      scanner: new CliScanner(),
+      dataDir: join(root, 'win-nocsc-data'),
+      daemonUrl: 'http://127.0.0.1:24042',
+      platform: 'win32',
+      shortTmpDirManager: winTmpMgr,
+      gitShimOptions: {
+        realGitPath: 'C:\\Program Files\\Git\\cmd\\git.exe',
+        cscPath: join(root, 'missing-csc.exe'),
+        compileRunner: () => ({ status: 1, stderr: 'csc unavailable' }),
+      },
+    });
+    const winGitMgr = new GitManager(winStore, {
+      shortTmpDirManager: winTmpMgr,
+      buildWorktreeSetupEnv: (workspace, task, worktreePath) =>
+        winPtyNoCsc.buildControlledCommandEnv(workspace, { cwd: worktreePath, taskId: task.id }),
+      onAlertCreated: (_wsId, alert) => {
+        winAlerts.push({ title: alert.title, message: alert.message, severity: alert.severity });
+      },
+    });
+
+    try {
+      // blockGitPush=true + unavailable win32 native launcher -> skip setup command & emit warning alert
+      const blockedWs = winStore.createWorkspace({
+        name: 'Win Blocked Setup',
+        repoPath: repoDir,
+        worktreeEnabled: true,
+        blockGitPush: true,
+        worktreeSetupCommand: 'echo ran > .should-not-run.txt',
+      });
+      const tBlocked = winStore.createTask(blockedWs.id, { title: 'Win guarded setup' });
+      const wtBlocked = await winGitMgr.ensureTaskWorktree(blockedWs, tBlocked);
+      expect(existsSync(join(wtBlocked.worktreePath, '.should-not-run.txt'))).toBe(false);
+      expect(winAlerts.some((a) => a.severity === 'warning' && a.message.includes('git.exe'))).toBe(true);
+      expect(
+        winStore
+          .listTaskEvents(tBlocked.id)
+          .some(
+            (ev) =>
+              ev.payload?.kind === 'worktree_setup_skipped' &&
+              ev.payload?.code === 'GIT_PUSH_GUARD_UNAVAILABLE',
+          ),
+      ).toBe(true);
+
+      // blockGitPush=false -> readiness check allows setup command through
+      const unblockedWs = winStore.updateWorkspace(blockedWs.id, {
+        blockGitPush: false,
+        worktreeSetupCommand: 'echo allowed > .allowed-ran.txt',
+      })!;
+      const tAllowed = winStore.createTask(unblockedWs.id, { title: 'Win unguarded setup' });
+      const wtAllowed = await winGitMgr.ensureTaskWorktree(unblockedWs, tAllowed);
+      expect(readFileSync(join(wtAllowed.worktreePath, '.allowed-ran.txt'), 'utf8').trim()).toBe(
+        'allowed',
+      );
+    } finally {
+      winPtyNoCsc.stopAll();
       winDb.close();
     }
   });
