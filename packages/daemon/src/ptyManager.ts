@@ -46,24 +46,46 @@ import {
 import { DaemonHttpError } from './errors.js';
 import { execFileCapture, randomToken } from './execUtil.js';
 import type { WorktreeCleanupCheckResult } from './gitManager.js';
-import { ensureGitShim } from './gitShim.js';
+import {
+  applyManagedShellInit,
+  ensureGitShim,
+  ensureManagedShellInit,
+  injectGitPushBlockedConfigEnv,
+  stripManaged24hoursGitConfigEnv,
+  type EnsureManagedShellInitResult,
+} from './gitShim.js';
 import type { CliScanner } from './scanner.js';
 import type { DaemonStore } from './store.js';
 import { TerminalMirror, type PaneSnapshot } from './terminalMirror.js';
 
 export {
+  applyManagedShellInit,
   ensureGitShim,
+  ensureManagedShellInit,
+  ensureWindowsNativeGitExe,
+  GIT_PUSH_BLOCKED_URL_KEY,
+  GIT_SHIM_BINARY_MARKER,
   GIT_SHIM_BLOCK_EXIT_CODE,
   GIT_SHIM_BLOCK_MESSAGE,
   GIT_SHIM_POSIX_MARKER,
   GIT_SHIM_WINDOWS_MARKER,
+  injectGitPushBlockedConfigEnv,
   is24hoursGitShimFile,
   isGitPushBlockingEnabled,
+  LEGACY_GIT_PRE_PUSH_HOOK_MARKER,
   parseGitSubcommand,
   resolveRealGitPath,
+  SAFE_GIT_BUILTINS,
+  splitGitAliasArgs,
+  stripManaged24hoursGitConfigEnv,
   type EnsureGitShimOptions,
   type EnsureGitShimResult,
+  type EnsureManagedShellInitResult,
+  type EnsureWindowsNativeGitExeOptions,
+  type EnsureWindowsNativeGitExeResult,
   type ParsedGitInvocation,
+  type ParseGitSubcommandOptions,
+  type WindowsNativeExeCompileRunner,
 } from './gitShim.js';
 
 const require = createRequire(import.meta.url);
@@ -1347,6 +1369,7 @@ export class PtyManager {
   private readonly cliBinDir: string;
   private readonly realGitPath?: string;
   private readonly gitHooksDir: string;
+  private readonly managedShellInit: EnsureManagedShellInitResult;
   private readonly silenceIdleMs: number;
   private readonly resizeRedrawGraceMs: number;
   private readonly restartBackoffBaseMs: number;
@@ -1377,6 +1400,8 @@ export class PtyManager {
     const gitHooks = ensureGitPrePushHook(this.dataDir);
     this.gitHooksDir = gitHooks.hooksDir;
 
+    this.managedShellInit = ensureManagedShellInit(this.dataDir);
+
     const stallInterval = options.stallCheckIntervalMs ?? DEFAULT_STALL_CHECK_INTERVAL_MS;
     this.stallWatchdogTimer = setInterval(() => this.checkStalledPanes(), stallInterval);
     this.stallWatchdogTimer.unref();
@@ -1400,6 +1425,10 @@ export class PtyManager {
 
   getGitHooksDir(): string {
     return this.gitHooksDir;
+  }
+
+  getManagedShellInit(): EnsureManagedShellInitResult {
+    return this.managedShellInit;
   }
 
   getActivePaneCount(): number {
@@ -2255,12 +2284,16 @@ export class PtyManager {
         )
       : undefined;
 
-    return mergeEnvWithPrependedPath(
+    const merged = mergeEnvWithPrependedPath(
       process.env,
       [preset?.env, sanitizedPaneEnv, scopedEnv],
       this.cliBinDir,
       process.platform,
     );
+    const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, process.platform);
+    return blockGitPush
+      ? injectGitPushBlockedConfigEnv(cleaned, process.platform)
+      : cleaned;
   }
 
   private hasSiblingPaneInSameCwd(pane: PaneConfig, resolvedCwd: string): boolean {
@@ -2429,10 +2462,19 @@ export class PtyManager {
       session.logFilePath = undefined;
     }
 
-    const env = this.buildPaneEnv(pane, session, cwd);
-    const spawnTarget = resolvePtySpawnCommand(
+    const baseEnv = this.buildPaneEnv(pane, session, cwd);
+    const shellWired = applyManagedShellInit(
       spawnSpec.command,
       spawnSpec.args,
+      baseEnv,
+      this.managedShellInit,
+      this.cliBinDir,
+      process.platform,
+    );
+    const env = shellWired.env;
+    const spawnTarget = resolvePtySpawnCommand(
+      shellWired.command,
+      shellWired.args,
       process.platform,
       env,
     );

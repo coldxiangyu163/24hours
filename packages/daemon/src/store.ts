@@ -786,6 +786,12 @@ export class DaemonStore {
         ? repoCfg.blockGitPush
         : undefined) ??
       true;
+    const blockGitPushSource: 'default' | 'local' | 'repo_trust' =
+      req.blockGitPush !== undefined
+        ? 'local'
+        : repoConfigTrusted && repoCfg?.blockGitPush === false
+          ? 'repo_trust'
+          : 'default';
     const maxReviewRounds =
       req.maxReviewRounds ?? repoCfg?.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
     const draftWaitMs = req.draftWaitMs ?? repoCfg?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
@@ -853,10 +859,10 @@ export class DaemonStore {
         .prepare(
           `INSERT INTO workspaces (
             id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
-            block_git_push, max_review_rounds, review_mode, merge_authority, draft_wait_ms,
+            block_git_push, block_git_push_source, max_review_rounds, review_mode, merge_authority, draft_wait_ms,
             stall_timeout_ms, verify_commands_json, auto_start_panes, repo_config_trusted,
             untrusted_repo_config_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -866,6 +872,7 @@ export class DaemonStore {
           worktreeBaseDir ?? null,
           worktreeEnabled ? 1 : 0,
           blockGitPush ? 1 : 0,
+          blockGitPushSource,
           maxReviewRounds,
           reviewMode,
           mergeAuthority,
@@ -917,6 +924,15 @@ export class DaemonStore {
     const now = nextWorkspaceUpdatedAt(existing.updatedAt);
     const appliedPatrols: PatrolConfig[] = [];
 
+    const sourceRow = this.db
+      .prepare('SELECT block_git_push_source FROM workspaces WHERE id = ?')
+      .get(workspaceId) as Row | undefined;
+    const currentBlockGitPushSource: 'default' | 'local' | 'repo_trust' =
+      sourceRow?.block_git_push_source === 'local' ||
+      sourceRow?.block_git_push_source === 'repo_trust'
+        ? sourceRow.block_git_push_source
+        : 'default';
+
     const updated = this.runInTransaction(() => {
       if (trust) {
         let mergedVerifyCommands = [...existing.verifyCommands];
@@ -931,8 +947,12 @@ export class DaemonStore {
         }
 
         const nextAutoStartPanes = existing.autoStartPanes || repoCfg?.autoStartPanes === true;
-        const nextBlockGitPush =
-          repoCfg?.blockGitPush === false ? false : (existing.blockGitPush ?? true);
+        const applyRepoDisable =
+          repoCfg?.blockGitPush === false && currentBlockGitPushSource !== 'local';
+        const nextBlockGitPush = applyRepoDisable ? false : (existing.blockGitPush ?? true);
+        const nextBlockGitPushSource = applyRepoDisable
+          ? 'repo_trust'
+          : currentBlockGitPushSource;
 
         this.db
           .prepare(
@@ -942,6 +962,7 @@ export class DaemonStore {
                  verify_commands_json = ?,
                  auto_start_panes = ?,
                  block_git_push = ?,
+                 block_git_push_source = ?,
                  updated_at = ?
              WHERE id = ?`,
           )
@@ -949,6 +970,7 @@ export class DaemonStore {
             JSON.stringify(mergedVerifyCommands),
             nextAutoStartPanes ? 1 : 0,
             nextBlockGitPush ? 1 : 0,
+            nextBlockGitPushSource,
             now,
             workspaceId,
           );
@@ -1027,20 +1049,23 @@ export class DaemonStore {
           }
         }
       } else {
-        const nextBlockGitPush =
-          repoCfg?.blockGitPush === false ? true : (existing.blockGitPush ?? true);
+        const revertRepoDerived = currentBlockGitPushSource === 'repo_trust';
+        const nextBlockGitPush = revertRepoDerived ? true : (existing.blockGitPush ?? true);
+        const nextBlockGitPushSource = revertRepoDerived ? 'default' : currentBlockGitPushSource;
         this.db
           .prepare(
             `UPDATE workspaces
              SET repo_config_trusted = 0,
                  untrusted_repo_config_json = ?,
                  block_git_push = ?,
+                 block_git_push_source = ?,
                  updated_at = ?
              WHERE id = ?`,
           )
           .run(
             inspection.summary ? JSON.stringify(inspection.summary) : null,
             nextBlockGitPush ? 1 : 0,
+            nextBlockGitPushSource,
             now,
             workspaceId,
           );
@@ -1065,6 +1090,7 @@ export class DaemonStore {
     });
     const worktreeEnabled = req.worktreeEnabled ?? existing.worktreeEnabled;
     const blockGitPush = req.blockGitPush ?? (existing.blockGitPush ?? true);
+    const updateBlockGitPushSource = req.blockGitPush !== undefined;
     const maxReviewRounds = req.maxReviewRounds ?? existing.maxReviewRounds;
     const reviewMode = req.reviewMode ?? existing.reviewMode ?? DEFAULT_REVIEW_MODE;
     const mergeAuthority = req.mergeAuthority ?? existing.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
@@ -1077,7 +1103,9 @@ export class DaemonStore {
       .prepare(
         `UPDATE workspaces SET
           name = ?, default_branch = ?, worktree_base_dir = ?, worktree_enabled = ?,
-          block_git_push = ?, max_review_rounds = ?, review_mode = ?, merge_authority = ?,
+          block_git_push = ?,
+          block_git_push_source = CASE WHEN ? = 1 THEN 'local' ELSE block_git_push_source END,
+          max_review_rounds = ?, review_mode = ?, merge_authority = ?,
           draft_wait_ms = ?, stall_timeout_ms = ?,
           verify_commands_json = ?, auto_start_panes = ?, updated_at = ?
          WHERE id = ?`,
@@ -1088,6 +1116,7 @@ export class DaemonStore {
         worktreeBaseDir ?? null,
         worktreeEnabled ? 1 : 0,
         blockGitPush ? 1 : 0,
+        updateBlockGitPushSource ? 1 : 0,
         maxReviewRounds,
         reviewMode,
         mergeAuthority,

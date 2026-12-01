@@ -610,96 +610,88 @@ describe('Wave 1 Security: Cross-platform env-gated git pre-push hard block', ()
       ],
     });
 
-    // Clear any legacy GIT_CONFIG_* inherited from an outer self-hosted 24hours pane
-    const savedGitConfigEnv: Record<string, string | undefined> = {};
-    for (const key of Object.keys(process.env)) {
-      if (
-        key === 'GIT_CONFIG_COUNT' ||
-        key.startsWith('GIT_CONFIG_KEY_') ||
-        key.startsWith('GIT_CONFIG_VALUE_')
-      ) {
-        savedGitConfigEnv[key] = process.env[key];
-        delete process.env[key];
-      }
+    const pane = ws.panes[0];
+    const env = daemon.ptyManager.buildPaneEnvForTest(pane);
+
+    // Custom pane.env variable passes through normally
+    expect(env.MY_CUSTOM_VAR).toBe('custom-value-ok');
+
+    // ALL runtime scopedEnv invariants win over malicious pane.env overrides
+    expect(env[HOOK_ENV_VARS.BLOCK_GIT_PUSH]).toBe('1');
+    expect(env[HOOK_ENV_VARS.BLOCK_PUSH]).toBe('1');
+    expect(env[HOOK_ENV_VARS.REAL_GIT]).toBe(daemon.ptyManager.getRealGitPath());
+    expect(env[HOOK_ENV_VARS.REAL_GIT]).not.toBe('/tmp/spoofed-evil-git');
+    expect(env[HOOK_ENV_VARS.PANE_ID]).toBe(pane.id);
+    expect(env[HOOK_ENV_VARS.WORKSPACE_ID]).toBe(ws.id);
+    expect(env[HOOK_ENV_VARS.PANE_ROLE]).toBe('dev');
+    expect(env[HOOK_ENV_VARS.HOOK_TOKEN]).toBe(daemon.ptyManager.getPaneHookToken(pane.id));
+    expect(env[HOOK_ENV_VARS.HOOK_TOKEN]).not.toBe('evil-hook-token');
+    expect(env[HOOK_ENV_VARS.DAEMON_URL]).toBe(daemon.url);
+    expect(env.TWENTYFOUR_API_URL).toBe(daemon.url);
+    expect(env[HOOK_ENV_VARS.PERMISSION_SCOPE]).toBe('read-only');
+    expect(env[HOOK_ENV_VARS.ADAPTER_ID]).toBe('shell');
+    expect(env[HOOK_ENV_VARS.AUTH_TOKEN]).toBe('real-daemon-secret');
+    expect(env[HOOK_ENV_VARS.WORKTREE_PATH]).toBe(workRepo);
+
+    // Optional unset invariants cannot be spoofed via pane.env either
+    expect(env[HOOK_ENV_VARS.TASK_ID]).toBeUndefined();
+    expect(env[HOOK_ENV_VARS.BRANCH_NAME]).toBeUndefined();
+
+    // When activeTask / branch are set, scopedEnv sets the real values (not spoofed ones)
+    daemon.ptyManager.setActiveTask(pane.id, 'task_real_1', {
+      worktreePath: workRepo,
+      branchName: '24h/real-branch',
+    });
+    const envWithTask = daemon.ptyManager.buildPaneEnvForTest(pane);
+    expect(envWithTask[HOOK_ENV_VARS.TASK_ID]).toBe('task_real_1');
+    expect(envWithTask[HOOK_ENV_VARS.BRANCH_NAME]).toBe('24h/real-branch');
+
+    // buildPaneEnv strips any legacy 24hours core.hooksPath and injects native pushInsteadOf defense-in-depth
+    const gitCfgCount = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10);
+    const gitCfgEntries: Array<[string, string]> = [];
+    for (let i = 0; i < gitCfgCount; i += 1) {
+      gitCfgEntries.push([env[`GIT_CONFIG_KEY_${i}`] ?? '', env[`GIT_CONFIG_VALUE_${i}`] ?? '']);
     }
+    expect(gitCfgEntries.some(([k]) => k.toLowerCase() === 'core.hookspath')).toBe(false);
+    expect(
+      gitCfgEntries.some(
+        ([k, v]) => k === 'url.24hours-push-blocked://.pushInsteadOf' && v === '',
+      ),
+    ).toBe(true);
 
-    try {
-      const pane = ws.panes[0];
-      const env = daemon.ptyManager.buildPaneEnvForTest(pane);
+    // Repo-local pre-commit hook runs intact without being clobbered!
+    writeFileSync(join(workRepo, 'hook-check.txt'), 'verify pre-commit\n', 'utf8');
+    execFileSync('git', ['add', 'hook-check.txt'], { cwd: workRepo, env, encoding: 'utf8' });
+    execFileSync('git', ['commit', '-m', 'Test repo pre-commit hook'], {
+      cwd: workRepo,
+      env,
+      encoding: 'utf8',
+    });
+    expect(readFileSync(preCommitMarker, 'utf8').trim()).toBe('repo-pre-commit-ok');
 
-      // Custom pane.env variable passes through normally
-      expect(env.MY_CUSTOM_VAR).toBe('custom-value-ok');
-
-      // ALL runtime scopedEnv invariants win over malicious pane.env overrides
-      expect(env[HOOK_ENV_VARS.BLOCK_GIT_PUSH]).toBe('1');
-      expect(env[HOOK_ENV_VARS.BLOCK_PUSH]).toBe('1');
-      expect(env[HOOK_ENV_VARS.REAL_GIT]).toBe(daemon.ptyManager.getRealGitPath());
-      expect(env[HOOK_ENV_VARS.REAL_GIT]).not.toBe('/tmp/spoofed-evil-git');
-      expect(env[HOOK_ENV_VARS.PANE_ID]).toBe(pane.id);
-      expect(env[HOOK_ENV_VARS.WORKSPACE_ID]).toBe(ws.id);
-      expect(env[HOOK_ENV_VARS.PANE_ROLE]).toBe('dev');
-      expect(env[HOOK_ENV_VARS.HOOK_TOKEN]).toBe(daemon.ptyManager.getPaneHookToken(pane.id));
-      expect(env[HOOK_ENV_VARS.HOOK_TOKEN]).not.toBe('evil-hook-token');
-      expect(env[HOOK_ENV_VARS.DAEMON_URL]).toBe(daemon.url);
-      expect(env.TWENTYFOUR_API_URL).toBe(daemon.url);
-      expect(env[HOOK_ENV_VARS.PERMISSION_SCOPE]).toBe('read-only');
-      expect(env[HOOK_ENV_VARS.ADAPTER_ID]).toBe('shell');
-      expect(env[HOOK_ENV_VARS.AUTH_TOKEN]).toBe('real-daemon-secret');
-      expect(env[HOOK_ENV_VARS.WORKTREE_PATH]).toBe(workRepo);
-
-      // Optional unset invariants cannot be spoofed via pane.env either
-      expect(env[HOOK_ENV_VARS.TASK_ID]).toBeUndefined();
-      expect(env[HOOK_ENV_VARS.BRANCH_NAME]).toBeUndefined();
-
-      // When activeTask / branch are set, scopedEnv sets the real values (not spoofed ones)
-      daemon.ptyManager.setActiveTask(pane.id, 'task_real_1', {
-        worktreePath: workRepo,
-        branchName: '24h/real-branch',
-      });
-      const envWithTask = daemon.ptyManager.buildPaneEnvForTest(pane);
-      expect(envWithTask[HOOK_ENV_VARS.TASK_ID]).toBe('task_real_1');
-      expect(envWithTask[HOOK_ENV_VARS.BRANCH_NAME]).toBe('24h/real-branch');
-
-      // buildPaneEnv no longer overrides core.hooksPath — repo-local pre-commit hook runs intact!
-      expect(env.GIT_CONFIG_COUNT).toBeUndefined();
-      writeFileSync(join(workRepo, 'hook-check.txt'), 'verify pre-commit\n', 'utf8');
-      execFileSync('git', ['add', 'hook-check.txt'], { cwd: workRepo, env, encoding: 'utf8' });
-      execFileSync('git', ['commit', '-m', 'Test repo pre-commit hook'], {
-        cwd: workRepo,
-        env,
-        encoding: 'utf8',
-      });
-      expect(readFileSync(preCommitMarker, 'utf8').trim()).toBe('repo-pre-commit-ok');
-
-      // Live git push AND git push --no-verify with this pane env MUST both exit 126 via PATH shim!
-      for (const pushArgs of [
-        ['push', 'origin', 'main'],
-        ['push', '--no-verify', 'origin', 'main'],
-      ]) {
-        let exitCode: number | undefined;
-        let stderr = '';
-        try {
-          execFileSync('git', pushArgs, {
-            cwd: workRepo,
-            env,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-          });
-        } catch (err: unknown) {
-          const e = err as { status?: number; stderr?: string };
-          exitCode = e.status;
-          stderr = String(e.stderr ?? '');
-        }
-        expect(exitCode).toBe(126);
-        expect(stderr).toContain('[24hours guardrail] git push is blocked');
+    // Live git push AND git push --no-verify with this pane env MUST both exit 126 via PATH shim!
+    for (const pushArgs of [
+      ['push', 'origin', 'main'],
+      ['push', '--no-verify', 'origin', 'main'],
+    ]) {
+      let exitCode: number | undefined;
+      let stderr = '';
+      try {
+        execFileSync('git', pushArgs, {
+          cwd: workRepo,
+          env,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err: unknown) {
+        const e = err as { status?: number; stderr?: string };
+        exitCode = e.status;
+        stderr = String(e.stderr ?? '');
       }
-      expect(git(bareRemote, ['branch'])).toBe('');
-    } finally {
-      for (const [key, value] of Object.entries(savedGitConfigEnv)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      expect(exitCode).toBe(126);
+      expect(stderr).toContain('[24hours guardrail] git push is blocked');
     }
+    expect(git(bareRemote, ['branch'])).toBe('');
   });
 });
 

@@ -969,7 +969,7 @@ export class GitManager {
   ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
     return new Promise((resolveRun) => {
       const child = spawn(
-        'git',
+        this.gitExecutable,
         ['--no-optional-locks', '-c', 'core.quotepath=false', ...args],
         {
           cwd,

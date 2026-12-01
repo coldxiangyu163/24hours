@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   worktree_base_dir TEXT,
   worktree_enabled INTEGER NOT NULL DEFAULT 1,
   block_git_push INTEGER NOT NULL DEFAULT 1,
+  block_git_push_source TEXT NOT NULL DEFAULT 'default',
   max_review_rounds INTEGER NOT NULL DEFAULT 2,
   draft_wait_ms INTEGER NOT NULL DEFAULT 15000,
   stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
@@ -416,6 +417,12 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     up: (db) => {
       if (!hasTable(db, 'workspaces')) return;
       addColumnIfMissing(db, 'workspaces', 'block_git_push', 'INTEGER NOT NULL DEFAULT 1');
+      addColumnIfMissing(
+        db,
+        'workspaces',
+        'block_git_push_source',
+        `TEXT NOT NULL DEFAULT 'default'`,
+      );
     },
   },
 ];
