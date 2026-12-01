@@ -22,9 +22,15 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 
 ## Role Playbooks
 
+### Shared Review Boundary & Anti-Overengineering Rules
+- **Minimal safe implementation**: Solve the task cleanly with the simplest safe design that meets acceptance criteria. Do not invent speculative parsers, multi-layer fallbacks, or abstractions outside the task scope.
+- **Reachable blockers only**: Mark `changes_requested` ONLY for concrete defects, regressions, security/data-loss risks, or missing critical tests that are **within the task scope and reachable via normal production entrypoints** (state the exact trigger path and impact). Hand-crafted adversarial inputs without a realistic production trigger, defensive hardening ideas, or style preferences MUST be recorded as non-blocking `SHOULD`/`NIT` — if no real blocker exists, record `approved`.
+- **No compatibility with unmerged draft commits**: Never require schema migrations, config fallbacks, or backwards-compatibility glue for earlier unmerged intermediate commits on the same feature branch.
+- **Concise handoffs (what & why, not line-by-line dictation)**: Keep `assign` and `rework` briefs concise (target ~800–1,200 chars: goal, key decisions/guardrails, acceptance criteria, or verified blockers only). Let Dev own line-level implementation details.
+
 ### Dev Pane
 1. Inspect assignment and branch/worktree: `24h tasks show #N`
-2. Implement cleanly in the isolated task worktree, run workspace checks/tests, and commit all changes locally (never `git push`).
+2. Implement the minimal safe solution in the isolated task worktree, run workspace checks/tests, and commit all changes locally (never `git push`). If review feedback would double scope or force over-engineering, escalate to Advisor for a scope decision instead of blindly expanding complexity.
 3. Set a concise 1-line conclusion: `24h tasks conclude #N "Summary of fix & test results"`
 4. Hand off to Reviewer:
    ```bash
@@ -37,11 +43,11 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    24h tasks diff #N
    24h tasks merge-preview #N --json
    ```
-2. Record a SHA-bound verdict (daemon enforces the bounded review-round cap and auto-escalates to Advisor when exceeded):
+2. Apply the **Review Boundary** above and record a SHA-bound verdict (daemon enforces the bounded review-round cap and auto-escalates to Advisor when exceeded). Only block (`changes_requested`) on reachable in-scope defects; note synthetic edge cases or optional hardening as non-blocking `SHOULD`/`NIT` and record `approved` when no real blocker remains:
    ```bash
-   24h tasks review #N approved "Verified diff and tests; no regressions." --sha <headSha>
+   24h tasks review #N approved "Verified diff and tests; no reachable blockers." --sha <headSha>
    # or
-   24h tasks review #N changes_requested "Fix edge case in src/foo.ts:42" --sha <headSha>
+   24h tasks review #N changes_requested "Blocker in src/foo.ts:42 (trigger & impact): ..." --sha <headSha>
    ```
 3. Report your concise summary to Advisor (or directly to Dev when no Advisor pane exists):
    ```bash
@@ -55,13 +61,14 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    24h tasks list
    24h read dev --lines 80
    ```
-2. Act as the unified intake entrypoint with a **strict merge-before-next serial lane**: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear scoped work to Dev (this lazily provisions the task worktree and moves the task to `active`):
+2. Act as the unified intake entrypoint with a **strict merge-before-next serial lane**: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear, **concise** work to Dev (this lazily provisions the task worktree and moves the task to `active`):
    - **Never preempt an in-flight task or branch off stale `main`**: do NOT interrupt a `working` Dev pane and do NOT dispatch a new task while another task is still in `active`, `review`, or unmerged `ready` (unless a human explicitly requests an interrupt). Higher-priority arrivals simply jump to the front of the `inbox` queue and start only after the current task is merged into local `main` (`done`), ensuring every new worktree branches off the latest `main` without overlapping conflicts.
+   - **Keep `assign` / `rework` briefs concise (~800–1,200 chars)**: state scope, key architectural decisions/guardrails, and acceptance criteria (or verified blockers only). Do NOT dictate line-by-line code, helper names, or exhaustive synthetic test matrices — let Dev own implementation details.
    - **Merge locally before picking up the next task**: when `mergeAuthority` is `advisor` or `either`, run `24h tasks merge #N --sha <headSha> --cleanup` (never `git push`) immediately after review verification passes, then dispatch the next `inbox` task. When `mergeAuthority` is `human`, keep the next task in `inbox` until the human merges the `ready` task into `main`.
    ```bash
-   24h handoff dev "Pick up #N: <clear scope & acceptance criteria>" --task #N --kind assign
+   24h handoff dev "Pick up #N: <concise goal, guardrails & acceptance criteria>" --task #N --kind assign
    ```
-3. Synthesize multi-reviewer verdicts (`Review A` + `Review B`), deduplicate overlapping findings, confirm real production blockers before bouncing back to Dev, or break review deadlocks.
+3. Synthesize multi-reviewer verdicts (`Review A` + `Review B`) with **active triage & filtering**: verify production reachability for every reported blocker, deduplicate overlapping findings, and **actively downgrade or decline** synthetic edge cases, non-blocking P2/P3 nits, unmerged-draft compatibility asks, or suggestions that bloat complexity. Send Dev only the confirmed real blockers in a single concise rework brief, or overrule non-blocking nits and proceed to merge.
 4. Run deterministic verification and execute local SHA-bound merge (when `mergeAuthority` permits `advisor` or `either`):
    ```bash
    24h tasks verify #N
