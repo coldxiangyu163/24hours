@@ -2,24 +2,57 @@ import { IPC_CHANNELS, type WindowThemeMode } from '../shared/ipc.js';
 
 export const MACOS_TRAFFIC_LIGHT_POSITION = { x: 14, y: 13 } as const;
 
+export const WINDOWS_TITLE_BAR_OVERLAY_HEIGHT = 40;
+
 export const DEFAULT_WINDOW_BACKGROUND_COLORS: Readonly<Record<WindowThemeMode, string>> = {
   dark: '#09090b',
   light: '#f5f5f7',
 };
+
+export const WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS: Readonly<Record<WindowThemeMode, string>> = {
+  dark: '#ececef',
+  light: '#09090b',
+};
+
+export interface WindowsTitleBarOverlayOptions {
+  color: string;
+  symbolColor: string;
+  height: number;
+}
 
 export type WindowTitleBarOptions =
   | {
       titleBarStyle: 'hiddenInset';
       trafficLightPosition: { x: number; y: number };
     }
+  | {
+      titleBarStyle: 'hidden';
+      titleBarOverlay: WindowsTitleBarOverlayOptions;
+    }
   | Record<string, never>;
 
+export function getWindowsTitleBarOverlay(
+  theme: WindowThemeMode = 'dark',
+  backgroundColor: string = DEFAULT_WINDOW_BACKGROUND_COLORS[theme],
+): WindowsTitleBarOverlayOptions {
+  const color =
+    normalizeWindowBackgroundColor(backgroundColor) ?? DEFAULT_WINDOW_BACKGROUND_COLORS[theme];
+  return {
+    color,
+    symbolColor: WINDOWS_TITLE_BAR_OVERLAY_SYMBOL_COLORS[theme],
+    height: WINDOWS_TITLE_BAR_OVERLAY_HEIGHT,
+  };
+}
+
 /**
- * Returns macOS integrated hidden-inset titlebar options vertically centered
- * in the 40px top bar. Returns an empty object on Linux, Windows, and other platforms.
+ * Returns platform-specific integrated titlebar options aligned with the 40px top bar:
+ * - macOS (`darwin`): `hiddenInset` with vertically centered traffic lights.
+ * - Windows (`win32`): `hidden` with 40px native `titleBarOverlay` caption controls.
+ * - Linux & other platforms: `{}` (preserves native window manager decorations).
  */
 export function getWindowTitleBarOptions(
   platform: NodeJS.Platform = process.platform,
+  initialTheme?: { theme?: WindowThemeMode; backgroundColor?: string },
 ): WindowTitleBarOptions {
   if (platform === 'darwin') {
     return {
@@ -28,6 +61,13 @@ export function getWindowTitleBarOptions(
         x: MACOS_TRAFFIC_LIGHT_POSITION.x,
         y: MACOS_TRAFFIC_LIGHT_POSITION.y,
       },
+    };
+  }
+  if (platform === 'win32') {
+    const theme: WindowThemeMode = initialTheme?.theme === 'light' ? 'light' : 'dark';
+    return {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: getWindowsTitleBarOverlay(theme, initialTheme?.backgroundColor),
     };
   }
   return {};
@@ -78,6 +118,7 @@ export interface NativeThemeLike {
 export interface BackgroundColorWindowLike {
   isDestroyed(): boolean;
   setBackgroundColor?(color: string): void;
+  setTitleBarOverlay?(options: WindowsTitleBarOverlayOptions): void;
 }
 
 export function applyWindowTheme(
@@ -92,17 +133,31 @@ export function applyWindowTheme(
   if (!parsed) return null;
 
   const platform = deps.platform ?? process.platform;
-  if (platform === 'darwin') {
+  if (platform === 'darwin' || platform === 'win32') {
     deps.nativeTheme.themeSource = parsed.theme;
   }
+  const overlay =
+    platform === 'win32'
+      ? getWindowsTitleBarOverlay(parsed.theme, parsed.backgroundColor)
+      : null;
+
   for (const win of deps.windows) {
-    if (!win || win.isDestroyed() || typeof win.setBackgroundColor !== 'function') {
+    if (!win || win.isDestroyed()) {
       continue;
     }
-    try {
-      win.setBackgroundColor(parsed.backgroundColor);
-    } catch {
-      // Ignore platform/headless window background color errors
+    if (typeof win.setBackgroundColor === 'function') {
+      try {
+        win.setBackgroundColor(parsed.backgroundColor);
+      } catch {
+        // Ignore platform/headless window background color errors
+      }
+    }
+    if (overlay && typeof win.setTitleBarOverlay === 'function') {
+      try {
+        win.setTitleBarOverlay(overlay);
+      } catch {
+        // Ignore platforms/windows that do not support titleBarOverlay
+      }
     }
   }
   return parsed;

@@ -20,7 +20,7 @@ import { DEFAULT_DRAFT_WAIT_MS, type PaneRole, type PaneStatus } from '@24hours/
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { PANE_STATUS_META } from '../../utils/format';
-import { resolveMacTitleBarLayout } from '../../utils/windowChrome';
+import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import {
   buildWorkspaceTabs,
   loadWorkspaceTabOrder,
@@ -29,7 +29,8 @@ import {
 } from '../panes/splitLayout';
 
 const MOBILE_ACTION_CLASS = 'max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center';
-const MENU_PANEL_CLASS = 'absolute right-2 top-full z-50 mt-1.5 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-y-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl';
+const MENU_PANEL_CLASS =
+  'absolute right-[calc(var(--win-titlebar-overlay-right,0px)+0.5rem)] top-full z-50 mt-1.5 max-w-[calc(100vw-var(--win-titlebar-overlay-right,0px)-1rem)] overflow-y-auto overscroll-y-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl';
 const COMPANION_TOGGLES = [
   { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: FileDiff, shortcut: 'D' },
   { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpen, shortcut: 'E' },
@@ -353,7 +354,7 @@ export function TopBar({
     return `${tab.label} (${memberNames}) — ${statusLabel}`;
   };
 
-  const titleBarLayout = resolveMacTitleBarLayout({
+  const titleBarLayout = resolveWindowTitleBarLayout({
     bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
     isFullScreen: windowFullScreen,
     railCollapsed,
@@ -369,8 +370,11 @@ export function TopBar({
             ? 'mobile-only'
             : 'none'
       }
+      data-win-titlebar-overlay-inset={titleBarLayout.topBarWindowsOverlayInset ? 'right' : 'none'}
       className={`@container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
         titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
+      }${
+        titleBarLayout.topBarWindowsOverlayInset ? 'win-titlebar-drag win-topbar-overlay-inset ' : ''
       }${
         titleBarLayout.topBarCollapsedInset
           ? 'mac-topbar-collapsed-inset '

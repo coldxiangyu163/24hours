@@ -24,6 +24,7 @@ import {
   type OpenAttachmentResult,
   type PickAttachmentsOptions,
   type PickDirectoryOptions,
+  type WindowThemeMode,
 } from '../shared/ipc.js';
 import {
   getLocalAttachmentThumbnail,
@@ -95,6 +96,7 @@ let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowSuspendedInTray = false;
 let isRecoveringMainWindow = false;
 let backgroundAlertWatcher: BackgroundAlertWatcher | null = null;
+let currentWindowTheme: WindowThemeMode = 'dark';
 let currentWindowBackgroundColor = DEFAULT_WINDOW_BACKGROUND_COLORS.dark;
 const rendererCrashRecovery = new RendererCrashRecovery();
 const crashedWindows = new WeakSet<BrowserWindow>();
@@ -256,7 +258,10 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   const windowIcon = loadAppIconImage(mainDir);
   const useNativeMenu = shouldUseNativeApplicationMenu();
 
-  const titleBarOptions = getWindowTitleBarOptions(process.platform);
+  const titleBarOptions = getWindowTitleBarOptions(process.platform, {
+    theme: currentWindowTheme,
+    backgroundColor: currentWindowBackgroundColor,
+  });
 
   const win = new BrowserWindow({
     x: restored.x,
@@ -748,6 +753,7 @@ function registerIpcHandlers(): void {
         platform: process.platform,
       });
       if (applied) {
+        currentWindowTheme = applied.theme;
         currentWindowBackgroundColor = applied.backgroundColor;
       }
     },

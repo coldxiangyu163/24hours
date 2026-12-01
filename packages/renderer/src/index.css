@@ -324,13 +324,15 @@ body,
   }
 }
 
-/* macOS hiddenInset titlebar drag region, interactive no-drag exclusions, and traffic-light insets */
-.mac-titlebar-drag {
+/* macOS hiddenInset & Windows titleBarOverlay drag regions, no-drag exclusions, and safe-area insets */
+.mac-titlebar-drag,
+.win-titlebar-drag {
   -webkit-app-region: drag;
   app-region: drag;
 }
 
 .mac-titlebar-no-drag,
+.win-titlebar-no-drag,
 .mac-titlebar-drag button,
 .mac-titlebar-drag a,
 .mac-titlebar-drag input,
@@ -338,7 +340,17 @@ body,
 .mac-titlebar-drag textarea,
 .mac-titlebar-drag [role='button'],
 .mac-titlebar-drag [role='tab'],
-.mac-titlebar-drag [draggable='true'] {
+.mac-titlebar-drag [role='menu'],
+.mac-titlebar-drag [draggable='true'],
+.win-titlebar-drag button,
+.win-titlebar-drag a,
+.win-titlebar-drag input,
+.win-titlebar-drag select,
+.win-titlebar-drag textarea,
+.win-titlebar-drag [role='button'],
+.win-titlebar-drag [role='tab'],
+.win-titlebar-drag [role='menu'],
+.win-titlebar-drag [draggable='true'] {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -360,5 +372,20 @@ body,
 @media (min-width: 48rem) {
   .mac-topbar-mobile-inset {
     padding-left: 0.625rem;
+  }
+}
+
+.win-topbar-overlay-inset {
+  --win-titlebar-overlay-right: clamp(
+    138px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px))),
+    220px
+  );
+  padding-right: calc(var(--win-titlebar-overlay-right) + 0.5rem);
+}
+
+@media (min-width: 40rem) {
+  .win-topbar-overlay-inset {
+    padding-right: calc(var(--win-titlebar-overlay-right) + 0.625rem);
   }
 }

@@ -12,6 +12,13 @@ export const MAC_TRAFFIC_LIGHT_SAFE_INSET_PX = 76;
  */
 export const MAC_COLLAPSED_TOPBAR_CLEARANCE_PX = 78;
 
+/**
+ * Minimum physical CSS pixels reserved on the right for Windows native titleBarOverlay
+ * caption controls (Minimize / Maximize / Close: 3×46px = 138px at 100% scaling).
+ * Combined with `env(titlebar-area-width)` in CSS to adapt dynamically on higher/custom scaling.
+ */
+export const WINDOWS_TITLE_BAR_OVERLAY_INSET_PX = 138;
+
 export interface MacTitleBarLayout {
   /** Running inside macOS Electron desktop. */
   isMacDesktop: boolean;
@@ -27,11 +34,31 @@ export interface MacTitleBarLayout {
   topBarCollapsedInset: boolean;
 }
 
+export interface WindowTitleBarLayout extends MacTitleBarLayout {
+  /** Running inside Windows Electron desktop. */
+  isWindowsDesktop: boolean;
+  /** Windows native titleBarOverlay controls occupy the top-right corner (non-fullscreen). */
+  hasWindowsOverlayInset: boolean;
+  /** TopBar reserves right-side clearance for Windows native caption controls (— / □ / ×). */
+  topBarWindowsOverlayInset: boolean;
+  /** Top bar blank space acts as a native desktop window drag region (macOS or Windows non-fullscreen). */
+  enableTopBarWindowDrag: boolean;
+  /** Sidebar 40px header blank space acts as a native desktop window drag region (macOS or Windows non-fullscreen desktop). */
+  enableSidebarWindowDrag: boolean;
+}
+
 export function isMacElectronDesktop(
   bridge: Pick<TwentyFourHoursBridge, 'isElectron' | 'platform'> | undefined =
     typeof window !== 'undefined' ? window.twentyFourHours : undefined,
 ): boolean {
   return Boolean(bridge?.isElectron && bridge.platform === 'darwin');
+}
+
+export function isWindowsElectronDesktop(
+  bridge: Pick<TwentyFourHoursBridge, 'isElectron' | 'platform'> | undefined =
+    typeof window !== 'undefined' ? window.twentyFourHours : undefined,
+): boolean {
+  return Boolean(bridge?.isElectron && bridge.platform === 'win32');
 }
 
 export function resolveMacTitleBarLayout(options: {
@@ -50,5 +77,24 @@ export function resolveMacTitleBarLayout(options: {
     sidebarExpandedInset: hasTrafficLightInset && !effectiveCollapsed,
     sidebarCollapsedSpacer: hasTrafficLightInset && effectiveCollapsed,
     topBarCollapsedInset: hasTrafficLightInset && options.railCollapsed,
+  };
+}
+
+export function resolveWindowTitleBarLayout(options: {
+  bridge?: Pick<TwentyFourHoursBridge, 'isElectron' | 'platform'>;
+  isFullScreen: boolean;
+  railCollapsed: boolean;
+  mobileOpen?: boolean;
+}): WindowTitleBarLayout {
+  const mac = resolveMacTitleBarLayout(options);
+  const isWindowsDesktop = isWindowsElectronDesktop(options.bridge);
+  const hasWindowsOverlayInset = isWindowsDesktop && !options.isFullScreen;
+  return {
+    ...mac,
+    isWindowsDesktop,
+    hasWindowsOverlayInset,
+    topBarWindowsOverlayInset: hasWindowsOverlayInset,
+    enableTopBarWindowDrag: mac.enableWindowDrag || hasWindowsOverlayInset,
+    enableSidebarWindowDrag: mac.enableWindowDrag || (hasWindowsOverlayInset && !options.mobileOpen),
   };
 }

@@ -49,6 +49,7 @@ vi.mock('electron', () => {
     isMaximized = vi.fn(() => false);
     isResizable = vi.fn(() => true);
     setBackgroundColor = vi.fn();
+    setTitleBarOverlay = vi.fn();
     removeMenu = vi.fn();
     setMenuBarVisibility = vi.fn();
     loadFile = async () => rendererLoading.resolve();
@@ -113,12 +114,14 @@ it('returns canceled picker results and skips native notifications through headl
     expect(Notification).not.toHaveBeenCalled();
 
     // Window theme IPC validates payload and syncs window background color;
-    // process-level nativeTheme.themeSource is only mutated on darwin.
+    // process-level nativeTheme.themeSource is only mutated on darwin and win32.
+    const expectsThemeSourceSync =
+      process.platform === 'darwin' || process.platform === 'win32';
     await ipcHandlers.get(IPC_CHANNELS.WINDOW_SET_THEME)!(null, {
       theme: 'light',
       backgroundColor: '#f5f5f7',
     });
-    expect(nativeThemeMock.themeSource).toBe(process.platform === 'darwin' ? 'light' : 'system');
+    expect(nativeThemeMock.themeSource).toBe(expectsThemeSourceSync ? 'light' : 'system');
     expect(windowState.instance?.setBackgroundColor).toHaveBeenLastCalledWith('#f5f5f7');
 
     // Invalid theme payload is safely ignored without altering nativeTheme or backgroundColor
@@ -127,7 +130,7 @@ it('returns canceled picker results and skips native notifications through headl
       theme: 'invalid',
       backgroundColor: '#000000',
     });
-    expect(nativeThemeMock.themeSource).toBe(process.platform === 'darwin' ? 'light' : 'system');
+    expect(nativeThemeMock.themeSource).toBe(expectsThemeSourceSync ? 'light' : 'system');
     expect(windowState.instance?.setBackgroundColor).not.toHaveBeenCalled();
 
     // Initial fullscreen query and enter/leave fullscreen IPC notifications

@@ -21,7 +21,7 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
-import { resolveMacTitleBarLayout } from '../../utils/windowChrome';
+import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
 
 interface SidebarRailProps {
@@ -291,7 +291,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
   // Always show expanded labels when opened inside the mobile slide-over drawer
   const effectiveCollapsed = railCollapsed && !mobileOpen;
-  const titleBarLayout = resolveMacTitleBarLayout({
+  const titleBarLayout = resolveWindowTitleBarLayout({
     bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
     isFullScreen: windowFullScreen,
     railCollapsed,
@@ -335,7 +335,11 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 : 'none'
           }
           className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
-            titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
+            titleBarLayout.enableWindowDrag
+              ? 'mac-titlebar-drag '
+              : titleBarLayout.enableSidebarWindowDrag
+                ? 'win-titlebar-drag '
+                : ''
           }${
             titleBarLayout.sidebarExpandedInset
               ? 'justify-between gap-1.5 pl-[76px] pr-2.5'
