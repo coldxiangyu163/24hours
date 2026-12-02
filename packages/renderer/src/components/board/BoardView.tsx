@@ -24,7 +24,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { Task, TaskAttachment, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
+import {
+  shouldEscalateReview,
+  type Task,
+  type TaskAttachment,
+  type TaskPriority,
+  type TaskSource,
+  type TaskStatus,
+} from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -293,7 +300,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   if (!activeWorkspace) return null;
 
   const devPane = activeWorkspace.panes.find((p) => p.role === 'dev');
-  const reviewPane = activeWorkspace.panes.find((p) => p.role === 'review');
+  const reviewPanes = activeWorkspace.panes.filter((p) => p.role === 'review');
+  const reviewPane = reviewPanes[0];
   const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
@@ -489,14 +497,23 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const handleQuickReview = (task: Task) => {
-    if (!reviewPane) return;
-    void handoffTask(task.id, {
-      fromPaneId: devPane?.id,
-      toPaneId: reviewPane.id,
-      kind: 'review_request',
-      message: `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`,
-      respectDraftShield: true,
-    });
+    if (reviewPanes.length === 0) return;
+    const maxRounds = task.maxReviewRounds || activeWorkspace.maxReviewRounds || 2;
+    const targets = shouldEscalateReview(task.reviewRound, maxRounds)
+      ? [reviewPanes[0]]
+      : reviewPanes;
+    const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`;
+    void Promise.all(
+      targets.map((pane) =>
+        handoffTask(task.id, {
+          fromPaneId: devPane?.id,
+          toPaneId: pane.id,
+          kind: 'review_request',
+          message,
+          respectDraftShield: true,
+        }),
+      ),
+    );
   };
 
   const handleOpenMergeGate = (task: Task) => {

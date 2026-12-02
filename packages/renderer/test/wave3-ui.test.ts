@@ -13,11 +13,17 @@ import {
   type TaskWithOptionalEscalation,
 } from '../src/utils/briefing';
 import { getMergeGateDisplayState } from '../src/components/board/MergeGateCard';
+import { summarizeLatestRoundVerdicts } from '../src/components/board/TaskCard';
 import {
   extractReviewVerdictFromLines,
   resolveReviewSubmitRouting,
 } from '../src/components/board/TaskDetailDrawer';
-import { useAppStore } from '../src/store/appStore';
+import { translate } from '../src/i18n';
+import {
+  getGlobalUnackedAlertCount,
+  resetWorkspaceSync,
+  useAppStore,
+} from '../src/store/appStore';
 
 function makeTask(
   overrides: Partial<TaskWithOptionalEscalation> & { id: string },
@@ -415,12 +421,15 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       },
     ];
     const ws = makeWorkspace(panes);
+    resetWorkspaceSync();
     useAppStore.setState({
+      locale: 'en',
       activeView: 'panes',
       selectedTaskId: null,
       focusedPaneId: 'p-dev',
       activeWorkspaceId: ws.id,
       activeWorkspace: ws,
+      workspaceSummaries: {},
       panes: [makePaneRuntime({ paneId: 'p-dev', status: 'working' })],
       tasks: [makeTask({ id: 't-100', status: 'review', seq: 7 }) as Task],
       alerts: [],
@@ -605,6 +614,294 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(useAppStore.getState().focusedPaneId).toBe('p-rev');
     expect(createdInstances[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles cross-workspace notifications (waiting_input, blocked transitions, ready, alerts) and updates summaries without polluting active workspace display', () => {
+    const showNotification = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        twentyFourHours: {
+          platform: 'linux',
+          showNotification,
+        },
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const initialPanes = useAppStore.getState().panes;
+    const initialTasks = useAppStore.getState().tasks;
+    useAppStore.setState({
+      workspaceSummaries: {
+        'ws-bg': {
+          runningPaneCount: 1,
+          openTaskCount: 1,
+          readyTaskCount: 0,
+          enabledPatrolCount: 0,
+          panes: [
+            makePaneRuntime({
+              paneId: 'bg-dev',
+              workspaceId: 'ws-bg',
+              name: 'BG Dev',
+              status: 'working',
+            }),
+          ],
+        },
+      },
+    });
+
+    // 1. Cross-workspace pty:status -> waiting_input notifies once on transition; repeated event does not duplicate
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status',
+      workspaceId: 'ws-bg',
+      paneId: 'bg-dev',
+      state: makePaneRuntime({
+        paneId: 'bg-dev',
+        workspaceId: 'ws-bg',
+        name: 'BG Dev',
+        status: 'waiting_input',
+        statusDetail: 'Confirm rebase?',
+      }),
+      ts: '2026-01-01T00:11:00.000Z',
+    });
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status',
+      workspaceId: 'ws-bg',
+      paneId: 'bg-dev',
+      state: makePaneRuntime({
+        paneId: 'bg-dev',
+        workspaceId: 'ws-bg',
+        name: 'BG Dev',
+        status: 'waiting_input',
+        statusDetail: 'Confirm rebase?',
+      }),
+      ts: '2026-01-01T00:11:05.000Z',
+    });
+
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification).toHaveBeenLastCalledWith(
+      'BG Dev waiting for input',
+      'Confirm rebase?',
+      { workspaceId: 'ws-bg', paneId: 'bg-dev', view: 'panes' },
+    );
+
+    // 2. Cross-workspace pty:status -> blocked notifies once on transition; repeated blocked event does not re-notify
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status',
+      workspaceId: 'ws-bg',
+      paneId: 'bg-dev',
+      state: makePaneRuntime({
+        paneId: 'bg-dev',
+        workspaceId: 'ws-bg',
+        name: 'BG Dev',
+        status: 'blocked',
+        statusDetail: 'Hook reported error',
+      }),
+      ts: '2026-01-01T00:12:00.000Z',
+    });
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status',
+      workspaceId: 'ws-bg',
+      paneId: 'bg-dev',
+      state: makePaneRuntime({
+        paneId: 'bg-dev',
+        workspaceId: 'ws-bg',
+        name: 'BG Dev',
+        status: 'blocked',
+        statusDetail: 'Hook reported error',
+      }),
+      ts: '2026-01-01T00:12:30.000Z',
+    });
+
+    expect(showNotification).toHaveBeenCalledTimes(2);
+    expect(showNotification).toHaveBeenLastCalledWith(
+      'BG Dev is blocked',
+      'Hook reported error',
+      { workspaceId: 'ws-bg', paneId: 'bg-dev', view: 'panes' },
+    );
+
+    // 3. Cross-workspace board:updated incrementally updates openTaskCount/readyTaskCount and notifies on ready
+    useAppStore.getState().handleWsEvent({
+      type: 'board:updated',
+      workspaceId: 'ws-bg',
+      reason: 'task_created',
+      taskId: 'bg-t-2',
+      task: makeTask({
+        id: 'bg-t-2',
+        workspaceId: 'ws-bg',
+        seq: 12,
+        status: 'active',
+        title: 'Background Feature',
+      }) as Task,
+      ts: '2026-01-01T00:13:00.000Z',
+    });
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']).toMatchObject({
+      openTaskCount: 2,
+      readyTaskCount: 0,
+    });
+
+    useAppStore.getState().handleWsEvent({
+      type: 'board:updated',
+      workspaceId: 'ws-bg',
+      reason: 'task_updated',
+      taskId: 'bg-t-2',
+      task: makeTask({
+        id: 'bg-t-2',
+        workspaceId: 'ws-bg',
+        seq: 12,
+        status: 'ready',
+        title: 'Background Feature',
+        conclusion: 'Ready for merge',
+      }) as Task,
+      ts: '2026-01-01T00:14:00.000Z',
+    });
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']).toMatchObject({
+      openTaskCount: 2,
+      readyTaskCount: 1,
+    });
+    expect(showNotification).toHaveBeenCalledTimes(3);
+    expect(showNotification).toHaveBeenLastCalledWith(
+      'Ready to Merge: #12 Background Feature',
+      'Ready for merge',
+      { workspaceId: 'ws-bg', taskId: 'bg-t-2', view: 'board' },
+    );
+
+    // Merging background task decrements both openTaskCount and readyTaskCount cleanly
+    useAppStore.getState().handleWsEvent({
+      type: 'board:updated',
+      workspaceId: 'ws-bg',
+      reason: 'task_merged',
+      taskId: 'bg-t-2',
+      task: makeTask({
+        id: 'bg-t-2',
+        workspaceId: 'ws-bg',
+        seq: 12,
+        status: 'done',
+        title: 'Background Feature',
+      }) as Task,
+      ts: '2026-01-01T00:14:30.000Z',
+    });
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']).toMatchObject({
+      openTaskCount: 1,
+      readyTaskCount: 0,
+    });
+
+    // 4. Cross-workspace alert:created updates summary unread count + notifies, alert:updated acks it
+    const bgAlert: Alert = {
+      id: 'al-bg-1',
+      workspaceId: 'ws-bg',
+      kind: 'pane_stalled',
+      severity: 'warning',
+      title: 'BG Pane Stalled',
+      message: 'No output for 10m in ws-bg',
+      paneId: 'bg-dev',
+      acknowledged: false,
+      createdAt: '2026-01-01T00:15:00.000Z',
+    };
+    useAppStore.getState().handleWsEvent({
+      type: 'alert:created',
+      workspaceId: 'ws-bg',
+      alert: bgAlert,
+      ts: '2026-01-01T00:15:00.000Z',
+    });
+    expect(showNotification).toHaveBeenCalledTimes(4);
+    expect(showNotification).toHaveBeenLastCalledWith(
+      'BG Pane Stalled',
+      'No output for 10m in ws-bg',
+      { workspaceId: 'ws-bg', taskId: undefined, paneId: 'bg-dev', view: 'panes' },
+    );
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']?.unackedAlertCount).toBe(1);
+    expect(
+      getGlobalUnackedAlertCount(
+        useAppStore.getState().alerts,
+        useAppStore.getState().activeWorkspace?.id ?? null,
+        useAppStore.getState().workspaceSummaries,
+      ),
+    ).toBe(1);
+
+    // Active workspace panes, tasks, and alerts must remain completely untouched
+    expect(useAppStore.getState().panes).toEqual(initialPanes);
+    expect(useAppStore.getState().tasks).toEqual(initialTasks);
+    expect(useAppStore.getState().alerts).toEqual([]);
+
+    // Acknowledging background alert drops summary & global count back to 0
+    useAppStore.getState().handleWsEvent({
+      type: 'alert:updated',
+      workspaceId: 'ws-bg',
+      alert: { ...bgAlert, acknowledged: true, acknowledgedAt: '2026-01-01T00:16:00.000Z' },
+      ts: '2026-01-01T00:16:00.000Z',
+    });
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']?.unackedAlertCount).toBe(0);
+    expect(
+      getGlobalUnackedAlertCount(
+        useAppStore.getState().alerts,
+        useAppStore.getState().activeWorkspace?.id ?? null,
+        useAppStore.getState().workspaceSummaries,
+      ),
+    ).toBe(0);
+  });
+
+  it('computes dual-review verdict progress against workspace review pane count without false green badges', () => {
+    const tEn = (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
+      translate('en', key, params);
+    const tZh = (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
+      translate('zh-CN', key, params);
+
+    const dualPanes: PaneConfig[] = [
+      { id: 'p-dev', workspaceId: 'ws-1', name: 'Dev', role: 'dev', adapterId: 'claude', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
+      { id: 'p-rev-a', workspaceId: 'ws-1', name: 'Review A', role: 'review', adapterId: 'omp', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 1 },
+      { id: 'p-rev-b', workspaceId: 'ws-1', name: 'Review B', role: 'review', adapterId: 'agy', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 2 },
+    ];
+    const singlePanes: PaneConfig[] = dualPanes.slice(0, 2);
+
+    const revAApproved = {
+      round: 1,
+      reviewerPaneId: 'p-rev-a',
+      decision: 'approved' as const,
+      summary: 'Looks good',
+      createdAt: '2026-01-01T00:01:00.000Z',
+    };
+    const revAApprovedAgain = {
+      round: 1,
+      reviewerPaneId: 'p-rev-a',
+      decision: 'approved' as const,
+      summary: 'Looks good on updated SHA',
+      createdAt: '2026-01-01T00:02:00.000Z',
+    };
+    const revBApproved = {
+      round: 1,
+      reviewerPaneId: 'p-rev-b',
+      decision: 'approved' as const,
+      summary: 'Verified clean',
+      createdAt: '2026-01-01T00:03:00.000Z',
+    };
+
+    // Dual review with 1/2 approved shows pending status (NOT ✓ 1/1 and NOT emerald green)
+    const partialEn = summarizeLatestRoundVerdicts([revAApproved], dualPanes, tEn);
+    expect(partialEn.label).toBe('1/2 pending');
+    expect(partialEn.toneClass).not.toContain('emerald');
+    expect(partialEn.tooltip).toContain('R1 Review A: Approved');
+    expect(partialEn.tooltip).toContain('R1 Review B: Pending');
+
+    const partialZh = summarizeLatestRoundVerdicts([revAApproved], dualPanes, tZh);
+    expect(partialZh.label).toBe('1/2 待其余评审');
+    expect(partialZh.tooltip).toContain('R1 Review B: 待评审');
+
+    // Same reviewer approving twice in same round still counts as 1/2 pending
+    const dedupedPartial = summarizeLatestRoundVerdicts([revAApproved, revAApprovedAgain], dualPanes, tEn);
+    expect(dedupedPartial.label).toBe('1/2 pending');
+    expect(dedupedPartial.toneClass).not.toContain('emerald');
+
+    // Dual review with 2/2 approved shows full green checkmark
+    const fullDual = summarizeLatestRoundVerdicts([revAApproved, revBApproved], dualPanes, tEn);
+    expect(fullDual.label).toBe('✓ 2/2');
+    expect(fullDual.toneClass).toContain('emerald');
+
+    // Single review pane preserves existing ✓ 1/1 green behavior unchanged
+    const singleOk = summarizeLatestRoundVerdicts([revAApproved], singlePanes, tEn);
+    expect(singleOk.label).toBe('✓ 1/1');
+    expect(singleOk.toneClass).toContain('emerald');
   });
 });
 

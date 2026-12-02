@@ -90,6 +90,8 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} 等待输入',
   'notif.paneWaitingInputFallbackBody': '交互式终端需要你输入或确认。',
+  'notif.paneBlockedTitle': '{name} 已阻塞',
+  'notif.paneBlockedFallbackBody': '终端处于阻塞状态，需要你介入处理。',
   'notif.readyToMergeTitle': '待合并：{task}',
   'notif.readyToMergeFallbackBody': '校验与评审已通过 — 可执行本地合并。',
 

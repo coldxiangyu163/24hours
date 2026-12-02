@@ -7,7 +7,7 @@ import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { translate } from '../src/i18n';
-import { useAppStore } from '../src/store/appStore';
+import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 vi.mock('../src/components/panes/PanesView', () => ({ PanesView: () => null }));
 
@@ -115,6 +115,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(() => root.unmount());
   container.remove();
+  resetWorkspaceSync();
   useAppStore.setState(initialState, true);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -571,8 +572,163 @@ describe('pending Merge Gate finalization', () => {
       expect(query('task-detail-drawer')).toBeNull();
     }
     expect(mergeTask).toHaveBeenCalledExactlyOnceWith(source.id, task.id, expect.objectContaining({
-      expectedHeadSha: headSha, strategy: 'squash', confirmHumanApproval: true,
+      expectedHeadSha: headSha, strategy: 'squash', confirmHumanApproval: true, cleanupWorktree: true,
     }));
     expect(useAppStore.getState().pushToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
+  });
+});
+
+describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeGateCard cleanup default', () => {
+  it('reflects cross-workspace unacknowledged alerts on the global bell and allows acking from AlertsPopover without polluting the current board', async () => {
+    const bgAlert: Alert = {
+      id: 'al-other-ws',
+      workspaceId: advisorTarget.id,
+      kind: 'review_escalated',
+      severity: 'warning',
+      title: 'Other WS Escalated',
+      message: 'Review round cap hit in advisor workspace',
+      taskId: 'bg-task-1',
+      acknowledged: false,
+      createdAt: '2026-11-27T00:02:00.000Z',
+    };
+    const ackSpy = vi.spyOn(apiClient, 'ackAlert').mockResolvedValue({
+      alert: { ...bgAlert, acknowledged: true, acknowledgedAt: '2026-11-27T00:03:00.000Z' },
+    });
+
+    expect(query('alerts-count')).toBeNull();
+    await act(() =>
+      useAppStore.getState().handleWsEvent({
+        type: 'alert:created',
+        workspaceId: advisorTarget.id,
+        alert: bgAlert,
+        ts: bgAlert.createdAt,
+      }),
+    );
+
+    // Global bell badge reflects unread alert from another workspace, while active board banner stays clean
+    expect(byId('alerts-count').textContent).toBe('1');
+    expect(query('board-alerts-banner')).toBeNull();
+    expect(useAppStore.getState().alerts).toEqual([]);
+
+    // Opening AlertsPopover surfaces the cross-workspace alert with workspace label and Ack button
+    await click('alerts-button');
+    const popover = byId('alerts-popover');
+    expect(popover.textContent).toContain('Other WS Escalated');
+    expect(popover.textContent).toContain(advisorTarget.name);
+
+    const ackButton = Array.from(popover.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === translate('en', 'alerts.ack'),
+    );
+    expect(ackButton).toBeTruthy();
+    await act(() => ackButton!.click());
+
+    expect(ackSpy).toHaveBeenCalledExactlyOnceWith(advisorTarget.id, bgAlert.id);
+    expect(query('alerts-count')).toBeNull();
+  });
+
+  it('dispatches quick review to all review panes from both TaskCard and TaskDetailDrawer and renders 1/2 pending until dual consensus', async () => {
+    const dualWorkspace: WorkspaceConfig = {
+      ...source,
+      reviewMode: 'advisor_synthesizes',
+      panes: [
+        { id: 'p-dev', workspaceId: source.id, role: 'dev', name: 'Dev', order: 0, adapterId: 'omp', permissionScope: 'workspace-write', autoRestart: false, persistent: true },
+        { id: 'p-rev-a', workspaceId: source.id, role: 'review', name: 'Review A', order: 1, adapterId: 'omp', permissionScope: 'read-only', autoRestart: false, persistent: true },
+        { id: 'p-rev-b', workspaceId: source.id, role: 'review', name: 'Review B', order: 2, adapterId: 'agy', permissionScope: 'read-only', autoRestart: false, persistent: true },
+      ],
+    };
+    const activeTask = makeTask('dual-active', source.id, 'active');
+    const partialReviewTask: Task = {
+      ...makeTask('dual-review', source.id, 'review'),
+      reviewRound: 1,
+      reviewVerdicts: [
+        {
+          round: 1,
+          reviewerPaneId: 'p-rev-a',
+          decision: 'approved',
+          summary: 'Review A approved',
+          createdAt: timestamp,
+        },
+      ],
+    };
+    const handoffTaskMock = vi.fn().mockResolvedValue(true);
+
+    await act(() =>
+      useAppStore.setState({
+        activeWorkspace: dualWorkspace,
+        activeWorkspaceId: dualWorkspace.id,
+        workspaces: [dualWorkspace, advisorTarget],
+        tasks: [activeTask, partialReviewTask],
+        handoffTask: handoffTaskMock,
+      }),
+    );
+
+    // 1. TaskCard shows 1/2 pending (not ✓ 1/1 green) for single approval in a dual-review workspace
+    const verdictChip = byId('task-card-verdicts');
+    expect(verdictChip.textContent).toBe('1/2 pending');
+    expect(verdictChip.className).not.toContain('emerald');
+
+    // 2. Quick Review on TaskCard sends review_request to BOTH Review A and Review B
+    await click(`task-quick-review-${activeTask.id}`);
+    expect(handoffTaskMock).toHaveBeenCalledTimes(2);
+    expect(handoffTaskMock.mock.calls.map((c) => c[1].toPaneId)).toEqual(['p-rev-a', 'p-rev-b']);
+    expect(handoffTaskMock.mock.calls.every((c) => c[1].kind === 'review_request')).toBe(true);
+
+    // 3. Handoff to Review inside TaskDetailDrawer also sends to BOTH Review A and Review B
+    handoffTaskMock.mockClear();
+    await click(card(activeTask));
+    await click('task-handoff-review');
+    expect(handoffTaskMock).toHaveBeenCalledTimes(2);
+    expect(handoffTaskMock.mock.calls.map((c) => c[1].toPaneId)).toEqual(['p-rev-a', 'p-rev-b']);
+  });
+
+  it('defaults MergeGateCard cleanupWorktree switch to true and respects manual toggle off', async () => {
+    const task: Task = {
+      ...makeTask('cleanup-default', source.id, 'ready'),
+      branchName: '24h/cleanup-default',
+    };
+    const headSha = 'c'.repeat(40);
+    const targetSha = 'd'.repeat(40);
+    const preview: MergePreview = {
+      taskId: task.id, workspaceId: source.id, sourceBranch: task.branchName!, targetBranch: 'main',
+      worktreePath: '/tmp/cleanup-default', headSha, targetSha, shaMatchesVerification: true,
+      shaMatchesReview: true, verificationOptional: false, canMerge: true,
+      hasWorktreeChanges: false, hasMainRepoChanges: false,
+      aheadCount: 1, behindCount: 0, canFastForward: false, conflictFiles: [],
+      mergeAuthority: 'human', diffStat: '1 file changed', filesChanged: ['a.ts'], warnings: [],
+    };
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+    const mergeTask = vi.spyOn(apiClient, 'mergeTask').mockResolvedValue({
+      task: { ...task, status: 'done', mergedSha: targetSha },
+      result: {
+        ok: true, taskId: task.id, mergedSha: targetSha, headSha, targetBranch: 'main',
+        strategy: 'merge', pushed: false, worktreeCleaned: false, mergedAt: timestamp,
+      },
+    });
+    await act(() => useAppStore.setState({ tasks: [task] }));
+
+    await click(card(task));
+    await click('drawer-tab-changes');
+    await click('refresh-merge-preview');
+
+    // Open merge options to inspect default cleanupWorktree switch state
+    const optionsToggle = Array.from(document.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes(translate('en', 'board.merge.options.button')),
+    );
+    expect(optionsToggle).toBeTruthy();
+    await act(() => optionsToggle!.click());
+
+    const cleanupSwitch = document.getElementById('merge-cleanup-worktree-switch') as HTMLButtonElement | null;
+    expect(cleanupSwitch).toBeTruthy();
+    expect(cleanupSwitch?.getAttribute('aria-checked')).toBe('true');
+
+    // Toggle off manually and verify mergeTask receives cleanupWorktree: false
+    await act(() => cleanupSwitch!.click());
+    expect(cleanupSwitch?.getAttribute('aria-checked')).toBe('false');
+    await click('merge-approve-start');
+    await click('confirm-merge-button');
+    expect(mergeTask).toHaveBeenCalledExactlyOnceWith(source.id, task.id, expect.objectContaining({
+      expectedHeadSha: headSha,
+      cleanupWorktree: false,
+    }));
   });
 });

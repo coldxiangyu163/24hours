@@ -88,6 +88,8 @@ export const COMMON_EN = {
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} waiting for input',
   'notif.paneWaitingInputFallbackBody': 'Interactive pane requires your input.',
+  'notif.paneBlockedTitle': '{name} is blocked',
+  'notif.paneBlockedFallbackBody': 'Pane is blocked and needs your attention.',
   'notif.readyToMergeTitle': 'Ready to Merge: {task}',
   'notif.readyToMergeFallbackBody': 'Verified & reviewed — ready for local merge.',
 

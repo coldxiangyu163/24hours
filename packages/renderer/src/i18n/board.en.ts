@@ -61,6 +61,7 @@ export const BOARD_EN = {
   'board.card.priorityTitle': '{priority} priority',
   'board.card.mergedAtTitle': 'Merged @ {sha}',
   'board.card.escalatedRound': 'Escalated · R{round}/{max}',
+  'board.card.verdictPending': '{approved}/{total} pending',
   'board.card.verifyFailedTitle': 'Latest verification failed',
   'board.card.verifyFailedAria': 'Verification failed',
   'board.card.verifiedAtTitle': 'Verified @ {sha}',
@@ -134,6 +135,7 @@ export const BOARD_EN = {
   'board.verdict.decision.approved': 'Approved',
   'board.verdict.decision.changes_requested': 'Changes Requested',
   'board.verdict.decision.escalated': 'Escalated',
+  'board.verdict.decision.pending': 'Pending',
   'board.verdict.option.escalated': 'Escalate to Advisor',
 
   // Activity timeline actors & event types

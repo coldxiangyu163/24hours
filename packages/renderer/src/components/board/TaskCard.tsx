@@ -182,7 +182,7 @@ function PriorityIndicator({
   );
 }
 
-function summarizeLatestRoundVerdicts(
+export function summarizeLatestRoundVerdicts(
   verdicts: readonly ReviewVerdict[],
   panes: readonly PaneConfig[],
   t: TranslateFn,
@@ -192,10 +192,27 @@ function summarizeLatestRoundVerdicts(
   toneClass: string;
 } {
   const latestRound = verdicts.reduce((max, v) => Math.max(max, v.round), 0);
-  const roundVerdicts = verdicts.filter((v) => v.round === latestRound);
+  const latestByReviewer = new Map<string, ReviewVerdict>();
+  for (const v of verdicts) {
+    if (v.round !== latestRound) continue;
+    const prior = latestByReviewer.get(v.reviewerPaneId);
+    if (!prior || prior.createdAt <= v.createdAt) {
+      latestByReviewer.set(v.reviewerPaneId, v);
+    }
+  }
+  const roundVerdicts = [...latestByReviewer.values()];
+  const reviewPanes = panes.filter((p) => p.role === 'review');
+  const expectedReviewers = Math.max(reviewPanes.length, roundVerdicts.length);
+  const pendingReviewPanes = reviewPanes.filter((p) => !latestByReviewer.has(p.id));
+
   const approvedCount = roundVerdicts.filter((v) => v.decision === 'approved').length;
   const changesCount = roundVerdicts.filter((v) => v.decision === 'changes_requested').length;
   const escalatedCount = roundVerdicts.filter((v) => v.decision === 'escalated').length;
+  const isPartialApproval =
+    escalatedCount === 0 &&
+    changesCount === 0 &&
+    approvedCount > 0 &&
+    approvedCount < expectedReviewers;
 
   let label: string;
   if (escalatedCount > 0) {
@@ -206,21 +223,32 @@ function summarizeLatestRoundVerdicts(
     label = parts.join(' ');
   } else if (changesCount > 0) {
     label = approvedCount > 0 ? `${approvedCount}✓ ${changesCount}✗` : `${changesCount}✗`;
+  } else if (isPartialApproval) {
+    label = t('board.card.verdictPending', {
+      approved: approvedCount,
+      total: expectedReviewers,
+    });
   } else {
-    label = `✓ ${approvedCount}/${roundVerdicts.length}`;
+    label = `✓ ${approvedCount}/${expectedReviewers}`;
   }
 
   const paneName = (id: string) => panes.find((p) => p.id === id)?.name ?? id;
-  const tooltip = roundVerdicts
-    .map((v) => `R${v.round} ${paneName(v.reviewerPaneId)}: ${getVerdictDecisionLabel(v.decision, t)}`)
-    .join('\n');
+  const tooltipLines = roundVerdicts.map(
+    (v) => `R${v.round} ${paneName(v.reviewerPaneId)}: ${getVerdictDecisionLabel(v.decision, t)}`,
+  );
+  for (const pending of pendingReviewPanes) {
+    tooltipLines.push(`R${latestRound} ${pending.name}: ${t('board.verdict.decision.pending')}`);
+  }
+  const tooltip = tooltipLines.join('\n');
 
   const toneClass =
     escalatedCount > 0
       ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
       : changesCount > 0
         ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
-        : 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+        : isPartialApproval
+          ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
+          : 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
 
   return { label, tooltip, toneClass };
 }

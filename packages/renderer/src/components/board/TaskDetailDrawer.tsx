@@ -324,7 +324,8 @@ export function TaskDetailDrawer({
 
   const panes = activeWorkspace?.panes ?? [];
   const devPane = panes.find((p) => p.role === 'dev');
-  const reviewPane = panes.find((p) => p.role === 'review');
+  const reviewPanes = panes.filter((p) => p.role === 'review');
+  const reviewPane = reviewPanes[0];
   const advisorPane = panes.find((p) => p.role === 'advisor');
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId) ?? null;
   const headerTargetPane = resolveTaskTargetPane(task, panes);
@@ -506,16 +507,25 @@ export function TaskDetailDrawer({
   };
 
   const handleHandoffReview = async () => {
-    if (!reviewPane) return;
+    if (reviewPanes.length === 0) return;
     setDispatching(true);
     try {
-      await handoffTask(task.id, {
-        fromPaneId: devPane?.id,
-        toPaneId: reviewPane.id,
-        kind: 'review_request',
-        message: `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`,
-        respectDraftShield: true,
-      });
+      const maxRounds = task.maxReviewRounds || activeWorkspace.maxReviewRounds || 2;
+      const targets = shouldEscalateReview(task.reviewRound, maxRounds)
+        ? [reviewPanes[0]]
+        : reviewPanes;
+      const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`;
+      await Promise.all(
+        targets.map((pane) =>
+          handoffTask(task.id, {
+            fromPaneId: devPane?.id,
+            toPaneId: pane.id,
+            kind: 'review_request',
+            message,
+            respectDraftShield: true,
+          }),
+        ),
+      );
       await loadDetail();
     } finally {
       setDispatching(false);
@@ -1278,8 +1288,10 @@ export function TaskDetailDrawer({
                   data-testid="task-handoff-review"
                   disabled={dispatching || !reviewPane}
                   title={
-                    reviewPane
-                      ? t('board.drawer.action.handoffReviewTitle', { name: reviewPane.name })
+                    reviewPanes.length > 0
+                      ? t('board.drawer.action.handoffReviewTitle', {
+                          name: reviewPanes.map((p) => p.name).join(', '),
+                        })
                       : t('board.drawer.action.noReviewPane')
                   }
                   onClick={() => void handleHandoffReview()}
