@@ -2,9 +2,22 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HandoffEvent, PaneConfig, PaneRuntimeState, PaneStatus, Task, WorkspaceConfig } from '@24hours/shared';
+import type {
+  HandoffEvent,
+  PaneConfig,
+  PaneRuntimeState,
+  PaneStatus,
+  PatrolConfig,
+  PatrolRun,
+  Task,
+  WorkspaceConfig,
+} from '@24hours/shared';
+import { CommandPalette } from '../src/components/layout/CommandPalette';
+import { TopBar } from '../src/components/layout/TopBar';
 import { QuickHandoffBar } from '../src/components/panes/QuickHandoffBar';
-import { useAppStore } from '../src/store/appStore';
+import { PatrolsView } from '../src/components/patrols/PatrolsView';
+import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
+import { buildAttentionQueue } from '../src/utils/attention';
 
 const timestamp = '2026-01-01T00:00:00.000Z';
 const workspaceId = 'ws-status-bar';
@@ -69,6 +82,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(() => root.unmount());
   container.remove();
+  resetWorkspaceSync();
   useAppStore.setState(initialState, true);
   vi.unstubAllGlobals();
 });
@@ -127,5 +141,454 @@ describe('terminal status bar', () => {
       await act(() => button.click());
       expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: task.id });
     }
+  });
+
+  it('cycles across multiple blocked, waiting_input, and unseen_done panes on repeated clicks', async () => {
+    const dev2: PaneConfig = { ...paneDefaults, id: 'p-dev2', name: 'Dev 2', role: 'dev', order: 3 };
+    const ws4: WorkspaceConfig = { ...workspace, panes: [dev, review, advisor, dev2] };
+
+    await act(async () => {
+      useAppStore.setState({
+        activeWorkspace: ws4,
+        focusedPaneId: dev.id,
+        panes: [
+          runtime(dev, 'done'),
+          runtime(review, 'blocked'),
+          runtime(advisor, 'blocked'),
+          runtime(dev2, 'waiting_input'),
+        ],
+        unseenCompletedPaneIds: [dev.id],
+      });
+    });
+
+    // Repeated clicks on blocked pill cycle Review A -> Advisor -> Review A
+    const blockedBtn = byId('status-blocked-panes');
+    expect(blockedBtn.textContent).toBe('2 Blocked');
+    await act(() => blockedBtn.click());
+    expect(useAppStore.getState().focusedPaneId).toBe(review.id);
+    await act(() => blockedBtn.click());
+    expect(useAppStore.getState().focusedPaneId).toBe(advisor.id);
+    await act(() => blockedBtn.click());
+    expect(useAppStore.getState().focusedPaneId).toBe(review.id);
+
+    // Two waiting_input panes cycle cleanly too (already on review -> advances to dev2 -> wraps to review)
+    await act(async () => {
+      useAppStore.setState({
+        panes: [
+          runtime(dev, 'done'),
+          runtime(review, 'waiting_input'),
+          runtime(advisor, 'done'),
+          runtime(dev2, 'waiting_input'),
+        ],
+        unseenCompletedPaneIds: [dev.id, advisor.id],
+      });
+    });
+    const waitingBtn = byId('status-waiting-panes');
+    await act(() => waitingBtn.click());
+    expect(useAppStore.getState().focusedPaneId).toBe(dev2.id);
+    await act(() => waitingBtn.click());
+    expect(useAppStore.getState().focusedPaneId).toBe(review.id);
+
+    // Unseen completed pill jumps to first unseen pane and clears it; second click jumps to next
+    const unseenBtn = byId('status-unseen-done');
+    expect(unseenBtn.textContent).toBe('2 Done');
+    await act(() => unseenBtn.click());
+    expect(useAppStore.getState().focusedPaneId).toBe(dev.id);
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([advisor.id]);
+    await act(() => byId('status-unseen-done').click());
+    expect(useAppStore.getState().focusedPaneId).toBe(advisor.id);
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([]);
+    expect(container.querySelector('[data-testid="status-unseen-done"]')).toBeNull();
+  });
+
+  it('tracks unseenCompletedPaneIds lifecycle cleanly without cross-workspace leakage', async () => {
+    await act(async () => {
+      useAppStore.setState({
+        activeView: 'panes',
+        focusedPaneId: dev.id,
+        panes: [runtime(dev, 'working'), runtime(review, 'working'), runtime(advisor, 'working')],
+        unseenCompletedPaneIds: [],
+      });
+    });
+
+    // 1. Focused pane in panes view transitioning working -> done does NOT light up
+    await act(async () => {
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId,
+        paneId: dev.id,
+        state: runtime(dev, 'done'),
+      });
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([]);
+
+    // 2. Unfocused panes transitioning working -> done / idle DO light up
+    await act(async () => {
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId,
+        paneId: review.id,
+        state: runtime(review, 'done'),
+      });
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId,
+        paneId: advisor.id,
+        state: runtime(advisor, 'idle'),
+      });
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([review.id, advisor.id]);
+
+    // TopBar surfaces unseen-done marker on the corresponding tab
+    const topBarHost = document.body.appendChild(document.createElement('div'));
+    const topBarRoot = createRoot(topBarHost);
+    await act(() =>
+      topBarRoot.render(
+        createElement(TopBar, {
+          onQuickNewTask: vi.fn(),
+          onOpenCommandPalette: vi.fn(),
+          onOpenMobileNav: vi.fn(),
+        }),
+      ),
+    );
+    expect(topBarHost.querySelector(`[data-testid="tab-unseen-done-pane:${review.id}"]`)).not.toBeNull();
+    await act(() => topBarRoot.unmount());
+    topBarHost.remove();
+
+    // 3. Transitioning back to working or blocked clears unseen marker
+    await act(async () => {
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId,
+        paneId: advisor.id,
+        state: runtime(advisor, 'working'),
+      });
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([review.id]);
+
+    // 4. Focusing or jumping to the pane clears unseen marker
+    await act(async () => {
+      useAppStore.getState().focusPane(review.id, false);
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([]);
+
+    // 5. While on board view, even the previously focused pane lights up on working -> done,
+    //    and switching back to panes view auto-clears it
+    await act(async () => {
+      useAppStore.setState({
+        activeView: 'board',
+        focusedPaneId: dev.id,
+        panes: [runtime(dev, 'working'), runtime(review, 'idle'), runtime(advisor, 'working')],
+      });
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId,
+        paneId: dev.id,
+        state: runtime(dev, 'done'),
+      });
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([dev.id]);
+    await act(async () => {
+      useAppStore.getState().setActiveView('panes');
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([]);
+
+    // 6. Workspace config update removing a pane prunes it, and switching workspace resets cleanly
+    await act(async () => {
+      useAppStore.setState({ unseenCompletedPaneIds: [review.id, advisor.id] });
+      useAppStore.getState().handleWsEvent({
+        type: 'workspace:updated',
+        workspaceId,
+        action: 'updated',
+        workspace: { ...workspace, panes: [dev, review], updatedAt: '2026-01-02T00:00:00.000Z' },
+      });
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([review.id]);
+
+    // Other workspace pty:status never leaks into active workspace unseenCompletedPaneIds
+    await act(async () => {
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId: 'ws-other',
+        paneId: 'p-other',
+        state: { ...runtime(dev, 'done'), workspaceId: 'ws-other', paneId: 'p-other' },
+      });
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([review.id]);
+
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace(null);
+    });
+    expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([]);
+  });
+
+  it('jumps to next attention item in strict priority: blocked > waiting_input > merge_ready > escalated > unseen_done', async () => {
+    const queue = buildAttentionQueue({
+      workspacePanes: workspace.panes,
+      panes: [runtime(dev, 'done'), runtime(review, 'waiting_input'), runtime(advisor, 'blocked')],
+      tasks: [escalated, ready],
+      unseenCompletedPaneIds: [dev.id],
+    });
+    expect(queue.map((item) => item.kind)).toEqual([
+      'blocked',
+      'waiting_input',
+      'merge_ready',
+      'escalated',
+      'unseen_done',
+    ]);
+
+    // Full store jump follows strict priority and advances when already on top item
+    await act(async () => {
+      useAppStore.setState({
+        activeView: 'board',
+        focusedPaneId: dev.id,
+        selectedTaskId: null,
+        panes: [runtime(dev, 'done'), runtime(review, 'waiting_input'), runtime(advisor, 'blocked')],
+        tasks: [escalated, ready],
+        unseenCompletedPaneIds: [dev.id],
+      });
+    });
+
+    let first: ReturnType<ReturnType<typeof useAppStore.getState>['jumpToNextAttentionItem']> = null;
+    await act(async () => {
+      first = useAppStore.getState().jumpToNextAttentionItem();
+    });
+    expect(first).toMatchObject({ kind: 'blocked', paneId: advisor.id });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: advisor.id });
+
+    // Already on blocked pane -> advances to waiting_input
+    let second: typeof first = null;
+    await act(async () => {
+      second = useAppStore.getState().jumpToNextAttentionItem();
+    });
+    expect(second).toMatchObject({ kind: 'waiting_input', paneId: review.id });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
+
+    // Clear blocked & waiting -> jumps to merge_ready on board
+    let third: typeof first = null;
+    await act(async () => {
+      useAppStore.setState({
+        panes: [runtime(dev, 'done'), runtime(review, 'idle'), runtime(advisor, 'idle')],
+      });
+      third = useAppStore.getState().jumpToNextAttentionItem();
+    });
+    expect(third).toMatchObject({ kind: 'merge_ready', taskId: ready.id });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: ready.id });
+
+    // Already viewing ready task -> advances to escalated
+    let fourth: typeof first = null;
+    await act(async () => {
+      fourth = useAppStore.getState().jumpToNextAttentionItem();
+    });
+    expect(fourth).toMatchObject({ kind: 'escalated', taskId: escalated.id });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: escalated.id });
+
+    // No ready/escalated tasks -> jumps to unseen_done and clears it
+    let fifth: typeof first = null;
+    await act(async () => {
+      useAppStore.setState({ tasks: [] });
+      fifth = useAppStore.getState().jumpToNextAttentionItem();
+    });
+    expect(fifth).toMatchObject({ kind: 'unseen_done', paneId: dev.id });
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'panes',
+      focusedPaneId: dev.id,
+      unseenCompletedPaneIds: [],
+    });
+
+    // Empty queue returns null and pushes info toast
+    let sixth: typeof first = null;
+    await act(async () => {
+      sixth = useAppStore.getState().jumpToNextAttentionItem();
+    });
+    expect(sixth).toBeNull();
+    expect(useAppStore.getState().toasts.some((toast) => toast.dedupKey === 'attention:none')).toBe(true);
+  });
+
+  it('CommandPalette searches tasks by #seq, title, and branchName and opens selected task on board', async () => {
+    const taskWithBranch: Task = {
+      ...ready,
+      id: 't-branch-48',
+      seq: 48,
+      title: 'Fix OAuth callback redirect',
+      branchName: '24h/oauth-callback-48',
+      status: 'active',
+    };
+    const doneTask: Task = {
+      ...ready,
+      id: 't-done-12',
+      seq: 12,
+      title: 'Legacy migration cleanup',
+      branchName: '24h/legacy-cleanup',
+      status: 'done',
+      archived: true,
+    };
+
+    await act(async () => {
+      useAppStore.setState({
+        activeView: 'panes',
+        selectedTaskId: null,
+        tasks: [taskWithBranch, doneTask],
+      });
+    });
+
+    const onClose = vi.fn();
+    const paletteHost = document.body.appendChild(document.createElement('div'));
+    const paletteRoot = createRoot(paletteHost);
+    await act(() =>
+      paletteRoot.render(
+        createElement(CommandPalette, {
+          open: true,
+          onClose,
+          onNewTask: vi.fn(),
+          onNewPatrol: vi.fn(),
+        }),
+      ),
+    );
+
+    const input = paletteHost.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+    const setQuery = async (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      await act(() => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+
+    // Done/archived tasks stay hidden when query is empty, surfaced when searched by #seq or branch
+    expect(paletteHost.querySelector('[data-testid="command-item-task-t-done-12"]')).toBeNull();
+    expect(paletteHost.querySelector('[data-testid="command-item-task-t-branch-48"]')).not.toBeNull();
+
+    await setQuery('#12');
+    expect(paletteHost.querySelector('[data-testid="command-item-task-t-done-12"]')).not.toBeNull();
+
+    await setQuery('oauth-callback');
+    const taskBtn = paletteHost.querySelector<HTMLButtonElement>('[data-testid="command-item-task-t-branch-48"]');
+    expect(taskBtn).not.toBeNull();
+
+    await act(() => taskBtn!.click());
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'board',
+      selectedTaskId: taskWithBranch.id,
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(() => paletteRoot.unmount());
+    paletteHost.remove();
+  });
+
+  it('PatrolsView links triggeredTaskId and targetPaneId in cards, runs, and Output Inspector, degrading safely when task is deleted', async () => {
+    const patrol: PatrolConfig = {
+      id: 'pat-1',
+      workspaceId,
+      name: 'CI Failure Watcher',
+      enabled: true,
+      kind: 'command',
+      intervalSeconds: 300,
+      command: 'pnpm test',
+      dedupWindowSeconds: 600,
+      targetPaneId: review.id,
+      createTaskOnTrigger: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const runExistingTask: PatrolRun = {
+      id: 'run-live',
+      patrolId: patrol.id,
+      workspaceId,
+      outcome: 'triggered',
+      outputHash: '1234567890abcdef',
+      outputSnippet: 'FAIL packages/daemon/test/auth.test.ts',
+      durationMs: 410,
+      triggeredHandoffId: 'h-wake-1',
+      triggeredTaskId: ready.id,
+      startedAt: timestamp,
+      finishedAt: timestamp,
+    };
+    const runDeletedTask: PatrolRun = {
+      id: 'run-deleted',
+      patrolId: patrol.id,
+      workspaceId,
+      outcome: 'triggered',
+      outputHash: 'abcdef1234567890',
+      outputSnippet: 'ERR unused variable',
+      durationMs: 120,
+      triggeredTaskId: 't-deleted-999',
+      startedAt: '2026-01-01T00:05:00.000Z',
+      finishedAt: '2026-01-01T00:05:01.000Z',
+    };
+
+    await act(async () => {
+      useAppStore.setState({
+        activeView: 'patrols',
+        focusedPaneId: dev.id,
+        selectedTaskId: null,
+        patrols: [patrol],
+        recentPatrolRuns: [runExistingTask, runDeletedTask],
+        tasks: [ready],
+      });
+    });
+
+    const patrolsHost = document.body.appendChild(document.createElement('div'));
+    const patrolsRoot = createRoot(patrolsHost);
+    await act(() => patrolsRoot.render(createElement(PatrolsView)));
+
+    // 1. Patrol card target pane chip jumps directly to target pane
+    const cardPaneBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-target-pane-pat-1"]')!;
+    expect(cardPaneBtn).not.toBeNull();
+    await act(() => cardPaneBtn.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
+
+    // 2. Run row triggered task button opens board + task detail drawer
+    await act(async () => {
+      useAppStore.setState({ activeView: 'patrols', selectedTaskId: null });
+    });
+    const runTaskBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-run-task-run-live"]')!;
+    expect(runTaskBtn).not.toBeNull();
+    await act(() => runTaskBtn.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: ready.id });
+
+    // 3. Deleted triggeredTaskId degrades safely to non-clickable badge
+    const deletedBadge = patrolsHost.querySelector('[data-testid="patrol-run-task-deleted-run-deleted"]');
+    expect(deletedBadge).not.toBeNull();
+    expect(deletedBadge!.tagName).toBe('SPAN');
+    expect(patrolsHost.querySelector('[data-testid="patrol-run-task-run-deleted"]')).toBeNull();
+
+    // 4. Run row woke-pane button jumps to target pane
+    await act(async () => {
+      useAppStore.setState({ activeView: 'patrols', focusedPaneId: dev.id });
+    });
+    const runPaneBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-run-pane-run-live"]')!;
+    expect(runPaneBtn).not.toBeNull();
+    await act(() => runPaneBtn.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
+
+    // 5. Clicking run row opens Output Inspector Modal with task & pane jump actions
+    await act(async () => {
+      useAppStore.setState({ activeView: 'patrols', selectedTaskId: null, focusedPaneId: dev.id });
+    });
+    const liveRow = patrolsHost.querySelector<HTMLTableRowElement>('[data-testid="patrol-run-row-run-live"]')!;
+    await act(() => liveRow.click());
+    const inspectorOpenTask = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-open-task"]')!;
+    expect(inspectorOpenTask).not.toBeNull();
+    expect(patrolsHost.querySelector('[data-testid="patrol-inspector-jump-pane"]')).not.toBeNull();
+    await act(() => inspectorOpenTask.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: ready.id });
+    expect(patrolsHost.querySelector('[data-testid="patrol-inspector-open-task"]')).toBeNull();
+
+    // 6. Opening Output Inspector for deleted-task run renders degraded deleted badge safely
+    await act(async () => {
+      useAppStore.setState({ activeView: 'patrols' });
+    });
+    const deletedRow = patrolsHost.querySelector<HTMLTableRowElement>('[data-testid="patrol-run-row-run-deleted"]')!;
+    await act(() => deletedRow.click());
+    expect(patrolsHost.querySelector('[data-testid="patrol-inspector-task-deleted"]')).not.toBeNull();
+    expect(patrolsHost.querySelector('[data-testid="patrol-inspector-open-task"]')).toBeNull();
+    const inspectorJumpPane = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-jump-pane"]')!;
+    await act(() => inspectorJumpPane.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
+
+    await act(() => patrolsRoot.unmount());
+    patrolsHost.remove();
   });
 });

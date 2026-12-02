@@ -7,7 +7,6 @@ import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
 import { syncNativeWindowTheme, useAppStore } from './store/appStore';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
-import { MorningBriefingBar } from './components/layout/MorningBriefingBar';
 import { CommandPalette } from './components/layout/CommandPalette';
 import {
   InsecureNetworkBanner,
@@ -229,6 +228,7 @@ export function App() {
       if (
         isEditableInputTarget(e.target) &&
         (action === 'toggle-zoom' ||
+          action === 'jump-next-attention' ||
           action === 'prev-tab' ||
           action === 'next-tab' ||
           (typeof action === 'object' && action.type === 'select-workspace'))
@@ -238,6 +238,11 @@ export function App() {
       e.preventDefault();
       if (action === 'toggle-sidebar') {
         useAppStore.getState().toggleRailCollapsed();
+        return;
+      }
+      if (action === 'jump-next-attention') {
+        const st = useAppStore.getState();
+        if (st.activeWorkspace) st.jumpToNextAttentionItem();
         return;
       }
       if (action === 'toggle-changes' || action === 'toggle-files') {
@@ -393,7 +398,6 @@ export function App() {
         />
         <InsecureNetworkBanner />
         <UntrustedRepoConfigBanner />
-        {!showOnboarding && activeWorkspace && activeView === 'board' && <MorningBriefingBar />}
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {showOnboarding ? (

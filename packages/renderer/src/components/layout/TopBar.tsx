@@ -167,6 +167,7 @@ export function TopBar({
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const panes = useAppStore((s) => s.panes);
+  const unseenCompletedPaneIds = useAppStore((s) => s.unseenCompletedPaneIds);
   const tasks = useAppStore((s) => s.tasks);
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -243,6 +244,7 @@ export function TopBar({
   );
 
   const runtimeMap = useMemo(() => new Map(panes.map((p) => [p.paneId, p])), [panes]);
+  const unseenCompletedSet = useMemo(() => new Set(unseenCompletedPaneIds), [unseenCompletedPaneIds]);
   const configMap = useMemo(() => new Map(orderedConfigs.map((c) => [c.id, c])), [orderedConfigs]);
 
   const openTaskCount = useMemo(
@@ -427,6 +429,7 @@ export function TopBar({
             {workspaceTabs.map((tab) => {
               const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
               const aggStatus = resolveAggregateStatus(statuses);
+              const hasUnseenDone = tab.paneIds.some((id) => unseenCompletedSet.has(id));
               const statusMeta = PANE_STATUS_META[aggStatus] ?? PANE_STATUS_META.exited;
               const isTabActive = activeView === 'panes' && resolvedTab?.id === tab.id;
               const isPairedRight =
@@ -505,6 +508,7 @@ export function TopBar({
                   data-tab-id={tab.id}
                   data-pane-role={singleConfig?.role ?? 'group'}
                   data-pane-status={aggStatus}
+                  data-unseen-done={hasUnseenDone ? 'true' : undefined}
                   onClick={() => selectWorkspaceTab(tab.id)}
                   onDoubleClick={() => {
                     if (tab.kind === 'group' && tab.groupName) {
@@ -523,6 +527,14 @@ export function TopBar({
                 >
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
                   <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
+                  {hasUnseenDone && (
+                    <span
+                      data-testid={`tab-unseen-done-${tab.id}`}
+                      title={t('panes.tab.unseenDoneTitle')}
+                      aria-label={t('panes.tab.unseenDoneTitle')}
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 ring-2 ring-emerald-500/30"
+                    />
+                  )}
                   {tab.paneIds.length > 1 && (
                     <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] leading-4 text-[var(--text-muted)]">
                       {tab.paneIds.length}

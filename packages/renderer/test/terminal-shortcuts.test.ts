@@ -69,6 +69,7 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       keyEvent('Z', { ctrlKey: true, shiftKey: true }),
       keyEvent('D', { ctrlKey: true, shiftKey: true }),
       keyEvent('E', { ctrlKey: true, shiftKey: true }),
+      keyEvent('A', { ctrlKey: true, shiftKey: true }),
     ];
     const cmdChords: ShortcutKeyEventLike[] = [
       ...Array.from({ length: 9 }, (_, i) => keyEvent(String(i + 1), { metaKey: true })),
@@ -78,6 +79,7 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       keyEvent('z', { metaKey: true, shiftKey: true }),
       keyEvent('d', { metaKey: true, shiftKey: true }),
       keyEvent('e', { metaKey: true, shiftKey: true }),
+      keyEvent('a', { metaKey: true, shiftKey: true }),
     ];
     const altChords: ShortcutKeyEventLike[] = [
       ...Array.from({ length: 9 }, (_, i) => keyEvent(String(i + 1), { altKey: true })),
@@ -117,6 +119,8 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       expect(resolveGlobalAppShortcut(keyEvent('™', { altKey: true, code: 'Digit2', target }), true)).toBeNull();
       expect(resolveGlobalAppShortcut(keyEvent('z', { metaKey: true, shiftKey: true, target }), true)).toBeNull();
       expect(resolveGlobalAppShortcut(keyEvent('Z', { ctrlKey: true, shiftKey: true, target }), false)).toBeNull();
+      expect(resolveGlobalAppShortcut(keyEvent('a', { metaKey: true, shiftKey: true, target }), true)).toBeNull();
+      expect(resolveGlobalAppShortcut(keyEvent('A', { ctrlKey: true, shiftKey: true, target }), false)).toBeNull();
     }
     // xterm helper textarea stays excluded from editable-input guard so terminal shortcuts still delegate
     expect(resolveGlobalAppShortcut(keyEvent('2', { altKey: true, code: 'Digit2', target: xtermTextarea }), false)).toEqual({

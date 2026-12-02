@@ -177,6 +177,8 @@ export function PatrolsView({
   const deletePatrol = useAppStore((s) => s.deletePatrol);
   const runPatrolNow = useAppStore((s) => s.runPatrolNow);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+  const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [localModalOpen, setLocalModalOpen] = useState(false);
@@ -275,9 +277,17 @@ export function PatrolsView({
     };
   }, [patrols, recentPatrolRuns]);
 
+  const patrolById = useMemo(
+    () => new Map(patrols.map((p) => [p.id, p])),
+    [patrols],
+  );
   const patrolNameById = useMemo(
     () => new Map(patrols.map((p) => [p.id, p.name])),
     [patrols],
+  );
+  const taskById = useMemo(
+    () => new Map(tasks.map((item) => [item.id, item])),
+    [tasks],
   );
 
   const patrolFilterOptions = useMemo(() => {
@@ -684,15 +694,20 @@ export function PatrolsView({
                             <span aria-hidden="true" className="text-[var(--text-faint)]">
                               ·
                             </span>
-                            <span
-                              className={`truncate ${
+                            <button
+                              type="button"
+                              data-testid={`patrol-target-pane-${patrol.id}`}
+                              onClick={() => jumpToPane(targetPane.id)}
+                              title={t('patrols.card.jumpTargetPaneTitle', { name: targetPane.name })}
+                              className={`inline-flex max-w-full cursor-pointer items-center gap-1 truncate rounded px-1 py-px transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
                                 patrol.enabled
                                   ? 'text-[var(--text-secondary)]'
                                   : 'text-[var(--text-muted)]'
                               }`}
                             >
-                              → {targetPane.name}
-                            </span>
+                              <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                              <span className="truncate">→ {targetPane.name}</span>
+                            </button>
                           </>
                         )}
                         <span aria-hidden="true" className="text-[var(--text-faint)]">
@@ -884,6 +899,13 @@ export function PatrolsView({
                       const hasOutput = Boolean(run.error || run.outputSnippet);
                       const patrolName =
                         patrolNameById.get(run.patrolId) ?? run.patrolId.slice(0, 8);
+                      const patrolConfig = patrolById.get(run.patrolId);
+                      const runTargetPane = patrolConfig?.targetPaneId
+                        ? panes.find((p) => p.id === patrolConfig.targetPaneId)
+                        : undefined;
+                      const triggeredTask = run.triggeredTaskId
+                        ? taskById.get(run.triggeredTaskId)
+                        : undefined;
 
                       return (
                         <tr
@@ -958,30 +980,86 @@ export function PatrolsView({
                             {formatDurationMs(run.durationMs)}
                           </td>
                           <td className="max-w-md px-3.5 py-2 text-[0.6875rem] text-[var(--text-secondary)]">
-                            {hasOutput ? (
-                              <div className="space-y-0.5">
-                                {run.error && (
-                                  <div
-                                    className="truncate font-medium text-rose-600 dark:text-rose-400"
-                                    title={run.error}
-                                  >
-                                    {run.error}
-                                  </div>
-                                )}
-                                {run.outputSnippet && (
-                                  <code
-                                    className="font-mono-code block truncate"
-                                    title={run.outputSnippet}
-                                  >
-                                    {run.outputSnippet}
-                                  </code>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-[var(--text-faint)]">
-                                {t('patrols.runs.noOutputDiff')}
-                              </span>
-                            )}
+                            <div className="space-y-1">
+                              {(run.triggeredTaskId || (run.triggeredHandoffId && runTargetPane)) && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {run.triggeredTaskId &&
+                                    (triggeredTask ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`patrol-run-task-${run.id}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setSelectedTaskId(triggeredTask.id);
+                                          setActiveView('board');
+                                        }}
+                                        title={t('patrols.runs.openTaskTitle', {
+                                          title: triggeredTask.title,
+                                        })}
+                                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-px text-[0.625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                                      >
+                                        <span className="tabular-nums">
+                                          {typeof triggeredTask.seq === 'number'
+                                            ? t('patrols.runs.openTask', { seq: triggeredTask.seq })
+                                            : t('patrols.runs.openTaskFallback')}
+                                        </span>
+                                        <ArrowUpRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                      </button>
+                                    ) : (
+                                      <span
+                                        data-testid={`patrol-run-task-deleted-${run.id}`}
+                                        title={t('patrols.runs.taskDeletedTitle', {
+                                          id: run.triggeredTaskId,
+                                        })}
+                                        className="inline-flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-px text-[0.625rem] text-[var(--text-muted)]"
+                                      >
+                                        {t('patrols.runs.taskDeleted')}
+                                      </span>
+                                    ))}
+                                  {run.triggeredHandoffId && runTargetPane && (
+                                    <button
+                                      type="button"
+                                      data-testid={`patrol-run-pane-${run.id}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        jumpToPane(runTargetPane.id);
+                                      }}
+                                      title={t('patrols.card.jumpTargetPaneTitle', {
+                                        name: runTargetPane.name,
+                                      })}
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-px text-[0.625rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                                    >
+                                      <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                      <span>→ {runTargetPane.name}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              {hasOutput ? (
+                                <div className="space-y-0.5">
+                                  {run.error && (
+                                    <div
+                                      className="truncate font-medium text-rose-600 dark:text-rose-400"
+                                      title={run.error}
+                                    >
+                                      {run.error}
+                                    </div>
+                                  )}
+                                  {run.outputSnippet && (
+                                    <code
+                                      className="font-mono-code block truncate"
+                                      title={run.outputSnippet}
+                                    >
+                                      {run.outputSnippet}
+                                    </code>
+                                  )}
+                                </div>
+                              ) : !run.triggeredTaskId ? (
+                                <span className="text-[var(--text-faint)]">
+                                  {t('patrols.runs.noOutputDiff')}
+                                </span>
+                              ) : null}
+                            </div>
                           </td>
                           <td className="w-8 whitespace-nowrap py-2 pr-3 pl-1 text-right">
                             <button
@@ -1026,7 +1104,14 @@ export function PatrolsView({
           const pill = getRunPillStyle(outcome, Boolean(selectedRun.error) || hasNonZeroExit, t);
           const patrolName =
             patrolNameById.get(selectedRun.patrolId) ?? selectedRun.patrolId.slice(0, 8);
-          const patrolExists = patrols.some((p) => p.id === selectedRun.patrolId);
+          const patrolConfig = patrolById.get(selectedRun.patrolId);
+          const patrolExists = Boolean(patrolConfig);
+          const inspectorTargetPane = patrolConfig?.targetPaneId
+            ? panes.find((p) => p.id === patrolConfig.targetPaneId)
+            : undefined;
+          const inspectorTriggeredTask = selectedRun.triggeredTaskId
+            ? taskById.get(selectedRun.triggeredTaskId)
+            : undefined;
           const isRerunning = runningId === selectedRun.patrolId;
           const isDedupMatch = dedupMatchedRunIds.has(selectedRun.id);
 
@@ -1173,6 +1258,56 @@ export function PatrolsView({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {selectedRun.triggeredTaskId &&
+                          (inspectorTriggeredTask ? (
+                            <button
+                              type="button"
+                              data-testid="patrol-inspector-open-task"
+                              onClick={() => {
+                                setSelectedRun(null);
+                                setSelectedTaskId(inspectorTriggeredTask.id);
+                                setActiveView('board');
+                              }}
+                              title={t('patrols.runs.openTaskTitle', {
+                                title: inspectorTriggeredTask.title,
+                              })}
+                              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                            >
+                              <span className="tabular-nums">
+                                {typeof inspectorTriggeredTask.seq === 'number'
+                                  ? t('patrols.runs.openTask', { seq: inspectorTriggeredTask.seq })
+                                  : t('patrols.runs.openTaskFallback')}
+                              </span>
+                              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <span
+                              data-testid="patrol-inspector-task-deleted"
+                              title={t('patrols.runs.taskDeletedTitle', {
+                                id: selectedRun.triggeredTaskId,
+                              })}
+                              className="inline-flex h-6 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-muted)]"
+                            >
+                              {t('patrols.runs.taskDeleted')}
+                            </span>
+                          ))}
+                        {inspectorTargetPane && (
+                          <button
+                            type="button"
+                            data-testid="patrol-inspector-jump-pane"
+                            onClick={() => {
+                              setSelectedRun(null);
+                              jumpToPane(inspectorTargetPane.id);
+                            }}
+                            title={t('patrols.card.jumpTargetPaneTitle', {
+                              name: inspectorTargetPane.name,
+                            })}
+                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                          >
+                            <Terminal className="h-3 w-3" aria-hidden="true" />
+                            <span>{t('patrols.inspector.jumpPane', { name: inspectorTargetPane.name })}</span>
+                          </button>
+                        )}
                         <CopyButton
                           text={combinedCopyText}
                           data-testid="patrol-output-copy"

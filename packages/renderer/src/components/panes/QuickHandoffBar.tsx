@@ -10,11 +10,13 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { orderPanesByWorkspace, pickNextCyclingPaneId } from '../../utils/attention';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
   formatRelativeTime,
   getHandoffDeliveryLabel,
   getHandoffKindLabel,
+  getPaneStatusLabel,
   getRoleLabel,
   HANDOFF_DELIVERY_META,
 } from '../../utils/format';
@@ -22,7 +24,10 @@ import {
 export function QuickHandoffBar() {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const activeView = useAppStore((s) => s.activeView);
+  const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const paneRuntimes = useAppStore((s) => s.panes);
+  const unseenCompletedPaneIds = useAppStore((s) => s.unseenCompletedPaneIds);
   const handoffs = useAppStore((s) => s.handoffs);
   const tasks = useAppStore((s) => s.tasks);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
@@ -60,15 +65,38 @@ export function QuickHandoffBar() {
 
   if (!activeWorkspace || panes.length === 0) return null;
 
-  // Single pure-function rollup shared with MorningBriefingBar (zero state divergence)
-  const runningCount = paneRuntimes.filter((p) => p.status !== 'exited').length;
-  const briefingStats = computeMorningBriefingStats(tasks, paneRuntimes, recentPatrolRuns);
+  // Single pure-function rollup shared with BoardView (zero state divergence)
+  const orderedRuntimes = orderPanesByWorkspace(paneRuntimes, panes);
+  const runningCount = orderedRuntimes.filter((p) => p.status !== 'exited').length;
+  const briefingStats = computeMorningBriefingStats(tasks, orderedRuntimes, recentPatrolRuns);
   const readyTasks = briefingStats.readyTasks;
   const blockedPanes = briefingStats.needsAttentionPanes.filter((p) => p.status === 'blocked');
   const waitingPanes = briefingStats.needsAttentionPanes.filter(
     (p) => p.status === 'waiting_input',
   );
   const escalatedTasks = briefingStats.escalatedTasks;
+  const unseenSet = new Set(unseenCompletedPaneIds);
+  const unseenDonePanes = orderedRuntimes.filter(
+    (p) => unseenSet.has(p.paneId) && p.status !== 'blocked' && p.status !== 'waiting_input',
+  );
+  const nextBlockedPaneId = pickNextCyclingPaneId(
+    blockedPanes,
+    focusedPaneId,
+    activeView === 'panes',
+  );
+  const nextWaitingPaneId = pickNextCyclingPaneId(
+    waitingPanes,
+    focusedPaneId,
+    activeView === 'panes',
+  );
+  const nextUnseenPaneId = pickNextCyclingPaneId(
+    unseenDonePanes,
+    focusedPaneId,
+    activeView === 'panes',
+  );
+  const nextBlockedPane = blockedPanes.find((p) => p.paneId === nextBlockedPaneId) ?? blockedPanes[0];
+  const nextWaitingPane = waitingPanes.find((p) => p.paneId === nextWaitingPaneId) ?? waitingPanes[0];
+  const nextUnseenPane = unseenDonePanes.find((p) => p.paneId === nextUnseenPaneId) ?? unseenDonePanes[0];
 
   const formatFromRole = (fromRole?: (typeof handoffs)[number]['fromRole']): string => {
     if (!fromRole || fromRole === 'human') return t('panes.handoff.fromHuman');
@@ -222,11 +250,15 @@ export function QuickHandoffBar() {
             </button>
           )}
 
-          {blockedPanes.length > 0 && (
+          {blockedPanes.length > 0 && nextBlockedPane && (
             <button
               type="button"
               data-testid="status-blocked-panes"
-              onClick={() => jumpToPane(blockedPanes[0]!.paneId)}
+              title={t('briefing.cyclePaneTitle', {
+                name: nextBlockedPane.name,
+                status: getPaneStatusLabel('blocked', locale),
+              })}
+              onClick={() => jumpToPane(nextBlockedPane.paneId)}
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -236,11 +268,15 @@ export function QuickHandoffBar() {
             </button>
           )}
 
-          {waitingPanes.length > 0 && (
+          {waitingPanes.length > 0 && nextWaitingPane && (
             <button
               type="button"
               data-testid="status-waiting-panes"
-              onClick={() => jumpToPane(waitingPanes[0]!.paneId)}
+              title={t('briefing.cyclePaneTitle', {
+                name: nextWaitingPane.name,
+                status: getPaneStatusLabel('waiting_input', locale),
+              })}
+              onClick={() => jumpToPane(nextWaitingPane.paneId)}
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
             >
               <Clock className="h-3 w-3 shrink-0" />
@@ -263,6 +299,21 @@ export function QuickHandoffBar() {
               <AlertTriangle className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
                 {t('briefing.escalatedCount', { count: escalatedTasks.length })}
+              </span>
+            </button>
+          )}
+
+          {unseenDonePanes.length > 0 && nextUnseenPane && (
+            <button
+              type="button"
+              data-testid="status-unseen-done"
+              title={t('briefing.unseenDoneTitle', { name: nextUnseenPane.name })}
+              onClick={() => jumpToPane(nextUnseenPane.paneId)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+            >
+              <CheckCircle2 className="h-3 w-3 shrink-0" />
+              <span className="tabular-nums">
+                {t('briefing.unseenDoneCount', { count: unseenDonePanes.length })}
               </span>
             </button>
           )}

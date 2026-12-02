@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  AlertTriangle,
   Columns2,
   FileDiff,
   FolderGit2,
@@ -25,11 +26,11 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import type { PaneRole, PaneStatus } from '@24hours/shared';
+import type { PaneRole, PaneStatus, TaskStatus } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
-import { PANE_STATUS_META } from '../../utils/format';
+import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 
 function isImeKey(event: KeyboardEvent): boolean {
@@ -53,8 +54,26 @@ export interface PaletteItem {
   shortcut?: string;
   icon: typeof Terminal;
   statusDotClass?: string;
+  /** When true, hidden from the unfiltered default list and surfaced when searching. */
+  searchOnly?: boolean;
   run: () => void;
 }
+
+const TASK_STATUS_DOT: Record<TaskStatus, string> = {
+  inbox: 'bg-[var(--text-muted)]',
+  active: 'bg-sky-500',
+  review: 'bg-amber-500',
+  ready: 'bg-emerald-500',
+  done: 'bg-emerald-500/50',
+};
+
+const TASK_STATUS_ORDER: Record<TaskStatus, number> = {
+  ready: 0,
+  review: 1,
+  active: 2,
+  inbox: 3,
+  done: 4,
+};
 
 const PANE_STATUS_KEYS: Record<PaneStatus, TranslationKey> = {
   working: 'shell.paneStatus.working',
@@ -165,35 +184,98 @@ export function buildSystemPaletteItems(params: {
   return result;
 }
 
+function extractWordInitials(text: string): string {
+  const initials: string[] = [];
+  let prevWasWord = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    const isAlphaNum = /[a-zA-Z0-9]/.test(ch);
+    if (!isAlphaNum) {
+      prevWasWord = false;
+      continue;
+    }
+    const isCamelBoundary = prevWasWord && /[A-Z]/.test(ch) && i > 0 && /[a-z]/.test(text[i - 1]!);
+    if (!prevWasWord || isCamelBoundary) {
+      initials.push(ch.toLowerCase());
+    }
+    prevWasWord = true;
+  }
+  return initials.join('');
+}
+
+function isWordBoundary(text: string, idx: number): boolean {
+  if (idx <= 0) return true;
+  const prev = text[idx - 1]!;
+  return /[\s\-_/.:#()[\]]/.test(prev);
+}
+
+/**
+ * Matches a short ASCII acronym or word-initial prefix strictly against a candidate
+ * label (title or alias), never loosely across the sprawling keywords haystack.
+ */
+function matchWordInitials(query: string, rawCandidate: string): number {
+  if (!/^[a-z0-9]{2,12}$/.test(query)) return 0;
+  const initials = extractWordInitials(rawCandidate);
+  if (initials.length < query.length) return 0;
+  if (initials === query) return 280;
+  if (initials.startsWith(query)) return 260;
+  const idx = initials.indexOf(query);
+  if (idx !== -1) return Math.max(200, 240 - idx * 5);
+  return 0;
+}
+
 export function scoreMatch(query: string, item: PaletteItem): number {
   const q = query.trim().toLowerCase();
   if (!q) return 1;
 
   const title = item.title.toLowerCase();
-  if (title === q || item.aliases?.some((alias) => alias.toLowerCase() === q)) return 1000;
-  if (title.startsWith(q)) return 800;
+  const aliases = item.aliases ?? [];
+  if (title === q || aliases.some((alias) => alias.toLowerCase() === q)) return 1000;
+  if (title.startsWith(q) || aliases.some((alias) => alias.toLowerCase().startsWith(q))) return 800;
+
   const titleIdx = title.indexOf(q);
-  if (titleIdx !== -1) return 600 - titleIdx;
+  if (titleIdx !== -1) {
+    return (isWordBoundary(title, titleIdx) ? 700 : 600) - Math.min(titleIdx, 100);
+  }
 
-  const haystack = `${item.title} ${item.subtitle ?? ''} ${item.category} ${item.keywords ?? ''} ${item.aliases?.join(' ') ?? ''}`.toLowerCase();
-  const hayIdx = haystack.indexOf(q);
-  if (hayIdx !== -1) return 400 - hayIdx;
-
-  // Subsequence fuzzy match
-  let qi = 0;
-  let gaps = 0;
-  for (let i = 0; i < haystack.length && qi < q.length; i += 1) {
-    if (haystack[i] === q[qi]) {
-      qi += 1;
-    } else if (qi > 0) {
-      gaps += 1;
+  for (const alias of aliases) {
+    const aliasIdx = alias.toLowerCase().indexOf(q);
+    if (aliasIdx !== -1) {
+      return (isWordBoundary(alias, aliasIdx) ? 580 : 520) - Math.min(aliasIdx, 80);
     }
   }
-  if (qi === q.length) {
-    return Math.max(10, 200 - gaps);
+
+  const haystack = `${item.title} ${item.subtitle ?? ''} ${item.category} ${item.keywords ?? ''} ${aliases.join(' ')}`.toLowerCase();
+  const hayIdx = haystack.indexOf(q);
+  if (hayIdx !== -1) {
+    return (isWordBoundary(haystack, hayIdx) ? 420 : 380) - Math.min(hayIdx, 180);
   }
 
-  return 0;
+  // Multi-token AND substring matching (e.g. "#48 palette" or "toggle files")
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1) {
+    let totalPos = 0;
+    let allMatched = true;
+    for (const token of tokens) {
+      const pos = haystack.indexOf(token);
+      if (pos === -1) {
+        allMatched = false;
+        break;
+      }
+      totalPos += pos;
+    }
+    if (allMatched) {
+      return Math.max(220, 350 - Math.min(totalPos, 120));
+    }
+  }
+
+  // Tight word-initial / acronym matching strictly on title and aliases (never raw haystack)
+  let bestInitialScore = matchWordInitials(q, item.title);
+  for (const alias of aliases) {
+    const candidateScore = matchWordInitials(q, alias);
+    if (candidateScore > bestInitialScore) bestInitialScore = candidateScore;
+  }
+  return bestInitialScore;
 }
 
 function renderHighlightedTitle(title: string, rawQuery: string): ReactNode {
@@ -224,17 +306,21 @@ export function CommandPalette({
   const workspaces = useAppStore((s) => s.workspaces);
   const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const panes = useAppStore((s) => s.panes);
+  const tasks = useAppStore((s) => s.tasks);
+  const unseenCompletedPaneIds = useAppStore((s) => s.unseenCompletedPaneIds);
   const theme = useAppStore((s) => s.theme);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const maximizedPaneId = useAppStore((s) => s.maximizedPaneId);
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
 
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
+  const jumpToNextAttentionItem = useAppStore((s) => s.jumpToNextAttentionItem);
   const paneAction = useAppStore((s) => s.paneAction);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
@@ -261,14 +347,33 @@ export function CommandPalette({
 
   const items = useMemo<PaletteItem[]>(() => {
     const viewsCategory = t('palette.category.views');
+    const tasksCategory = t('palette.category.tasks');
     const createCategory = t('palette.category.create');
     const layoutCategory = t('palette.category.layout');
     const jumpCategory = t('palette.category.jumpToPane');
     const paneControlsCategory = t('palette.category.paneControls');
     const switchWorkspaceCategory = t('palette.category.switchWorkspace');
     const shiftModKey = isMac ? '⇧⌘' : 'Ctrl+Shift+';
+    const unseenCompletedSet = new Set(unseenCompletedPaneIds);
 
     const result: PaletteItem[] = [
+      ...(activeWorkspace
+        ? [
+            {
+              id: 'action-jump-next-attention',
+              category: viewsCategory,
+              title: t('palette.jumpNextAttention'),
+              subtitle: t('palette.jumpNextAttentionSubtitle'),
+              keywords:
+                'jump next attention urgent blocked waiting input ready merge escalated unseen done 跳转 介入 阻塞 待输入 待合并 升级 未读 完成',
+              shortcut: `${shiftModKey}A`,
+              icon: AlertTriangle,
+              run: () => {
+                jumpToNextAttentionItem();
+              },
+            } satisfies PaletteItem,
+          ]
+        : []),
       // Views
       {
         id: 'view-panes',
@@ -478,20 +583,70 @@ export function CommandPalette({
       for (const pane of orderedPanes) {
         const rt = panes.find((p) => p.paneId === pane.id);
         const status = rt?.status ?? 'exited';
+        const hasUnseenDone = unseenCompletedSet.has(pane.id);
         const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
         const statusLabel = t(PANE_STATUS_KEYS[status] ?? 'shell.paneStatus.exited');
         const roleLabel = t(PANE_ROLE_KEYS[pane.role] ?? 'shell.role.custom');
         const tabSuffix = pane.tab?.trim() ? ` · ${pane.tab.trim()}` : '';
+        const unseenSuffix = hasUnseenDone ? ` · ${t('panes.card.unseenDoneBadge')}` : '';
 
         result.push({
           id: `jump-pane-${pane.id}`,
           category: jumpCategory,
           title: pane.name,
-          subtitle: `${roleLabel} · ${pane.adapterId} · ${statusLabel}${tabSuffix}`,
-          keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} focus terminal 跳转 终端`,
+          subtitle: `${roleLabel} · ${pane.adapterId} · ${statusLabel}${unseenSuffix}${tabSuffix}`,
+          keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} ${hasUnseenDone ? 'unseen done completed 未读 完成' : ''} focus terminal 跳转 终端`,
           icon: Terminal,
-          statusDotClass: statusMeta.dotClass,
+          statusDotClass: hasUnseenDone ? 'bg-emerald-500 ring-2 ring-emerald-500/35' : statusMeta.dotClass,
           run: () => jumpToPane(pane.id),
+        });
+      }
+
+      // Tasks in current workspace (search by #seq / title / branchName)
+      const sortedTasks = tasks
+        .filter((task) => task.workspaceId === activeWorkspace.id)
+        .slice()
+        .sort((a, b) => {
+          if (a.archived !== b.archived) return a.archived ? 1 : -1;
+          const rankDiff = (TASK_STATUS_ORDER[a.status] ?? 9) - (TASK_STATUS_ORDER[b.status] ?? 9);
+          if (rankDiff !== 0) return rankDiff;
+          return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+        });
+
+      let visibleOpenTasks = 0;
+      for (const task of sortedTasks) {
+        const isOpenTask = !task.archived && task.status !== 'done';
+        const showInDefault = isOpenTask && visibleOpenTasks < 10;
+        if (showInDefault) visibleOpenTasks += 1;
+
+        const seqPrefix = typeof task.seq === 'number' ? `#${task.seq} ` : '';
+        const statusLabel = getTaskStatusLabel(task.status, locale);
+        const subtitleParts = [statusLabel];
+        if (task.branchName) subtitleParts.push(task.branchName);
+        if (task.archived) subtitleParts.push(t('palette.taskArchivedTag'));
+
+        const aliases: string[] = [task.title];
+        if (typeof task.seq === 'number') {
+          aliases.push(`#${task.seq}`, String(task.seq));
+        }
+        if (task.branchName) {
+          aliases.push(task.branchName);
+        }
+
+        result.push({
+          id: `task-${task.id}`,
+          category: tasksCategory,
+          title: `${seqPrefix}${task.title}`,
+          subtitle: subtitleParts.join(' · '),
+          aliases,
+          keywords: `task ${task.status} ${task.priority} ${task.labels.join(' ')} ${task.branchName ?? ''} 任务 看板`,
+          icon: Kanban,
+          statusDotClass: TASK_STATUS_DOT[task.status] ?? TASK_STATUS_DOT.inbox,
+          searchOnly: !showInDefault,
+          run: () => {
+            setSelectedTaskId(task.id);
+            setActiveView('board');
+          },
         });
       }
 
@@ -617,6 +772,8 @@ export function CommandPalette({
     workspaces,
     workspaceSummaries,
     panes,
+    tasks,
+    unseenCompletedPaneIds,
     theme,
     locale,
     isMac,
@@ -627,11 +784,13 @@ export function CommandPalette({
     t,
     setLocale,
     setActiveView,
+    setSelectedTaskId,
     setSettingsTab,
     selectWorkspace,
     refreshActiveWorkspace,
     jumpToPane,
     jumpToWorkspacePane,
+    jumpToNextAttentionItem,
     paneAction,
     toggleTheme,
     setThemePreset,
@@ -651,7 +810,7 @@ export function CommandPalette({
   ]);
 
   const filtered = useMemo(() => {
-    if (!query.trim()) return items;
+    if (!query.trim()) return items.filter((item) => !item.searchOnly);
     return items
       .map((item) => ({ item, score: scoreMatch(query, item) }))
       .filter((entry) => entry.score > 0)

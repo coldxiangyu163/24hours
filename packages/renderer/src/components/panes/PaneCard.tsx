@@ -151,6 +151,7 @@ export function PaneCard({
   const activeTask = useAppStore((s) =>
     activeTaskId ? s.tasks.find((t) => t.id === activeTaskId) : undefined,
   );
+  const hasUnseenDone = useAppStore((s) => s.unseenCompletedPaneIds.includes(config.id));
 
   const [searchRequestSeq, setSearchRequestSeq] = useState(0);
 
@@ -238,6 +239,17 @@ export function PaneCard({
           >
             {config.name}
           </span>
+
+          {hasUnseenDone && (
+            <span
+              data-testid={`pane-unseen-done-${config.id}`}
+              title={t('panes.card.unseenDoneTitle')}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-px text-[0.625rem] font-medium text-emerald-700 dark:text-emerald-300"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span>{t('panes.card.unseenDoneBadge')}</span>
+            </span>
+          )}
 
           <span
             title={config.model ? `${config.adapterId}/${config.model}` : config.adapterId}
