@@ -794,4 +794,65 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       cleanupWorktree: false,
     }));
   });
+
+  it('guards TaskDetailDrawer Escape against IME composition and unsaved title/description/conclusion edits', async () => {
+    const task = makeTask('esc-guard', source.id, 'active');
+    await act(() => useAppStore.setState({ tasks: [task] }));
+
+    // Open drawer and verify IME composing Escape never closes it
+    await click(card(task));
+    expect(query('task-detail-drawer')).not.toBeNull();
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    expect(query('task-detail-drawer')).not.toBeNull();
+
+    // Dirty title edit: Escape opens discard confirm dialog instead of silently dropping draft
+    const titleInput = byId<HTMLTextAreaElement>('drawer-title-input');
+    const setTextAreaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(() => {
+      setTextAreaValue.call(titleInput, 'Unsaved Title Draft');
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).not.toBeNull();
+    expect(query('task-detail-drawer')).not.toBeNull();
+
+    // Cancel keeps editing with draft preserved
+    await click('confirm-dialog-cancel');
+    expect(query('confirm-dialog')).toBeNull();
+    expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Unsaved Title Draft');
+
+    // Revert title, make conclusion dirty -> Escape also prompts confirmation
+    await act(() => {
+      setTextAreaValue.call(titleInput, task.title);
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const conclusionInput = byId<HTMLTextAreaElement>('task-conclusion-input');
+    await act(() => {
+      setTextAreaValue.call(conclusionInput, 'Unsaved conclusion draft');
+      conclusionInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).not.toBeNull();
+
+    // Confirm discard closes drawer cleanly
+    await click('confirm-dialog-confirm');
+    expect(query('confirm-dialog')).toBeNull();
+    expect(query('task-detail-drawer')).toBeNull();
+
+    // Reopen clean drawer -> Escape closes immediately without confirm dialog
+    await click(card(task));
+    expect(query('task-detail-drawer')).not.toBeNull();
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).toBeNull();
+    expect(query('task-detail-drawer')).toBeNull();
+  });
 });

@@ -60,36 +60,72 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
     }
   });
 
-  it('delegates all global app shortcuts out of xterm on both Linux/Windows and macOS', () => {
-    const globalShortcuts: ShortcutKeyEventLike[] = [
-      // Ctrl+1..9 and Cmd+1..9
+  it('delegates global shortcuts on Linux/Windows and keeps macOS strictly Cmd-only so Ctrl+* stays in PTY', () => {
+    const ctrlChords: ShortcutKeyEventLike[] = [
       ...Array.from({ length: 9 }, (_, i) => keyEvent(String(i + 1), { ctrlKey: true })),
-      ...Array.from({ length: 9 }, (_, i) => keyEvent(String(i + 1), { metaKey: true })),
-      // Ctrl/Cmd+K, Ctrl/Cmd+,
       keyEvent('k', { ctrlKey: true }),
-      keyEvent('K', { metaKey: true }),
       keyEvent(',', { ctrlKey: true }),
-      keyEvent(',', { metaKey: true }),
-      // Ctrl/Cmd+Shift+B/Z/D/E
       keyEvent('B', { ctrlKey: true, shiftKey: true }),
-      keyEvent('b', { metaKey: true, shiftKey: true }),
       keyEvent('Z', { ctrlKey: true, shiftKey: true }),
-      keyEvent('z', { metaKey: true, shiftKey: true }),
       keyEvent('D', { ctrlKey: true, shiftKey: true }),
-      keyEvent('d', { metaKey: true, shiftKey: true }),
       keyEvent('E', { ctrlKey: true, shiftKey: true }),
+    ];
+    const cmdChords: ShortcutKeyEventLike[] = [
+      ...Array.from({ length: 9 }, (_, i) => keyEvent(String(i + 1), { metaKey: true })),
+      keyEvent('K', { metaKey: true }),
+      keyEvent(',', { metaKey: true }),
+      keyEvent('b', { metaKey: true, shiftKey: true }),
+      keyEvent('z', { metaKey: true, shiftKey: true }),
+      keyEvent('d', { metaKey: true, shiftKey: true }),
       keyEvent('e', { metaKey: true, shiftKey: true }),
-      // Alt+1..9, Alt+[, Alt+] (ASCII keys without code)
+    ];
+    const altChords: ShortcutKeyEventLike[] = [
       ...Array.from({ length: 9 }, (_, i) => keyEvent(String(i + 1), { altKey: true })),
       keyEvent('[', { altKey: true }),
       keyEvent(']', { altKey: true }),
     ];
 
-    for (const evt of globalShortcuts) {
-      expect(resolveGlobalAppShortcut(evt)).not.toBeNull();
+    // Linux/Windows: Ctrl+* and Meta+* both resolve & delegate cleanly
+    for (const evt of [...ctrlChords, ...cmdChords, ...altChords]) {
+      expect(resolveGlobalAppShortcut(evt, false)).not.toBeNull();
       expect(decideTerminalKeyEvent(evt, false)).toBe('delegate-global');
+    }
+
+    // macOS: strictly Cmd-only (metaKey && !ctrlKey); ALL Ctrl+* chords pass through to PTY
+    for (const evt of ctrlChords) {
+      expect(resolveGlobalAppShortcut(evt, true)).toBeNull();
+      expect(decideTerminalKeyEvent(evt, true)).toBe('passthrough');
+    }
+    expect(resolveGlobalAppShortcut(keyEvent('k', { metaKey: true, ctrlKey: true }), true)).toBeNull();
+    expect(decideTerminalKeyEvent(keyEvent('k', { metaKey: true, ctrlKey: true }), true)).toBe('passthrough');
+
+    for (const evt of [...cmdChords, ...altChords]) {
+      expect(resolveGlobalAppShortcut(evt, true)).not.toBeNull();
       expect(decideTerminalKeyEvent(evt, true)).toBe('delegate-global');
     }
+
+    // Editable inputs/textarea/contenteditable must NOT hijack Alt+Digit or Cmd/Ctrl+Shift+Z Redo
+    const inputEl = document.createElement('input');
+    const textareaEl = document.createElement('textarea');
+    const editableDiv = document.createElement('div');
+    editableDiv.setAttribute('contenteditable', 'true');
+    const xtermTextarea = document.createElement('textarea');
+    xtermTextarea.classList.add('xterm-helper-textarea');
+
+    for (const target of [inputEl, textareaEl, editableDiv]) {
+      expect(resolveGlobalAppShortcut(keyEvent('2', { altKey: true, code: 'Digit2', target }), false)).toBeNull();
+      expect(resolveGlobalAppShortcut(keyEvent('™', { altKey: true, code: 'Digit2', target }), true)).toBeNull();
+      expect(resolveGlobalAppShortcut(keyEvent('z', { metaKey: true, shiftKey: true, target }), true)).toBeNull();
+      expect(resolveGlobalAppShortcut(keyEvent('Z', { ctrlKey: true, shiftKey: true, target }), false)).toBeNull();
+    }
+    // xterm helper textarea stays excluded from editable-input guard so terminal shortcuts still delegate
+    expect(resolveGlobalAppShortcut(keyEvent('2', { altKey: true, code: 'Digit2', target: xtermTextarea }), false)).toEqual({
+      type: 'select-workspace',
+      index: 1,
+    });
+    expect(resolveGlobalAppShortcut(keyEvent('z', { metaKey: true, shiftKey: true, target: xtermTextarea }), true)).toBe(
+      'toggle-zoom',
+    );
 
     // macOS US layout Option+1..9 and Option+[/] produce non-ASCII `key` values with physical `code`
     const macOptionChords: Array<[string, string, ReturnType<typeof resolveGlobalAppShortcut>]> = [
@@ -600,10 +636,18 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
       .spyOn(useAppStore.getState(), 'selectWorkspace')
       .mockResolvedValue(undefined);
 
-    await dispatchKey(nameInput, 'keydown', '2', { ctrlKey: true, keyCode: 50 });
-    await dispatchKey(nameInput, 'keydown', ',', { ctrlKey: true });
-    await dispatchKey(nameInput, 'keydown', '2', { altKey: true, keyCode: 50 });
-    await dispatchKey(nameInput, 'keydown', 'k', { ctrlKey: true, keyCode: 75 });
+    const ctrl2 = await dispatchKey(nameInput, 'keydown', '2', { ctrlKey: true, keyCode: 50 });
+    const ctrlComma = await dispatchKey(nameInput, 'keydown', ',', { ctrlKey: true });
+    const alt2 = await dispatchKey(nameInput, 'keydown', '2', { altKey: true, code: 'Digit2', keyCode: 50 });
+    const ctrlK = await dispatchKey(nameInput, 'keydown', 'k', { ctrlKey: true, keyCode: 75 });
+    const redo = await dispatchKey(nameInput, 'keydown', 'z', { metaKey: true, shiftKey: true, keyCode: 90 });
+
+    // App.tsx must NOT call preventDefault when blocked by modal or editable input focus
+    expect(ctrl2.defaultPrevented).toBe(false);
+    expect(ctrlComma.defaultPrevented).toBe(false);
+    expect(alt2.defaultPrevented).toBe(false);
+    expect(ctrlK.defaultPrevented).toBe(false);
+    expect(redo.defaultPrevented).toBe(false);
 
     expect(host.contains(modal)).toBe(true);
     expect(useAppStore.getState().activeWorkspaceTabId).toBe(`pane:${paneDev.id}`);

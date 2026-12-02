@@ -123,6 +123,18 @@ describe('@24hours/shared contracts', () => {
       'review',
       'advisor',
     ]);
+    expect(DEFAULT_SQUAD_TEMPLATE.panes.map((p) => ({ role: p.role, tab: p.tab }))).toEqual([
+      { role: 'dev', tab: 'Main' },
+      { role: 'review', tab: 'Review' },
+      { role: 'advisor', tab: 'Main' },
+    ]);
+    expect(getSquadTemplate('squad-2pane')?.panes.map((p) => ({ role: p.role, tab: p.tab }))).toEqual([
+      { role: 'dev', tab: 'Main' },
+      { role: 'review', tab: 'Main' },
+    ]);
+    expect(getSquadTemplate('squad-solo')?.panes.map((p) => ({ role: p.role, tab: p.tab }))).toEqual([
+      { role: 'dev', tab: undefined },
+    ]);
   });
 
   it('enforces bounded review rounds and automatic advisor escalation', () => {

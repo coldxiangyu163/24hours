@@ -242,6 +242,10 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.drawer.deleteDialog.title': '删除任务',
   'board.drawer.deleteDialog.desc': '确定要永久删除任务“{title}”吗？此操作无法撤销。',
   'board.drawer.deleteDialog.confirm': '删除任务',
+  'board.drawer.discardDialog.title': '放弃未保存的修改？',
+  'board.drawer.discardDialog.desc': '当前任务详情有未保存的编辑内容，直接关闭将会丢失草稿。',
+  'board.drawer.discardDialog.confirm': '放弃并关闭',
+  'board.drawer.discardDialog.cancel': '继续编辑',
 
   // MergeGateCard
   'board.merge.title': '合并门禁',

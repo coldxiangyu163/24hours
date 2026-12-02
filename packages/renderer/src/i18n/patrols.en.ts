@@ -19,6 +19,7 @@ export const PATROLS_EN = {
   'patrols.stats.errorTickSingle': '{count} err tick',
   'patrols.stats.errorTickPlural': '{count} err ticks',
   'patrols.stats.allNominal': 'All nominal',
+  'patrols.stats.notConfigured': 'Not configured',
 
   // Compact outcome labels (cards & run ledger pills)
   'patrols.outcome.quiet': 'quiet · 0 tok',

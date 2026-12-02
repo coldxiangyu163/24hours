@@ -318,7 +318,7 @@ describe('Wave 2 localized format.ts helpers, routing hints & CopyButton', () =>
     }
 
     const paneStatuses: Array<[PaneStatus, string, string]> = [
-      ['working', 'Working', '运行中'],
+      ['working', 'Working', '工作中'],
       ['idle', 'Idle', '空闲'],
       ['waiting_input', 'Waiting Input', '等待输入'],
       ['blocked', 'Blocked', '已阻塞'],
@@ -617,7 +617,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('data-testid="panes-view"');
     expect(html).toContain('data-testid="quick-handoff-bar"');
     expect(html).toContain('data-testid="panes-status-bar"');
-    expect(html).toContain('运行中');
+    expect(html).toContain('工作中');
     expect(html).toContain('2/3 运行中');
     expect(html).toContain('1 项待合并');
     expect(html).toContain('空闲');
@@ -643,6 +643,37 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(changesHtml).toContain('>变更</span>');
     expect(changesHtml).toContain('>文件</span>');
     expect(changesHtml).toContain('>合并门禁</span>');
+
+    // Bound task in pane header prioritizes `#seq title`, tucks branch name into tooltip, and hides raw worktree slug
+    useAppStore.setState({
+      activeWorkspace: makeWorkspace(),
+      panes: [
+        makePaneRuntime({
+          paneId: 'p-dev',
+          name: 'Dev',
+          role: 'dev',
+          status: 'working',
+          activeTaskId: 't-bound-1',
+          worktreePath: '/tmp/repo/.24hours/worktrees/task-bound-1-slug',
+        }),
+      ],
+      tasks: [
+        makeTask({
+          id: 't-bound-1',
+          seq: 46,
+          title: '修复热键与分屏',
+          status: 'active',
+          branchName: '24h/fix-hotkeys-46',
+        }),
+      ],
+      focusedPaneId: 'p-dev',
+      changesDrawerOpen: false,
+    });
+    const boundHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
+    expect(boundHtml).toContain('data-testid="pane-active-task-p-dev"');
+    expect(boundHtml).toContain('#46 修复热键与分屏');
+    expect(boundHtml).toContain('24h/fix-hotkeys-46');
+    expect(boundHtml).not.toContain('data-testid="pane-dir-p-dev"');
 
     // Empty panes state in zh-CN
     useAppStore.setState({
@@ -804,6 +835,14 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('All patrols');
     expect(html).not.toContain('= dedup');
     expect(html).not.toContain('No output diff');
+
+    // 0 configured patrols must NOT claim "全部正常" / "All nominal"
+    useAppStore.setState({ patrols: [], recentPatrolRuns: [] });
+    const zeroPatrolsHtml = renderToStaticMarkup(createElement(PatrolsView));
+    expect(zeroPatrolsHtml).toContain('data-testid="patrol-health-unconfigured"');
+    expect(zeroPatrolsHtml).toContain('未配置');
+    expect(zeroPatrolsHtml).not.toContain('全部正常');
+    expect(zeroPatrolsHtml).not.toContain('All nominal');
 
     // PatrolModal open in zh-CN
     const modalHtml = renderToStaticMarkup(

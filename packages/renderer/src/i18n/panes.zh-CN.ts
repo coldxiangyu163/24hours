@@ -41,6 +41,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.card.worktreeTitle': '隔离 Worktree：{path}',
   'panes.card.directoryTitle': '工作目录：{path}',
   'panes.card.activeTaskTitle': '{task} — 点击查看详情',
+  'panes.card.activeTaskWithBranchTitle': '{task}（分支：{branch}）— 点击查看详情',
   'panes.card.activeTaskFallbackTitle': '当前任务：{id} — 点击查看详情',
   'panes.card.stalled': '已卡顿',
   'panes.card.stalledTitle': '终端已超过卡顿超时阈值',

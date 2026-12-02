@@ -62,8 +62,10 @@ import {
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { resolveTaskTargetPane } from './TaskCard';
@@ -395,20 +397,40 @@ export function TaskDetailDrawer({
     void loadDetail();
   }, [loadDetail, task.updatedAt]);
 
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  const isDirty = title.trim() !== task.title || description !== task.description;
+  const savedConclusion = task.conclusion ?? '';
+  const conclusionDirty = conclusionInput.trim() !== savedConclusion.trim();
+  const hasUnsavedChanges = isDirty || conclusionDirty;
+
+  const requestClose = useCallback(() => {
+    if (hasUnsavedChanges) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onClose();
+    }
+  }, [hasUnsavedChanges, onClose]);
+
+  useEffect(() => {
+    setConfirmDiscardOpen(false);
+  }, [task.id]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape' || e.defaultPrevented || isImeComposingEvent(e)) return;
+      if (confirmDiscardOpen) return;
+      if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [confirmDiscardOpen, requestClose]);
 
   if (!activeWorkspace) return null;
 
   const isWide = wideOverride !== null ? wideOverride : activeTab === 'changes';
-  const isDirty = title.trim() !== task.title || description !== task.description;
-  const savedConclusion = task.conclusion ?? '';
-  const conclusionDirty = conclusionInput.trim() !== savedConclusion.trim();
   const escalated = isTaskEscalated(task);
 
   const handleSaveConclusion = async (overrideValue?: string | null) => {
@@ -719,7 +741,7 @@ export function TaskDetailDrawer({
           : 'inset-0'
       }`}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <aside
@@ -855,7 +877,7 @@ export function TaskDetailDrawer({
             <button
               type="button"
               data-testid="close-task-drawer"
-              onClick={onClose}
+              onClick={requestClose}
               aria-label={t('board.drawer.closeAria')}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -1743,6 +1765,19 @@ export function TaskDetailDrawer({
           </div>
         )}
       </aside>
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        manageFocus
+        title={t('board.drawer.discardDialog.title')}
+        description={t('board.drawer.discardDialog.desc')}
+        confirmLabel={t('board.drawer.discardDialog.confirm')}
+        cancelLabel={t('board.drawer.discardDialog.cancel')}
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          onClose();
+        }}
+        onCancel={() => setConfirmDiscardOpen(false)}
+      />
     </div>
   );
 }

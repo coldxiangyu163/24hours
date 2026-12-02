@@ -122,6 +122,7 @@ export interface PaneCardProps {
   onCloseCompare?: () => void;
   isPaneVisible?: boolean;
   layoutKey?: string;
+  isLayoutDragging?: boolean;
   onFocus: () => void;
 }
 
@@ -138,6 +139,7 @@ export function PaneCard({
   onCloseCompare,
   isPaneVisible = true,
   layoutKey,
+  isLayoutDragging = false,
   onFocus,
 }: PaneCardProps) {
   const { locale, t } = useI18n();
@@ -180,12 +182,25 @@ export function PaneCard({
         })
     : t('panes.card.stopped');
 
-  const activeTaskChipLabel =
-    activeTask?.seq !== undefined
-      ? `#${activeTask.seq}`
-      : activeTaskId
-        ? `#${activeTaskId.slice(0, 6)}`
-        : '';
+  const activeTaskLabel = activeTask
+    ? `${activeTask.seq !== undefined ? `#${activeTask.seq} ` : ''}${activeTask.title}`
+    : '';
+  const activeTaskChipLabel = activeTask
+    ? activeTaskLabel
+    : activeTaskId
+      ? `#${activeTaskId.slice(0, 6)}`
+      : '';
+  const activeTaskBranch = activeTask?.branchName?.trim() || (isWorktree ? dirBasename : '');
+  const activeTaskTooltip = activeTask
+    ? activeTaskBranch
+      ? t('panes.card.activeTaskWithBranchTitle', {
+          task: activeTaskLabel,
+          branch: activeTaskBranch,
+        })
+      : t('panes.card.activeTaskTitle', { task: activeTaskLabel })
+    : activeTaskId
+      ? t('panes.card.activeTaskFallbackTitle', { id: activeTaskId })
+      : '';
 
   const secondaryActionsVisibility = isFocused
     ? 'opacity-75 group-hover:opacity-100'
@@ -243,7 +258,7 @@ export function PaneCard({
             </span>
           )}
 
-          {dirBasename && (
+          {!activeTaskId && dirBasename && (
             <span
               data-testid={`pane-dir-${config.id}`}
               data-worktree={isWorktree ? 'true' : 'false'}
@@ -281,16 +296,12 @@ export function PaneCard({
                       setSelectedTaskId(activeTaskId);
                       setActiveView('board');
                     }}
-                    title={
-                      activeTask
-                        ? t('panes.card.activeTaskTitle', {
-                            task: `${activeTask.seq !== undefined ? `#${activeTask.seq} ` : ''}${activeTask.title}`,
-                          })
-                        : t('panes.card.activeTaskFallbackTitle', { id: activeTaskId })
-                    }
-                    className="font-mono-code tabular-nums inline-flex shrink-0 items-center whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    title={activeTaskTooltip}
+                    className="inline-flex max-w-[14rem] shrink-0 items-center whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    {activeTaskChipLabel}
+                    <span className="truncate font-mono-code tabular-nums">
+                      {activeTaskChipLabel}
+                    </span>
                   </button>
                 )}
 
@@ -458,6 +469,7 @@ export function PaneCard({
           isFocused={isFocused}
           isPaneVisible={isPaneVisible}
           layoutKey={layoutKey}
+          isLayoutDragging={isLayoutDragging}
           searchRequestSeq={searchRequestSeq}
           onFocus={onFocus}
         />

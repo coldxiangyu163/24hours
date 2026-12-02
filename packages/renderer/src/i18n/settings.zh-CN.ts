@@ -339,7 +339,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.colActions': '操作',
   'settings.squad.tabTag': '分组：{tab}',
   'settings.squad.envTag': '{count} 环境变量',
-  'settings.squad.status.working': '运行中',
+  'settings.squad.status.working': '工作中',
   'settings.squad.status.idle': '空闲',
   'settings.squad.status.waiting_input': '等待输入',
   'settings.squad.status.blocked': '已阻塞',

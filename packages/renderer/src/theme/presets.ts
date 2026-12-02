@@ -54,14 +54,14 @@ export const THEME_PRESETS = [
     background: '#2d353b', foreground: '#d3c6aa', cursor: '#d3c6aa', selection: '#3d484d',
     scrollbar: { background: 'rgba(211, 198, 170, 0.30)', hover: 'rgba(211, 198, 170, 0.48)', active: 'rgba(211, 198, 170, 0.66)' },
     ansi:   ['#2d353b', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa'],
-    bright: ['#475258', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa'],
+    bright: ['#859289', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa'],
     search: { active: '#47563e', border: '#a7c080' },
   }),
   definePreset('tokyo-night', 'dark', '#16161e', {
     background: '#1a1b26', foreground: '#c0caf5', cursor: '#c0caf5', selection: '#283457',
     scrollbar: { background: 'rgba(192, 202, 245, 0.30)', hover: 'rgba(192, 202, 245, 0.48)', active: 'rgba(192, 202, 245, 0.66)' },
     ansi:   ['#15161e', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7', '#bb9af7', '#7dcfff', '#a9b1d6'],
-    bright: ['#414868', '#ff899d', '#9fe044', '#faba4a', '#8db0ff', '#c7a9ff', '#a4daff', '#c0caf5'],
+    bright: ['#707aa8', '#ff899d', '#9fe044', '#faba4a', '#8db0ff', '#c7a9ff', '#a4daff', '#c0caf5'],
     search: { active: '#394b70', border: '#7aa2f7' },
   }),
   definePreset('catppuccin-mocha', 'dark', '#11111b', {
@@ -75,7 +75,7 @@ export const THEME_PRESETS = [
     background: '#2e3440', foreground: '#d8dee9', cursor: '#d8dee9', selection: '#434c5e',
     scrollbar: { background: 'rgba(216, 222, 233, 0.30)', hover: 'rgba(216, 222, 233, 0.48)', active: 'rgba(216, 222, 233, 0.66)' },
     ansi:   ['#3b4252', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#88c0d0', '#e5e9f0'],
-    bright: ['#4c566a', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#8fbcbb', '#eceff4'],
+    bright: ['#8492ab', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#8fbcbb', '#eceff4'],
     search: { active: '#435766', border: '#88c0d0' },
   }),
   definePreset('gruvbox-dark', 'dark', '#1d2021', {
