@@ -16,6 +16,7 @@ import {
   GitMerge,
   Loader2,
   RefreshCw,
+  WrapText,
   X,
 } from 'lucide-react';
 import type {
@@ -123,6 +124,7 @@ export function ChangesCompanionDrawer() {
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
   const [fileDetails, setFileDetails] = useState<Record<string, WorkspaceGitChangeFile>>({});
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
+  const [wrapLines, setWrapLines] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [isOverlayViewport, setIsOverlayViewport] = useState<boolean>(() =>
@@ -482,6 +484,32 @@ export function ChangesCompanionDrawer() {
     }
   };
 
+  const allChangesExpanded = Boolean(
+    changes &&
+      changes.files.length > 0 &&
+      changes.files.every((f) => Object.hasOwn(expandedFiles, f.path) && Boolean(expandedFiles[f.path])),
+  );
+
+  const handleToggleAllChangesFiles = () => {
+    if (!changes || changes.files.length === 0) return;
+    if (allChangesExpanded) {
+      setExpandedFiles({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const file of changes.files) {
+      next[file.path] = true;
+      if (
+        !file.isBinary &&
+        (!file.hunks || file.hunks.length === 0) &&
+        !Object.hasOwn(fileDetails, file.path)
+      ) {
+        void fetchSingleFileDetail(file.path);
+      }
+    }
+    setExpandedFiles(next);
+  };
+
   const maxDrawerWidth = Math.max(
     MIN_COMPANION_DRAWER_WIDTH,
     Math.floor(viewportWidth * MAX_COMPANION_DRAWER_VIEWPORT_RATIO),
@@ -670,14 +698,42 @@ export function ChangesCompanionDrawer() {
               )}
             </div>
 
-            {changes && !changes.clean && (
-              <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem]">
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  +{changes.totalAdditions}
-                </span>
-                <span className="text-rose-600 dark:text-rose-400">
-                  -{changes.totalDeletions}
-                </span>
+            {changes && !changes.clean && changes.files.length > 0 && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem]">
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    +{changes.totalAdditions}
+                  </span>
+                  <span className="text-rose-600 dark:text-rose-400">
+                    -{changes.totalDeletions}
+                  </span>
+                </div>
+                <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  data-testid="changes-wrap-toggle"
+                  aria-pressed={wrapLines}
+                  title={t('panes.changes.wrapLinesTitle')}
+                  onClick={() => setWrapLines((v) => !v)}
+                  className={`inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[0.625rem] font-medium transition ${
+                    wrapLines
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t('panes.changes.wrapLines')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="changes-expand-all-toggle"
+                  onClick={handleToggleAllChangesFiles}
+                  className="inline-flex h-5 cursor-pointer items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  {allChangesExpanded
+                    ? t('panes.changes.collapseAll')
+                    : t('panes.changes.expandAll')}
+                </button>
               </div>
             )}
           </div>
@@ -725,6 +781,7 @@ export function ChangesCompanionDrawer() {
                   onToggleFile={(file) => void toggleFileExpand(file)}
                   testIdPrefix="changes-file"
                   showStagedTag
+                  wrapLines={wrapLines}
                 />
               </div>
             )}

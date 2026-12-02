@@ -48,6 +48,7 @@ import { useAppStore } from '../../store/appStore';
 import { isTaskEscalated } from '../../utils/briefing';
 import {
   formatDurationMs,
+  formatPaneWithRole,
   formatRelativeTime,
   getHandoffDeliveryLabel,
   getHandoffKindLabel,
@@ -75,6 +76,8 @@ interface TaskDetailDrawerProps {
   taskActions?: TaskActions;
   scrollToMergeGate?: boolean;
   onMergeGateScrolled?: () => void;
+  initialAction?: 'verdict' | 'advisor' | null;
+  onInitialActionConsumed?: () => void;
   onClose: () => void;
 }
 
@@ -274,6 +277,8 @@ export function TaskDetailDrawer({
   taskActions,
   scrollToMergeGate = false,
   onMergeGateScrolled,
+  initialAction = null,
+  onInitialActionConsumed,
   onClose,
 }: TaskDetailDrawerProps) {
   const { locale, t } = useI18n();
@@ -371,6 +376,20 @@ export function TaskDetailDrawer({
     setActiveTab('changes');
     onMergeGateScrolled?.();
   }, [scrollToMergeGate, onMergeGateScrolled]);
+
+  // Open inline Verdict or Ask Advisor composer when triggered directly from a review card CTA
+  useEffect(() => {
+    if (!initialAction) return;
+    setActiveTab('overview');
+    if (initialAction === 'advisor' && advisorPane) {
+      setReviewFormOpen(false);
+      setAdvisorPromptOpen(true);
+    } else if (initialAction === 'verdict') {
+      setAdvisorPromptOpen(false);
+      setReviewFormOpen(true);
+    }
+    onInitialActionConsumed?.();
+  }, [initialAction, advisorPane, onInitialActionConsumed]);
 
   // Default expand failed verification steps when verify result updates
   useEffect(() => {
@@ -780,14 +799,25 @@ export function TaskDetailDrawer({
         {/* Sticky header */}
         <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 @[24rem]:px-5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {typeof task.seq === 'number' && (
-              <span
-                data-testid="drawer-task-seq"
-                className="font-mono-code tabular-nums shrink-0 text-xs font-semibold text-[var(--text-muted)]"
-              >
-                #{task.seq}
-              </span>
-            )}
+            <div className="inline-flex shrink-0 items-center gap-0.5">
+              {typeof task.seq === 'number' && (
+                <span
+                  data-testid="drawer-task-seq"
+                  className="font-mono-code tabular-nums shrink-0 text-xs font-semibold text-[var(--text-muted)]"
+                >
+                  #{task.seq}
+                </span>
+              )}
+              <CopyButton
+                text={task.id}
+                iconOnly
+                variant="ghost"
+                size="xs"
+                title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
+                aria-label={t('board.drawer.copyTaskId')}
+                className="text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
+              />
+            </div>
 
             {/* Clickable Status Selector */}
             <div className="relative inline-flex shrink-0 items-center">
@@ -841,17 +871,6 @@ export function TaskDetailDrawer({
                 {escalated ? t('board.drawer.escalatedSuffix') : ''}
               </span>
             </span>
-
-            {/* Subtle Hover/Copy Internal ID Trigger */}
-            <CopyButton
-              text={task.id}
-              iconOnly
-              variant="ghost"
-              size="xs"
-              title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
-              aria-label={t('board.drawer.copyTaskId')}
-              className="text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
-            />
           </div>
 
           <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
@@ -1203,9 +1222,12 @@ export function TaskDetailDrawer({
                     className="-ml-1.5 inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md px-1.5 py-0.5 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"
                   >
                     <span>{assignedPane.name}</span>
-                    <span className="text-[0.6875rem] font-normal text-[var(--text-muted)]">
-                      ({getRoleLabel(assignedPane.role, locale)})
-                    </span>
+                    {assignedPane.name.trim().toLowerCase() !==
+                      getRoleLabel(assignedPane.role, locale).trim().toLowerCase() && (
+                      <span className="text-[0.6875rem] font-normal text-[var(--text-muted)]">
+                        ({getRoleLabel(assignedPane.role, locale)})
+                      </span>
+                    )}
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                   </button>
                 ) : (
@@ -1471,7 +1493,7 @@ export function TaskDetailDrawer({
                     >
                       {panes.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} ({getRoleLabel(p.role, locale)})
+                          {formatPaneWithRole(p, locale)}
                         </option>
                       ))}
                     </select>

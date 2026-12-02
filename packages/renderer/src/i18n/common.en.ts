@@ -188,4 +188,5 @@ export const COMMON_EN = {
   'toast.patrol.runOutcome': 'Patrol {outcome}',
   'toast.patrol.runFailed': 'Patrol run failed',
   'toast.alert.ackFailed': 'Failed to acknowledge alert',
+  'toast.dismissAria': 'Dismiss notification',
 } as const;

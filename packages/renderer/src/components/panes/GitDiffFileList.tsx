@@ -52,6 +52,7 @@ export interface GitDiffFileListProps {
   onRetryFile?: (file: WorkspaceGitChangeFile) => void;
   testIdPrefix: string;
   showStagedTag?: boolean;
+  wrapLines?: boolean;
 }
 
 export function GitDiffFileList({
@@ -66,6 +67,7 @@ export function GitDiffFileList({
   onRetryFile,
   testIdPrefix,
   showStagedTag = false,
+  wrapLines = false,
 }: GitDiffFileListProps) {
   const { t } = useI18n();
 
@@ -227,7 +229,9 @@ export function GitDiffFileList({
                             return (
                               <div
                                 key={`${file.path}-${hIdx}-${lIdx}`}
-                                className={`flex whitespace-pre px-2 ${rowClass}`}
+                                className={`flex px-2 ${
+                                  wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
+                                } ${rowClass}`}
                               >
                                 <span className="tabular-nums mr-2 inline-block w-7 shrink-0 select-none text-right text-[0.625rem] text-[var(--text-faint)]">
                                   {line.newLineNumber ?? line.oldLineNumber ?? ''}

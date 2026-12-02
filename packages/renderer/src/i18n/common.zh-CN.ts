@@ -188,4 +188,5 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.patrol.runOutcome': '巡检结果：{outcome}',
   'toast.patrol.runFailed': '运行巡检失败',
   'toast.alert.ackFailed': '确认告警失败',
+  'toast.dismissAria': '关闭通知',
 };

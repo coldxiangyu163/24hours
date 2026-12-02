@@ -240,6 +240,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
   const [scrollToMergeGate, setScrollToMergeGate] = useState(false);
+  const [drawerInitialAction, setDrawerInitialAction] = useState<'verdict' | 'advisor' | null>(
+    null,
+  );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterPopoverRef = useRef<HTMLDivElement>(null);
@@ -549,7 +552,20 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const handleOpenMergeGate = (task: Task) => {
+    setDrawerInitialAction(null);
     setScrollToMergeGate(true);
+    setSelectedTaskId(task.id);
+  };
+
+  const handleQuickVerdict = (task: Task) => {
+    setScrollToMergeGate(false);
+    setDrawerInitialAction('verdict');
+    setSelectedTaskId(task.id);
+  };
+
+  const handleQuickAdvisor = (task: Task) => {
+    setScrollToMergeGate(false);
+    setDrawerInitialAction('advisor');
     setSelectedTaskId(task.id);
   };
 
@@ -1077,8 +1093,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         hasDevPane={Boolean(intakePane)}
                         dispatchTargetName={intakePane?.name}
                         hasReviewPane={Boolean(reviewPane)}
+                        hasAdvisorPane={Boolean(advisorPane)}
                         onClick={() => {
                           setScrollToMergeGate(false);
+                          setDrawerInitialAction(null);
                           setSelectedTaskId(task.id);
                         }}
                         onDragStart={(id) => setDraggingTaskId(id)}
@@ -1088,6 +1106,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         }}
                         onQuickDispatch={handleQuickDispatch}
                         onQuickReview={handleQuickReview}
+                        onQuickVerdict={handleQuickVerdict}
+                        onQuickAdvisor={handleQuickAdvisor}
                         onOpenMergeGate={handleOpenMergeGate}
                         onJumpToPane={jumpToPane}
                         onInlineMerged={handleInlineMerged}
@@ -1314,9 +1334,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           taskActions={taskActions}
           scrollToMergeGate={scrollToMergeGate}
           onMergeGateScrolled={() => setScrollToMergeGate(false)}
+          initialAction={drawerInitialAction}
+          onInitialActionConsumed={() => setDrawerInitialAction(null)}
           onClose={() => {
             if (visibleTaskActionDialog) return;
             setScrollToMergeGate(false);
+            setDrawerInitialAction(null);
             setSelectedTaskId(null);
           }}
         />

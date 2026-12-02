@@ -17,7 +17,7 @@ import {
 } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { formatInterval, getPatrolKindLabel, getRoleLabel } from '../../utils/format';
+import { formatInterval, formatPaneWithRole, getPatrolKindLabel } from '../../utils/format';
 import { Switch } from '../common/Switch';
 
 interface PatrolModalProps {
@@ -564,7 +564,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   <option value="">{t('patrols.modal.targetPaneNone')}</option>
                   {panes.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({getRoleLabel(p.role, locale)})
+                      {formatPaneWithRole(p, locale)}
                     </option>
                   ))}
                 </select>

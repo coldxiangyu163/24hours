@@ -553,9 +553,11 @@ export function CliInstallCard() {
                 >
                   {busyKey === 'skill-all'
                     ? t('settings.cliInstall.installing')
-                    : installedSkillCount > 0 && skillsNeedAction
-                      ? t('settings.cliInstall.updateSkills')
-                      : t('settings.cliInstall.installSkills')}
+                    : !skillsNeedAction && installedSkillCount > 0
+                      ? t('settings.cliInstall.action.synced')
+                      : installedSkillCount > 0 && skillsNeedAction
+                        ? t('settings.cliInstall.updateSkills')
+                        : t('settings.cliInstall.installSkills')}
                 </button>
               </div>
 

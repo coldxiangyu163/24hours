@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react';
-import { Bell, Check, CheckCheck, ExternalLink, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, Check, CheckCheck, ExternalLink, Radar, X } from 'lucide-react';
 import type { AlertSeverity } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
@@ -8,6 +8,8 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { formatRelativeTime } from '../../utils/format';
+
+type AlertFilterMode = 'all' | 'unread';
 
 const SEVERITY_DOT_CLASSES: Record<AlertSeverity, string> = {
   info: 'bg-zinc-400 dark:bg-zinc-500',
@@ -36,6 +38,7 @@ export function AlertsPopover() {
   const ackAllAlerts = useAppStore((s) => s.ackAllAlerts);
   const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
 
+  const [filterMode, setFilterMode] = useState<AlertFilterMode>('all');
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -64,11 +67,20 @@ export function AlertsPopover() {
     };
   }, [open, setOpen]);
 
-  if (!open) return null;
-
   const currentWorkspaceId = activeWorkspace?.id ?? activeWorkspaceId;
-  const globalAlerts = getGlobalAlerts(alerts, currentWorkspaceId, workspaceSummaries);
+  const globalAlerts = useMemo(() => {
+    const raw = getGlobalAlerts(alerts, currentWorkspaceId, workspaceSummaries);
+    // Surface unread alerts ahead of acknowledged ones while preserving newest-first order within each group.
+    const unread = raw.filter((a) => !a.acknowledged);
+    const acked = raw.filter((a) => a.acknowledged);
+    return [...unread, ...acked];
+  }, [alerts, currentWorkspaceId, workspaceSummaries]);
+
   const unackedCount = getGlobalUnackedAlertCount(alerts, currentWorkspaceId, workspaceSummaries);
+  const visibleAlerts =
+    filterMode === 'unread' ? globalAlerts.filter((a) => !a.acknowledged) : globalAlerts;
+
+  if (!open) return null;
 
   return (
     <div
@@ -110,21 +122,70 @@ export function AlertsPopover() {
         </div>
       </div>
 
+      {globalAlerts.length > 0 && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/40 px-3.5 py-1.5">
+          <div
+            role="group"
+            aria-label={t('alerts.ariaLabel')}
+            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="alerts-filter-all"
+              aria-pressed={filterMode === 'all'}
+              onClick={() => setFilterMode('all')}
+              className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
+                filterMode === 'all'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {t('alerts.filterAll')}
+              <span className="font-mono-code tabular-nums ml-1 opacity-75">
+                {globalAlerts.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="alerts-filter-unread"
+              aria-pressed={filterMode === 'unread'}
+              onClick={() => setFilterMode('unread')}
+              className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
+                filterMode === 'unread'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {t('alerts.filterUnread')}
+              <span className="font-mono-code tabular-nums ml-1 opacity-75">
+                {unackedCount}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto overscroll-contain">
-        {globalAlerts.length === 0 ? (
+        {visibleAlerts.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-            {t('alerts.empty')}
+            {filterMode === 'unread' && globalAlerts.length > 0
+              ? t('alerts.filterEmptyUnread')
+              : t('alerts.empty')}
           </div>
         ) : (
-          globalAlerts.map((alert) => {
+          visibleAlerts.map((alert) => {
             const severityLabel = t(SEVERITY_LABEL_KEYS[alert.severity] ?? 'alerts.severity.info');
             const workspaceName =
               currentWorkspaceId && alert.workspaceId !== currentWorkspaceId
                 ? workspaces.find((w) => w.id === alert.workspaceId)?.name
                 : undefined;
+            const showOpenPatrols =
+              !alert.paneId && !alert.taskId && alert.kind.startsWith('patrol_');
             return (
               <div
                 key={alert.id}
+                data-testid={`alert-item-${alert.id}`}
+                data-acknowledged={alert.acknowledged ? 'true' : 'false'}
                 className={`space-y-1.5 px-3.5 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -183,6 +244,23 @@ export function AlertsPopover() {
                     >
                       <ExternalLink className="h-3 w-3" />
                       <span>{t('alerts.openTask')}</span>
+                    </button>
+                  )}
+                  {showOpenPatrols && (
+                    <button
+                      type="button"
+                      data-testid={`alert-open-patrols-${alert.id}`}
+                      onClick={() => {
+                        void handleNotificationTarget({
+                          workspaceId: alert.workspaceId,
+                          view: 'patrols',
+                        });
+                        setOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
+                    >
+                      <Radar className="h-3 w-3" />
+                      <span>{t('alerts.openPatrols')}</span>
                     </button>
                   )}
                   {!alert.acknowledged && (

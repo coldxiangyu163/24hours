@@ -386,6 +386,17 @@ export function getRoleLabel(role: PaneRole, locale: Locale = 'en'): string {
   return key ? translate(locale, key) : (ROLE_META[role]?.label ?? String(role));
 }
 
+export function formatPaneWithRole(
+  pane: { name: string; role: PaneRole },
+  locale: Locale = 'en',
+): string {
+  const roleLabel = getRoleLabel(pane.role, locale);
+  if (pane.name.trim().toLowerCase() === roleLabel.trim().toLowerCase()) {
+    return pane.name;
+  }
+  return `${pane.name} (${roleLabel})`;
+}
+
 export function getPaneStatusLabel(status: PaneStatus, locale: Locale = 'en'): string {
   const key = PANE_STATUS_KEYS[status];
   return key ? translate(locale, key) : (PANE_STATUS_META[status]?.label ?? String(status));

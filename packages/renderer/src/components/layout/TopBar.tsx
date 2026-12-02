@@ -6,6 +6,7 @@ import {
   Kanban,
   Layers,
   Menu,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
@@ -595,12 +596,13 @@ export function TopBar({
             </button>
           </div>
 
-          {/* Compact '+' Squad & Tab Organization Menu */}
+          {/* Compact Squad & Tab Organization Menu */}
           <div ref={squadMenuRef} className="mac-titlebar-no-drag shrink-0 md:@[32rem]:relative">
             <button
               type="button"
               data-testid="topbar-squad-menu-trigger"
               aria-expanded={squadMenuOpen}
+              aria-label={t('topbar.squadMenuTitle')}
               onClick={() => {
                 setCompareMenuOpen(false);
                 setSquadMenuOpen((v) => !v);
@@ -612,7 +614,7 @@ export function TopBar({
                   : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Plus className="h-3.5 w-3.5" />
+              <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
 
             {squadMenuOpen && (

@@ -1,7 +1,9 @@
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 
 export function ToastContainer() {
+  const { t } = useI18n();
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
@@ -54,7 +56,7 @@ export function ToastContainer() {
             <button
               type="button"
               onClick={() => dismissToast(toast.id)}
-              aria-label="Dismiss notification"
+              aria-label={t('toast.dismissAria')}
               className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />

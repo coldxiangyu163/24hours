@@ -6,6 +6,7 @@ import {
   GitMerge,
   Loader2,
   RefreshCw,
+  WrapText,
 } from 'lucide-react';
 import {
   DEFAULT_GIT_COMMITS_LIMIT,
@@ -106,6 +107,7 @@ function WorkspaceCommitsScope({
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
   const [fileDetails, setFileDetails] = useState<Record<string, WorkspaceGitChangeFile>>({});
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
+  const [wrapLines, setWrapLines] = useState(false);
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
   const [fileTruncated, setFileTruncated] = useState<Record<string, boolean>>({});
   const [fileUnavailable, setFileUnavailable] = useState<
@@ -530,6 +532,38 @@ function WorkspaceCommitsScope({
     },
     [fetchSingleFileDiff, selectedCommit],
   );
+
+  const allCommitFilesExpanded = Boolean(
+    detail &&
+      detail.files.length > 0 &&
+      detail.files.every(
+        (f) => Object.hasOwn(expandedFiles, f.path) && Boolean(expandedFiles[f.path]),
+      ),
+  );
+
+  const handleToggleAllCommitFiles = useCallback(() => {
+    if (!selectedCommit || !detail || detail.files.length === 0) return;
+    if (allCommitFilesExpanded) {
+      setExpandedFiles({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const file of detail.files) {
+      next[file.path] = true;
+      const hasMissingHunks =
+        file.hunks === undefined ||
+        (file.hunks.length === 0 && (file.additions > 0 || file.deletions > 0));
+      const needsFetch =
+        !file.isBinary &&
+        !Object.hasOwn(fileDetails, file.path) &&
+        !Object.hasOwn(fileUnavailable, file.path) &&
+        (hasMissingHunks || Boolean(detail.truncated) || Boolean(detail.diffUnavailable));
+      if (needsFetch) {
+        void fetchSingleFileDiff(selectedCommit.sha, file.path);
+      }
+    }
+    setExpandedFiles(next);
+  }, [allCommitFilesExpanded, detail, fetchSingleFileDiff, fileDetails, fileUnavailable, selectedCommit]);
 
   const handleScopeChange = (nextScope: WorkspaceGitCommitsScope) => {
     if (nextScope === scope) return;
@@ -988,16 +1022,50 @@ function WorkspaceCommitsScope({
                       ? t('panes.commits.oneFile')
                       : t('panes.commits.filesCount', { count: detail.files.length })}
                   </span>
-                  {!detail.diffUnavailable && (
-                    <div className="font-mono-code tabular-nums flex items-center gap-1.5">
-                      <span className="text-emerald-700 dark:text-emerald-300">
-                        +{detail.totalAdditions}
-                      </span>
-                      <span className="text-rose-700 dark:text-rose-300">
-                        -{detail.totalDeletions}
-                      </span>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!detail.diffUnavailable && (
+                      <div className="font-mono-code tabular-nums flex items-center gap-1.5">
+                        <span className="text-emerald-700 dark:text-emerald-300">
+                          +{detail.totalAdditions}
+                        </span>
+                        <span className="text-rose-700 dark:text-rose-300">
+                          -{detail.totalDeletions}
+                        </span>
+                      </div>
+                    )}
+                    {detail.files.length > 0 && (
+                      <>
+                        {!detail.diffUnavailable && (
+                          <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
+                        )}
+                        <button
+                          type="button"
+                          data-testid="commit-wrap-toggle"
+                          aria-pressed={wrapLines}
+                          title={t('panes.changes.wrapLinesTitle')}
+                          onClick={() => setWrapLines((v) => !v)}
+                          className={`inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[0.625rem] font-medium transition ${
+                            wrapLines
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                              : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{t('panes.changes.wrapLines')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="commit-expand-all-toggle"
+                          onClick={handleToggleAllCommitFiles}
+                          className="inline-flex h-5 cursor-pointer items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          {allCommitFilesExpanded
+                            ? t('panes.changes.collapseAll')
+                            : t('panes.changes.expandAll')}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -1071,6 +1139,7 @@ function WorkspaceCommitsScope({
                         onToggleFile={handleToggleFile}
                         onRetryFile={handleRetryFile}
                         testIdPrefix="commit-file"
+                        wrapLines={wrapLines}
                       />
                     </>
                   )}

@@ -441,10 +441,15 @@ export function PatrolsView({
             </div>
             <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <span
+                data-testid="patrol-quiet-rate-value"
                 className={`tabular-nums text-base font-semibold tracking-[-0.02em] ${
-                  roiStats.quietRatePct !== null
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-[var(--text-muted)]'
+                  roiStats.quietRatePct === null
+                    ? 'text-[var(--text-muted)]'
+                    : roiStats.quietRatePct >= 50
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : roiStats.quietRatePct === 0 && roiStats.errorRuns > 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-amber-600 dark:text-amber-400'
                 }`}
               >
                 {roiStats.quietRatePct !== null ? formatPercent(roiStats.quietRatePct) : '—'}
@@ -755,7 +760,7 @@ export function PatrolsView({
                           }}
                           aria-label={t('patrols.card.editAria', { name: patrol.name })}
                           title={t('patrols.card.editTitle')}
-                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
+                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -765,7 +770,7 @@ export function PatrolsView({
                           onClick={() => setPendingDeletePatrol(patrol)}
                           aria-label={t('patrols.card.deleteAria', { name: patrol.name })}
                           title={t('patrols.card.deleteTitle')}
-                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
+                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1056,14 +1061,16 @@ export function PatrolsView({
                                       {run.error}
                                     </div>
                                   )}
-                                  {run.outputSnippet && (
-                                    <code
-                                      className="font-mono-code block truncate"
-                                      title={run.outputSnippet}
-                                    >
-                                      {run.outputSnippet}
-                                    </code>
-                                  )}
+                                  {run.outputSnippet &&
+                                    (!run.error ||
+                                      run.outputSnippet.trim() !== run.error.trim()) && (
+                                      <code
+                                        className="font-mono-code block truncate"
+                                        title={run.outputSnippet}
+                                      >
+                                        {run.outputSnippet}
+                                      </code>
+                                    )}
                                 </div>
                               ) : !run.triggeredTaskId ? (
                                 <span className="text-[var(--text-faint)]">
@@ -1359,27 +1366,48 @@ export function PatrolsView({
                     </div>
 
                     <div className="max-h-[55vh] overflow-auto">
-                      {selectedRun.error && (
-                        <div className="border-b border-rose-500/20 bg-rose-500/8 px-3.5 py-2.5">
-                          <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">
-                            {t('patrols.inspector.errorLabel')}
-                          </div>
-                          <pre className="font-mono-code mt-1 whitespace-pre-wrap break-words text-[0.6875rem] leading-relaxed text-rose-700 dark:text-rose-300">
-                            {selectedRun.error}
-                          </pre>
-                        </div>
-                      )}
+                      {(() => {
+                        const isDuplicateErrorSnippet =
+                          Boolean(selectedRun.error) &&
+                          Boolean(selectedRun.outputSnippet) &&
+                          selectedRun.outputSnippet!.trim() === selectedRun.error!.trim();
+                        return (
+                          <>
+                            {selectedRun.error && (
+                              <div
+                                className={`bg-rose-500/8 px-3.5 py-2.5 ${
+                                  isDuplicateErrorSnippet ? '' : 'border-b border-rose-500/20'
+                                }`}
+                              >
+                                <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                                  {t('patrols.inspector.errorLabel')}
+                                </div>
+                                <pre
+                                  data-testid={
+                                    isDuplicateErrorSnippet ? 'patrol-output-content' : undefined
+                                  }
+                                  className="font-mono-code mt-1 whitespace-pre-wrap break-words text-[0.6875rem] leading-relaxed text-rose-700 dark:text-rose-300"
+                                >
+                                  {selectedRun.error}
+                                </pre>
+                              </div>
+                            )}
 
-                      <pre
-                        data-testid="patrol-output-content"
-                        className={`font-mono-code whitespace-pre-wrap break-words px-3.5 py-3 text-[0.6875rem] leading-relaxed ${
-                          selectedRun.outputSnippet
-                            ? 'text-[var(--text-primary)]'
-                            : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        {selectedRun.outputSnippet || t('patrols.inspector.noOutputRecorded')}
-                      </pre>
+                            {!isDuplicateErrorSnippet && (
+                              <pre
+                                data-testid="patrol-output-content"
+                                className={`font-mono-code whitespace-pre-wrap break-words px-3.5 py-3 text-[0.6875rem] leading-relaxed ${
+                                  selectedRun.outputSnippet
+                                    ? 'text-[var(--text-primary)]'
+                                    : 'text-[var(--text-muted)]'
+                                }`}
+                              >
+                                {selectedRun.outputSnippet || t('patrols.inspector.noOutputRecorded')}
+                              </pre>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>

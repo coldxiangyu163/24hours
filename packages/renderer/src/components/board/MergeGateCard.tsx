@@ -781,6 +781,31 @@ export function MergeGateCard({
         ? !needsVerificationOverride || allowUnverified
         : needsVerificationOverride && allowUnverified)
     : false;
+  const mergeBlockerReason: string | null = (() => {
+    if (!preview || canApproveMerge) return null;
+    if (advisorOnlyAuthority) return t('board.merge.disabledAdvisorOnlyTitle');
+    if (!pendingFinalization) {
+      if (preview.sourceBranch === preview.targetBranch) {
+        return t('board.merge.blocker.sameBranch');
+      }
+      if (preview.aheadCount <= 0) {
+        return t('board.merge.blocker.noCommits');
+      }
+      if (preview.conflictFiles.length > 0) {
+        return t('board.merge.blocker.conflicts', { count: preview.conflictFiles.length });
+      }
+      if (preview.hasWorktreeChanges) {
+        return t('board.merge.blocker.worktreeDirty');
+      }
+      if (preview.hasMainRepoChanges) {
+        return t('board.merge.blocker.mainDirty');
+      }
+      if (needsVerificationOverride && !allowUnverified) {
+        return t('board.merge.blocker.unverified');
+      }
+    }
+    return preview.warnings[0] || t('board.merge.blocker.generic');
+  })();
   const isCleanTree = preview
     ? !preview.hasWorktreeChanges &&
       !preview.hasMainRepoChanges &&
@@ -1414,33 +1439,42 @@ export function MergeGateCard({
                 )}
               </div>
 
-              <button
-                type="button"
-                data-testid="merge-approve-start"
-                disabled={!canApproveMerge}
-                title={
-                  advisorOnlyAuthority ? t('board.merge.disabledAdvisorOnlyTitle') : undefined
-                }
-                onClick={() => {
-                  setOptionsOpen(false);
-                  setConfirmOpen(true);
-                }}
-                className="group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md bg-[var(--accent)] px-3.5 py-1 text-left text-xs font-semibold text-white shadow-xs enabled:hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <GitMerge className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {advisorOnlyAuthority
-                    ? t('board.merge.delegatedToAdvisor')
-                    : strategy === 'squash'
-                      ? t('board.merge.squashMergeLocally')
-                      : t('board.merge.approveAndMerge')}
-                </span>
-                {!advisorOnlyAuthority && (
-                  <code className="font-mono-code tabular-nums rounded border border-white/40 bg-white/8 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white group-hover/merge-approve:bg-transparent">
-                    {shortSha(preview.headSha)}
-                  </code>
+              <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+                {!canApproveMerge && mergeBlockerReason && !advisorOnlyAuthority && (
+                  <span
+                    data-testid="merge-blocker-hint"
+                    className="inline-flex max-w-full items-center gap-1 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
+                  >
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="[overflow-wrap:anywhere]">{mergeBlockerReason}</span>
+                  </span>
                 )}
-              </button>
+                <button
+                  type="button"
+                  data-testid="merge-approve-start"
+                  disabled={!canApproveMerge}
+                  title={mergeBlockerReason ?? undefined}
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    setConfirmOpen(true);
+                  }}
+                  className="group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md bg-[var(--accent)] px-3.5 py-1 text-left text-xs font-semibold text-white shadow-xs enabled:hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <GitMerge className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {advisorOnlyAuthority
+                      ? t('board.merge.delegatedToAdvisor')
+                      : strategy === 'squash'
+                        ? t('board.merge.squashMergeLocally')
+                        : t('board.merge.approveAndMerge')}
+                  </span>
+                  {!advisorOnlyAuthority && (
+                    <code className="font-mono-code tabular-nums rounded border border-white/40 bg-white/8 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white group-hover/merge-approve:bg-transparent">
+                      {shortSha(preview.headSha)}
+                    </code>
+                  )}
+                </button>
+              </div>
             </div>
           ) : (
             <div

@@ -7,12 +7,14 @@ import {
   ArrowUpRight,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   GitMerge,
   Loader2,
   Paperclip,
   Radar,
   Send,
   ShieldCheck,
+  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
@@ -45,11 +47,14 @@ interface TaskCardProps {
   hasDevPane: boolean;
   dispatchTargetName?: string;
   hasReviewPane: boolean;
+  hasAdvisorPane?: boolean;
   onClick: () => void;
   onDragStart?: (taskId: string) => void;
   onDragEnd?: () => void;
   onQuickDispatch?: (task: Task) => void;
   onQuickReview?: (task: Task) => void;
+  onQuickVerdict?: (task: Task) => void;
+  onQuickAdvisor?: (task: Task) => void;
   onOpenMergeGate?: (task: Task) => void;
   onJumpToPane?: (paneId: string) => void;
   onInlineMerged?: (task: Task, mergedSha?: string) => void;
@@ -80,11 +85,12 @@ export function resolveTaskTargetPane(
   const findRole = (role: PaneRole) => panes.find((p) => p.role === role) ?? null;
 
   switch (task.status) {
+    case 'inbox':
+      return findRole('advisor') ?? findRole('dev') ?? panes[0] ?? null;
     case 'review':
       return findRole('review') ?? findRole('dev') ?? panes[0] ?? null;
     case 'ready':
       return findRole('advisor') ?? findRole('review') ?? findRole('dev') ?? panes[0] ?? null;
-    case 'inbox':
     case 'active':
     case 'done':
     default:
@@ -366,11 +372,14 @@ export function TaskCard({
   hasDevPane,
   dispatchTargetName,
   hasReviewPane,
+  hasAdvisorPane = false,
   onClick,
   onDragStart,
   onDragEnd,
   onQuickDispatch,
   onQuickReview,
+  onQuickVerdict,
+  onQuickAdvisor,
   onOpenMergeGate,
   onJumpToPane,
   onInlineMerged,
@@ -513,6 +522,8 @@ export function TaskCard({
 
   const showQuickDispatch = task.status === 'inbox' && Boolean(onQuickDispatch);
   const showQuickReview = task.status === 'active' && Boolean(onQuickReview);
+  const showQuickAdvisor = isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
+  const showQuickVerdict = isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
   const showQuickMerge = isReady && Boolean(onOpenMergeGate);
 
   const showVerdictChip =
@@ -534,7 +545,12 @@ export function TaskCard({
     : null;
 
   const showActionFooter =
-    showQuickDispatch || showQuickReview || showQuickMerge || Boolean(targetPane && onJumpToPane);
+    showQuickDispatch ||
+    showQuickReview ||
+    showQuickAdvisor ||
+    showQuickVerdict ||
+    showQuickMerge ||
+    Boolean(targetPane && onJumpToPane);
 
   const conclusionAccentClass = escalated
     ? 'border-l-rose-500 text-rose-700 dark:text-rose-300'
@@ -721,6 +737,38 @@ export function TaskCard({
               >
                 <ArrowRight className="h-2.5 w-2.5 shrink-0 text-amber-500" />
                 <span>{t('board.card.sendToReview')}</span>
+              </button>
+            )}
+
+            {showQuickAdvisor && (
+              <button
+                type="button"
+                data-testid={`task-quick-advisor-${task.id}`}
+                title={t('board.card.askAdvisorTitle')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickAdvisor?.(task);
+                }}
+                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-rose-700 transition hover:bg-rose-500/[0.15] dark:text-rose-300"
+              >
+                <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                <span>{t('board.card.askAdvisor')}</span>
+              </button>
+            )}
+
+            {showQuickVerdict && (
+              <button
+                type="button"
+                data-testid={`task-quick-verdict-${task.id}`}
+                title={t('board.card.recordVerdictTitle')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickVerdict?.(task);
+                }}
+                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
+              >
+                <ClipboardCheck className="h-2.5 w-2.5 shrink-0 text-amber-500" />
+                <span>{t('board.card.recordVerdict')}</span>
               </button>
             )}
 
