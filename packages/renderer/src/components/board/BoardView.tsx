@@ -1006,6 +1006,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         taskActions={taskActions}
                         workspaceId={activeWorkspace.id}
                         defaultBranch={activeWorkspace.defaultBranch}
+                        reviewMode={activeWorkspace.reviewMode}
                         panes={activeWorkspace.panes}
                         isSelected={selectedTaskId === task.id}
                         isDragging={draggingTaskId === task.id}
@@ -1213,6 +1214,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                               taskActions={taskActions}
                               workspaceId={activeWorkspace.id}
                               defaultBranch={activeWorkspace.defaultBranch}
+                              reviewMode={activeWorkspace.reviewMode}
                               panes={activeWorkspace.panes}
                               isSelected={selectedTaskId === task.id}
                               isDragging={draggingTaskId === task.id}

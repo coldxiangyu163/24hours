@@ -679,6 +679,16 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     await click('task-handoff-review');
     expect(handoffTaskMock).toHaveBeenCalledTimes(2);
     expect(handoffTaskMock.mock.calls.map((c) => c[1].toPaneId)).toEqual(['p-rev-a', 'p-rev-b']);
+
+    // 4. Switching workspace reviewMode to 'single' with 2 review panes renders ✓ 1/1 green
+    await act(() =>
+      useAppStore.setState({
+        activeWorkspace: { ...dualWorkspace, reviewMode: 'single' },
+      }),
+    );
+    const singleModeChip = byId('task-card-verdicts');
+    expect(singleModeChip.textContent).toBe('✓ 1/1');
+    expect(singleModeChip.className).toContain('emerald');
   });
 
   it('defaults MergeGateCard cleanupWorktree switch to true and respects manual toggle off', async () => {

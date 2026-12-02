@@ -633,6 +633,7 @@ function buildHandoffDeliveryToast(
 
 // List requests supersede one another. Live mutations only supersede affected records.
 let workspaceListRequestSeq = 0;
+let alertHydrationSeq = 0;
 let workspaceListSync: 'startup' | 'reconnect' | undefined;
 // Request starts and live events share a clock for ordering equal server timestamps.
 let workspaceEventSeq = 0;
@@ -642,6 +643,8 @@ interface TrackedTaskFlags {
   ready: boolean;
   status: Task['status'];
   archived: boolean;
+  seq: number;
+  synced: boolean;
 }
 
 const workspaceMutationSeq = new Map<string, number>();
@@ -649,6 +652,7 @@ const workspaceConfigCommitStartSeq = new Map<string, number>();
 const workspaceDeletedSeq = new Map<string, number>();
 const paneStatusMutationSeq = new Map<string, number>();
 const workspaceTaskMutationSeq = new Map<string, number>();
+const alertMutationSeq = new Map<string, number>();
 const trackedWorkspaceTasks = new Map<string, Map<string, TrackedTaskFlags>>();
 let pendingLocalCreateCount = 0;
 let selectionSeq = 0;
@@ -679,33 +683,77 @@ function beginWorkspaceSelection(): number {
 export function resetWorkspaceSync(): void {
   workspaceTargetSeq = ++workspaceEventSeq;
   workspaceListRequestSeq++;
+  alertHydrationSeq++;
   workspaceListSync = undefined;
   workspaceMutationSeq.clear();
   workspaceConfigCommitStartSeq.clear();
   workspaceDeletedSeq.clear();
   paneStatusMutationSeq.clear();
   workspaceTaskMutationSeq.clear();
+  alertMutationSeq.clear();
   trackedWorkspaceTasks.clear();
   recentDesktopNotifKeys.clear();
   pendingLocalCreateCount = 0;
   beginWorkspaceSelection();
 }
 
-function toTrackedTaskFlags(task: Task): TrackedTaskFlags {
+function toTrackedTaskFlags(task: Task, seq: number, synced = true): TrackedTaskFlags {
   return {
     open: !task.archived && task.status !== 'done',
     ready: !task.archived && task.status === 'ready',
     status: task.status,
     archived: Boolean(task.archived),
+    seq,
+    synced,
   };
 }
 
 function seedTrackedWorkspaceTasks(workspaceId: string, tasks: readonly Task[]): void {
+  const seq = ++workspaceEventSeq;
   const map = new Map<string, TrackedTaskFlags>();
   for (const task of tasks) {
-    map.set(task.id, toTrackedTaskFlags(task));
+    map.set(task.id, toTrackedTaskFlags(task, seq, true));
   }
   trackedWorkspaceTasks.set(workspaceId, map);
+}
+
+function pruneStaleTrackedWorkspaceTasks(
+  displayedId: string | null,
+  validWorkspaceIds: ReadonlySet<string>,
+  seqBefore: number,
+): void {
+  for (const [wid, taskMap] of trackedWorkspaceTasks) {
+    if (!validWorkspaceIds.has(wid)) {
+      trackedWorkspaceTasks.delete(wid);
+      continue;
+    }
+    if (displayedId && wid === displayedId) continue;
+    // Skip pruning workspaces whose counts came from newer live WS mutations after seqBefore.
+    if ((workspaceTaskMutationSeq.get(wid) ?? 0) > seqBefore) continue;
+    for (const [taskId, flags] of taskMap) {
+      if (flags.seq <= seqBefore) taskMap.delete(taskId);
+    }
+    if (taskMap.size === 0) trackedWorkspaceTasks.delete(wid);
+  }
+}
+
+function mergeHydratedWorkspaceAlerts(
+  existingAlerts: readonly Alert[],
+  fetchedAlerts: readonly Alert[],
+  seqBefore: number,
+): Alert[] {
+  const byId = new Map<string, Alert>();
+  for (const alert of fetchedAlerts) {
+    byId.set(alert.id, alert);
+  }
+  for (const existing of existingAlerts) {
+    if ((alertMutationSeq.get(existing.id) ?? 0) > seqBefore) {
+      byId.set(existing.id, existing);
+    }
+  }
+  return [...byId.values()]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 100);
 }
 
 function applyAlertToSummary(
@@ -1045,7 +1093,64 @@ function applyWorkspaceList(
   const activeWorkspace = state.activeWorkspace?.id === state.activeWorkspaceId
     ? workspaces.find((item) => item.id === state.activeWorkspaceId) ?? state.activeWorkspace
     : state.activeWorkspace;
+  pruneStaleTrackedWorkspaceTasks(
+    activeWorkspace?.id ?? state.activeWorkspaceId,
+    new Set(workspaces.map((workspace) => workspace.id)),
+    seqBefore,
+  );
   return { workspaces, workspaceSummaries, paneStatusSince, activeWorkspace };
+}
+
+async function hydrateBackgroundWorkspaceAlerts(): Promise<void> {
+  const hydrationSeq = ++alertHydrationSeq;
+  const targetSeq = workspaceTargetSeq;
+  const initialState = useAppStore.getState();
+  const currentId = displayedWorkspaceId(initialState);
+  const targetIds = initialState.workspaces
+    .map((workspace) => workspace.id)
+    .filter((id) => id !== currentId && !workspaceDeletedSeq.has(id));
+  if (targetIds.length === 0) return;
+
+  await Promise.all(
+    targetIds.map(async (wid) => {
+      const seqBefore = ++workspaceEventSeq;
+      const response = await apiClient.listAlerts(wid).catch(() => undefined);
+      if (!response) return;
+      useAppStore.setState((state) => {
+        if (
+          hydrationSeq !== alertHydrationSeq ||
+          targetSeq !== workspaceTargetSeq ||
+          workspaceDeletedAfter(wid, seqBefore) ||
+          isDisplayedWorkspace(state, wid) ||
+          !state.workspaces.some((workspace) => workspace.id === wid)
+        ) {
+          return state;
+        }
+        const existing = state.workspaceSummaries[wid];
+        const mergedAlerts = mergeHydratedWorkspaceAlerts(
+          existing?.alerts ?? [],
+          response.alerts ?? [],
+          seqBefore,
+        );
+        return {
+          workspaceSummaries: {
+            ...state.workspaceSummaries,
+            [wid]: {
+              runningPaneCount: existing?.runningPaneCount ?? 0,
+              openTaskCount: existing?.openTaskCount ?? 0,
+              enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
+              ...(existing?.readyTaskCount !== undefined
+                ? { readyTaskCount: existing.readyTaskCount }
+                : {}),
+              ...(existing?.panes ? { panes: existing.panes } : {}),
+              alerts: mergedAlerts,
+              unackedAlertCount: mergedAlerts.filter((a) => !a.acknowledged).length,
+            },
+          },
+        };
+      });
+    }),
+  );
 }
 
 async function loadWorkspaceList(sync?: 'startup' | 'reconnect'): Promise<void> {
@@ -1069,6 +1174,12 @@ async function loadWorkspaceList(sync?: 'startup' | 'reconnect'): Promise<void> 
     if (pendingSync === 'startup') await selectWorkspaceIfEmpty();
   } else if (pendingSync === 'startup' || useAppStore.getState().wsStatus === 'connected') {
     await reconcileWorkspaceSelection();
+    if (
+      seqBefore >= workspaceTargetSeq &&
+      (pendingSync === 'startup' || useAppStore.getState().wsStatus === 'connected')
+    ) {
+      void hydrateBackgroundWorkspaceAlerts();
+    }
   }
 }
 
@@ -1981,17 +2092,15 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (event.reason === 'task_deleted' && event.taskId) {
             const taskMap = trackedWorkspaceTasks.get(event.workspaceId);
             const prev = taskMap?.get(event.taskId);
-            const fallbackFlags = event.task ? toTrackedTaskFlags(event.task) : undefined;
-            const removed = prev ?? fallbackFlags;
             if (prev) taskMap?.delete(event.taskId);
-            if (removed) {
+            if (prev?.synced) {
               workspaceTaskMutationSeq.set(event.workspaceId, ++workspaceEventSeq);
               set((state) => {
                 const existing = state.workspaceSummaries[event.workspaceId];
-                const nextOpen = Math.max(0, (existing?.openTaskCount ?? 0) - (removed.open ? 1 : 0));
+                const nextOpen = Math.max(0, (existing?.openTaskCount ?? 0) - (prev.open ? 1 : 0));
                 const nextReady = Math.min(
                   nextOpen,
-                  Math.max(0, (existing?.readyTaskCount ?? 0) - (removed.ready ? 1 : 0)),
+                  Math.max(0, (existing?.readyTaskCount ?? 0) - (prev.ready ? 1 : 0)),
                 );
                 return {
                   workspaceSummaries: {
@@ -2011,7 +2120,6 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           } else if (event.task) {
             const updated = event.task;
-            const nextFlags = toTrackedTaskFlags(updated);
             let taskMap = trackedWorkspaceTasks.get(event.workspaceId);
             if (!taskMap) {
               taskMap = new Map();
@@ -2019,54 +2127,44 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
             const prev = taskMap.get(updated.id);
             const wasReady = prev ? prev.ready : false;
+            const flagSeq = ++workspaceEventSeq;
+            const canApplyIncremental = Boolean(prev?.synced) || event.reason === 'task_created';
+            const nextFlags = toTrackedTaskFlags(updated, flagSeq, canApplyIncremental);
             taskMap.set(updated.id, nextFlags);
 
-            workspaceTaskMutationSeq.set(event.workspaceId, ++workspaceEventSeq);
-            set((state) => {
-              const existing = state.workspaceSummaries[event.workspaceId];
-              const prevOpen = existing?.openTaskCount ?? 0;
-              const prevReady = existing?.readyTaskCount ?? 0;
-              let openDelta = 0;
-              let readyDelta = 0;
-              if (prev) {
-                openDelta = (nextFlags.open ? 1 : 0) - (prev.open ? 1 : 0);
-                readyDelta = (nextFlags.ready ? 1 : 0) - (prev.ready ? 1 : 0);
-              } else if (event.reason === 'task_created') {
-                openDelta = nextFlags.open ? 1 : 0;
-                readyDelta = nextFlags.ready ? 1 : 0;
-              } else if (event.reason === 'task_merged') {
-                openDelta = nextFlags.open ? 0 : -1;
-                readyDelta = nextFlags.ready ? 0 : prevReady > 0 ? -1 : 0;
-              } else {
-                if (!nextFlags.open) {
-                  openDelta = -1;
-                } else if (prevOpen === 0) {
-                  openDelta = 1;
-                }
-                if (nextFlags.ready) {
-                  readyDelta = 1;
-                }
-              }
-              let nextReady = Math.max(0, prevReady + readyDelta);
-              if (nextFlags.ready && nextReady === 0) nextReady = 1;
-              let nextOpen = Math.max(0, prevOpen + openDelta);
-              if (nextFlags.open && nextOpen === 0) nextOpen = 1;
-              nextOpen = Math.max(nextOpen, nextReady);
-              if (!nextFlags.open) nextReady = Math.min(nextReady, nextOpen);
+            if (canApplyIncremental) {
+              workspaceTaskMutationSeq.set(event.workspaceId, flagSeq);
+              set((state) => {
+                const existing = state.workspaceSummaries[event.workspaceId];
+                const prevOpen = existing?.openTaskCount ?? 0;
+                const prevReady = existing?.readyTaskCount ?? 0;
+                const openDelta = prev?.synced
+                  ? (nextFlags.open ? 1 : 0) - (prev.open ? 1 : 0)
+                  : nextFlags.open ? 1 : 0;
+                const readyDelta = prev?.synced
+                  ? (nextFlags.ready ? 1 : 0) - (prev.ready ? 1 : 0)
+                  : nextFlags.ready ? 1 : 0;
+                const nextOpen = Math.max(0, prevOpen + openDelta);
+                const nextReady = Math.min(nextOpen, Math.max(0, prevReady + readyDelta));
 
-              return {
-                workspaceSummaries: {
-                  ...state.workspaceSummaries,
-                  [event.workspaceId]: {
-                    ...existing,
-                    runningPaneCount: existing?.runningPaneCount ?? 0,
-                    enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
-                    openTaskCount: nextOpen,
-                    readyTaskCount: nextReady,
+                return {
+                  workspaceSummaries: {
+                    ...state.workspaceSummaries,
+                    [event.workspaceId]: {
+                      ...existing,
+                      runningPaneCount: existing?.runningPaneCount ?? 0,
+                      enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
+                      openTaskCount: nextOpen,
+                      readyTaskCount: nextReady,
+                    },
                   },
-                },
-              };
-            });
+                };
+              });
+            } else {
+              // Prior state unknown or unsynced in a background workspace: avoid guessing deltas or
+              // raising workspaceTaskMutationSeq, and sync authoritative counts from the server.
+              void get().refreshWorkspaceSummaries();
+            }
 
             if (nextFlags.ready && !wasReady) {
               const locale = get().locale;
@@ -2121,8 +2219,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             taskMap = new Map();
             trackedWorkspaceTasks.set(event.workspaceId, taskMap);
           }
-          taskMap.set(updated.id, toTrackedTaskFlags(updated));
-          workspaceTaskMutationSeq.set(event.workspaceId, ++workspaceEventSeq);
+          const flagSeq = ++workspaceEventSeq;
+          taskMap.set(updated.id, toTrackedTaskFlags(updated, flagSeq));
+          workspaceTaskMutationSeq.set(event.workspaceId, flagSeq);
           set((state) => {
             const exists = state.tasks.some((t) => t.id === updated.id);
             const nextTasks = exists
@@ -2242,6 +2341,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       case 'alert:created': {
         if (workspaceDeletedSeq.has(event.workspaceId)) return;
         const alert = event.alert;
+        alertMutationSeq.set(alert.id, ++workspaceEventSeq);
         if (!isForDisplay && switching && event.workspaceId === activeWorkspaceId) {
           void get().refreshActiveWorkspace();
         }
@@ -2305,6 +2405,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       case 'alert:updated': {
         if (workspaceDeletedSeq.has(event.workspaceId)) return;
         const updatedAlert = event.alert;
+        alertMutationSeq.set(updatedAlert.id, ++workspaceEventSeq);
         if (!isForDisplay && switching && event.workspaceId === activeWorkspaceId) {
           void get().refreshActiveWorkspace();
         }
@@ -3012,6 +3113,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const { alert } = await apiClient.ackAlert(wid, alertId);
       if (workspaceDeletedSeq.has(wid)) return;
+      alertMutationSeq.set(alert.id, ++workspaceEventSeq);
       set((state) => {
         const nextSummaries = state.workspaceSummaries[wid]
           ? {

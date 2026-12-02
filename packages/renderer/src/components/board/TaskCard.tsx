@@ -16,13 +16,15 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type {
-  MergePreview,
-  PaneConfig,
-  PaneRole,
-  ReviewVerdict,
-  Task,
-  TaskPriority,
+import {
+  DEFAULT_REVIEW_MODE,
+  type MergePreview,
+  type PaneConfig,
+  type PaneRole,
+  type ReviewMode,
+  type ReviewVerdict,
+  type Task,
+  type TaskPriority,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
@@ -35,6 +37,7 @@ interface TaskCardProps {
   taskActions?: TaskActions;
   workspaceId?: string;
   defaultBranch?: string;
+  reviewMode?: ReviewMode;
   panes: PaneConfig[];
   isSelected: boolean;
   isDragging?: boolean;
@@ -182,75 +185,130 @@ function PriorityIndicator({
   );
 }
 
+function normalizeVerdictSha(headSha?: string): string | undefined {
+  const trimmed = headSha?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function summarizeLatestRoundVerdicts(
   verdicts: readonly ReviewVerdict[],
   panes: readonly PaneConfig[],
   t: TranslateFn,
+  reviewMode: ReviewMode = DEFAULT_REVIEW_MODE,
 ): {
   label: string;
   tooltip: string;
   toneClass: string;
 } {
   const latestRound = verdicts.reduce((max, v) => Math.max(max, v.round), 0);
+  const sameRound = verdicts.filter((v) => v.round === latestRound);
+
+  // Scope verdicts to the latest active headSha within the round so approvals across
+  // different SHAs never combine into a false consensus.
+  let latestVerdict: ReviewVerdict | undefined;
+  for (const v of sameRound) {
+    if (!latestVerdict || latestVerdict.createdAt <= v.createdAt) {
+      latestVerdict = v;
+    }
+  }
+  const activeSha = normalizeVerdictSha(latestVerdict?.headSha);
   const latestByReviewer = new Map<string, ReviewVerdict>();
-  for (const v of verdicts) {
-    if (v.round !== latestRound) continue;
+  for (const v of sameRound) {
+    if (normalizeVerdictSha(v.headSha) !== activeSha) continue;
     const prior = latestByReviewer.get(v.reviewerPaneId);
     if (!prior || prior.createdAt <= v.createdAt) {
       latestByReviewer.set(v.reviewerPaneId, v);
     }
   }
   const roundVerdicts = [...latestByReviewer.values()];
+  const paneById = new Map(panes.map((p) => [p.id, p]));
   const reviewPanes = panes.filter((p) => p.role === 'review');
-  const expectedReviewers = Math.max(reviewPanes.length, roundVerdicts.length);
-  const pendingReviewPanes = reviewPanes.filter((p) => !latestByReviewer.has(p.id));
+  const reviewPaneIds = new Set(reviewPanes.map((p) => p.id));
+  const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
 
-  const approvedCount = roundVerdicts.filter((v) => v.decision === 'approved').length;
-  const changesCount = roundVerdicts.filter((v) => v.decision === 'changes_requested').length;
-  const escalatedCount = roundVerdicts.filter((v) => v.decision === 'escalated').length;
-  const isPartialApproval =
-    escalatedCount === 0 &&
-    changesCount === 0 &&
-    approvedCount > 0 &&
-    approvedCount < expectedReviewers;
-
-  let label: string;
-  if (escalatedCount > 0) {
-    const parts: string[] = [];
-    if (approvedCount > 0) parts.push(`${approvedCount}✓`);
-    if (changesCount > 0) parts.push(`${changesCount}✗`);
-    parts.push(`${escalatedCount}!`);
-    label = parts.join(' ');
-  } else if (changesCount > 0) {
-    label = approvedCount > 0 ? `${approvedCount}✓ ${changesCount}✗` : `${changesCount}✗`;
-  } else if (isPartialApproval) {
-    label = t('board.card.verdictPending', {
-      approved: approvedCount,
-      total: expectedReviewers,
-    });
-  } else {
-    label = `✓ ${approvedCount}/${expectedReviewers}`;
-  }
-
-  const paneName = (id: string) => panes.find((p) => p.id === id)?.name ?? id;
+  const paneName = (id: string) => paneById.get(id)?.name ?? id;
   const tooltipLines = roundVerdicts.map(
     (v) => `R${v.round} ${paneName(v.reviewerPaneId)}: ${getVerdictDecisionLabel(v.decision, t)}`,
   );
+
+  if (!isMultiReview) {
+    const approvedCount = roundVerdicts.filter((v) => v.decision === 'approved').length;
+    const changesCount = roundVerdicts.filter((v) => v.decision === 'changes_requested').length;
+    const escalatedCount = roundVerdicts.filter((v) => v.decision === 'escalated').length;
+
+    let label: string;
+    if (escalatedCount > 0) {
+      const parts: string[] = [];
+      if (approvedCount > 0) parts.push(`${approvedCount}✓`);
+      if (changesCount > 0) parts.push(`${changesCount}✗`);
+      parts.push(`${escalatedCount}!`);
+      label = parts.join(' ');
+    } else if (changesCount > 0) {
+      label = approvedCount > 0 ? `${approvedCount}✓ ${changesCount}✗` : `${changesCount}✗`;
+    } else {
+      label = `✓ ${approvedCount}/${Math.max(1, roundVerdicts.length)}`;
+    }
+
+    const toneClass =
+      escalatedCount > 0
+        ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
+        : changesCount > 0
+          ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
+          : 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+
+    return { label, tooltip: tooltipLines.join('\n'), toneClass };
+  }
+
+  // Multi-review (`dual_consensus` | `advisor_synthesizes`) with >= 2 review panes:
+  // Keep review-seat denominator strictly tied to `role === 'review'` panes so Advisor verdicts
+  // never inflate the denominator (e.g., never show ✓ 3/3 on 2 review panes + Advisor).
+  const seatVerdicts = roundVerdicts.filter((v) => reviewPaneIds.has(v.reviewerPaneId));
+  const advisorVerdicts = roundVerdicts.filter(
+    (v) => paneById.get(v.reviewerPaneId)?.role === 'advisor',
+  );
+  const expectedSeats = reviewPanes.length;
+  const seatApprovedCount = seatVerdicts.filter((v) => v.decision === 'approved').length;
+  const totalChanges = roundVerdicts.filter((v) => v.decision === 'changes_requested').length;
+  const totalEscalated = roundVerdicts.filter((v) => v.decision === 'escalated').length;
+  const advisorApproved =
+    reviewMode === 'advisor_synthesizes' &&
+    advisorVerdicts.some((v) => v.decision === 'approved') &&
+    !advisorVerdicts.some((v) => v.decision !== 'approved');
+  const pendingReviewPanes = advisorApproved
+    ? []
+    : reviewPanes.filter((p) => !latestByReviewer.has(p.id));
+
   for (const pending of pendingReviewPanes) {
     tooltipLines.push(`R${latestRound} ${pending.name}: ${t('board.verdict.decision.pending')}`);
   }
-  const tooltip = tooltipLines.join('\n');
 
-  const toneClass =
-    escalatedCount > 0
-      ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
-      : changesCount > 0
-        ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
-        : isPartialApproval
-          ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
-          : 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+  let label: string;
+  let toneClass: string;
+  if (advisorApproved) {
+    label = seatApprovedCount > 0 ? `✓ ${seatApprovedCount}/${expectedSeats}` : '✓';
+    toneClass = 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+  } else if (totalEscalated > 0) {
+    const parts: string[] = [];
+    if (seatApprovedCount > 0) parts.push(`${seatApprovedCount}✓`);
+    if (totalChanges > 0) parts.push(`${totalChanges}✗`);
+    parts.push(`${totalEscalated}!`);
+    label = parts.join(' ');
+    toneClass = 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400';
+  } else if (totalChanges > 0) {
+    label = seatApprovedCount > 0 ? `${seatApprovedCount}✓ ${totalChanges}✗` : `${totalChanges}✗`;
+    toneClass = 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
+  } else if (seatApprovedCount < expectedSeats) {
+    label = t('board.card.verdictPending', {
+      approved: seatApprovedCount,
+      total: expectedSeats,
+    });
+    toneClass = 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300';
+  } else {
+    label = `✓ ${seatApprovedCount}/${expectedSeats}`;
+    toneClass = 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+  }
 
-  return { label, tooltip, toneClass };
+  return { label, tooltip: tooltipLines.join('\n'), toneClass };
 }
 
 export function TaskCard({
@@ -258,6 +316,7 @@ export function TaskCard({
   taskActions,
   workspaceId,
   defaultBranch = 'main',
+  reviewMode = DEFAULT_REVIEW_MODE,
   panes,
   isSelected,
   isDragging = false,
@@ -286,7 +345,7 @@ export function TaskCard({
   const trimmedDescription = task.description?.trim() || '';
   const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
   const verdictSummary = hasVerdicts
-    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t)
+    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t, reviewMode)
     : null;
 
   const handleDragStart = (e: DragEvent<HTMLDivElement>) => {
