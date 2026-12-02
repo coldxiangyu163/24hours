@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +31,7 @@ import {
   AdaptersSection,
   getLocalizedAdapterDescription,
 } from '../src/components/settings/AdaptersSection';
+import { GuardrailsSection } from '../src/components/settings/GuardrailsSection';
 import { SettingsView } from '../src/components/settings/SettingsView';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
@@ -354,6 +357,85 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(useAppStore.getState().activeWorkspaceId).toBe(workspaceB.id);
       expect(useAppStore.getState().settingsGuardrailsDirty).toBe(false);
     });
+
+    it('guards newly created workspaces via pendingSettingsNavigation when policy draft is dirty and respects Guardrails Hooks order across null workspace transitions', async () => {
+      const workspaceC: WorkspaceConfig = {
+        ...workspaceA,
+        id: 'ws-c',
+        name: 'Workspace Charlie',
+        repoPath: '/tmp/charlie',
+        panes: [],
+      };
+      vi.spyOn(apiClient, 'createWorkspace').mockResolvedValue(workspaceC);
+      vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockImplementation(async (id): Promise<WorkspaceSnapshotResponse> => ({
+        workspace: id === workspaceC.id ? workspaceC : id === workspaceB.id ? workspaceB : workspaceA,
+        panes: id === workspaceA.id ? [runtimeDevExited] : [],
+        tasks: [],
+        handoffs: [],
+        patrols: [],
+        recentPatrolRuns: [],
+        alerts: [],
+      }));
+
+      // React Rules of Hooks: activeWorkspace switching null -> ws -> null must not throw
+      await act(async () => {
+        useAppStore.setState({ activeWorkspace: null, activeWorkspaceId: null });
+        root.render(createElement(GuardrailsSection));
+      });
+      await act(async () => {
+        useAppStore.setState({ activeWorkspace: workspaceA, activeWorkspaceId: workspaceA.id });
+      });
+      expect(byId('guardrails-branch-input')).toBeTruthy();
+
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'policy' });
+      await act(async () => {
+        root.render(createElement(SettingsView));
+      });
+
+      await act(async () => {
+        setInputValue(byId<HTMLInputElement>('guardrails-branch-input'), 'unsaved-policy');
+      });
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
+
+      await act(async () => {
+        await useAppStore.getState().createWorkspace({
+          name: 'Workspace Charlie',
+          repoPath: '/tmp/charlie',
+          defaultBranch: 'main',
+          worktreeEnabled: true,
+          panes: [],
+        });
+      });
+
+      // Confirm dialog intercepts auto-select of the newly created workspace until user confirms
+      expect(byId('confirm-dialog')).toBeTruthy();
+      expect(useAppStore.getState().activeWorkspaceId).toBe(workspaceA.id);
+      expect(useAppStore.getState().pendingSettingsNavigation).not.toBeNull();
+
+      await act(async () => {
+        byId('confirm-dialog-cancel').click();
+      });
+      expect(useAppStore.getState().activeWorkspaceId).toBe(workspaceA.id);
+      expect(byId<HTMLInputElement>('guardrails-branch-input').value).toBe('unsaved-policy');
+
+      // Re-creating & confirming "Discard & Leave" executes navigation to the newly created workspace
+      await act(async () => {
+        await useAppStore.getState().createWorkspace({
+          name: 'Workspace Charlie',
+          repoPath: '/tmp/charlie',
+          defaultBranch: 'main',
+          worktreeEnabled: true,
+          panes: [],
+        });
+      });
+      expect(byId('confirm-dialog')).toBeTruthy();
+      await act(async () => {
+        byId('confirm-dialog-confirm').click();
+        await Promise.resolve();
+      });
+      expect(useAppStore.getState().activeWorkspaceId).toBe(workspaceC.id);
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(false);
+    });
   });
 
   describe('2. TopBar companion highlights & Squad "+ Add Pane" shortcut', () => {
@@ -458,12 +540,17 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
           );
         });
 
-        // Empty exited state -> centered guide card with role/adapter/model and primary Start Session CTA
+        // Empty exited state -> centered guide card with compact container-query hooks and primary Start Session CTA
         const guideCard = byId(`pane-empty-exited-${paneDev.id}`);
+        expect(guideCard.className).toContain('pane-empty-stage');
+        expect(byId(`pane-empty-card-${paneDev.id}`).className).toContain('pane-empty-card');
         expect(guideCard.textContent).toContain('Dev');
         expect(guideCard.textContent).toContain('claude / claude-sonnet-4');
         expect(guideCard.textContent).toContain('Start Session');
         expect(host.querySelector(`[data-testid="pane-stopped-banner-${paneDev.id}"]`)).toBeNull();
+        const indexCss = readFileSync(resolve(import.meta.dirname, '../src/index.css'), 'utf8');
+        expect(indexCss).toContain('@container pane-empty (height < 9.5rem)');
+        expect(indexCss).toContain('.pane-empty-cta');
 
         await act(async () => {
           byId(`pane-empty-start-${paneDev.id}`).click();
@@ -611,6 +698,60 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(byId('drawer-inline-saved').textContent).toContain('Saved');
     });
 
+    it('suppresses late inline Saved badge & state overwrite after switching tasks or unmounting the drawer', async () => {
+      const task1 = makeTask({ id: 'task-1', seq: 51, priority: 'medium', status: 'review' });
+      const task2 = makeTask({ id: 'task-2', seq: 52, priority: 'low', status: 'active' });
+      useAppStore.setState({ tasks: [task1, task2] });
+
+      vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async (_wid, tid) => ({
+        task: tid === task1.id ? task1 : task2,
+        events: [],
+        handoffs: [],
+      }));
+      const deferredSuccess = Promise.withResolvers<{ task: Task }>();
+      const deferredFailure = Promise.withResolvers<{ task: Task }>();
+      vi.spyOn(apiClient, 'updateTask')
+        .mockReturnValueOnce(deferredSuccess.promise)
+        .mockReturnValueOnce(deferredFailure.promise);
+
+      await act(async () => {
+        root.render(createElement(TaskDetailDrawer, { task: task1, onClose: () => {} }));
+        await Promise.resolve();
+      });
+
+      // Trigger priority update on task-1, then immediately switch to task-2 before response arrives
+      await act(async () => {
+        setInputValue(byId<HTMLSelectElement>('drawer-priority-select'), 'urgent');
+      });
+      await act(async () => {
+        root.render(createElement(TaskDetailDrawer, { task: task2, onClose: () => {} }));
+        await Promise.resolve();
+      });
+      expect(byId<HTMLSelectElement>('drawer-priority-select').value).toBe('low');
+
+      // Resolving the delayed task-1 response must NOT flash "Saved" on task-2
+      await act(async () => {
+        deferredSuccess.resolve({ task: { ...task1, priority: 'urgent' } });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(host.querySelector('[data-testid="drawer-inline-saved"]')).toBeNull();
+      expect(byId<HTMLSelectElement>('drawer-priority-select').value).toBe('low');
+
+      // Trigger failure on task-2, then unmount/close drawer before rejection resolves
+      await act(async () => {
+        setInputValue(byId<HTMLSelectElement>('drawer-priority-select'), 'high');
+      });
+      await act(async () => {
+        root.render(null);
+      });
+      await act(async () => {
+        deferredFailure.reject(new Error('late network error'));
+        await Promise.resolve();
+      });
+      expect(host.querySelector('[data-testid="drawer-inline-saved"]')).toBeNull();
+    });
+
     it('localizes all 8 built-in adapter preset descriptions in zh-CN while gracefully falling back for custom descriptions', async () => {
       vi.spyOn(apiClient, 'getCliInstallStatus').mockRejectedValue(new Error('skip network'));
       useAppStore.setState({ locale: 'zh-CN' });
@@ -662,11 +803,19 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         },
       ];
 
-      // Standalone UnifiedDiffViewer toolbar (wrap + expand/collapse)
+      // Standalone UnifiedDiffViewer toolbar (wrap + expand/collapse) including ultra-long hunkHeader wrap
+      const longHunkHeader =
+        '@@ -10,2 +10,2 @@ export async function superLongUnbrokenIdentifierExceeding390pxWidthWithoutSpaces(argOne: string, argTwo: number)';
+      const longSampleHunks = [
+        {
+          ...sampleHunks[0]!,
+          header: longHunkHeader,
+        },
+      ];
       await act(async () => {
         root.render(
           createElement(UnifiedDiffViewer, {
-            hunks: sampleHunks,
+            hunks: longSampleHunks,
             fileKey: 'src/demo.ts',
             showToolbar: true,
             collapsible: true,
@@ -686,11 +835,20 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(newGutters[1]!.textContent).toContain('11'); // narrow fallback keeps old line 11
       expect(byId('diff-truncated-banner').textContent).toContain('Diff output truncated.');
 
-      // Wrap toggle updates pre-wrap class
+      // Non-wrap mode does not force table-fixed and keeps hunkHeader whitespace-pre
+      expect(host.querySelector('table')?.className).not.toContain('table-fixed');
+      expect(host.querySelector('[data-diff-hunk-header]')?.className).toContain('whitespace-pre');
+      expect(host.querySelector('[data-diff-hunk-header]')?.className).not.toContain('whitespace-pre-wrap');
+
+      // Wrap toggle applies table-fixed, colgroup constraints, and hunkHeader wrapping
       expect(host.innerHTML).not.toContain('whitespace-pre-wrap');
       await act(async () => {
         byId('unified-diff-viewer-wrap-toggle').click();
       });
+      expect(host.querySelector('table')?.className).toContain('table-fixed');
+      expect(host.querySelector('table colgroup col')?.className).toContain('@[22rem]:table-column');
+      expect(host.querySelector('[data-diff-hunk-header]')?.className).toContain('whitespace-pre-wrap');
+      expect(host.querySelector('[data-diff-hunk-header]')?.className).toContain('[overflow-wrap:anywhere]');
       expect(host.innerHTML).toContain('whitespace-pre-wrap');
 
       // Expand/collapse hides & restores table

@@ -433,6 +433,7 @@ export function TaskDetailDrawer({
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [inlineSaved, setInlineSaved] = useState(false);
   const inlineSavedTimerRef = useRef<number | null>(null);
+  const taskSessionRef = useRef(0);
 
   const clearInlineSaved = useCallback(() => {
     if (inlineSavedTimerRef.current !== null) {
@@ -442,24 +443,37 @@ export function TaskDetailDrawer({
     setInlineSaved(false);
   }, []);
 
-  const flashInlineSaved = useCallback(() => {
+  const flashInlineSaved = useCallback((expectedSession?: number) => {
+    if (expectedSession !== undefined && taskSessionRef.current !== expectedSession) {
+      return;
+    }
     if (inlineSavedTimerRef.current !== null) {
       window.clearTimeout(inlineSavedTimerRef.current);
     }
     setInlineSaved(true);
+    const timerSession = taskSessionRef.current;
     inlineSavedTimerRef.current = window.setTimeout(() => {
       inlineSavedTimerRef.current = null;
-      setInlineSaved(false);
+      if (taskSessionRef.current === timerSession) {
+        setInlineSaved(false);
+      }
     }, 1500);
   }, []);
 
   useEffect(() => () => {
+    taskSessionRef.current += 1;
     if (inlineSavedTimerRef.current !== null) {
       window.clearTimeout(inlineSavedTimerRef.current);
       inlineSavedTimerRef.current = null;
     }
   }, []);
   const suppressConclusionBlurSaveRef = useRef(false);
+
+  const closeDrawer = useCallback(() => {
+    taskSessionRef.current += 1;
+    clearInlineSaved();
+    onClose();
+  }, [clearInlineSaved, onClose]);
 
   const isDirty = title.trim() !== task.title || description !== task.description;
   const savedConclusion = task.conclusion ?? '';
@@ -477,11 +491,12 @@ export function TaskDetailDrawer({
 
   const requestClose = useCallback(() => {
     if (handleBeforeClose() !== false) {
-      onClose();
+      closeDrawer();
     }
-  }, [handleBeforeClose, onClose]);
+  }, [handleBeforeClose, closeDrawer]);
 
   useEffect(() => {
+    taskSessionRef.current += 1;
     suppressConclusionBlurSaveRef.current = false;
     setConfirmDiscardOpen(false);
     clearInlineSaved();
@@ -536,10 +551,12 @@ export function TaskDetailDrawer({
   };
 
   const handleStatusChange = async (nextStatus: TaskStatus) => {
+    const reqSession = taskSessionRef.current;
     setStatus(nextStatus);
     const updated = await updateTask(task.id, { status: nextStatus });
+    if (taskSessionRef.current !== reqSession) return;
     if (updated) {
-      flashInlineSaved();
+      flashInlineSaved(reqSession);
       await loadDetail();
     } else {
       setStatus(task.status);
@@ -547,10 +564,12 @@ export function TaskDetailDrawer({
   };
 
   const handlePriorityChange = async (nextPriority: TaskPriority) => {
+    const reqSession = taskSessionRef.current;
     setPriority(nextPriority);
     const updated = await updateTask(task.id, { priority: nextPriority });
+    if (taskSessionRef.current !== reqSession) return;
     if (updated) {
-      flashInlineSaved();
+      flashInlineSaved(reqSession);
     } else {
       setPriority(task.priority);
     }
@@ -566,17 +585,21 @@ export function TaskDetailDrawer({
     const merged = Array.from(new Set([...task.labels, ...candidates]));
     setNewLabelInput('');
     if (merged.length === task.labels.length) return;
+    const reqSession = taskSessionRef.current;
     const updated = await updateTask(task.id, { labels: merged });
+    if (taskSessionRef.current !== reqSession) return;
     if (updated) {
-      flashInlineSaved();
+      flashInlineSaved(reqSession);
     }
   };
 
   const handleRemoveLabel = async (labelToRemove: string) => {
+    const reqSession = taskSessionRef.current;
     const nextLabels = task.labels.filter((l) => l !== labelToRemove);
     const updated = await updateTask(task.id, { labels: nextLabels });
+    if (taskSessionRef.current !== reqSession) return;
     if (updated) {
-      flashInlineSaved();
+      flashInlineSaved(reqSession);
     }
   };
 
@@ -796,7 +819,7 @@ export function TaskDetailDrawer({
   return (
     <DrawerShell
       open
-      onClose={onClose}
+      onClose={closeDrawer}
       onBeforeClose={handleBeforeClose}
       blocking={false}
       dirty={hasUnsavedChanges}
@@ -828,7 +851,7 @@ export function TaskDetailDrawer({
           onConfirm={() => {
             suppressConclusionBlurSaveRef.current = true;
             setConfirmDiscardOpen(false);
-            onClose();
+            closeDrawer();
           }}
           onCancel={() => {
             suppressConclusionBlurSaveRef.current = false;
@@ -933,7 +956,7 @@ export function TaskDetailDrawer({
                 type="button"
                 data-testid="drawer-header-jump-pane"
                 onClick={() => {
-                  onClose();
+                  closeDrawer();
                   jumpToPane(headerTargetPane.id);
                 }}
                 title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
@@ -1269,7 +1292,7 @@ export function TaskDetailDrawer({
                     type="button"
                     onClick={() => {
                       jumpToPane(assignedPane.id);
-                      onClose();
+                      closeDrawer();
                     }}
                     title={t('board.drawer.jumpToPaneTitle', { name: assignedPane.name })}
                     className="-ml-1.5 inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md px-1.5 py-0.5 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"

@@ -284,8 +284,6 @@ export function GuardrailsSection() {
     verifyCommands,
   ]);
 
-  if (!activeWorkspace) return null;
-
   useEffect(() => {
     setSettingsGuardrailsDirty(isDirty);
   }, [isDirty, setSettingsGuardrailsDirty]);
@@ -295,6 +293,8 @@ export function GuardrailsSection() {
       setSettingsGuardrailsDirty(false);
     };
   }, [setSettingsGuardrailsDirty]);
+
+  if (!activeWorkspace) return null;
 
   const reviewModeShortMap: Record<ReviewMode, string> = {
     single: t('settings.policy.reviewModeShort.single'),

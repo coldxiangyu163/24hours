@@ -186,7 +186,19 @@ export function UnifiedDiffViewer({
 
       {effectiveExpanded && (
         <div className="overflow-x-auto font-mono-code">
-          <table className="w-full border-collapse text-xs leading-5">
+          <table
+            className={`w-full border-collapse text-xs leading-5 ${
+              effectiveWrapLines ? 'table-fixed' : ''
+            }`}
+          >
+            {effectiveWrapLines && (
+              <colgroup>
+                <col className="hidden w-11 @[22rem]:table-column" />
+                <col className="w-11" />
+                <col className="w-5" />
+                <col className="w-auto" />
+              </colgroup>
+            )}
             <tbody>
               {hunks.map((hunk, hunkIdx) => (
                 <DiffHunkRows
@@ -224,7 +236,10 @@ function DiffHunkRows({
       <tr className="bg-[var(--bg-elevated)] text-[var(--text-muted)]">
         <td
           colSpan={4}
-          className="select-none border-y border-[var(--border-subtle)] px-4 py-1 text-[0.6875rem] font-medium"
+          data-diff-hunk-header=""
+          className={`min-w-0 select-none border-y border-[var(--border-subtle)] px-4 py-1 text-[0.6875rem] font-medium ${
+            wrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
+          }`}
         >
           {hunkHeader}
         </td>
@@ -266,7 +281,7 @@ function DiffHunkRows({
               {prefix}
             </td>
             <td
-              className={`pl-2 pr-4 align-top text-xs leading-5 ${
+              className={`min-w-0 pl-2 pr-4 align-top text-xs leading-5 ${
                 wrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
               } ${codeClass}`}
             >

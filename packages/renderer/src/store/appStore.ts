@@ -2813,7 +2813,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...(chosen === current ? {} : applyWorkspaceConfig(state, chosen)),
         newWorkspaceModalOpen: false,
       });
-      if (get().activeWorkspaceId !== workspace.id) await get().selectWorkspace(workspace.id, { skipDraftGuard: true });
+      if (get().activeWorkspaceId !== workspace.id) await get().selectWorkspace(workspace.id);
       if (createStartSeq < workspaceTargetSeq || workspaceDeletedAfter(workspace.id, createStartSeq)) return workspace;
       const locale = get().locale;
       get().pushToast({

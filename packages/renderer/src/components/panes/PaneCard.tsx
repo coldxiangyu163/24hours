@@ -495,15 +495,18 @@ export function PaneCard({
           onOutputPresenceChange={setHasTerminalOutput}
         />
 
-        {/* Centered guide card when exited cleanly with empty canvas; compact bottom-left pill once historical output exists */}
+        {/* Centered guide card when exited cleanly with empty canvas; compact bar on short splits; bottom-left pill once output exists */}
         {!isRunning && !hasTerminalOutput && (
           <div
             data-testid={`pane-empty-exited-${config.id}`}
-            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4"
+            className="pane-empty-stage pointer-events-none absolute inset-0 z-10 flex items-center justify-center overflow-y-auto"
           >
-            <div className="pointer-events-auto flex w-full max-w-[17.5rem] flex-col items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-4 py-4 text-center shadow-lg backdrop-blur-xs">
-              <div className="flex flex-col items-center gap-1">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            <div
+              data-testid={`pane-empty-card-${config.id}`}
+              className="pane-empty-card pointer-events-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 shadow-lg backdrop-blur-xs"
+            >
+              <div className="pane-empty-meta">
+                <span className="pane-empty-stopped-pill inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                   <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 dark:bg-zinc-500" aria-hidden="true" />
                   <span>
                     {t('panes.card.paneStopped')}
@@ -515,10 +518,10 @@ export function PaneCard({
                     ) : null}
                   </span>
                 </span>
-                <div className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                <div className="pane-empty-name text-xs font-semibold text-[var(--text-primary)]">
                   {config.name}
                 </div>
-                <div className="font-mono-code flex flex-wrap items-center justify-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
+                <div className="pane-empty-role font-mono-code flex flex-wrap items-center justify-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
                   <span>{roleLabel}</span>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -534,7 +537,7 @@ export function PaneCard({
                   e.stopPropagation();
                   void paneAction(config.id, 'start');
                 }}
-                className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110"
+                className="pane-empty-cta focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110"
               >
                 <Play className="h-3 w-3" aria-hidden="true" />
                 <span>{t('panes.card.startSession')}</span>

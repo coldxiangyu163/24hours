@@ -486,3 +486,88 @@ body,
 .win-drawer-overlay-offset {
   top: clamp(40px, env(titlebar-area-height, 40px), 64px);
 }
+
+/* Responsive height adaptation for empty exited-pane guide card inside compact splits */
+.pane-empty-stage {
+  container-type: size;
+  container-name: pane-empty;
+  padding: 0.25rem 0.5rem;
+}
+
+.pane-empty-card {
+  margin: auto;
+  display: flex;
+  width: 100%;
+  max-width: 17.5rem;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  text-align: center;
+}
+
+.pane-empty-meta {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.pane-empty-name {
+  margin-top: 0.25rem;
+}
+
+@container pane-empty (height < 9.5rem) {
+  .pane-empty-card {
+    width: auto;
+    max-width: 100%;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    justify-content: center;
+    gap: 0.625rem;
+    padding: 0.375rem 0.625rem;
+    text-align: left;
+    border-radius: 0.5rem;
+  }
+
+  .pane-empty-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .pane-empty-stopped-pill {
+    display: none;
+  }
+
+  .pane-empty-name {
+    margin-top: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pane-empty-role {
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pane-empty-cta {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 0.25rem 0.625rem;
+  }
+}
+
+@container pane-empty (height < 9.5rem) and (width < 18rem) {
+  .pane-empty-role {
+    display: none;
+  }
+}
