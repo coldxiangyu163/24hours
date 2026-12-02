@@ -138,6 +138,23 @@ describe('scripts/24hours.sh stale build warning', () => {
     expect(missingOut.stderr).toContain('--build');
   });
 
+  it('warns on start --ui and restart --ui when embedded @24hours/daemon sources are newer than dist', () => {
+    const { repoRoot, binDir } = createFixtureRepo();
+    const future = new Date(1_700_000_120_000);
+    utimesSync(join(repoRoot, 'packages', 'daemon', 'src', 'entry.ts'), future, future);
+
+    for (const args of [
+      ['start', '--ui'],
+      ['restart', '--ui'],
+    ]) {
+      const res = runScript(repoRoot, binDir, args, { STUB_START_EXIT: '17' });
+      expect(res.status).toBe(17);
+      expect(res.stderr).toContain('WARNING');
+      expect(res.stderr).toContain('packages/daemon/src');
+      expect(res.stderr).toContain('--build');
+    }
+  });
+
   it('skips stale-build warning when --build is explicitly passed', () => {
     const { repoRoot, binDir } = createFixtureRepo();
     const future = new Date(1_700_000_120_000);

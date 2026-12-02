@@ -218,7 +218,7 @@ warn_if_stale_build() {
     pkg_dir="$(dirname "$src_dir")"
     pkg_name="$(basename "$pkg_dir")"
 
-    if [[ "$scope" == "ui" && ( "$pkg_name" == "daemon" || "$pkg_name" == "cli" ) ]]; then
+    if [[ "$scope" == "ui" && "$pkg_name" == "cli" ]]; then
       continue
     fi
     if [[ "$scope" == "daemon" && ( "$pkg_name" == "renderer" || "$pkg_name" == "electron" ) ]]; then

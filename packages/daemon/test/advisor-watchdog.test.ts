@@ -193,6 +193,106 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     expect(daemon.advisorWatchdog.hasTimer(optOutWs.id)).toBe(false);
   });
 
+  it('omits inherited default/local enabled advisorWatchdogEnabled from synced .24hours/workspace.json so removing and re-adding stays trusted and enabled', async () => {
+    const root = createTempDir('24h-t51-resync-');
+    const repoDir = join(root, 'synced-repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    mkdirSync(join(repoDir, '.24hours'), { recursive: true });
+    writeFileSync(
+      join(repoDir, '.24hours', 'workspace.json'),
+      JSON.stringify({ defaultBranch: 'main' }, null, 2),
+      'utf8',
+    );
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: true,
+    });
+    handles.push(daemon);
+
+    // 1. Register repo with untracked benign {"defaultBranch":"main"} -> trusted, watchdog ON by default, sync runs
+    const benignPanes = [
+      {
+        name: 'Advisor',
+        role: 'advisor' as const,
+        adapterId: 'shell' as const,
+        permissionScope: 'workspace-write' as const,
+        autoRestart: false,
+        persistent: true,
+        order: 0,
+      },
+      {
+        name: 'Dev',
+        role: 'dev' as const,
+        adapterId: 'shell' as const,
+        permissionScope: 'workspace-write' as const,
+        autoRestart: false,
+        persistent: true,
+        order: 1,
+      },
+    ];
+    const firstCreateRes = await fetch(`${daemon.url}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Synced Repo', repoPath: repoDir, panes: benignPanes }),
+    });
+    expect(firstCreateRes.status).toBe(201);
+    const firstWs = ((await firstCreateRes.json()) as { workspace: WorkspaceConfig }).workspace;
+    expect(firstWs.repoConfigTrusted).toBe(true);
+    expect(firstWs.advisorWatchdogEnabled).toBe(true);
+    expect(daemon.advisorWatchdog.hasTimer(firstWs.id)).toBe(true);
+
+    // Synced .24hours/workspace.json MUST omit advisorWatchdogEnabled when inherited from default
+    const syncedJsonAfterCreate = JSON.parse(
+      readFileSync(join(repoDir, '.24hours', 'workspace.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect('advisorWatchdogEnabled' in syncedJsonAfterCreate).toBe(false);
+
+    // 2. Remove workspace and re-add same repo -> MUST remain trusted & watchdog enabled with scheduled timer
+    const deleteRes = await fetch(`${daemon.url}/api/workspaces/${firstWs.id}`, { method: 'DELETE' });
+    expect(deleteRes.status).toBe(200);
+    expect(daemon.advisorWatchdog.hasTimer(firstWs.id)).toBe(false);
+
+    const reAddRes = await fetch(`${daemon.url}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Synced Repo Re-Added', repoPath: repoDir }),
+    });
+    expect(reAddRes.status).toBe(201);
+    const reAddedWs = ((await reAddRes.json()) as { workspace: WorkspaceConfig }).workspace;
+    expect(reAddedWs.repoConfigTrusted).toBe(true);
+    expect(reAddedWs.untrustedRepoConfigSummary).toBeNull();
+    expect(reAddedWs.advisorWatchdogEnabled).toBe(true);
+    expect(daemon.advisorWatchdog.hasTimer(reAddedWs.id)).toBe(true);
+
+    // 3. Explicit local PATCH { advisorWatchdogEnabled: true } still omits the field on sync, whereas false serializes opt-out
+    await fetch(`${daemon.url}/api/workspaces/${reAddedWs.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ advisorWatchdogEnabled: true }),
+    });
+    const syncedAfterLocalEnable = JSON.parse(
+      readFileSync(join(repoDir, '.24hours', 'workspace.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect('advisorWatchdogEnabled' in syncedAfterLocalEnable).toBe(false);
+
+    await fetch(`${daemon.url}/api/workspaces/${reAddedWs.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ advisorWatchdogEnabled: false }),
+    });
+    const syncedAfterDisable = JSON.parse(
+      readFileSync(join(repoDir, '.24hours', 'workspace.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(syncedAfterDisable.advisorWatchdogEnabled).toBe(false);
+  });
+
   it('blocks untrusted .24hours/workspace.json from silently enabling advisorWatchdogEnabled and tracks repo_trust vs local provenance', async () => {
     const root = createTempDir('24h-t27-trust-');
     const repoDir = join(root, 'repo');
