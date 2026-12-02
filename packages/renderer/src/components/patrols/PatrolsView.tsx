@@ -172,6 +172,7 @@ export function PatrolsView({
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const patrols = useAppStore((s) => s.patrols);
   const tasks = useAppStore((s) => s.tasks);
+  const handoffs = useAppStore((s) => s.handoffs);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const updatePatrol = useAppStore((s) => s.updatePatrol);
   const deletePatrol = useAppStore((s) => s.deletePatrol);
@@ -288,6 +289,10 @@ export function PatrolsView({
   const taskById = useMemo(
     () => new Map(tasks.map((item) => [item.id, item])),
     [tasks],
+  );
+  const handoffById = useMemo(
+    () => new Map(handoffs.map((item) => [item.id, item])),
+    [handoffs],
   );
 
   const patrolFilterOptions = useMemo(() => {
@@ -900,8 +905,14 @@ export function PatrolsView({
                       const patrolName =
                         patrolNameById.get(run.patrolId) ?? run.patrolId.slice(0, 8);
                       const patrolConfig = patrolById.get(run.patrolId);
-                      const runTargetPane = patrolConfig?.targetPaneId
-                        ? panes.find((p) => p.id === patrolConfig.targetPaneId)
+                      const runHandoff = run.triggeredHandoffId
+                        ? handoffById.get(run.triggeredHandoffId)
+                        : undefined;
+                      const historicalTargetPaneId = runHandoff
+                        ? runHandoff.toPaneId
+                        : patrolConfig?.targetPaneId;
+                      const runTargetPane = historicalTargetPaneId
+                        ? panes.find((p) => p.id === historicalTargetPaneId)
                         : undefined;
                       const triggeredTask = run.triggeredTaskId
                         ? taskById.get(run.triggeredTaskId)
@@ -1106,8 +1117,14 @@ export function PatrolsView({
             patrolNameById.get(selectedRun.patrolId) ?? selectedRun.patrolId.slice(0, 8);
           const patrolConfig = patrolById.get(selectedRun.patrolId);
           const patrolExists = Boolean(patrolConfig);
-          const inspectorTargetPane = patrolConfig?.targetPaneId
-            ? panes.find((p) => p.id === patrolConfig.targetPaneId)
+          const inspectorHandoff = selectedRun.triggeredHandoffId
+            ? handoffById.get(selectedRun.triggeredHandoffId)
+            : undefined;
+          const inspectorTargetPaneId = inspectorHandoff
+            ? inspectorHandoff.toPaneId
+            : patrolConfig?.targetPaneId;
+          const inspectorTargetPane = inspectorTargetPaneId
+            ? panes.find((p) => p.id === inspectorTargetPaneId)
             : undefined;
           const inspectorTriggeredTask = selectedRun.triggeredTaskId
             ? taskById.get(selectedRun.triggeredTaskId)

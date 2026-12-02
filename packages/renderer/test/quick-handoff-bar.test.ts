@@ -478,6 +478,7 @@ describe('terminal status bar', () => {
   });
 
   it('PatrolsView links triggeredTaskId and targetPaneId in cards, runs, and Output Inspector, degrading safely when task is deleted', async () => {
+    // Patrol config currently targets Advisor, while the historical run's handoff actually woke Review A.
     const patrol: PatrolConfig = {
       id: 'pat-1',
       workspaceId,
@@ -487,10 +488,20 @@ describe('terminal status bar', () => {
       intervalSeconds: 300,
       command: 'pnpm test',
       dedupWindowSeconds: 600,
-      targetPaneId: review.id,
+      targetPaneId: advisor.id,
       createTaskOnTrigger: true,
       createdAt: timestamp,
       updatedAt: timestamp,
+    };
+    const historicalWakeHandoff: HandoffEvent = {
+      ...handoff,
+      id: 'h-wake-1',
+      kind: 'patrol_wake',
+      fromPaneId: undefined,
+      fromRole: undefined,
+      toPaneId: review.id,
+      toRole: 'review',
+      message: 'CI Failure Watcher triggered',
     };
     const runExistingTask: PatrolRun = {
       id: 'run-live',
@@ -500,7 +511,7 @@ describe('terminal status bar', () => {
       outputHash: '1234567890abcdef',
       outputSnippet: 'FAIL packages/daemon/test/auth.test.ts',
       durationMs: 410,
-      triggeredHandoffId: 'h-wake-1',
+      triggeredHandoffId: historicalWakeHandoff.id,
       triggeredTaskId: ready.id,
       startedAt: timestamp,
       finishedAt: timestamp,
@@ -524,6 +535,7 @@ describe('terminal status bar', () => {
         focusedPaneId: dev.id,
         selectedTaskId: null,
         patrols: [patrol],
+        handoffs: [historicalWakeHandoff],
         recentPatrolRuns: [runExistingTask, runDeletedTask],
         tasks: [ready],
       });
@@ -533,11 +545,12 @@ describe('terminal status bar', () => {
     const patrolsRoot = createRoot(patrolsHost);
     await act(() => patrolsRoot.render(createElement(PatrolsView)));
 
-    // 1. Patrol card target pane chip jumps directly to target pane
+    // 1. Patrol card target pane chip jumps to the current patrol config targetPaneId (Advisor)
     const cardPaneBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-target-pane-pat-1"]')!;
     expect(cardPaneBtn).not.toBeNull();
+    expect(cardPaneBtn.textContent).toContain(advisor.name);
     await act(() => cardPaneBtn.click());
-    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: advisor.id });
 
     // 2. Run row triggered task button opens board + task detail drawer
     await act(async () => {
@@ -554,39 +567,52 @@ describe('terminal status bar', () => {
     expect(deletedBadge!.tagName).toBe('SPAN');
     expect(patrolsHost.querySelector('[data-testid="patrol-run-task-run-deleted"]')).toBeNull();
 
-    // 4. Run row woke-pane button jumps to target pane
+    // 4. Historical run row woke-pane button jumps to the ORIGINAL handoff.toPaneId (Review A),
+    //    even though patrol.targetPaneId was later changed to Advisor
     await act(async () => {
       useAppStore.setState({ activeView: 'patrols', focusedPaneId: dev.id });
     });
     const runPaneBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-run-pane-run-live"]')!;
     expect(runPaneBtn).not.toBeNull();
+    expect(runPaneBtn.textContent).toContain(review.name);
     await act(() => runPaneBtn.click());
     expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
 
-    // 5. Clicking run row opens Output Inspector Modal with task & pane jump actions
+    // 5. Output Inspector for run with triggeredHandoffId also resolves original handoff.toPaneId (Review A)
     await act(async () => {
       useAppStore.setState({ activeView: 'patrols', selectedTaskId: null, focusedPaneId: dev.id });
     });
     const liveRow = patrolsHost.querySelector<HTMLTableRowElement>('[data-testid="patrol-run-row-run-live"]')!;
     await act(() => liveRow.click());
+    const inspectorJumpHistorical = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-jump-pane"]')!;
+    expect(inspectorJumpHistorical.textContent).toContain(review.name);
+    await act(() => inspectorJumpHistorical.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
+
+    // Re-open live run inspector to verify open-task action
+    await act(async () => {
+      useAppStore.setState({ activeView: 'patrols', selectedTaskId: null });
+    });
+    await act(() => liveRow.click());
     const inspectorOpenTask = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-open-task"]')!;
     expect(inspectorOpenTask).not.toBeNull();
-    expect(patrolsHost.querySelector('[data-testid="patrol-inspector-jump-pane"]')).not.toBeNull();
     await act(() => inspectorOpenTask.click());
     expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: ready.id });
     expect(patrolsHost.querySelector('[data-testid="patrol-inspector-open-task"]')).toBeNull();
 
-    // 6. Opening Output Inspector for deleted-task run renders degraded deleted badge safely
+    // 6. Opening Output Inspector for run without triggeredHandoffId falls back to patrol.targetPaneId (Advisor)
+    //    and renders deleted task badge safely
     await act(async () => {
-      useAppStore.setState({ activeView: 'patrols' });
+      useAppStore.setState({ activeView: 'patrols', focusedPaneId: dev.id });
     });
     const deletedRow = patrolsHost.querySelector<HTMLTableRowElement>('[data-testid="patrol-run-row-run-deleted"]')!;
     await act(() => deletedRow.click());
     expect(patrolsHost.querySelector('[data-testid="patrol-inspector-task-deleted"]')).not.toBeNull();
     expect(patrolsHost.querySelector('[data-testid="patrol-inspector-open-task"]')).toBeNull();
-    const inspectorJumpPane = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-jump-pane"]')!;
-    await act(() => inspectorJumpPane.click());
-    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: review.id });
+    const inspectorJumpFallback = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-jump-pane"]')!;
+    expect(inspectorJumpFallback.textContent).toContain(advisor.name);
+    await act(() => inspectorJumpFallback.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'panes', focusedPaneId: advisor.id });
 
     await act(() => patrolsRoot.unmount());
     patrolsHost.remove();

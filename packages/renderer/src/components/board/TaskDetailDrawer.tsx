@@ -751,6 +751,7 @@ export function TaskDetailDrawer({
   return (
     <div
       data-testid="task-detail-drawer"
+      data-dirty={hasUnsavedChanges ? 'true' : 'false'}
       data-win-titlebar-overlay-offset={titleBarLayout.drawerWindowsOverlayOffset ? 'top' : 'none'}
       className={`fixed z-40 flex justify-end bg-black/45 backdrop-blur-[1px] ${
         titleBarLayout.drawerWindowsOverlayOffset
