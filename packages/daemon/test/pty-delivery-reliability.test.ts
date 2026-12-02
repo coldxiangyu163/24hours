@@ -261,11 +261,19 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
     expect(isSubstantiveNonEchoOutput('│ [Task: task_43] │\n│ Fix PTY chunked delivery reliability │', submitted)).toBe(false);
     expect(isSubstantiveNonEchoOutput('❯ [Task: task_43] Fix PTY chunked...', submitted)).toBe(false);
     expect(isSubstantiveNonEchoOutput('Fix PTY chunked\ndelivery reliability', submitted)).toBe(false);
+    // Paste collapse badges & ANSI-cursor-glued / column-wrapped echoes
+    expect(isSubstantiveNonEchoOutput('[Pasted text #1 +15 lines]', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('❯ [Pasted ~12 lines]', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('│ [15 lines pasted] │', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('Fix PTY chunkeddelivery reliability', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('Fix PTY chunk\ned delivery reliability', submitted)).toBe(false);
 
-    // Real agent responses cancel verification immediately
+    // Real agent responses cancel verification immediately (including short replies & `•` bullets)
     expect(isSubstantiveNonEchoOutput('● Reading packages/daemon/src/ptyManager.ts', submitted)).toBe(true);
     expect(isSubstantiveNonEchoOutput('Thinking...', submitted)).toBe(true);
     expect(isSubstantiveNonEchoOutput('[Task: task_43]\n好的，我开始排查 ptyManager.ts', submitted)).toBe(true);
+    expect(isSubstantiveNonEchoOutput('• OK', 'Reply with OK')).toBe(true);
+    expect(isSubstantiveNonEchoOutput('OK', 'Reply with OK')).toBe(true);
   });
 
   it('writes large multiline agy payloads in <=384B yielded chunks and preserves strict FIFO across concurrent sends', () => {
@@ -370,6 +378,8 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
 
       fxBlocked.ptyManager.reportStatus(fxBlocked.workspace.id, fxBlocked.pane.id, 'waiting_input', 'hook', 'Approve?');
       const countAtBlock = fxBlocked.writes.length;
+      // Mid-chunk abort closes unclosed Bracketed Paste with ESC[201~ (never '\r') so TUI does not stay stuck in paste mode
+      expect(fxBlocked.writes[countAtBlock - 1]).toBe(BRACKETED_PASTE.END);
       vi.advanceTimersByTime(2_000);
       expect(fxBlocked.writes).toHaveLength(countAtBlock);
       expect(fxBlocked.writes).not.toContain('\r');
@@ -379,7 +389,7 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       fxBlocked.close();
     }
 
-    // Case B: human typing activates Draft Shield mid-chunk -> zero further automated writes
+    // Case B: human typing activates Draft Shield mid-chunk -> closes Bracketed Paste before keystroke, zero further automated writes
     const fxDraft = createMockPtyFixture({
       adapterId: 'agy',
       draftWaitMs: 5_000,
@@ -410,15 +420,330 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       vi.advanceTimersByTime(10);
       expect(fxDraft.writes).toHaveLength(2);
 
-      // Human types into pane -> aborts remaining chunks & Enter immediately; queued item waits for Draft Shield
+      // Human types into pane -> closes Bracketed Paste (\x1b[201~) BEFORE 'h', aborts remaining chunks & Enter; queued item waits
       fxDraft.ptyManager.writeInput(fxDraft.pane.id, 'h', true);
-      expect(fxDraft.writes).toHaveLength(3); // 2 automated chunks + 'h'
+      expect(fxDraft.writes).toHaveLength(4); // 2 automated chunks + '\x1b[201~' + 'h'
+      expect(fxDraft.writes[2]).toBe(BRACKETED_PASTE.END);
+      expect(fxDraft.writes[3]).toBe('h');
       vi.advanceTimersByTime(1_000);
-      expect(fxDraft.writes).toHaveLength(3); // zero unwritten chunks, zero '\r', zero 'NEXT_AFTER_DRAFT'
+      expect(fxDraft.writes).toHaveLength(4); // zero unwritten chunks, zero '\r', zero 'NEXT_AFTER_DRAFT'
       expect(updates[updates.length - 1]?.deliveryStatus).toBe('cancelled');
       expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('waiting_draft_shield');
     } finally {
       fxDraft.close();
+    }
+  });
+
+  it('suppresses pre-Enter preview/footer/badge redraws from flipping pty_activity to working and handles multi-OSC, pre-Enter explicit activity, and short replies without duplicate fallback', () => {
+    vi.useFakeTimers();
+
+    // A. Pre-Enter preview/badge redraws during activeWrite & submitTimer must not flip idle -> working
+    const retriesA: DeliveryFallbackRetryInfo[] = [];
+    const fxA = createMockPtyFixture({
+      adapterId: 'codex',
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 5,
+      deliveryVerifyMs: 180,
+      onDeliveryFallbackRetry: (info) => retriesA.push(info),
+    });
+    try {
+      fxA.ptyManager.reportStatus(fxA.workspace.id, fxA.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+      fxA.ptyManager.sendAutomatedMessage({
+        workspaceId: fxA.workspace.id,
+        paneId: fxA.pane.id,
+        handoffId: 'hof_pre_enter_redraw',
+        text: `HEADER\n${'Payload line content here. '.repeat(25)}\nEND`,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      // Emit TUI paste preview footer & badge BEFORE Enter fires
+      vi.advanceTimersByTime(10);
+      fxA.emitOutput('Paste preview footer: 27 lines buffered\n[Pasted text #1 +27 lines]\n');
+      expect(fxA.session.state.status).toBe('idle');
+      // Advance past chunks + codex submit delay (~15ms + ~100ms), still inside 180ms verify window
+      vi.advanceTimersByTime(140);
+      expect(fxA.writes[fxA.writes.length - 1]).toBe('\r');
+      expect(fxA.session.state.status).toBe('idle');
+      expect(retriesA).toHaveLength(0);
+      // After verify window expires -> single degraded fallback fires cleanly
+      vi.advanceTimersByTime(200);
+      expect(retriesA).toHaveLength(1);
+    } finally {
+      fxA.close();
+    }
+
+    // B. Multi-OSC chunk (working + body + done) in one chunk cancels verification immediately
+    const retriesB: DeliveryFallbackRetryInfo[] = [];
+    const fxB = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retriesB.push(info),
+    });
+    try {
+      fxB.ptyManager.sendAutomatedMessage({
+        workspaceId: fxB.workspace.id,
+        paneId: fxB.pane.id,
+        handoffId: 'hof_multi_osc',
+        text: 'Reply with OK',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(80);
+      expect(fxB.writes[fxB.writes.length - 1]).toBe('\r');
+      // Single chunk carries working -> body -> done
+      fxB.emitOutput('\x1b]7501;working\x07• OK\x1b]7501;done\x07');
+      vi.advanceTimersByTime(600);
+      expect(retriesB).toHaveLength(0);
+    } finally {
+      fxB.close();
+    }
+
+    // C. Explicit OSC/hook working or done BEFORE delayed Enter fires prevents arming verification
+    const retriesC: DeliveryFallbackRetryInfo[] = [];
+    const fxC = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retriesC.push(info),
+    });
+    try {
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_early_osc',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      // Before 220ms agy settle delay expires, CLI already reports working -> done
+      vi.advanceTimersByTime(50);
+      fxC.ptyManager.reportStatus(fxC.workspace.id, fxC.pane.id, 'working', 'osc');
+      fxC.ptyManager.reportStatus(fxC.workspace.id, fxC.pane.id, 'done', 'osc');
+      vi.advanceTimersByTime(800);
+      expect(retriesC).toHaveLength(0);
+    } finally {
+      fxC.close();
+    }
+
+    // D. Short assistant reply "• OK" to "Reply with OK" cancels verification (no echo false positive)
+    const retriesD: DeliveryFallbackRetryInfo[] = [];
+    const fxD = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retriesD.push(info),
+    });
+    try {
+      fxD.ptyManager.sendAutomatedMessage({
+        workspaceId: fxD.workspace.id,
+        paneId: fxD.pane.id,
+        handoffId: 'hof_short_ok',
+        text: 'Reply with OK',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(80);
+      fxD.emitOutput('• OK\n');
+      vi.advanceTimersByTime(600);
+      expect(retriesD).toHaveLength(0);
+    } finally {
+      fxD.close();
+    }
+  });
+
+  it('surfaces async fallback/submit failures cleanly to unacknowledged alerts (idempotently) and aborts in-flight task deliveries on task deletion', () => {
+    vi.useFakeTimers();
+
+    // A. Fallback blocked during its 60ms submitTimer routes cleanly to reportDeliveryUnacknowledged (once)
+    const retriesA: DeliveryFallbackRetryInfo[] = [];
+    const unacksA: DeliveryUnacknowledgedInfo[] = [];
+    const updatesA: AutomatedSendUpdate[] = [];
+    const fxA = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 120,
+      onDeliveryFallbackRetry: (info) => retriesA.push(info),
+      onDeliveryUnacknowledged: (info) => unacksA.push(info),
+    });
+    try {
+      fxA.ptyManager.sendAutomatedMessage({
+        workspaceId: fxA.workspace.id,
+        paneId: fxA.pane.id,
+        handoffId: 'hof_fallback_blocked',
+        taskId: 'task_fb_1',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => updatesA.push(u),
+      });
+      // Advance past 220ms submit + 120ms primary verify -> fallback pointer written, 60ms fallback submitTimer armed
+      vi.advanceTimersByTime(360);
+      expect(retriesA).toHaveLength(1);
+      // Pane enters waiting_input BEFORE fallback Enter fires
+      fxA.ptyManager.reportStatus(fxA.workspace.id, fxA.pane.id, 'waiting_input', 'hook', 'Need approval');
+      vi.advanceTimersByTime(500);
+      expect(unacksA).toHaveLength(1);
+      expect(unacksA[0]!.handoffId).toBe('hof_fallback_blocked');
+      expect(updatesA[updatesA.length - 1]?.deliveryStatus).toBe('failed');
+    } finally {
+      fxA.close();
+    }
+
+    // B. Synchronous write throw on fallback skips onFallbackRetry and reports unacknowledged
+    const retriesB: DeliveryFallbackRetryInfo[] = [];
+    const unacksB: DeliveryUnacknowledgedInfo[] = [];
+    const fxB = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 100,
+      onDeliveryFallbackRetry: (info) => retriesB.push(info),
+      onDeliveryUnacknowledged: (info) => unacksB.push(info),
+    });
+    try {
+      fxB.ptyManager.sendAutomatedMessage({
+        workspaceId: fxB.workspace.id,
+        paneId: fxB.pane.id,
+        handoffId: 'hof_fallback_sync_err',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(240);
+      // Make next write (fallback pointer) throw synchronously
+      fxB.write.mockImplementationOnce(() => {
+        throw new Error('EIO simulated write error');
+      });
+      vi.advanceTimersByTime(120);
+      expect(retriesB).toHaveLength(0);
+      expect(unacksB).toHaveLength(1);
+      expect(unacksB[0]!.reason).toContain('EIO simulated write error');
+    } finally {
+      fxB.close();
+    }
+
+    // C. scheduleOrExecuteSubmit Enter throw marks pending failed BEFORE cancelling trailing queued items
+    const fxC = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const firstUpdates: AutomatedSendUpdate[] = [];
+      const secondUpdates: AutomatedSendUpdate[] = [];
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_enter_throw',
+        text: 'Short prompt',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => firstUpdates.push(u),
+      });
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_queued_behind_throw',
+        text: 'Queued behind',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => secondUpdates.push(u),
+      });
+      fxC.write.mockImplementationOnce(() => {
+        throw new Error('EBADF on CR');
+      });
+      vi.advanceTimersByTime(100);
+      expect(firstUpdates[firstUpdates.length - 1]?.deliveryStatus).toBe('failed');
+      expect(firstUpdates[firstUpdates.length - 1]?.deliveryError).toContain('EBADF on CR');
+      expect(secondUpdates[secondUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+    } finally {
+      fxC.close();
+    }
+
+    // D. cancelDeliveriesForTask aborts matching in-flight activeWrite (closing ESC[201~) and submitTimer,
+    // prevents fallback file creation, and still drains unrelated queued sends in FIFO order
+    const retriesD: DeliveryFallbackRetryInfo[] = [];
+    const fxD = createMockPtyFixture({
+      adapterId: 'agy',
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10,
+      deliveryVerifyMs: 120,
+      onDeliveryFallbackRetry: (info) => retriesD.push(info),
+    });
+    try {
+      const deletedUpdates: AutomatedSendUpdate[] = [];
+      const keptUpdates: AutomatedSendUpdate[] = [];
+      fxD.ptyManager.sendAutomatedMessage({
+        workspaceId: fxD.workspace.id,
+        paneId: fxD.pane.id,
+        handoffId: 'hof_deleted_task_chunk',
+        taskId: 'task_to_delete',
+        text: `DELETED_START\n${'D'.repeat(1_200)}\nDELETED_END`,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => deletedUpdates.push(u),
+      });
+      fxD.ptyManager.sendAutomatedMessage({
+        workspaceId: fxD.workspace.id,
+        paneId: fxD.pane.id,
+        handoffId: 'hof_unrelated_keep',
+        taskId: 'task_unrelated',
+        text: 'UNRELATED_PROMPT',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => keptUpdates.push(u),
+      });
+
+      vi.advanceTimersByTime(10); // 2 chunks written, paste still open
+      fxD.ptyManager.cancelDeliveriesForTask(fxD.workspace.id, 'task_to_delete', 'Task deleted');
+
+      expect(deletedUpdates[deletedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+      // Unfinished Bracketed Paste was closed with ESC[201~ before UNRELATED_PROMPT drained!
+      const closeIdx = fxD.writes.indexOf(BRACKETED_PASTE.END);
+      const unrelatedIdx = fxD.writes.indexOf('UNRELATED_PROMPT');
+      expect(closeIdx).toBeGreaterThan(0);
+      expect(unrelatedIdx).toBe(closeIdx + 1);
+      expect(fxD.writes.slice(0, unrelatedIdx)).not.toContain('\r');
+
+      vi.advanceTimersByTime(80);
+      expect(keptUpdates[keptUpdates.length - 1]?.deliveryStatus).toBe('delivered');
+      // Wake pane for UNRELATED_PROMPT, then advance well past verify window to ensure deleted task never retries
+      fxD.ptyManager.reportStatus(fxD.workspace.id, fxD.pane.id, 'working', 'osc');
+      vi.advanceTimersByTime(1_000);
+      expect(existsSync(join(resolve(fxD.dataDir), 'handoffs', 'hof_deleted_task_chunk.md'))).toBe(false);
+      expect(retriesD.some((r) => r.handoffId === 'hof_deleted_task_chunk')).toBe(false);
+    } finally {
+      fxD.close();
+    }
+
+    // E. cancelDeliveriesForTask during submitTimer aborts Enter & cancels in-flight submit
+    const retriesE: DeliveryFallbackRetryInfo[] = [];
+    const fxE = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 120,
+      onDeliveryFallbackRetry: (info) => retriesE.push(info),
+    });
+    try {
+      const deletedUpdates: AutomatedSendUpdate[] = [];
+      fxE.ptyManager.sendAutomatedMessage({
+        workspaceId: fxE.workspace.id,
+        paneId: fxE.pane.id,
+        handoffId: 'hof_deleted_task_submit',
+        taskId: 'task_delete_submit',
+        text: 'Short prompt waiting submit',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => deletedUpdates.push(u),
+      });
+      // Immediately cancel before 60ms submitTimer fires
+      fxE.ptyManager.cancelDeliveriesForTask(fxE.workspace.id, 'task_delete_submit', 'Task deleted');
+      expect(deletedUpdates[deletedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+      vi.advanceTimersByTime(1_000);
+      expect(fxE.writes).toEqual(['Short prompt waiting submit']);
+      expect(fxE.writes).not.toContain('\r');
+      expect(retriesE).toHaveLength(0);
+    } finally {
+      fxE.close();
     }
   });
 

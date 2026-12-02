@@ -554,7 +554,10 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
       // Zero additional chunks or '\r' ever leaked to the stopped PTY after stopPane.
       expect(spy.mock.calls.map(([chunk]) => String(chunk))).toEqual(callsAtStop);
       expect(callsAtStop).not.toContain('\r');
-      expect(daemon.store.getHandoff(first.id)?.deliveryStatus).toBe('delivered');
+      expect(daemon.store.getHandoff(first.id)).toMatchObject({
+        deliveryStatus: 'cancelled',
+        deliveryError: 'Pane stopped',
+      });
       expect(daemon.store.getHandoff(queued.id)?.deliveryStatus).toBe('cancelled');
     } finally {
       spy.mockRestore();
@@ -687,7 +690,7 @@ describe('PTY task delivery cancellation', () => {
   });
 
   it.each(['during submit', 'from a waiting callback'] as const)(
-    'preserves the in-flight submit and the order of other sends when cancelling %s',
+    'preserves an unrelated in-flight submit and the order of other sends when cancelling %s',
     (when) => {
       vi.useFakeTimers();
       const { ptyManager, createWorkspace, attachPty, send, close } = createPtyManagerFixture();
@@ -701,7 +704,7 @@ describe('PTY task delivery cancellation', () => {
             ptyManager.cancelDeliveriesForTask(workspace.id, taskId, reason);
           }
         });
-        expect(send(pane, 'first', { taskId, submit: true, onUpdate: firstUpdate }).deliveryStatus)
+        expect(send(pane, 'first', { taskId: 'other-task', submit: true, onUpdate: firstUpdate }).deliveryStatus)
           .toBe('delivered');
         expect(send(pane, 'keep first', { onUpdate: vi.fn() }).deliveryStatus).toBe('queued');
         expect(send(pane, 'cancel head', { taskId, waitForIdle: true, onUpdate: waitUpdate }).deliveryStatus)

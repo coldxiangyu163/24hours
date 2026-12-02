@@ -759,28 +759,41 @@ export function buildDegradedHandoffPointerPrompt(options: {
 
 const PURE_CLOCK_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
 const ALPHA_NUM_RE = /[\p{L}\p{N}]/u;
+const PASTE_COLLAPSE_BADGE_RE = /^\[(?:pasted\b[^\]]*|\d+\s+lines?\s+pasted[^\]]*)\]$/i;
+const MIN_SUBSTRING_ECHO_CHARS = 10;
+
+function normalizePromptLineForEcho(rawLine: string): string {
+  // Strip only terminal input-prompt / box-border glyphs (never assistant bullets like `•` or `●`).
+  return rawLine
+    .replace(/^[>❯$#%│┃|\s]+/, '')
+    .replace(/[│┃|\s]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /**
  * Determines whether visible PTY output (already stripped of ANSI escapes) represents
- * substantive non-echo agent output rather than TUI border/clock redraws or terminal echo
- * of the submitted prompt itself.
+ * substantive non-echo agent output rather than TUI border/clock/paste-badge redraws or
+ * terminal echo of the submitted prompt itself.
  */
 export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: string): boolean {
   if (!visibleChunk) return false;
-  const normSubmitted = stripAnsi(submittedText)
+  const cleanSubmitted = stripAnsi(submittedText)
     .replaceAll(BRACKETED_PASTE.START, '')
-    .replaceAll(BRACKETED_PASTE.END, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replaceAll(BRACKETED_PASTE.END, '');
+  const normSubmitted = cleanSubmitted.replace(/\s+/g, ' ').trim();
+  const compactSubmitted = normSubmitted.replace(/\s+/g, '');
+  const submittedLines = new Set<string>();
+  for (const rawSubLine of cleanSubmitted.split(/\r?\n/)) {
+    const subLine = rawSubLine.replace(/\s+/g, ' ').trim();
+    if (subLine) submittedLines.add(subLine);
+  }
 
   const cleanedLines: string[] = [];
   for (const rawLine of visibleChunk.split(/\r?\n/)) {
-    const cleaned = rawLine
-      .replace(/^[>❯$#%│┃|•·\s]+/, '')
-      .replace(/[│┃|\s]+$/, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const cleaned = normalizePromptLineForEcho(rawLine);
     if (!cleaned) continue;
+    if (PASTE_COLLAPSE_BADGE_RE.test(cleaned)) continue;
     if (!ALPHA_NUM_RE.test(cleaned)) continue;
     if (PURE_CLOCK_RE.test(cleaned)) continue;
     cleanedLines.push(cleaned);
@@ -789,15 +802,64 @@ export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: 
   if (cleanedLines.length === 0) return false;
   if (!normSubmitted) return true;
 
-  // Soft-wrapped echo across multiple rows
-  const joined = cleanedLines.join(' ');
-  if (normSubmitted.includes(joined)) return false;
-
-  for (const line of cleanedLines) {
-    if (normSubmitted.includes(line)) continue;
+  const isLineEcho = (line: string): boolean => {
+    if (line === normSubmitted || submittedLines.has(line)) return true;
+    const compactLine = line.replace(/\s+/g, '');
+    if (
+      compactLine.length >= MIN_SUBSTRING_ECHO_CHARS &&
+      (normSubmitted.includes(line) || compactSubmitted.includes(compactLine))
+    ) {
+      return true;
+    }
     if (line.endsWith('...') || line.endsWith('…')) {
       const core = line.replace(/(?:\.\.\.|…)+$/, '').trim();
-      if (core.length > 0 && normSubmitted.includes(core)) continue;
+      const compactCore = core.replace(/\s+/g, '');
+      if (
+        core.length > 0 &&
+        (core === normSubmitted ||
+          submittedLines.has(core) ||
+          (compactCore.length >= MIN_SUBSTRING_ECHO_CHARS &&
+            (normSubmitted.includes(core) || compactSubmitted.includes(compactCore))))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Soft-wrapped or ANSI-cursor-glued echo across consecutive rows
+  const joined = cleanedLines.join(' ');
+  const compactJoined = joined.replace(/\s+/g, '');
+  if (
+    joined === normSubmitted ||
+    (compactJoined.length >= MIN_SUBSTRING_ECHO_CHARS &&
+      (normSubmitted.includes(joined) || compactSubmitted.includes(compactJoined)))
+  ) {
+    return false;
+  }
+
+  // Check pairwise wrapped echoes (e.g. a long line split by terminal column width across two rows)
+  let i = 0;
+  while (i < cleanedLines.length) {
+    const line = cleanedLines[i]!;
+    if (isLineEcho(line)) {
+      i += 1;
+      continue;
+    }
+    if (i + 1 < cleanedLines.length) {
+      const pairSpaced = `${line} ${cleanedLines[i + 1]!}`;
+      const pairGlued = `${line}${cleanedLines[i + 1]!}`;
+      const pairCompact = pairGlued.replace(/\s+/g, '');
+      if (
+        pairSpaced === normSubmitted ||
+        submittedLines.has(pairSpaced) ||
+        submittedLines.has(pairGlued) ||
+        (pairCompact.length >= MIN_SUBSTRING_ECHO_CHARS &&
+          (normSubmitted.includes(pairSpaced) || compactSubmitted.includes(pairCompact)))
+      ) {
+        i += 2;
+        continue;
+      }
     }
     return true;
   }
@@ -1126,6 +1188,7 @@ interface PendingDelivery {
   isDegradedFallback?: boolean;
   fallbackPath?: string;
   originalPending?: PendingDelivery;
+  unacknowledgedReported?: boolean;
   onUpdate: (update: AutomatedSendUpdate) => void;
   onFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
   onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
@@ -1138,7 +1201,9 @@ interface ActiveAutomatedWrite {
   nextChunkIndex: number;
   submitDelayMs?: number;
   preDeliveryStatus: PaneStatus;
+  startExplicitActivitySeq: number;
   echoText: string;
+  bracketedPasteOpen: boolean;
   chunkTimer?: NodeJS.Timeout;
 }
 
@@ -1177,6 +1242,7 @@ interface PaneSession {
   activeShortTmpDir?: string;
   activeShortTmpLeaseId?: string;
   lastExplicitStatusAtMs: number;
+  explicitActivitySeq: number;
   lastPromptSubmitAtMs: number;
   lastResizeAtMs: number;
   lastDraftStatusBroadcastAt: number;
@@ -2103,6 +2169,7 @@ export class PtyManager {
         hasLaunchedBefore: false,
         worktreePath: null,
         lastExplicitStatusAtMs: 0,
+        explicitActivitySeq: 0,
         lastPromptSubmitAtMs: 0,
         lastResizeAtMs: 0,
         lastDraftStatusBroadcastAt: 0,
@@ -2650,12 +2717,16 @@ export class PtyManager {
         session.recentCleanText = '';
       }
     }
+    if ((source === 'hook' || source === 'osc') && (status === 'working' || status === 'done')) {
+      session.explicitActivitySeq += 1;
+    }
 
     if (
       status === 'working' ||
       status === 'waiting_input' ||
       status === 'blocked' ||
-      status === 'exited'
+      status === 'exited' ||
+      ((source === 'hook' || source === 'osc') && status === 'done')
     ) {
       this.clearDeliveryVerification(session);
     }
@@ -3375,6 +3446,33 @@ export class PtyManager {
 
     const oscSignals = session.oscParser.feed(chunk);
     if (oscSignals.length > 0) {
+      const hasExplicitActivity = oscSignals.some(
+        (sig) => sig.status === 'working' || sig.status === 'done',
+      );
+      if (hasExplicitActivity) {
+        session.explicitActivitySeq += 1;
+      }
+      if (session.deliveryVerification) {
+        const clearsViaSignal = oscSignals.some(
+          (sig) =>
+            sig.status === 'working' ||
+            sig.status === 'done' ||
+            sig.status === 'waiting_input' ||
+            sig.status === 'blocked' ||
+            sig.status === 'exited',
+        );
+        if (clearsViaSignal) {
+          this.clearDeliveryVerification(session);
+        } else {
+          const visibleWithOsc = stripAnsi(chunk).replace(CONTROL_CHARS_RE, '').trim();
+          if (
+            visibleWithOsc.length > 0 &&
+            isSubstantiveNonEchoOutput(visibleWithOsc, session.deliveryVerification.echoReference)
+          ) {
+            this.clearDeliveryVerification(session);
+          }
+        }
+      }
       const latest = oscSignals[oscSignals.length - 1];
       this.updateStatus(session, latest.status, 'osc', latest.detail);
       return;
@@ -3388,15 +3486,14 @@ export class PtyManager {
     }
 
     let suppressedPasteEcho = false;
-    if (session.deliveryVerification) {
+    if (session.activeWrite || session.activeSubmitPending) {
+      // Unconditionally suppress pty_activity idle->working flips while paste/settle is in flight
+      // before Enter; explicit OSC/hook and interactive trust prompt detection remain active.
+      suppressedPasteEcho = true;
+    } else if (session.deliveryVerification) {
       if (isSubstantiveNonEchoOutput(visible, session.deliveryVerification.echoReference)) {
         this.clearDeliveryVerification(session);
       } else {
-        suppressedPasteEcho = true;
-      }
-    } else if (session.activeWrite || session.activeSubmitPending) {
-      const inFlightText = session.activeWrite?.echoText ?? session.activeSubmitPending?.text ?? '';
-      if (inFlightText && !isSubstantiveNonEchoOutput(visible, inFlightText)) {
         suppressedPasteEcho = true;
       }
     }
@@ -3942,6 +4039,10 @@ export class PtyManager {
         break;
     }
 
+    if (payload.event === 'Stop') {
+      session.explicitActivitySeq += 1;
+      this.clearDeliveryVerification(session);
+    }
     if (mapped) {
       this.updateStatus(session, mapped, 'hook', payload.detail ?? payload.event);
     }
@@ -4077,6 +4178,32 @@ export class PtyManager {
       if (session.deliveryVerification?.pending.taskId === taskId) {
         this.clearDeliveryVerification(session);
       }
+      if (session.activeWrite?.pending.taskId === taskId) {
+        const active = session.activeWrite;
+        if (active.chunkTimer) {
+          clearTimeout(active.chunkTimer);
+          active.chunkTimer = undefined;
+        }
+        this.closeUnfinishedBracketedPaste(session, active);
+        if (active.pending.originalPending) {
+          active.pending.originalPending.unacknowledgedReported = true;
+          cancelled.push(active.pending.originalPending);
+        } else {
+          cancelled.push(active.pending);
+        }
+        session.activeWrite = undefined;
+      }
+      if (session.submitTimer && session.activeSubmitPending?.taskId === taskId) {
+        clearTimeout(session.submitTimer);
+        session.submitTimer = undefined;
+        if (session.activeSubmitPending.originalPending) {
+          session.activeSubmitPending.originalPending.unacknowledgedReported = true;
+          cancelled.push(session.activeSubmitPending.originalPending);
+        } else {
+          cancelled.push(session.activeSubmitPending);
+        }
+        session.activeSubmitPending = undefined;
+      }
 
       for (const deliveries of [session.pendingDeliveries, session.submitQueue]) {
         for (const pending of deliveries) {
@@ -4125,11 +4252,13 @@ export class PtyManager {
 
     const blocked: PendingDelivery[] = [];
     if (session.activeWrite && !session.activeWrite.pending.allowWhenBlocked) {
-      if (session.activeWrite.chunkTimer) {
-        clearTimeout(session.activeWrite.chunkTimer);
-        session.activeWrite.chunkTimer = undefined;
+      const active = session.activeWrite;
+      if (active.chunkTimer) {
+        clearTimeout(active.chunkTimer);
+        active.chunkTimer = undefined;
       }
-      blocked.push(session.activeWrite.pending);
+      this.closeUnfinishedBracketedPaste(session, active);
+      blocked.push(active.pending);
       session.activeWrite = undefined;
     }
     if (
@@ -4320,6 +4449,7 @@ export class PtyManager {
     this.clearDeliveryVerification(session);
 
     const preDeliveryStatus = session.state.status;
+    const startExplicitActivitySeq = session.explicitActivitySeq;
     const adapterId = this.store.getPane(session.paneId)?.adapterId ?? session.state.adapterId ?? '';
     const bracketedPasteEnabled = session.bracketedPaste.isEnabled();
     const payload = formatAutomatedPtyPayload(pending.text, bracketedPasteEnabled);
@@ -4336,7 +4466,8 @@ export class PtyManager {
     }
 
     try {
-      proc.write(chunks[0]!);
+      const firstChunk = chunks[0]!;
+      proc.write(firstChunk);
       if (chunks.length > 1) {
         const active: ActiveAutomatedWrite = {
           pending,
@@ -4345,7 +4476,10 @@ export class PtyManager {
           nextChunkIndex: 1,
           submitDelayMs,
           preDeliveryStatus,
+          startExplicitActivitySeq,
           echoText: pending.text,
+          bracketedPasteOpen:
+            firstChunk.includes(BRACKETED_PASTE.START) && !firstChunk.includes(BRACKETED_PASTE.END),
         };
         session.activeWrite = active;
         this.scheduleNextWriteChunk(session, active);
@@ -4356,6 +4490,7 @@ export class PtyManager {
           proc,
           submitDelayMs,
           preDeliveryStatus,
+          startExplicitActivitySeq,
           pending.text,
         );
       }
@@ -4386,6 +4521,17 @@ export class PtyManager {
       : DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES;
   }
 
+  private closeUnfinishedBracketedPaste(session: PaneSession, active: ActiveAutomatedWrite): void {
+    if (!active.bracketedPasteOpen) return;
+    active.bracketedPasteOpen = false;
+    if (session.ptyProcess !== active.proc || session.state.status === 'exited') return;
+    try {
+      active.proc.write(BRACKETED_PASTE.END);
+    } catch {
+      // Best-effort close; ignore if the PTY descriptor is already closed.
+    }
+  }
+
   private scheduleNextWriteChunk(session: PaneSession, active: ActiveAutomatedWrite): void {
     const chunkTimer = setTimeout(() => {
       if (
@@ -4403,6 +4549,7 @@ export class PtyManager {
         const blockedFailure = this.buildBlockedPaneFailure(session);
         if (blockedFailure) {
           session.activeWrite = undefined;
+          this.closeUnfinishedBracketedPaste(session, active);
           this.publishDeliveryUpdate(active.pending, blockedFailure);
           this.drainPendingDeliveries(session);
           return;
@@ -4413,6 +4560,7 @@ export class PtyManager {
         const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
         if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
           session.activeWrite = undefined;
+          this.closeUnfinishedBracketedPaste(session, active);
           const reason = `Aborted in-flight automated delivery to pane ${session.paneId} because human input activated Draft Shield`;
           this.publishDeliveryUpdate(active.pending, {
             deliveryStatus: 'cancelled',
@@ -4429,6 +4577,7 @@ export class PtyManager {
         active.proc.write(nextChunk);
       } catch (err) {
         session.activeWrite = undefined;
+        this.closeUnfinishedBracketedPaste(session, active);
         const msg = `Failed to write automated chunk to pane ${session.paneId}: ${String(err)}`;
         this.publishDeliveryUpdate(active.pending, {
           deliveryStatus: 'failed',
@@ -4437,6 +4586,9 @@ export class PtyManager {
         });
         this.cancelPendingDeliveries(session, msg);
         return;
+      }
+      if (nextChunk.includes(BRACKETED_PASTE.END)) {
+        active.bracketedPasteOpen = false;
       }
 
       active.nextChunkIndex += 1;
@@ -4453,6 +4605,7 @@ export class PtyManager {
           active.proc,
           active.submitDelayMs,
           active.preDeliveryStatus,
+          active.startExplicitActivitySeq,
           active.echoText,
         );
       } catch (err) {
@@ -4480,13 +4633,21 @@ export class PtyManager {
     proc: NodePty.IPty,
     submitDelayMs: number | undefined,
     preDeliveryStatus: PaneStatus,
+    startExplicitActivitySeq: number,
     echoText: string,
   ): void {
     if (submitDelayMs === undefined) return;
     if (submitDelayMs <= 0) {
       proc.write('\r');
       session.lastPromptSubmitAtMs = Date.now();
-      this.armDeliveryVerification(session, pending, proc, preDeliveryStatus, echoText);
+      this.armDeliveryVerification(
+        session,
+        pending,
+        proc,
+        preDeliveryStatus,
+        startExplicitActivitySeq,
+        echoText,
+      );
       return;
     }
 
@@ -4518,14 +4679,24 @@ export class PtyManager {
       try {
         proc.write('\r');
       } catch (err) {
-        this.cancelPendingDeliveries(
-          session,
-          `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`,
-        );
+        const msg = `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`;
+        this.publishDeliveryUpdate(pending, {
+          deliveryStatus: 'failed',
+          error: msg,
+          deliveryError: msg,
+        });
+        this.cancelPendingDeliveries(session, msg);
         return;
       }
       session.lastPromptSubmitAtMs = Date.now();
-      this.armDeliveryVerification(session, pending, proc, preDeliveryStatus, echoText);
+      this.armDeliveryVerification(
+        session,
+        pending,
+        proc,
+        preDeliveryStatus,
+        startExplicitActivitySeq,
+        echoText,
+      );
       this.drainPendingDeliveries(session);
     }, submitDelayMs);
     session.submitTimer = submitTimer;
@@ -4536,11 +4707,13 @@ export class PtyManager {
   private abortInFlightDeliveryForDraftShield(session: PaneSession): void {
     const aborted: PendingDelivery[] = [];
     if (session.activeWrite && session.activeWrite.pending.respectDraftShield) {
-      if (session.activeWrite.chunkTimer) {
-        clearTimeout(session.activeWrite.chunkTimer);
-        session.activeWrite.chunkTimer = undefined;
+      const active = session.activeWrite;
+      if (active.chunkTimer) {
+        clearTimeout(active.chunkTimer);
+        active.chunkTimer = undefined;
       }
-      aborted.push(session.activeWrite.pending);
+      this.closeUnfinishedBracketedPaste(session, active);
+      aborted.push(active.pending);
       session.activeWrite = undefined;
     }
     if (
@@ -4578,11 +4751,23 @@ export class PtyManager {
     pending: PendingDelivery,
     proc: NodePty.IPty,
     preDeliveryStatus: PaneStatus,
+    startExplicitActivitySeq: number,
     echoText: string,
   ): void {
     if (this.deliveryVerifyMs <= 0) return;
     if (!pending.submit) return;
     if (preDeliveryStatus !== 'idle' && preDeliveryStatus !== 'done') return;
+    // Skip arming if explicit OSC/hook activity or turn completion already occurred before Enter fired,
+    // or if the pane is already working / blocked / exited.
+    if (session.explicitActivitySeq !== startExplicitActivitySeq) return;
+    const currentStatus = session.state.status;
+    if (
+      currentStatus === 'working' ||
+      currentStatus === 'exited' ||
+      isPaneBlockedForAutomatedDelivery(currentStatus)
+    ) {
+      return;
+    }
 
     const adapterId = this.store.getPane(session.paneId)?.adapterId ?? session.state.adapterId ?? '';
     if (!adapterId || adapterId === 'shell') return;
@@ -4676,18 +4861,6 @@ export class PtyManager {
       taskId: original.taskId,
     });
 
-    const retryInfo: DeliveryFallbackRetryInfo = {
-      workspaceId: session.workspaceId,
-      paneId: session.paneId,
-      paneName: this.store.getPane(session.paneId)?.name ?? session.state.name,
-      handoffId: original.handoffId,
-      taskId: original.taskId,
-      fallbackPath,
-      pointerPrompt,
-    };
-    original.onFallbackRetry?.(retryInfo);
-    this.callbacks.onDeliveryFallbackRetry?.(retryInfo);
-
     const fallbackPending: PendingDelivery = {
       handoffId: original.handoffId,
       paneId: original.paneId,
@@ -4703,18 +4876,41 @@ export class PtyManager {
       isDegradedFallback: true,
       fallbackPath,
       originalPending: original,
-      onUpdate: () => {},
+      onUpdate: (update) => {
+        if (update.deliveryStatus === 'failed' || update.deliveryStatus === 'cancelled') {
+          this.reportDeliveryUnacknowledged(
+            session,
+            original,
+            fallbackPath,
+            update.deliveryError ?? update.error ?? undefined,
+          );
+        }
+      },
     };
 
     const result = this.attemptDelivery(session, fallbackPending, verification.proc, new Set(), 0);
-    if (result.deliveryStatus === 'failed') {
+    if (result.deliveryStatus !== 'delivered') {
       this.reportDeliveryUnacknowledged(
         session,
         original,
         fallbackPath,
         result.deliveryError ?? result.error ?? undefined,
       );
+      return;
     }
+    fallbackPending.update = result;
+
+    const retryInfo: DeliveryFallbackRetryInfo = {
+      workspaceId: session.workspaceId,
+      paneId: session.paneId,
+      paneName: this.store.getPane(session.paneId)?.name ?? session.state.name,
+      handoffId: original.handoffId,
+      taskId: original.taskId,
+      fallbackPath,
+      pointerPrompt,
+    };
+    original.onFallbackRetry?.(retryInfo);
+    this.callbacks.onDeliveryFallbackRetry?.(retryInfo);
   }
 
   private reportDeliveryUnacknowledged(
@@ -4723,6 +4919,9 @@ export class PtyManager {
     fallbackPath?: string,
     detail?: string,
   ): void {
+    if (pending.unacknowledgedReported) return;
+    pending.unacknowledgedReported = true;
+
     const paneName = this.store.getPane(session.paneId)?.name ?? session.state.name;
     const reason =
       detail ??
@@ -4789,24 +4988,34 @@ export class PtyManager {
 
   private cancelPendingDeliveries(session: PaneSession, reason: string): void {
     this.clearDeliveryVerification(session);
+    const inFlight: PendingDelivery[] = [];
     if (session.activeWrite) {
-      if (session.activeWrite.chunkTimer) {
-        clearTimeout(session.activeWrite.chunkTimer);
-        session.activeWrite.chunkTimer = undefined;
+      const active = session.activeWrite;
+      if (active.chunkTimer) {
+        clearTimeout(active.chunkTimer);
+        active.chunkTimer = undefined;
       }
+      this.closeUnfinishedBracketedPaste(session, active);
+      inFlight.push(active.pending);
       session.activeWrite = undefined;
     }
     if (session.submitTimer) {
       clearTimeout(session.submitTimer);
       session.submitTimer = undefined;
+      if (session.activeSubmitPending) {
+        inFlight.push(session.activeSubmitPending);
+        session.activeSubmitPending = undefined;
+      }
+    } else {
+      session.activeSubmitPending = undefined;
     }
-    session.activeSubmitPending = undefined;
     const waiting = session.pendingDeliveries;
     const queued = session.submitQueue;
-    if (waiting.size === 0 && queued.size === 0) return;
+    if (inFlight.length === 0 && waiting.size === 0 && queued.size === 0) return;
 
     session.pendingDeliveries = new Set();
     session.submitQueue = new Set();
+    this.cancelDeliveries(inFlight, reason);
     this.cancelDeliveries(waiting, reason);
     this.cancelDeliveries(queued, reason);
   }
