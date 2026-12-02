@@ -56,6 +56,7 @@ import {
 import { createQuitController } from './quit.js';
 import {
   TRAY_SUSPEND_GRACE_MS,
+  applyMacDockIcon,
   createAppTray,
   loadAppIconImage,
   normalizeDesktopLocale,
@@ -871,6 +872,8 @@ if (gotSingleInstanceLock) {
     } else {
       Menu.setApplicationMenu(null);
     }
+
+    applyMacDockIcon(mainDir, { headless: headlessSession });
 
     appTray = createAppTray({
       mainDir,
