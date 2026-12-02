@@ -29,6 +29,10 @@ export function buildShortcutSections(options: {
       title: translate(locale, 'shortcuts.sectionNavigation'),
       rows: [
         { label: translate(locale, 'palette.title'), keys: [`${mod}K`] },
+        {
+          label: translate(locale, 'shortcuts.jumpNextAttention'),
+          keys: [isMac ? '⇧⌘A' : 'Ctrl+Shift+A'],
+        },
         { label: translate(locale, 'shortcuts.switchTopTab'), keys: [`${mod}1–9`] },
         { label: translate(locale, 'shortcuts.prevNextTab'), keys: ['Alt+[', 'Alt+]'] },
         { label: translate(locale, 'shortcuts.switchWorkspace'), keys: ['Alt+1–9'] },

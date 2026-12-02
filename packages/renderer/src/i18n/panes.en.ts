@@ -55,6 +55,9 @@ export const PANES_EN = {
   'panes.card.paneStopped': 'Pane stopped',
   'panes.card.exitCode': '(code {code})',
   'panes.card.start': 'Start',
+  'panes.card.unseenDoneBadge': 'Done',
+  'panes.card.unseenDoneTitle': 'Completed while unfocused — focus pane to mark as seen',
+  'panes.tab.unseenDoneTitle': 'Has unseen completed pane',
 
   // TerminalView — Search bar & scroll overlay
   'panes.terminal.searchPlaceholder': 'Search terminal...',

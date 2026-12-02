@@ -12,8 +12,10 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Filter,
   Loader2,
   Paperclip,
@@ -21,7 +23,6 @@ import {
   Search,
   Send,
   Sparkles,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -34,11 +35,12 @@ import {
 } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { orderPanesByWorkspace } from '../../utils/attention';
+import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
   formatRelativeTime,
   getPaneStatusLabel,
   getTaskStatusLabel,
-  PANE_STATUS_META,
   shortSha,
 } from '../../utils/format';
 import {
@@ -184,6 +186,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
   const handoffs = useAppStore((s) => s.handoffs);
+  const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const alerts = useAppStore((s) => s.alerts);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
@@ -194,8 +197,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const handoffTask = useAppStore((s) => s.handoffTask);
   const ackAlert = useAppStore((s) => s.ackAlert);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
-  const setActiveView = useAppStore((s) => s.setActiveView);
-  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -353,10 +354,19 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setTaskActionDialog((current) => current === visibleTaskActionDialog ? null : current);
   };
 
-  const roleQuickPanes = [devPane, reviewPane, advisorPane].filter(
-    (p): p is NonNullable<typeof p> => Boolean(p),
+  const orderedPanes = orderPanesByWorkspace(panes, activeWorkspace.panes);
+  const boardAttention = computeMorningBriefingStats(tasks, orderedPanes, recentPatrolRuns);
+  const boardReadyTasks = boardAttention.readyTasks;
+  const boardBlockedPanes = boardAttention.needsAttentionPanes.filter((p) => p.status === 'blocked');
+  const boardWaitingPanes = boardAttention.needsAttentionPanes.filter(
+    (p) => p.status === 'waiting_input',
   );
-  const runtimeByPaneId = new Map(panes.map((p) => [p.paneId, p]));
+  const boardEscalatedTasks = boardAttention.escalatedTasks;
+  const hasBoardAttentionChips =
+    boardReadyTasks.length > 0 ||
+    boardBlockedPanes.length > 0 ||
+    boardWaitingPanes.length > 0 ||
+    boardEscalatedTasks.length > 0;
 
   const query = search.trim().toLowerCase();
   const hasActiveFilter = Boolean(query) || priorityFilter !== 'all';
@@ -577,6 +587,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg-app)]"
     >
       <div
+        data-testid="board-toolbar"
         onDragOver={(e) => {
           if (!isFileDragEvent(e.dataTransfer)) return;
           e.preventDefault();
@@ -590,14 +601,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         onDrop={(e) => {
           void handleQuickDrop(e);
         }}
-        className={`relative flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--border-subtle)] px-3 py-2 transition-colors sm:px-4 ${
+        className={`relative flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] px-3 py-1.5 transition-colors sm:px-4 sm:py-2 ${
           quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
         }`}
       >
         <div
-          className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-1.5"
+          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-1.5"
         >
-          <div className="relative flex min-w-0 flex-[1_1_14rem] items-center">
+          <div className="relative flex min-w-0 flex-[1_1_9rem] items-center">
             <Sparkles
               aria-hidden="true"
               className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--accent-fg)] opacity-80"
@@ -702,78 +713,123 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           )}
         </div>
 
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
-          {roleQuickPanes.length > 0 && (
-            <div className="hidden items-center gap-1 border-r border-[var(--border-subtle)] pr-2 xl:flex">
-              {roleQuickPanes.map((pane) => {
-                const rt = runtimeByPaneId.get(pane.id);
-                const status = rt?.status ?? 'exited';
-                const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.idle;
-                const statusLabel = getPaneStatusLabel(status, locale);
-                return (
-                  <button
-                    key={pane.id}
-                    type="button"
-                    data-testid={`board-role-jump-${pane.role}`}
-                    onClick={() => jumpToPane(pane.id)}
-                    title={t('board.toolbar.jumpRoleTitle', {
-                      name: pane.name,
-                      status: statusLabel,
-                    })}
-                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-transparent px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                  >
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
-                    <span className="max-w-[72px] truncate">{pane.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Compact Filter & Search Popover */}
-          <div ref={filterPopoverRef} className="@[22rem]:relative">
-            <button
-              type="button"
-              data-testid="board-filter-trigger"
-              aria-expanded={filterOpen}
-              aria-haspopup="dialog"
-              onClick={() => {
-                setFilterOpen((open) => {
-                  const next = !open;
-                  if (next) {
-                    window.requestAnimationFrame(() => searchInputRef.current?.focus());
-                  }
-                  return next;
-                });
-              }}
-              title={t('board.toolbar.filterTitle')}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[0.71875rem] font-medium transition ${
-                hasActiveFilter || filterOpen
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Filter className="h-3 w-3 shrink-0" />
-              <span>{t('board.toolbar.filter')}</span>
-              {hasActiveFilter ? (
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-              ) : (
-                <kbd
-                  aria-hidden="true"
-                  className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[0.59375rem] leading-tight text-[var(--text-muted)] sm:inline"
-                >
-                  /
-                </kbd>
-              )}
-            </button>
-
-            {filterOpen && (
-              <div
-                data-testid="board-filter-popover"
-                role="dialog"
-                aria-label={t('board.toolbar.filter')}
-                className="absolute inset-x-3 top-full z-30 mt-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:right-0 @[22rem]:left-auto @[22rem]:w-72"
+        {/* Exception-only attention pills consolidated from retired MorningBriefingBar */}
+        {hasBoardAttentionChips && (
+          <div
+            data-testid="board-attention-chips"
+            className="order-3 flex w-full flex-wrap items-center gap-1 @[40rem]:order-2 @[40rem]:w-auto @[40rem]:shrink-0 @[40rem]:flex-nowrap @[40rem]:border-r @[40rem]:border-[var(--border-subtle)] @[40rem]:pr-2"
+          >
+            {boardReadyTasks.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-attention-ready"
+                onClick={() => handleOpenMergeGate(boardReadyTasks[0]!)}
+                title={t('briefing.inspectReadyTitle', { title: boardReadyTasks[0]!.title })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-[var(--accent-soft)] px-1.5 text-[0.65625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
               >
+                <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.readyToMerge', { count: boardReadyTasks.length })}
+                </span>
+              </button>
+            )}
+            {boardBlockedPanes.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-attention-blocked"
+                onClick={() => jumpToPane(boardBlockedPanes[0]!.paneId)}
+                title={t('briefing.jumpPaneTitle', {
+                  name: boardBlockedPanes[0]!.name,
+                  status: getPaneStatusLabel('blocked', locale),
+                })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.blockedCount', { count: boardBlockedPanes.length })}
+                </span>
+              </button>
+            )}
+            {boardWaitingPanes.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-attention-waiting"
+                onClick={() => jumpToPane(boardWaitingPanes[0]!.paneId)}
+                title={t('briefing.jumpPaneTitle', {
+                  name: boardWaitingPanes[0]!.name,
+                  status: getPaneStatusLabel('waiting_input', locale),
+                })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+              >
+                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.waitingInputCount', { count: boardWaitingPanes.length })}
+                </span>
+              </button>
+            )}
+            {boardEscalatedTasks.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-attention-escalated"
+                onClick={() => setSelectedTaskId(boardEscalatedTasks[0]!.id)}
+                title={t('briefing.inspectEscalatedTitle', {
+                  title: boardEscalatedTasks[0]!.title,
+                })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.escalatedCount', { count: boardEscalatedTasks.length })}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Compact Filter & Search Popover */}
+        <div ref={filterPopoverRef} className="order-2 shrink-0 @[22rem]:relative @[40rem]:order-3">
+          <button
+            type="button"
+            data-testid="board-filter-trigger"
+            aria-expanded={filterOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setFilterOpen((open) => {
+                const next = !open;
+                if (next) {
+                  window.requestAnimationFrame(() => searchInputRef.current?.focus());
+                }
+                return next;
+              });
+            }}
+            title={t('board.toolbar.filterTitle')}
+            className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
+              hasActiveFilter || filterOpen
+                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Filter className="h-3 w-3 shrink-0" />
+            <span>{t('board.toolbar.filter')}</span>
+            {hasActiveFilter ? (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+            ) : (
+              <kbd
+                aria-hidden="true"
+                className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[0.59375rem] leading-tight text-[var(--text-muted)] @[56rem]:inline"
+              >
+                /
+              </kbd>
+            )}
+          </button>
+
+          {filterOpen && (
+            <div
+              data-testid="board-filter-popover"
+              role="dialog"
+              aria-label={t('board.toolbar.filter')}
+              className="absolute inset-x-3 top-full z-30 mt-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:right-0 @[22rem]:left-auto @[22rem]:w-72"
+            >
                 <div className="relative flex items-center">
                   <Search
                     aria-hidden="true"
@@ -863,25 +919,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             )}
           </div>
 
-          <button
-            type="button"
-            data-testid="board-squad-button"
-            onClick={() => {
-              setSettingsTab('squad');
-              setActiveView('settings');
-            }}
-            title={t('board.toolbar.squadTitle')}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-transparent px-2 text-[0.71875rem] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-          >
-            <Users className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{t('board.toolbar.squad')}</span>
-          </button>
-        </div>
-
         {quickAttachments.length > 0 && (
           <div
             data-testid="board-quick-create-attachments-row"
-            className="min-w-0 basis-full border-t border-[var(--border-subtle)] pt-1.5"
+            className="order-4 min-w-0 basis-full border-t border-[var(--border-subtle)] pt-1.5"
           >
             <NativeAttachmentStrip
               attachments={quickAttachments}

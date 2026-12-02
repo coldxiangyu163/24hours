@@ -55,6 +55,9 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.card.paneStopped': '终端已停止',
   'panes.card.exitCode': '（退出码 {code}）',
   'panes.card.start': '启动',
+  'panes.card.unseenDoneBadge': '完成',
+  'panes.card.unseenDoneTitle': '后台已完成 — 聚焦窗格自动消点',
+  'panes.tab.unseenDoneTitle': '包含未读完成窗格',
 
   // TerminalView — Search bar & scroll overlay
   'panes.terminal.searchPlaceholder': '搜索终端输出...',

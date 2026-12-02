@@ -7,6 +7,7 @@ export type GlobalAppShortcutAction =
   | 'toggle-zoom'
   | 'toggle-changes'
   | 'toggle-files'
+  | 'jump-next-attention'
   | 'prev-tab'
   | 'next-tab'
   | { type: 'select-tab'; index: number }
@@ -120,12 +121,13 @@ export function resolveGlobalAppShortcut(
     return null;
   }
 
-  // Cmd/Ctrl+Shift+B/Z/D/E -> sidebar, zoom or exit compare, Changes, Files
+  // Cmd/Ctrl+Shift+B/Z/D/E/A -> sidebar, zoom or exit compare, Changes, Files, Jump next attention
   if (mod && e.shiftKey && !e.altKey) {
     if (lower === 'b') return 'toggle-sidebar';
     if (lower === 'z') return editableTarget ? null : 'toggle-zoom';
     if (lower === 'd') return 'toggle-changes';
     if (lower === 'e') return 'toggle-files';
+    if (lower === 'a') return editableTarget ? null : 'jump-next-attention';
     return null;
   }
 

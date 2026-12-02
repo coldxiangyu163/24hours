@@ -60,6 +60,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.card.editTitle': '编辑巡检',
   'patrols.card.deleteAria': '删除 {name}',
   'patrols.card.deleteTitle': '删除巡检',
+  'patrols.card.jumpTargetPaneTitle': '跳转到目标窗格：{name}',
   'patrols.card.run': '运行',
   'patrols.card.running': '运行中…',
 
@@ -89,6 +90,11 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.runs.inspectAria': '查看 {name} 的运行输出',
   'patrols.runs.inspectOutputTitle': '查看运行输出',
   'patrols.runs.inspectDetailsTitle': '查看运行详情（无输出变化）',
+  'patrols.runs.openTask': '任务 #{seq}',
+  'patrols.runs.openTaskFallback': '查看任务',
+  'patrols.runs.openTaskTitle': '打开触发的任务：{title}',
+  'patrols.runs.taskDeleted': '任务已删除',
+  'patrols.runs.taskDeletedTitle': '关联任务（{id}）已被删除',
 
   // Output Inspector Modal
   'patrols.inspector.dialogAria': '巡检运行输出',
@@ -102,6 +108,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.inspector.errorAndOutput': '错误与输出',
   'patrols.inspector.patrolOutput': '巡检输出',
   'patrols.inspector.copiedOutputToast': '已复制巡检输出',
+  'patrols.inspector.jumpPane': '跳转到 {name}',
   'patrols.inspector.runAgain': '重新运行',
   'patrols.inspector.errorLabel': '错误',
   'patrols.inspector.noOutputRecorded': '本次运行未记录到输出变化。',

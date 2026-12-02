@@ -7,7 +7,6 @@ import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
 import { syncNativeWindowTheme, useAppStore } from './store/appStore';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
-import { MorningBriefingBar } from './components/layout/MorningBriefingBar';
 import { CommandPalette } from './components/layout/CommandPalette';
 import {
   InsecureNetworkBanner,
@@ -44,18 +43,35 @@ export const XTERM_PLUGINS_READY = Boolean(Terminal && FitAddon && WebLinksAddon
 
 const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
-function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
+function isElementVisible(el: HTMLElement): boolean {
+  return el.checkVisibility?.({ visibilityProperty: true }) !== false;
+}
+
+function hasVisibleModalDialog(excludedContainer?: HTMLElement | null): boolean {
   for (const dialog of document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][aria-modal="true"], [data-testid="task-detail-drawer"]',
+    '[role="dialog"][aria-modal="true"]',
   )) {
-    if (
-      !excludedContainer?.contains(dialog) &&
-      dialog.checkVisibility?.({ visibilityProperty: true }) !== false
-    ) {
+    if (!excludedContainer?.contains(dialog) && isElementVisible(dialog)) {
       return true;
     }
   }
   return false;
+}
+
+function hasVisibleTaskDetailDrawer(onlyDirty = false): boolean {
+  const selector = onlyDirty
+    ? '[data-testid="task-detail-drawer"][data-dirty="true"]'
+    : '[data-testid="task-detail-drawer"]';
+  for (const drawer of document.querySelectorAll<HTMLElement>(selector)) {
+    if (isElementVisible(drawer)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
+  return hasVisibleModalDialog(excludedContainer) || hasVisibleTaskDetailDrawer(false);
 }
 
 export function App() {
@@ -223,6 +239,19 @@ export function App() {
         if (!commandPaletteOpen && !canOpenCommandPalette()) return;
         e.preventDefault();
         setNavigationDialog((open) => open === 'palette' ? null : 'palette');
+        return;
+      }
+      if (action === 'jump-next-attention') {
+        if (
+          hasVisibleModalDialog() ||
+          hasVisibleTaskDetailDrawer(true) ||
+          isEditableInputTarget(e.target)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        const st = useAppStore.getState();
+        if (st.activeWorkspace) st.jumpToNextAttentionItem();
         return;
       }
       if (hasVisibleModal()) return;
@@ -393,7 +422,6 @@ export function App() {
         />
         <InsecureNetworkBanner />
         <UntrustedRepoConfigBanner />
-        {!showOnboarding && activeWorkspace && activeView === 'board' && <MorningBriefingBar />}
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {showOnboarding ? (

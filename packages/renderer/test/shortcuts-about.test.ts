@@ -34,8 +34,8 @@ import {
   CommandPalette,
   scoreMatch,
 } from '../src/components/layout/CommandPalette';
+import { BoardView } from '../src/components/board/BoardView';
 import { ConfirmDialog } from '../src/components/layout/ConfirmDialog';
-import { MorningBriefingBar } from '../src/components/layout/MorningBriefingBar';
 import { NewWorkspaceModal } from '../src/components/layout/NewWorkspaceModal';
 import { OnboardingEmptyState } from '../src/components/layout/OnboardingEmptyState';
 import {
@@ -238,6 +238,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(html).toContain(`v${APP_VERSION}`);
     expect(html).toContain('Electron Desktop · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0');
     expect(html).toContain('Ctrl+K');
+    expect(html).toContain('Ctrl+Shift+A');
     expect(html).toContain('Ctrl+,');
     expect(html).toContain('Ctrl+Shift+C');
     expect(html).not.toContain('Ctrl+Shift+J');
@@ -537,8 +538,11 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(confirmHtml).toContain('确认');
     expect(confirmHtml).toContain('取消');
 
-    const briefingHtml = renderToStaticMarkup(createElement(MorningBriefingBar));
-    expect(briefingHtml).toContain('1 项待合并');
+    const boardHtml = renderToStaticMarkup(createElement(BoardView, { newTaskModalOpen: false }));
+    expect(boardHtml).toContain('data-testid="board-toolbar"');
+    expect(boardHtml).toContain('data-testid="board-attention-ready"');
+    expect(boardHtml).toContain('1 项待合并');
+    expect(boardHtml).not.toContain('morning-briefing');
   });
 
   it('keeps renderer public/favicon.svg synchronized with build/icon.svg owl-eyes brand icon and preserves index.html favicon link', () => {
@@ -646,6 +650,36 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       }),
     ).toBe('toggle-zoom');
 
+    expect(
+      resolveGlobalAppShortcut({
+        key: 'A',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }, false),
+    ).toBe('jump-next-attention');
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: 'a',
+        ctrlKey: false,
+        metaKey: true,
+        altKey: false,
+        shiftKey: true,
+      }, true),
+    ).toBe('jump-next-attention');
+
+    expect(
+      resolveGlobalAppShortcut({
+        key: 'A',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }, true),
+    ).toBeNull();
+
     // Never intercepts terminal keys (e.g. Ctrl+C, Ctrl+J newline, Ctrl+R) or invalid modifier combos
     for (const evt of [
       { key: 'c', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
@@ -658,5 +692,98 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     ]) {
       expect(resolveGlobalAppShortcut(evt)).toBeNull();
     }
+  });
+
+  it('tightens CommandPalette scoreMatch against loose cross-haystack subsequences and indexes workspace tasks', () => {
+    const filesDrawerItem = {
+      id: 'layout-toggle-files',
+      category: 'Layout',
+      title: 'Toggle Files Drawer',
+      subtitle: 'Browse workspace directory tree and preview files',
+      keywords: 'file files explorer folder tree browse preview 文件 浏览 目录',
+      icon: (() => null) as never,
+      run: vi.fn(),
+    };
+    const settingsItem = {
+      id: 'view-settings',
+      category: 'Views',
+      title: 'Settings',
+      subtitle: 'Adapters, policies and workspace preferences',
+      keywords: 'settings preferences config runtimes 设置 环境 配置',
+      icon: (() => null) as never,
+      run: vi.fn(),
+    };
+
+    // Exact / prefix / substring / multi-token / strict title word-initial matches work
+    expect(scoreMatch('Settings', settingsItem)).toBe(1000);
+    expect(scoreMatch('Toggle', filesDrawerItem)).toBe(800);
+    expect(scoreMatch('Files', filesDrawerItem)).toBeGreaterThan(600);
+    expect(scoreMatch('toggle preview', filesDrawerItem)).toBeGreaterThan(200);
+    expect(scoreMatch('tfd', filesDrawerItem)).toBeGreaterThan(200);
+
+    // Loose cross-haystack subsequences (letters scattered across title/subtitle/keywords) must NOT match
+    expect(scoreMatch('git', settingsItem)).toBe(0);
+    expect(scoreMatch('dev', filesDrawerItem)).toBe(0);
+    expect(scoreMatch('cat', settingsItem)).toBe(0);
+    expect(scoreMatch('fix', filesDrawerItem)).toBe(0);
+
+    // Workspace tasks are indexed by #seq, title, and branchName
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspaceId: 'ws-pal',
+      activeWorkspace: {
+        id: 'ws-pal',
+        name: 'Palette Repo',
+        repoPath: '/tmp/palette-repo',
+        defaultBranch: 'main',
+        worktreeEnabled: true,
+        maxReviewRounds: 3,
+        draftWaitMs: 15_000,
+        stallTimeoutMs: 600_000,
+        verifyCommands: [],
+        panes: [],
+        patrols: [],
+        autoStartPanes: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      tasks: [
+        {
+          id: 't-48',
+          workspaceId: 'ws-pal',
+          seq: 48,
+          title: 'Tighten CommandPalette search',
+          description: '',
+          status: 'active',
+          priority: 'high',
+          source: 'manual',
+          labels: ['renderer'],
+          branchName: '24h/palette-search-48',
+          archived: false,
+          reviewRound: 0,
+          maxReviewRounds: 3,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const paletteHtml = renderToStaticMarkup(
+      createElement(CommandPalette, {
+        open: true,
+        onClose: vi.fn(),
+        onNewTask: vi.fn(),
+        onNewPatrol: vi.fn(),
+      }),
+    );
+    expect(paletteHtml).toContain('data-testid="command-item-task-t-48"');
+    expect(paletteHtml).toContain('#48 Tighten CommandPalette search');
+    expect(paletteHtml).toContain('24h/palette-search-48');
+    expect(paletteHtml).toContain('data-testid="command-item-action-jump-next-attention"');
+
+    // Mac shortcut sheet includes ⇧⌘A for Jump to Next Attention Item
+    const macSections = buildShortcutSections({ isMac: true, locale: 'en' });
+    const navRows = macSections.find((s) => s.id === 'navigation')?.rows ?? [];
+    expect(navRows.some((r) => r.keys.includes('⇧⌘A'))).toBe(true);
   });
 });

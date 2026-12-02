@@ -717,11 +717,17 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('输入新任务…');
     expect(html).toContain('data-testid="board-filter-trigger"');
     expect(html).toContain('>筛选<');
+    expect(html).toContain('data-testid="board-toolbar"');
+    expect(html).not.toContain('flex-[1_1_28rem]');
+    expect(html).toContain('flex-[1_1_10rem]');
+    expect(html).toContain('@[40rem]:flex-nowrap');
     expect(html).not.toContain('data-testid="new-task-button"');
     expect(html).not.toContain('>详细<');
-    expect(html).toContain('data-testid="board-squad-button"');
-    expect(html).toContain('>团队<');
-    expect(html).toContain('data-testid="board-role-jump-dev"');
+    expect(html).not.toContain('data-testid="board-squad-button"');
+    expect(html).not.toContain('data-testid="board-role-jump-dev"');
+    expect(html).toContain('data-testid="board-attention-chips"');
+    expect(html).toContain('data-testid="board-attention-ready"');
+    expect(html).toContain('1 项待合并');
 
     const topbar = renderToStaticMarkup(createElement(TopBar, {
       onQuickNewTask: () => {},

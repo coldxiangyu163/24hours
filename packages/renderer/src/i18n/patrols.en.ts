@@ -58,6 +58,7 @@ export const PATROLS_EN = {
   'patrols.card.editTitle': 'Edit patrol',
   'patrols.card.deleteAria': 'Delete {name}',
   'patrols.card.deleteTitle': 'Delete patrol',
+  'patrols.card.jumpTargetPaneTitle': 'Jump to target pane: {name}',
   'patrols.card.run': 'Run',
   'patrols.card.running': 'Running…',
 
@@ -87,6 +88,11 @@ export const PATROLS_EN = {
   'patrols.runs.inspectAria': 'Inspect output for {name}',
   'patrols.runs.inspectOutputTitle': 'Inspect run output',
   'patrols.runs.inspectDetailsTitle': 'Inspect run details (no output diff)',
+  'patrols.runs.openTask': 'Task #{seq}',
+  'patrols.runs.openTaskFallback': 'Open task',
+  'patrols.runs.openTaskTitle': 'Open triggered task: {title}',
+  'patrols.runs.taskDeleted': 'Task deleted',
+  'patrols.runs.taskDeletedTitle': 'Triggered task ({id}) was deleted',
 
   // Output Inspector Modal
   'patrols.inspector.dialogAria': 'Patrol Run Output',
@@ -101,6 +107,7 @@ export const PATROLS_EN = {
   'patrols.inspector.errorAndOutput': 'Error & Output',
   'patrols.inspector.patrolOutput': 'Patrol Output',
   'patrols.inspector.copiedOutputToast': 'Copied patrol output',
+  'patrols.inspector.jumpPane': 'Open {name}',
   'patrols.inspector.runAgain': 'Run Patrol Again',
   'patrols.inspector.errorLabel': 'Error',
   'patrols.inspector.noOutputRecorded': 'No output diff recorded for this run.',

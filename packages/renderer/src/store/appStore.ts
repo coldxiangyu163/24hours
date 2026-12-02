@@ -46,6 +46,11 @@ import {
   saveWorkspaceTabOrder,
 } from '../components/panes/splitLayout';
 import type { DetectedAdapter } from '../utils/format';
+import {
+  buildAttentionQueue,
+  pickNextAttentionTarget,
+  type AttentionTarget,
+} from '../utils/attention';
 import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../utils/uiFontSize';
 import { translate } from '../i18n/translate';
 import {
@@ -438,6 +443,7 @@ export interface AppState {
   workspaces: WorkspaceConfig[];
   workspaceSummaries: Record<string, RendererWorkspaceSummary>;
   paneStatusSince: Record<string, number>;
+  unseenCompletedPaneIds: string[];
   activeWorkspaceId: string | null;
   activeWorkspace: WorkspaceConfig | null;
   panes: PaneRuntimeState[];
@@ -477,6 +483,8 @@ export interface AppState {
   jumpToWorkspacePane: (workspaceId: string, paneId: string) => Promise<void>;
   focusPane: (paneId: string, switchView?: boolean) => void;
   toggleMaximizePane: (paneId: string) => void;
+  clearUnseenCompletedPane: (paneId: string) => void;
+  jumpToNextAttentionItem: () => AttentionTarget | null;
   setSelectedTaskId: (taskId: string | null) => void;
   setNewWorkspaceModalOpen: (open: boolean) => void;
   setAlertsPopoverOpen: (open: boolean) => void;
@@ -1018,6 +1026,7 @@ function applyWorkspaceConfig(state: AppState, workspace: WorkspaceConfig, updat
     ...(displayed && (updateDisplayed || state.activeWorkspaceId === id) ? {
       activeWorkspace: workspace,
       panes,
+      unseenCompletedPaneIds: state.unseenCompletedPaneIds.filter((paneId) => paneIds.has(paneId)),
       ...workspacePaneSelection(state, workspace, false),
     } : {}),
   };
@@ -1231,6 +1240,17 @@ function reconcileWorkspaceSelection(): Promise<void> | undefined {
   return selectWorkspaceIfEmpty();
 }
 
+function withoutPaneIds(
+  current: readonly string[],
+  toRemove: readonly (string | null | undefined)[],
+): string[] {
+  if (current.length === 0) return current as string[];
+  const removeSet = new Set(toRemove.filter((id): id is string => Boolean(id)));
+  if (removeSet.size === 0) return current as string[];
+  const next = current.filter((id) => !removeSet.has(id));
+  return next.length === current.length ? (current as string[]) : next;
+}
+
 function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
   return {
     activeWorkspace: null,
@@ -1240,6 +1260,7 @@ function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     patrols: [],
     recentPatrolRuns: [],
     alerts: [],
+    unseenCompletedPaneIds: [],
     selectedTaskId: null,
     focusedPaneId: null,
     maximizedPaneId: null,
@@ -1272,17 +1293,33 @@ function removeWorkspace(workspaceId: string): Promise<void> | undefined {
   syntheticTaskSummaryWorkspaces.delete(workspaceId);
   trackedWorkspaceTasks.delete(workspaceId);
   const paneStatusSince = { ...state.paneStatusSince };
-  for (const pane of workspace?.panes ?? []) delete paneStatusSince[pane.id];
-  for (const pane of summary?.panes ?? []) delete paneStatusSince[pane.paneId];
+  const removedPaneIds: string[] = [];
+  for (const pane of workspace?.panes ?? []) {
+    delete paneStatusSince[pane.id];
+    removedPaneIds.push(pane.id);
+  }
+  for (const pane of summary?.panes ?? []) {
+    delete paneStatusSince[pane.paneId];
+    removedPaneIds.push(pane.paneId);
+  }
   if (deletingDisplayed) {
-    for (const pane of state.activeWorkspace!.panes) delete paneStatusSince[pane.id];
-    for (const pane of state.panes) delete paneStatusSince[pane.paneId];
+    for (const pane of state.activeWorkspace!.panes) {
+      delete paneStatusSince[pane.id];
+      removedPaneIds.push(pane.id);
+    }
+    for (const pane of state.panes) {
+      delete paneStatusSince[pane.paneId];
+      removedPaneIds.push(pane.paneId);
+    }
   }
   useAppStore.setState({
     ...(deletingDisplayed ? clearWorkspaceDisplay(state) : {}),
     workspaces,
     workspaceSummaries,
     paneStatusSince,
+    unseenCompletedPaneIds: deletingDisplayed
+      ? []
+      : withoutPaneIds(state.unseenCompletedPaneIds, removedPaneIds),
   });
   if (sel !== selectionSeq) return;
   if (!deletingTarget && (!deletingDisplayed || (state.activeWorkspaceId && state.loadingSnapshot))) return;
@@ -1346,6 +1383,14 @@ function applyWorkspaceSnapshot(
   syntheticTaskSummaryWorkspaces.delete(workspaceId);
   const snapshotAlerts = trimAlertWindow(snap.alerts);
   const paneSelection = workspacePaneSelection(state, workspace, isWorkspaceSwitch);
+  const validPaneIds = new Set(workspace.panes.map((p) => p.id));
+  const nextUnseenCompleted = isWorkspaceSwitch
+    ? []
+    : state.unseenCompletedPaneIds.filter((paneId) => {
+        if (!validPaneIds.has(paneId)) return false;
+        const rt = panes.find((p) => p.paneId === paneId);
+        return rt?.status === 'done' || rt?.status === 'idle';
+      });
   const snapshot: Partial<AppState> = {
     activeWorkspace: workspace,
     workspaces: state.loadingSnapshot && !state.workspaces.some((w) => w.id === workspaceId)
@@ -1364,6 +1409,7 @@ function applyWorkspaceSnapshot(
       },
     },
     paneStatusSince,
+    unseenCompletedPaneIds: nextUnseenCompleted,
     panes,
     tasks: snap.tasks,
     handoffs: snap.handoffs,
@@ -1422,6 +1468,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspaces: [],
   workspaceSummaries: {},
   paneStatusSince: {},
+  unseenCompletedPaneIds: [],
   activeWorkspaceId: readStorage(STORAGE_KEYS.activeWorkspaceId),
   activeWorkspace: null,
   panes: [],
@@ -1460,7 +1507,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setActiveView: (activeView) => {
     ++navigationSeq;
-    set({ activeView });
+    set((state) => ({
+      activeView,
+      ...(activeView === 'panes'
+        ? {
+            unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [
+              state.focusedPaneId,
+              state.splitComparePaneId,
+            ]),
+          }
+        : {}),
+    }));
   },
 
   setSettingsTab: (settingsTab) => {
@@ -1512,6 +1569,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         focusedPaneId: keepFocus,
         maximizedPaneId: null,
         splitComparePaneId: nextCompare,
+        unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [
+          keepFocus,
+          nextCompare,
+          ...targetTab.paneIds,
+        ]),
       };
     });
   },
@@ -1536,6 +1598,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeView: 'panes',
         splitComparePaneId: next,
         maximizedPaneId: null,
+        unseenCompletedPaneIds: next
+          ? withoutPaneIds(state.unseenCompletedPaneIds, [next])
+          : state.unseenCompletedPaneIds,
       };
     });
   },
@@ -1661,6 +1726,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? null
             : state.maximizedPaneId,
         splitComparePaneId: nextCompare,
+        unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
       };
     });
   },
@@ -1695,6 +1761,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         state.maximizedPaneId && state.maximizedPaneId !== paneId
           ? null
           : state.maximizedPaneId,
+      unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
     }));
   },
 
@@ -1702,7 +1769,46 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       focusedPaneId: paneId,
       maximizedPaneId: state.maximizedPaneId === paneId ? null : paneId,
+      unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
     }));
+  },
+
+  clearUnseenCompletedPane: (paneId) => {
+    set((state) => ({
+      unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
+    }));
+  },
+
+  jumpToNextAttentionItem: () => {
+    const state = get();
+    if (!state.activeWorkspace) return null;
+    const queue = buildAttentionQueue({
+      workspacePanes: state.activeWorkspace.panes,
+      panes: state.panes,
+      tasks: state.tasks,
+      unseenCompletedPaneIds: state.unseenCompletedPaneIds,
+    });
+    const target = pickNextAttentionTarget({
+      queue,
+      activeView: state.activeView,
+      focusedPaneId: state.focusedPaneId,
+      selectedTaskId: state.selectedTaskId,
+    });
+    if (!target) {
+      state.pushToast({
+        title: translate(state.locale, 'attention.noneToast'),
+        tone: 'info',
+        dedupKey: 'attention:none',
+      });
+      return null;
+    }
+    if ('taskId' in target) {
+      state.setSelectedTaskId(target.taskId);
+      state.setActiveView('board');
+    } else {
+      state.jumpToPane(target.paneId);
+    }
+    return target;
   },
 
   setSelectedTaskId: (selectedTaskId) => {
@@ -2078,10 +2184,28 @@ export const useAppStore = create<AppState>((set, get) => ({
           const panes = exists
             ? state.panes.map((p) => (p.paneId === event.paneId ? event.state : p))
             : [...state.panes, event.state];
+
+          let nextUnseen = state.unseenCompletedPaneIds;
+          const nextStatus = event.state.status;
+          if (
+            prevStatus === 'working' &&
+            (nextStatus === 'done' || nextStatus === 'idle')
+          ) {
+            const viewingPane =
+              state.activeView === 'panes' &&
+              (state.focusedPaneId === event.paneId || state.splitComparePaneId === event.paneId);
+            if (!viewingPane && !nextUnseen.includes(event.paneId)) {
+              nextUnseen = [...nextUnseen, event.paneId];
+            }
+          } else if (nextStatus !== 'done' && nextStatus !== 'idle') {
+            nextUnseen = withoutPaneIds(nextUnseen, [event.paneId]);
+          }
+
           return {
             panes,
             workspaceSummaries: nextSummaries,
             paneStatusSince: nextSince,
+            unseenCompletedPaneIds: nextUnseen,
           };
         });
 
@@ -2721,6 +2845,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       await apiClient.deletePane(wid, paneId);
       if (seqBefore < workspaceTargetSeq) return;
       wsClient.clearPaneCache(paneId);
+      set((state) => ({
+        unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
+      }));
       if (canRefreshWorkspace(get(), wid)) await get().refreshActiveWorkspace();
       if (seqBefore < workspaceTargetSeq) return;
       get().pushToast({

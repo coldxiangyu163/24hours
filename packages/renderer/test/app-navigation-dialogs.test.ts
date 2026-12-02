@@ -2,7 +2,9 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
+import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { useAppStore } from '../src/store/appStore';
 
@@ -35,8 +37,17 @@ describe('app navigation dialogs on mobile', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('matchMedia', () => ({
-      matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
     }));
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
     if (!hadScrollIntoView) Element.prototype.scrollIntoView = vi.fn();
     vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
     useAppStore.setState({
@@ -175,5 +186,145 @@ describe('app navigation dialogs on mobile', () => {
         (window as { twentyFourHours?: unknown }).twentyFourHours = prevBridge;
       }
     }
+  });
+
+  it('cycles Ctrl+Shift+A through clean TaskDetailDrawer to next attention items while blocking on dirty drawer or true modal', async () => {
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({
+      task: null as never,
+      events: [],
+      handoffs: [],
+    });
+    vi.spyOn(apiClient, 'getMergePreview').mockRejectedValue(new Error('offline preview stub'));
+
+    const ts = '2026-01-01T00:00:00.000Z';
+    const wsId = 'ws-attn-nav';
+    const devPane: PaneConfig = {
+      id: 'p-dev',
+      workspaceId: wsId,
+      name: 'Dev',
+      role: 'dev',
+      adapterId: 'shell',
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: true,
+      order: 0,
+    };
+    const ws: WorkspaceConfig = {
+      id: wsId,
+      name: 'Attention Nav',
+      repoPath: '/tmp/attn-nav',
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      maxReviewRounds: 3,
+      draftWaitMs: 15_000,
+      stallTimeoutMs: 600_000,
+      verifyCommands: [],
+      panes: [devPane],
+      patrols: [],
+      autoStartPanes: false,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    const devRuntime: PaneRuntimeState = {
+      paneId: devPane.id,
+      workspaceId: wsId,
+      name: devPane.name,
+      role: devPane.role,
+      adapterId: devPane.adapterId,
+      status: 'done',
+      statusSource: 'hook',
+      cwd: ws.repoPath,
+      cols: 80,
+      rows: 24,
+      restartCount: 0,
+      stalled: false,
+    };
+    const readyTask: Task = {
+      id: 't-ready',
+      workspaceId: wsId,
+      seq: 1,
+      title: 'Ready merge task',
+      description: 'Original description',
+      status: 'ready',
+      priority: 'high',
+      source: 'manual',
+      labels: [],
+      archived: false,
+      reviewRound: 1,
+      maxReviewRounds: 3,
+      createdAt: ts,
+      updatedAt: '2026-01-01T00:02:00.000Z',
+    };
+    const escalatedTask: Task = {
+      ...readyTask,
+      id: 't-escalated',
+      seq: 2,
+      title: 'Escalated review task',
+      status: 'review',
+      metadata: { escalatedToAdvisor: true },
+      updatedAt: '2026-01-01T00:01:00.000Z',
+    };
+
+    await act(async () => {
+      useAppStore.setState({
+        locale: 'en',
+        activeView: 'panes',
+        activeWorkspaceId: wsId,
+        activeWorkspace: ws,
+        workspaces: [ws],
+        loadingWorkspaces: false,
+        focusedPaneId: devPane.id,
+        selectedTaskId: null,
+        panes: [devRuntime],
+        tasks: [readyTask, escalatedTask],
+        unseenCompletedPaneIds: [devPane.id],
+      });
+      await Promise.resolve();
+    });
+
+    // 1. First Ctrl+Shift+A jumps to merge_ready task and opens a clean TaskDetailDrawer
+    press(window, 'A', { ctrlKey: true, shiftKey: true });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: readyTask.id });
+    const cleanDrawer = item('task-detail-drawer');
+    expect(cleanDrawer.getAttribute('data-dirty')).toBe('false');
+
+    // 2. Second Ctrl+Shift+A MUST NOT deadlock on clean drawer; advances to escalated task
+    press(window, 'A', { ctrlKey: true, shiftKey: true });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: escalatedTask.id });
+    expect(item('task-detail-drawer').getAttribute('data-dirty')).toBe('false');
+
+    // 3. Third Ctrl+Shift+A advances out of clean drawer to unseen_done pane
+    press(window, 'A', { ctrlKey: true, shiftKey: true });
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'panes',
+      focusedPaneId: devPane.id,
+      unseenCompletedPaneIds: [],
+    });
+
+    // 4. Dirty TaskDetailDrawer (unsaved draft even after blurring textarea) MUST block Ctrl+Shift+A
+    await act(async () => {
+      useAppStore.setState({ activeView: 'board', selectedTaskId: escalatedTask.id });
+    });
+    const titleInput = item('drawer-title-input') as HTMLTextAreaElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(titleInput, 'Unsaved edited title');
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      titleInput.blur();
+    });
+    expect(item('task-detail-drawer').getAttribute('data-dirty')).toBe('true');
+    press(window, 'A', { ctrlKey: true, shiftKey: true });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: escalatedTask.id });
+
+    // 5. Reset to clean drawer, open a true modal dialog ([role="dialog"][aria-modal="true"]) -> MUST block
+    act(() => {
+      setter.call(titleInput, escalatedTask.title);
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      useAppStore.getState().setShortcutsModalOpen(true);
+    });
+    expect(item('task-detail-drawer').getAttribute('data-dirty')).toBe('false');
+    expect(dialogs().length).toBeGreaterThan(0);
+    press(window, 'A', { ctrlKey: true, shiftKey: true });
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: escalatedTask.id });
   });
 });
