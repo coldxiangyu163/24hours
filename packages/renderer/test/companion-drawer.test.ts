@@ -657,4 +657,104 @@ describe('terminal companion drawer', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clears loadingFiles when an in-flight initial lazy diff load is taken over by a silent WS refresh', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: WsServerEvent) => void>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+
+    const summaryFile = {
+      path: 'src/slow.ts',
+      indexStatus: ' ',
+      worktreeStatus: 'M',
+      status: 'modified' as const,
+      staged: false,
+      unstaged: true,
+      additions: 1,
+      deletions: 0,
+      isBinary: false,
+      hunks: [],
+    };
+    const makeSummary = (headSha: string): WorkspaceGitChangesResponse => ({
+      workspaceId: workspaceA.id,
+      paneId: config.id,
+      cwd: workspaceA.repoPath,
+      branch: 'main',
+      headSha,
+      clean: false,
+      files: [summaryFile],
+      totalAdditions: 1,
+      totalDeletions: 0,
+      truncated: true,
+      generatedAt: timestamp,
+    });
+    const makeDetail = (line: string): WorkspaceGitChangesResponse => ({
+      ...makeSummary('detail-sha'),
+      truncated: false,
+      files: [{
+        ...summaryFile,
+        hunks: [{
+          header: '@@ -1,1 +1,2 @@',
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 2,
+          lines: [{ kind: 'add', content: line, newLineNumber: 2 }],
+        }],
+      }],
+    });
+
+    const firstLazyLoad = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    const silentTakeoverLoad = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    let firstLazySignal: AbortSignal | undefined;
+    let detailCalls = 0;
+
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockImplementation(async (_wsId, query) => {
+      if (query?.file === 'src/slow.ts') {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          firstLazySignal = query.signal;
+          return firstLazyLoad.promise;
+        }
+        return silentTakeoverLoad.promise;
+      }
+      return makeSummary('head-1');
+    });
+
+    try {
+      await renderApp();
+      await click(changesToggle);
+
+      // First expand enters loading state while single-file diff is in flight
+      await act(async () => {
+        item('changes-file-src/slow.ts').querySelector('button')!.click();
+        await Promise.resolve();
+      });
+      expect(detailCalls).toBe(1);
+      expect(item('changes-file-src/slow.ts').querySelector('.animate-spin')).not.toBeNull();
+
+      // Silent WS refresh arrives before the initial lazy fetch resolves and takes over the single-file fetch
+      act(() => {
+        for (const listener of listeners) {
+          listener({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_updated', ts: timestamp });
+        }
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(detailCalls).toBe(2);
+      expect(firstLazySignal?.aborted).toBe(true);
+
+      // Silent takeover resolves -> must clear loadingFiles spinner and display the fresh hunk
+      await act(async () => {
+        silentTakeoverLoad.resolve(makeDetail('recovered after silent takeover'));
+        await Promise.resolve();
+      });
+      expect(item('changes-file-src/slow.ts').querySelector('.animate-spin')).toBeNull();
+      expect(item('changes-file-src/slow.ts').textContent).toContain('recovered after silent takeover');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

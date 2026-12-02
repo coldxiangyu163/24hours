@@ -270,14 +270,12 @@ export function ChangesCompanionDrawer() {
       } finally {
         if (isCurrent()) {
           fileDetailAbortsRef.current.delete(filePath);
-          if (!opts.silent) {
-            setLoadingFiles((prev) => {
-              if (!prev.has(filePath)) return prev;
-              const next = new Set(prev);
-              next.delete(filePath);
-              return next;
-            });
-          }
+          setLoadingFiles((prev) => {
+            if (!prev.has(filePath)) return prev;
+            const next = new Set(prev);
+            next.delete(filePath);
+            return next;
+          });
         }
       }
     },
