@@ -186,32 +186,42 @@ export function UnifiedDiffViewer({
 
       {effectiveExpanded && (
         <div className="overflow-x-auto font-mono-code">
-          <table
-            className={`w-full border-collapse text-xs leading-5 ${
-              effectiveWrapLines ? 'table-fixed' : ''
-            }`}
-          >
-            {effectiveWrapLines && (
-              <colgroup>
-                <col className="hidden w-11 @[22rem]:table-column" />
-                <col className="w-11" />
-                <col className="w-5" />
-                <col className="w-auto" />
-              </colgroup>
-            )}
-            <tbody>
-              {hunks.map((hunk, hunkIdx) => (
-                <DiffHunkRows
-                  key={`${fileKey}-hunk-${hunkIdx}`}
-                  hunkHeader={hunk.header}
-                  lines={hunk.lines}
-                  wrapLines={effectiveWrapLines}
-                  oldLineLabel={t('panes.diff.oldLineLabel')}
-                  newLineLabel={t('panes.diff.newLineLabel')}
-                />
-              ))}
-            </tbody>
-          </table>
+          <div className={effectiveWrapLines ? 'min-w-0 w-full' : 'min-w-full w-max'}>
+            {hunks.map((hunk, hunkIdx) => (
+              <div key={`${fileKey}-hunk-${hunkIdx}`}>
+                <div
+                  data-diff-hunk-header=""
+                  className={`min-w-0 select-none border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)] ${
+                    effectiveWrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
+                  }`}
+                >
+                  {hunk.header}
+                </div>
+                <table
+                  className={`w-full border-collapse text-xs leading-5 ${
+                    effectiveWrapLines ? 'table-fixed' : ''
+                  }`}
+                >
+                  {effectiveWrapLines && (
+                    <colgroup>
+                      <col className="hidden w-11 @[22rem]:table-column" />
+                      <col className="w-11" />
+                      <col className="w-5" />
+                      <col className="w-auto" />
+                    </colgroup>
+                  )}
+                  <tbody>
+                    <DiffHunkRows
+                      lines={hunk.lines}
+                      wrapLines={effectiveWrapLines}
+                      oldLineLabel={t('panes.diff.oldLineLabel')}
+                      newLineLabel={t('panes.diff.newLineLabel')}
+                    />
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -219,13 +229,11 @@ export function UnifiedDiffViewer({
 }
 
 function DiffHunkRows({
-  hunkHeader,
   lines,
   wrapLines,
   oldLineLabel,
   newLineLabel,
 }: {
-  hunkHeader: string;
   lines: readonly UnifiedDiffLine[];
   wrapLines: boolean;
   oldLineLabel: string;
@@ -233,17 +241,6 @@ function DiffHunkRows({
 }) {
   return (
     <>
-      <tr className="bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-        <td
-          colSpan={4}
-          data-diff-hunk-header=""
-          className={`min-w-0 select-none border-y border-[var(--border-subtle)] px-4 py-1 text-[0.6875rem] font-medium ${
-            wrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
-          }`}
-        >
-          {hunkHeader}
-        </td>
-      </tr>
       {lines.map((line, lineIdx) => {
         const oldNum = line.oldLineNumber ?? line.oldLine ?? null;
         const newNum = line.newLineNumber ?? line.newLine ?? null;

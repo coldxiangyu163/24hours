@@ -533,14 +533,15 @@ export function PaneCard({
               <button
                 type="button"
                 data-testid={`pane-empty-start-${config.id}`}
+                title={`${config.name} (${roleLabel}) — ${t('panes.card.startSession')}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   void paneAction(config.id, 'start');
                 }}
-                className="pane-empty-cta focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110"
+                className="pane-empty-cta focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110"
               >
-                <Play className="h-3 w-3" aria-hidden="true" />
-                <span>{t('panes.card.startSession')}</span>
+                <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t('panes.card.startSession')}</span>
               </button>
             </div>
           </div>

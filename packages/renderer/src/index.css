@@ -518,6 +518,36 @@ body,
   margin-top: 0.25rem;
 }
 
+@container pane-empty (width < 18rem) {
+  .pane-empty-card {
+    gap: 0.375rem;
+    padding: 0.5rem 0.625rem;
+  }
+
+  .pane-empty-stopped-pill {
+    display: none;
+  }
+
+  .pane-empty-name {
+    margin-top: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pane-empty-role {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pane-empty-cta {
+    padding: 0.25rem 0.625rem;
+  }
+}
+
 @container pane-empty (height < 9.5rem) {
   .pane-empty-card {
     width: auto;
@@ -534,6 +564,7 @@ body,
   .pane-empty-meta {
     flex: 1 1 auto;
     min-width: 0;
+    overflow: hidden;
     flex-direction: row;
     align-items: center;
     gap: 0.5rem;
@@ -567,7 +598,16 @@ body,
 }
 
 @container pane-empty (height < 9.5rem) and (width < 18rem) {
-  .pane-empty-role {
+  .pane-empty-card {
+    gap: 0.25rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .pane-empty-meta {
     display: none;
+  }
+
+  .pane-empty-cta {
+    padding: 0.25rem 0.5rem;
   }
 }

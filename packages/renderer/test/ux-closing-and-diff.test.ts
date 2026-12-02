@@ -549,8 +549,11 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         expect(guideCard.textContent).toContain('Start Session');
         expect(host.querySelector(`[data-testid="pane-stopped-banner-${paneDev.id}"]`)).toBeNull();
         const indexCss = readFileSync(resolve(import.meta.dirname, '../src/index.css'), 'utf8');
+        expect(indexCss).toContain('@container pane-empty (width < 18rem)');
         expect(indexCss).toContain('@container pane-empty (height < 9.5rem)');
+        expect(indexCss).toContain('@container pane-empty (height < 9.5rem) and (width < 18rem)');
         expect(indexCss).toContain('.pane-empty-cta');
+        expect(byId(`pane-empty-start-${paneDev.id}`).getAttribute('title')).toContain('Dev');
 
         await act(async () => {
           byId(`pane-empty-start-${paneDev.id}`).click();
@@ -840,15 +843,21 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(host.querySelector('[data-diff-hunk-header]')?.className).toContain('whitespace-pre');
       expect(host.querySelector('[data-diff-hunk-header]')?.className).not.toContain('whitespace-pre-wrap');
 
-      // Wrap toggle applies table-fixed, colgroup constraints, and hunkHeader wrapping
+      // Wrap toggle applies table-fixed, colgroup constraints, no colSpan conflict, and block hunkHeader wrapping
       expect(host.innerHTML).not.toContain('whitespace-pre-wrap');
       await act(async () => {
         byId('unified-diff-viewer-wrap-toggle').click();
       });
+      expect(host.querySelector('[colspan]')).toBeNull();
       expect(host.querySelector('table')?.className).toContain('table-fixed');
-      expect(host.querySelector('table colgroup col')?.className).toContain('@[22rem]:table-column');
-      expect(host.querySelector('[data-diff-hunk-header]')?.className).toContain('whitespace-pre-wrap');
-      expect(host.querySelector('[data-diff-hunk-header]')?.className).toContain('[overflow-wrap:anywhere]');
+      const cols = host.querySelectorAll('table colgroup col');
+      expect(cols).toHaveLength(4);
+      expect(cols[0]?.className).toContain('hidden');
+      expect(cols[0]?.className).toContain('@[22rem]:table-column');
+      const hunkHeaderEl = host.querySelector('[data-diff-hunk-header]');
+      expect(hunkHeaderEl?.tagName).toBe('DIV');
+      expect(hunkHeaderEl?.className).toContain('whitespace-pre-wrap');
+      expect(hunkHeaderEl?.className).toContain('[overflow-wrap:anywhere]');
       expect(host.innerHTML).toContain('whitespace-pre-wrap');
 
       // Expand/collapse hides & restores table
