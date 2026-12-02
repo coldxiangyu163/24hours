@@ -1,11 +1,37 @@
 import { useMemo } from 'react';
 import { Check, Copy, RefreshCw } from 'lucide-react';
-import { useI18n } from '../../i18n';
+import { DEFAULT_CLI_ADAPTERS } from '@24hours/shared';
+import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getAdapterBadges, type DetectedAdapter } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { CliInstallCard } from './CliInstallCard';
+
+const ADAPTER_DESCRIPTION_KEYS = {
+  claude: 'settings.adapters.desc.claude',
+  codex: 'settings.adapters.desc.codex',
+  opencode: 'settings.adapters.desc.opencode',
+  agy: 'settings.adapters.desc.agy',
+  omp: 'settings.adapters.desc.omp',
+  pi: 'settings.adapters.desc.pi',
+  gemini: 'settings.adapters.desc.gemini',
+  shell: 'settings.adapters.desc.shell',
+} as const;
+
+export function getLocalizedAdapterDescription(
+  adapter: Pick<DetectedAdapter, 'id' | 'description'>,
+  locale: Locale,
+): string {
+  if (locale !== 'zh-CN') return adapter.description;
+  if (!Object.hasOwn(DEFAULT_CLI_ADAPTERS, adapter.id)) return adapter.description;
+  const preset = DEFAULT_CLI_ADAPTERS[adapter.id as keyof typeof ADAPTER_DESCRIPTION_KEYS];
+  const current = adapter.description.trim();
+  if (!current || current === preset.description) {
+    return translate(locale, ADAPTER_DESCRIPTION_KEYS[adapter.id as keyof typeof ADAPTER_DESCRIPTION_KEYS]);
+  }
+  return adapter.description;
+}
 
 export function formatDisplayBinaryPath(binaryPath: string): string {
   return binaryPath
@@ -18,11 +44,12 @@ interface AdapterRowProps {
 }
 
 function AdapterRow({ adapter }: AdapterRowProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { copied, copy } = useCopyFeedback(2000);
   const compactVersion = formatCompactAdapterVersion(adapter.name, adapter.version);
   const badges = getAdapterBadges(adapter);
   const displayPath = adapter.binaryPath ? formatDisplayBinaryPath(adapter.binaryPath) : null;
+  const description = getLocalizedAdapterDescription(adapter, locale);
 
   return (
     <div
@@ -54,7 +81,7 @@ function AdapterRow({ adapter }: AdapterRowProps) {
             </span>
           </div>
           <p className="text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
-            {adapter.description}
+            {description}
           </p>
         </div>
       </div>

@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_MERGE_AUTHORITY,
-  type DiffLine,
   type MergeAuthority,
   type MergePreview,
   type MergeStrategy,
@@ -36,6 +35,7 @@ import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
 import { Switch } from '../common/Switch';
+import { UnifiedDiffViewer, type UnifiedDiffLine } from '../common/UnifiedDiffViewer';
 
 export interface MergePreviewSummary {
   filesCount: number;
@@ -106,13 +106,12 @@ interface MergeGateCardProps {
   onPreviewSummary?: (summary: MergePreviewSummary | null) => void;
 }
 
-type DiffFileWithOptionalTruncated = TaskDiffFile & {
+type DiffFileWithOptionalTruncated = Omit<TaskDiffFile, 'hunks'> & {
   truncated?: boolean;
-};
-
-type DiffLineCompat = DiffLine & {
-  oldLine?: number | null;
-  newLine?: number | null;
+  hunks: Array<{
+    header: string;
+    lines: UnifiedDiffLine[];
+  }>;
 };
 
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
@@ -196,56 +195,6 @@ function getFileStatusChip(
   };
 }
 
-function getLinePrefix(kind: DiffLine['kind']): string {
-  switch (kind) {
-    case 'add':
-      return '+';
-    case 'del':
-      return '-';
-    case 'meta':
-      return '\\';
-    default:
-      return ' ';
-  }
-}
-
-function getGutterClass(kind: DiffLine['kind']): string {
-  switch (kind) {
-    case 'add':
-      return 'bg-emerald-500/[0.16] text-emerald-700/80 dark:text-emerald-300/80';
-    case 'del':
-      return 'bg-rose-500/[0.16] text-rose-700/80 dark:text-rose-300/80';
-    default:
-      return 'bg-[var(--bg-rail)]/60 text-[var(--text-faint)]';
-  }
-}
-
-function getPrefixCellClass(kind: DiffLine['kind']): string {
-  switch (kind) {
-    case 'add':
-      return 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400';
-    case 'del':
-      return 'bg-rose-500/[0.08] text-rose-700 dark:text-rose-400';
-    case 'meta':
-      return 'bg-[var(--bg-elevated)]/50 text-[var(--text-muted)]';
-    default:
-      return 'text-[var(--text-faint)]';
-  }
-}
-
-function getCodeCellClass(kind: DiffLine['kind']): string {
-  switch (kind) {
-    case 'add':
-      return 'bg-emerald-500/[0.08] text-[var(--text-primary)]';
-    case 'del':
-      return 'bg-rose-500/[0.08] text-[var(--text-primary)]';
-    case 'meta':
-      return 'bg-[var(--bg-elevated)]/50 italic text-[var(--text-muted)]';
-    default:
-      return 'text-[var(--text-secondary)]';
-  }
-}
-
 interface InlineFileDiffProps {
   filePath: string;
   diffResponse: TaskDiffResponse | null;
@@ -319,80 +268,13 @@ function InlineFileDiff({
       )}
 
       {diffFile && !diffFile.isBinary && diffFile.hunks.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="font-mono-code w-full border-collapse text-xs leading-[1.25rem]">
-            <tbody>
-              {diffFile.hunks.map((hunk, hunkIdx) => (
-                <DiffHunkRows
-                  key={`${filePath}-hunk-${hunkIdx}`}
-                  hunkHeader={hunk.header}
-                  lines={hunk.lines}
-                  wrapLines={wrapLines}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <UnifiedDiffViewer
+          hunks={diffFile.hunks}
+          fileKey={filePath}
+          wrapLines={wrapLines}
+        />
       )}
     </div>
-  );
-}
-
-function DiffHunkRows({
-  hunkHeader,
-  lines,
-  wrapLines,
-}: {
-  hunkHeader: string;
-  lines: readonly DiffLineCompat[];
-  wrapLines: boolean;
-}) {
-  return (
-    <>
-      <tr className="bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-        <td
-          colSpan={4}
-          className="select-none border-y border-[var(--border-subtle)] px-4 py-1 text-[0.6875rem] font-medium"
-        >
-          {hunkHeader}
-        </td>
-      </tr>
-      {lines.map((line, lineIdx) => {
-        const oldNum = line.oldLineNumber ?? line.oldLine ?? null;
-        const newNum = line.newLineNumber ?? line.newLine ?? null;
-        const prefix = getLinePrefix(line.kind);
-        const gutterClass = getGutterClass(line.kind);
-        const prefixClass = getPrefixCellClass(line.kind);
-        const codeClass = getCodeCellClass(line.kind);
-
-        return (
-          <tr key={lineIdx}>
-            <td
-              className={`tabular-nums w-11 min-w-[44px] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] ${gutterClass}`}
-            >
-              {oldNum ?? ''}
-            </td>
-            <td
-              className={`tabular-nums w-11 min-w-[44px] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] ${gutterClass}`}
-            >
-              {newNum ?? ''}
-            </td>
-            <td
-              className={`w-5 min-w-[20px] select-none text-center align-top font-medium ${prefixClass}`}
-            >
-              {prefix}
-            </td>
-            <td
-              className={`pl-2 pr-4 align-top text-xs leading-[1.25rem] ${
-                wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
-              } ${codeClass}`}
-            >
-              {line.content}
-            </td>
-          </tr>
-        );
-      })}
-    </>
   );
 }
 

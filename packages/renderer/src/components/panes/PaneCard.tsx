@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
+import { wsClient } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
@@ -154,6 +155,13 @@ export function PaneCard({
   const hasUnseenDone = useAppStore((s) => s.unseenCompletedPaneIds.includes(config.id));
 
   const [searchRequestSeq, setSearchRequestSeq] = useState(0);
+  const [hasTerminalOutput, setHasTerminalOutput] = useState<boolean>(
+    () => wsClient.getCachedPaneChars(config.id) > 0,
+  );
+
+  useEffect(() => {
+    setHasTerminalOutput(wsClient.getCachedPaneChars(config.id) > 0);
+  }, [config.id]);
 
   const status: PaneStatus = runtime?.status ?? 'exited';
   const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
@@ -484,11 +492,62 @@ export function PaneCard({
           isLayoutDragging={isLayoutDragging}
           searchRequestSeq={searchRequestSeq}
           onFocus={onFocus}
+          onOutputPresenceChange={setHasTerminalOutput}
         />
 
-        {/* Subtle non-blocking banner if pane exited (bottom-left so Jump to Bottom keeps bottom-right) */}
-        {!isRunning && (
-          <div className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur-xs">
+        {/* Centered guide card when exited cleanly with empty canvas; compact bottom-left pill once historical output exists */}
+        {!isRunning && !hasTerminalOutput && (
+          <div
+            data-testid={`pane-empty-exited-${config.id}`}
+            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4"
+          >
+            <div className="pointer-events-auto flex w-full max-w-[17.5rem] flex-col items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-4 py-4 text-center shadow-lg backdrop-blur-xs">
+              <div className="flex flex-col items-center gap-1">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 dark:bg-zinc-500" aria-hidden="true" />
+                  <span>
+                    {t('panes.card.paneStopped')}
+                    {runtime?.exitCode !== undefined && runtime.exitCode !== null ? (
+                      <span className="font-mono-code tabular-nums">
+                        {' '}
+                        {t('panes.card.exitCode', { code: runtime.exitCode })}
+                      </span>
+                    ) : null}
+                  </span>
+                </span>
+                <div className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                  {config.name}
+                </div>
+                <div className="font-mono-code flex flex-wrap items-center justify-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
+                  <span>{roleLabel}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {config.adapterId}
+                    {config.model ? ` / ${config.model}` : ''}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid={`pane-empty-start-${config.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void paneAction(config.id, 'start');
+                }}
+                className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110"
+              >
+                <Play className="h-3 w-3" aria-hidden="true" />
+                <span>{t('panes.card.startSession')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!isRunning && hasTerminalOutput && (
+          <div
+            data-testid={`pane-stopped-banner-${config.id}`}
+            className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur-xs"
+          >
             <span className="whitespace-nowrap text-[var(--text-secondary)]">
               {t('panes.card.paneStopped')}
               {runtime?.exitCode !== undefined && runtime.exitCode !== null ? (
@@ -502,10 +561,14 @@ export function PaneCard({
             </span>
             <button
               type="button"
-              onClick={() => void paneAction(config.id, 'start')}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110"
+              data-testid={`pane-stopped-start-${config.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void paneAction(config.id, 'start');
+              }}
+              className="focus-ring inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110"
             >
-              <Play className="h-2.5 w-2.5" />
+              <Play className="h-2.5 w-2.5" aria-hidden="true" />
               <span>{t('panes.card.start')}</span>
             </button>
           </div>

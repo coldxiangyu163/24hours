@@ -81,6 +81,8 @@ export function GuardrailsSection() {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateWorkspace = useAppStore((s) => s.updateWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
+  const setSettingsGuardrailsDirty = useAppStore((s) => s.setSettingsGuardrailsDirty);
+  const guardrailsDiscardSeq = useAppStore((s) => s.guardrailsDiscardSeq);
 
   const [name, setName] = useState(() => activeWorkspace?.name ?? '');
   const [defaultBranch, setDefaultBranch] = useState(() => activeWorkspace?.defaultBranch ?? 'main');
@@ -179,7 +181,7 @@ export function GuardrailsSection() {
   useEffect(() => {
     if (!activeWorkspace) return;
     syncFromWorkspace(activeWorkspace);
-  }, [activeWorkspace, syncFromWorkspace]);
+  }, [activeWorkspace, guardrailsDiscardSeq, syncFromWorkspace]);
 
   const linkPathsValidation = useMemo(
     () => normalizeWorktreeLinkPaths(parseRawWorktreeLinkPaths(worktreeLinkPathsText)),
@@ -283,6 +285,16 @@ export function GuardrailsSection() {
   ]);
 
   if (!activeWorkspace) return null;
+
+  useEffect(() => {
+    setSettingsGuardrailsDirty(isDirty);
+  }, [isDirty, setSettingsGuardrailsDirty]);
+
+  useEffect(() => {
+    return () => {
+      setSettingsGuardrailsDirty(false);
+    };
+  }, [setSettingsGuardrailsDirty]);
 
   const reviewModeShortMap: Record<ReviewMode, string> = {
     single: t('settings.policy.reviewModeShort.single'),
@@ -405,7 +417,7 @@ export function GuardrailsSection() {
   };
 
   return (
-    <section id="settings-guardrails" data-testid="guardrails-section" className="@container space-y-6">
+    <section id="settings-guardrails" data-testid="guardrails-section" className="@container max-w-4xl space-y-6">
       <div>
         <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.policy')}

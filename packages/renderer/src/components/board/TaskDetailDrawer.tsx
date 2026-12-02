@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUpRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -430,6 +431,34 @@ export function TaskDetailDrawer({
   }, [loadDetail, task.updatedAt]);
 
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [inlineSaved, setInlineSaved] = useState(false);
+  const inlineSavedTimerRef = useRef<number | null>(null);
+
+  const clearInlineSaved = useCallback(() => {
+    if (inlineSavedTimerRef.current !== null) {
+      window.clearTimeout(inlineSavedTimerRef.current);
+      inlineSavedTimerRef.current = null;
+    }
+    setInlineSaved(false);
+  }, []);
+
+  const flashInlineSaved = useCallback(() => {
+    if (inlineSavedTimerRef.current !== null) {
+      window.clearTimeout(inlineSavedTimerRef.current);
+    }
+    setInlineSaved(true);
+    inlineSavedTimerRef.current = window.setTimeout(() => {
+      inlineSavedTimerRef.current = null;
+      setInlineSaved(false);
+    }, 1500);
+  }, []);
+
+  useEffect(() => () => {
+    if (inlineSavedTimerRef.current !== null) {
+      window.clearTimeout(inlineSavedTimerRef.current);
+      inlineSavedTimerRef.current = null;
+    }
+  }, []);
   const suppressConclusionBlurSaveRef = useRef(false);
 
   const isDirty = title.trim() !== task.title || description !== task.description;
@@ -455,7 +484,8 @@ export function TaskDetailDrawer({
   useEffect(() => {
     suppressConclusionBlurSaveRef.current = false;
     setConfirmDiscardOpen(false);
-  }, [task.id]);
+    clearInlineSaved();
+  }, [task.id, clearInlineSaved]);
 
   if (!activeWorkspace) return null;
 
@@ -509,6 +539,7 @@ export function TaskDetailDrawer({
     setStatus(nextStatus);
     const updated = await updateTask(task.id, { status: nextStatus });
     if (updated) {
+      flashInlineSaved();
       await loadDetail();
     } else {
       setStatus(task.status);
@@ -518,7 +549,9 @@ export function TaskDetailDrawer({
   const handlePriorityChange = async (nextPriority: TaskPriority) => {
     setPriority(nextPriority);
     const updated = await updateTask(task.id, { priority: nextPriority });
-    if (!updated) {
+    if (updated) {
+      flashInlineSaved();
+    } else {
       setPriority(task.priority);
     }
   };
@@ -533,12 +566,18 @@ export function TaskDetailDrawer({
     const merged = Array.from(new Set([...task.labels, ...candidates]));
     setNewLabelInput('');
     if (merged.length === task.labels.length) return;
-    await updateTask(task.id, { labels: merged });
+    const updated = await updateTask(task.id, { labels: merged });
+    if (updated) {
+      flashInlineSaved();
+    }
   };
 
   const handleRemoveLabel = async (labelToRemove: string) => {
     const nextLabels = task.labels.filter((l) => l !== labelToRemove);
-    await updateTask(task.id, { labels: nextLabels });
+    const updated = await updateTask(task.id, { labels: nextLabels });
+    if (updated) {
+      flashInlineSaved();
+    }
   };
 
   const handleDispatchDev = async () => {
@@ -873,6 +912,18 @@ export function TaskDetailDrawer({
                 {escalated ? t('board.drawer.escalatedSuffix') : ''}
               </span>
             </span>
+
+            {inlineSaved && (
+              <span
+                data-testid="drawer-inline-saved"
+                role="status"
+                aria-live="polite"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/[0.12] px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
+              >
+                <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{t('board.drawer.inlineSaved')}</span>
+              </span>
+            )}
           </div>
 
           <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
@@ -1197,19 +1248,19 @@ export function TaskDetailDrawer({
 
             {/* Compact 2-Column Hairline Property Grid */}
             <dl className="grid grid-cols-[min(7.25rem,30%)_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 border-y border-[var(--border-subtle)] py-3.5 text-xs @[24rem]:gap-x-4">
-              <dt className="text-[var(--text-muted)]">{t('board.field.status')}</dt>
-              <dd className="flex min-w-0 flex-wrap items-center gap-2 font-medium text-[var(--text-primary)]">
-                <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT_CLASS[status]}`} />
-                <span>{getTaskStatusLabel(status, locale)}</span>
-                {task.mergedSha && (
-                  <code className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-normal text-[var(--text-muted)]">
-                    {t('board.drawer.mergedSha', { sha: shortSha(task.mergedSha) })}
-                  </code>
-                )}
-              </dd>
-
-              <dt className="text-[var(--text-muted)]">{t('board.field.priority')}</dt>
-              <dd className="text-[var(--text-primary)]">{getPriorityLabel(priority, locale)}</dd>
+              {task.mergedSha && (
+                <>
+                  <dt className="text-[var(--text-muted)]">{t('board.field.mergedCommit')}</dt>
+                  <dd className="flex min-w-0 items-center gap-1.5">
+                    <code
+                      data-testid="drawer-merged-sha"
+                      className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-normal text-[var(--text-secondary)]"
+                    >
+                      {t('board.drawer.mergedSha', { sha: shortSha(task.mergedSha) })}
+                    </code>
+                  </dd>
+                </>
+              )}
 
               <dt className="text-[var(--text-muted)]">{t('board.field.assignedPane')}</dt>
               <dd className="flex min-w-0 items-center gap-1.5">

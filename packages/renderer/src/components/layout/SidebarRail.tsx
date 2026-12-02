@@ -195,7 +195,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const { locale, t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
-  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
+  const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
@@ -488,8 +488,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   data-testid="manage-workspaces-button"
                   onClick={() => {
                     closeDrawer();
-                    setSettingsTab('workspaces');
-                    setActiveView('settings');
+                    openSettingsTab('workspaces');
                   }}
                   title={t('shell.manageWorkspacesShort')}
                   aria-label={t('shell.manageWorkspacesShort')}
@@ -896,8 +895,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 type="button"
                 data-testid="daemon-status"
                 onClick={() => {
-                  setSettingsTab('daemon');
-                  setActiveView('settings');
+                  openSettingsTab('daemon');
                   closeDrawer();
                 }}
                 className="flex w-full items-center justify-center rounded-md py-1.5 transition hover:bg-[var(--bg-elevated)]"
@@ -930,8 +928,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 type="button"
                 data-testid="daemon-status"
                 onClick={() => {
-                  setSettingsTab('daemon');
-                  setActiveView('settings');
+                  openSettingsTab('daemon');
                   closeDrawer();
                 }}
                 className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-[0.6875rem] transition hover:bg-[var(--bg-elevated)]"

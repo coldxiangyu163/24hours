@@ -92,6 +92,7 @@ export const BOARD_EN = {
   'board.field.assignedPane': 'Assigned pane',
   'board.field.branch': 'Branch',
   'board.field.worktree': 'Worktree',
+  'board.field.mergedCommit': 'Merged commit',
   'board.field.labels': 'Labels',
 
   // NewTaskModal
@@ -121,6 +122,8 @@ export const BOARD_EN = {
   'board.newTaskModal.dispatchDev': '{name} (Direct)',
   'board.newTaskModal.creating': 'Creating...',
   'board.newTaskModal.create': 'Create Task',
+  'board.newTaskModal.createAndDispatch': 'Create & Send to {name}',
+  'board.newTaskModal.saveToColumn': 'Save to {column}',
 
   // TransferTaskModal
   'board.transferTask.action': 'Transfer to workspace…',
@@ -186,6 +189,7 @@ export const BOARD_EN = {
   // TaskDetailDrawer header, tabs & overview
   'board.drawer.statusAria': 'Task status',
   'board.drawer.priorityAria': 'Task priority',
+  'board.drawer.inlineSaved': 'Saved',
   'board.drawer.escalatedSuffix': ' · Escalated',
   'board.drawer.copyTaskId': 'Copy task ID',
   'board.drawer.copyTaskIdTitle': 'Copy task ID ({id})',

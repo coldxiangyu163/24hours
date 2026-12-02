@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { ChevronRight, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
@@ -465,6 +465,8 @@ export function SquadSection() {
   const createPane = useAppStore((s) => s.createPane);
   const updatePane = useAppStore((s) => s.updatePane);
   const deletePane = useAppStore((s) => s.deletePane);
+  const pendingSquadNewPane = useAppStore((s) => s.pendingSquadNewPane);
+  const consumePendingSquadNewPane = useAppStore((s) => s.consumePendingSquadNewPane);
 
   const [editingPaneId, setEditingPaneId] = useState<string | 'new' | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -474,6 +476,20 @@ export function SquadSection() {
 
   const [pendingDeletePane, setPendingDeletePane] = useState<PaneConfig | null>(null);
   const [deletingPane, setDeletingPane] = useState(false);
+
+  useEffect(() => {
+    if (!pendingSquadNewPane || !activeWorkspace) return;
+    consumePendingSquadNewPane();
+    setFormError(null);
+    setAdvancedOpen(false);
+    setEditingPaneId('new');
+    const ordered = activeWorkspace.panes.slice().sort((a, b) => a.order - b.order);
+    setForm({
+      ...EMPTY_FORM,
+      adapterId: adapters.find((a) => a.detected)?.id ?? 'shell',
+      tab: suggestSmartTabForRole(EMPTY_FORM.role, ordered),
+    });
+  }, [pendingSquadNewPane, activeWorkspace, adapters, consumePendingSquadNewPane]);
 
   if (!activeWorkspace) return null;
 

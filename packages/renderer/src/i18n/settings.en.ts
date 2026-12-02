@@ -243,6 +243,11 @@ export const SETTINGS_EN = {
   'settings.policy.deleteDialogDesc':
     'Remove "{name}" from 24hours? Active PTY panes, tasks, and patrol schedules for this workspace will be stopped and removed from the daemon database. Your Git repository on disk will not be deleted.',
   'settings.policy.cancel': 'Cancel',
+  'settings.policy.discardDialogTitle': 'Discard unsaved policy changes?',
+  'settings.policy.discardDialogDesc':
+    'You have unsaved workspace policy changes. Leaving now will discard your edits.',
+  'settings.policy.discardDialogConfirm': 'Discard & Leave',
+  'settings.policy.discardDialogCancel': 'Keep Editing',
 
   // Daemon & Remote section
   'settings.daemon.subtitle':
@@ -292,6 +297,21 @@ export const SETTINGS_EN = {
   'settings.adapters.clickToCopy': 'Click to copy: {path}',
   'settings.adapters.empty':
     'No CLI adapters registered. Click Rescan to check your local environment.',
+  'settings.adapters.desc.claude':
+    'Anthropic Claude Code interactive terminal agent with session-scoped --settings hooks.',
+  'settings.adapters.desc.codex':
+    'OpenAI Codex interactive CLI with sandbox modes and TOML config overrides.',
+  'settings.adapters.desc.opencode': 'OpenCode multi-provider interactive TUI coding agent.',
+  'settings.adapters.desc.agy':
+    'Antigravity interactive agent CLI with autonomous tool approval and OSC status.',
+  'settings.adapters.desc.omp':
+    'Oh My Pi interactive agent CLI — fast autonomous Dev & independent Review.',
+  'settings.adapters.desc.pi':
+    'Lightweight Pi interactive CLI agent with per-pane session isolation.',
+  'settings.adapters.desc.gemini':
+    'Google Gemini CLI interactive agent with plan approval mode and session resume.',
+  'settings.adapters.desc.shell':
+    'Cross-platform interactive shell (bash/zsh on POSIX, PowerShell/cmd on Windows).',
 
   // CLI & Agent Skills installer card
   'settings.cliInstall.title': '24h CLI & Agent Skills',

@@ -55,6 +55,7 @@ export const PANES_EN = {
   'panes.card.paneStopped': 'Pane stopped',
   'panes.card.exitCode': '(code {code})',
   'panes.card.start': 'Start',
+  'panes.card.startSession': 'Start Session',
   'panes.card.unseenDoneBadge': 'Done',
   'panes.card.unseenDoneTitle': 'Completed while unfocused — focus pane to mark as seen',
   'panes.tab.unseenDoneTitle': 'Has unseen completed pane',
@@ -194,4 +195,11 @@ export const PANES_EN = {
   'panes.commits.statsUnavailableNotice': 'Line stats are unavailable because some Git objects are missing locally (partial clone).',
   'panes.commits.diffUnavailableShallow': 'Diff is unavailable at the shallow clone boundary because the parent commit is not present locally.',
   'panes.commits.diffUnavailableMissingObjects': 'Diff is unavailable because some Git objects are missing locally (partial clone). Read-only inspection will not fetch remote objects.',
+
+  // Shared UnifiedDiffViewer
+  'panes.diff.wrap': 'Wrap',
+  'panes.diff.expand': 'Expand diff',
+  'panes.diff.collapse': 'Collapse diff',
+  'panes.diff.oldLineLabel': 'Old line',
+  'panes.diff.newLineLabel': 'New line',
 } as const;

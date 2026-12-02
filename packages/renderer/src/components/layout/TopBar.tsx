@@ -172,7 +172,8 @@ export function TopBar({
   const tasks = useAppStore((s) => s.tasks);
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
-  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
+  const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const openAddPaneInSettings = useAppStore((s) => s.openAddPaneInSettings);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const activeWorkspaceTabId = useAppStore((s) => s.activeWorkspaceTabId);
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
@@ -261,9 +262,12 @@ export function TopBar({
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const modKey = isMac ? '⌘K' : 'Ctrl+K';
   const shiftModKey = isMac ? '⇧⌘' : 'Ctrl+Shift+';
-  const activeDrawerEntry = activeView === 'panes' && changesDrawerOpen
-    ? (companionDrawerTab === 'files' ? 'files' : 'changes')
-    : null;
+  const activeDrawerEntry =
+    activeView === 'panes' &&
+    changesDrawerOpen &&
+    (companionDrawerTab === 'changes' || companionDrawerTab === 'files')
+      ? companionDrawerTab
+      : null;
 
   const canSplitCompare =
     activeView === 'panes' &&
@@ -674,13 +678,24 @@ export function TopBar({
                 <div className="my-1 h-px bg-[var(--border-subtle)]" />
                 <button
                   type="button"
+                  data-testid="topbar-add-pane"
+                  onClick={() => {
+                    setSquadMenuOpen(false);
+                    openAddPaneInSettings();
+                  }}
+                  className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <Plus className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
+                  <span>{t('settings.squad.addPane')}</span>
+                </button>
+                <button
+                  type="button"
                   data-testid="topbar-manage-squad"
                   onClick={() => {
                     setSquadMenuOpen(false);
-                    setSettingsTab('squad');
-                    setActiveView('settings');
+                    openSettingsTab('squad');
                   }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <Settings2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <span>{t('panes.manageSquadTitle')}</span>
@@ -820,7 +835,7 @@ export function TopBar({
             data-testid={`topbar-${tab}-toggle`}
             aria-label={t(label)}
             aria-pressed={activeDrawerEntry === tab}
-            aria-controls={activeDrawerEntry ? 'changes-companion-drawer' : undefined}
+            aria-controls={activeView === 'panes' && changesDrawerOpen ? 'changes-companion-drawer' : undefined}
             onClick={() => toggleCompanionDrawer(tab)}
             title={t(title, { shortcut: `${shiftModKey}${shortcut}` })}
             className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${

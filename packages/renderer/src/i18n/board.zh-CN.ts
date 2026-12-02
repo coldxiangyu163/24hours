@@ -94,6 +94,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.field.assignedPane': '负责窗格',
   'board.field.branch': '分支',
   'board.field.worktree': 'Worktree',
+  'board.field.mergedCommit': '合并提交',
   'board.field.labels': '标签',
 
   // NewTaskModal
@@ -122,6 +123,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.newTaskModal.dispatchDev': '{name}（直派开发）',
   'board.newTaskModal.creating': '创建中…',
   'board.newTaskModal.create': '创建任务',
+  'board.newTaskModal.createAndDispatch': '创建并交给 {name}',
+  'board.newTaskModal.saveToColumn': '仅保存到{column}',
 
   // TransferTaskModal
   'board.transferTask.action': '转移到工作区…',
@@ -185,6 +188,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   // TaskDetailDrawer header, tabs & overview
   'board.drawer.statusAria': '任务状态',
   'board.drawer.priorityAria': '任务优先级',
+  'board.drawer.inlineSaved': '已保存',
   'board.drawer.escalatedSuffix': ' · 已升级',
   'board.drawer.copyTaskId': '复制任务 ID',
   'board.drawer.copyTaskIdTitle': '复制任务 ID（{id}）',

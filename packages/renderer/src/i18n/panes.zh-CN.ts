@@ -55,6 +55,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.card.paneStopped': '终端已停止',
   'panes.card.exitCode': '（退出码 {code}）',
   'panes.card.start': '启动',
+  'panes.card.startSession': '启动会话',
   'panes.card.unseenDoneBadge': '完成',
   'panes.card.unseenDoneTitle': '后台已完成 — 聚焦窗格自动消点',
   'panes.tab.unseenDoneTitle': '包含未读完成窗格',
@@ -194,4 +195,11 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.commits.statsUnavailableNotice': '部分 Git 对象未在本地检出（部分克隆），暂无法显示行变更统计。',
   'panes.commits.diffUnavailableShallow': '浅克隆边界暂无法查看 Diff：父提交对象不在本地仓库中。',
   'panes.commits.diffUnavailableMissingObjects': '部分 Git 对象未在本地检出（部分克隆），暂无法查看 Diff（只读浏览不会自动抓取远端对象）。',
+
+  // Shared UnifiedDiffViewer
+  'panes.diff.wrap': '自动换行',
+  'panes.diff.expand': '展开 Diff',
+  'panes.diff.collapse': '折叠 Diff',
+  'panes.diff.oldLineLabel': '旧行号',
+  'panes.diff.newLineLabel': '新行号',
 };

@@ -1,0 +1,852 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_CLI_ADAPTERS,
+  type KnownAdapterId,
+  type MergePreview,
+  type PaneConfig,
+  type PaneRuntimeState,
+  type Task,
+  type TaskDiffResponse,
+  type WorkspaceConfig,
+  type WorkspaceGitChangesResponse,
+  type WorkspaceSnapshotResponse,
+} from '@24hours/shared';
+import { App } from '../src/App';
+import { apiClient } from '../src/api/client';
+import { wsClient } from '../src/api/ws';
+import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { NewTaskModal } from '../src/components/board/NewTaskModal';
+import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
+import { UnifiedDiffViewer } from '../src/components/common/UnifiedDiffViewer';
+import { TopBar } from '../src/components/layout/TopBar';
+import { ChangesCompanionDrawer } from '../src/components/panes/ChangesCompanionDrawer';
+import { GitDiffFileList } from '../src/components/panes/GitDiffFileList';
+import { PaneCard } from '../src/components/panes/PaneCard';
+import {
+  AdaptersSection,
+  getLocalizedAdapterDescription,
+} from '../src/components/settings/AdaptersSection';
+import { SettingsView } from '../src/components/settings/SettingsView';
+import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
+
+vi.hoisted(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+});
+
+const TS = '2026-12-03T00:00:00.000Z';
+const BUILTIN_ADAPTER_IDS = Object.keys(DEFAULT_CLI_ADAPTERS) as KnownAdapterId[];
+
+const paneDev: PaneConfig = {
+  id: 'pane-dev',
+  workspaceId: 'ws-a',
+  name: 'Dev',
+  role: 'dev',
+  adapterId: 'claude',
+  model: 'claude-sonnet-4',
+  permissionScope: 'workspace-write',
+  autoRestart: true,
+  persistent: true,
+  order: 0,
+};
+
+const paneAdvisor: PaneConfig = {
+  id: 'pane-adv',
+  workspaceId: 'ws-a',
+  name: 'Advisor',
+  role: 'advisor',
+  adapterId: 'agy',
+  permissionScope: 'workspace-write',
+  autoRestart: true,
+  persistent: true,
+  order: 1,
+};
+
+const runtimeDevExited: PaneRuntimeState = {
+  paneId: paneDev.id,
+  workspaceId: paneDev.workspaceId,
+  name: paneDev.name,
+  role: paneDev.role,
+  adapterId: paneDev.adapterId,
+  model: paneDev.model,
+  status: 'exited',
+  statusSource: 'manual',
+  pid: null,
+  exitCode: 0,
+  cols: 80,
+  rows: 24,
+  restartCount: 0,
+  stalled: false,
+};
+
+const workspaceA: WorkspaceConfig = {
+  id: 'ws-a',
+  name: 'Workspace Alpha',
+  repoPath: '/tmp/alpha',
+  defaultBranch: 'main',
+  worktreeEnabled: true,
+  maxReviewRounds: 2,
+  draftWaitMs: 15_000,
+  stallTimeoutMs: 600_000,
+  verifyCommands: [],
+  autoStartPanes: false,
+  panes: [paneDev, paneAdvisor],
+  patrols: [],
+  createdAt: TS,
+  updatedAt: TS,
+};
+
+const workspaceB: WorkspaceConfig = {
+  ...workspaceA,
+  id: 'ws-b',
+  name: 'Workspace Beta',
+  repoPath: '/tmp/beta',
+  panes: [],
+};
+
+function makeTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: 'task-50',
+    workspaceId: workspaceA.id,
+    seq: 50,
+    title: 'Closing UX refinements',
+    description: 'Ensure smooth UX',
+    status: 'review',
+    priority: 'high',
+    source: 'manual',
+    labels: ['ux'],
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    branchName: '24h/diff-659bda',
+    assignedPaneId: paneDev.id,
+    createdAt: TS,
+    updatedAt: TS,
+    ...overrides,
+  };
+}
+
+function setInputValue(
+  el: HTMLInputElement | HTMLSelectElement,
+  value: string,
+) {
+  const proto = el instanceof HTMLSelectElement
+    ? HTMLSelectElement.prototype
+    : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+}
+
+describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  const byId = <T extends HTMLElement = HTMLElement>(testId: string): T => {
+    const el = host.querySelector<T>(`[data-testid="${testId}"]`);
+    if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
+    return el;
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('matchMedia', (media: string) => Object.assign(new EventTarget(), {
+      media,
+      matches: media.includes('min-width: 48rem') || media.includes('min-width: 80rem'),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }));
+    vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
+    vi.spyOn(wsClient, 'subscribeWorkspace').mockImplementation(() => {});
+    vi.spyOn(wsClient, 'getCachedPaneChars').mockReturnValue(0);
+    vi.spyOn(wsClient, 'subscribePane').mockImplementation(() => () => {});
+    vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockImplementation(async (id): Promise<WorkspaceSnapshotResponse> => ({
+      workspace: id === workspaceB.id ? workspaceB : workspaceA,
+      panes: id === workspaceA.id ? [runtimeDevExited] : [],
+      tasks: [],
+      handoffs: [],
+      patrols: [],
+      recentPatrolRuns: [],
+      alerts: [],
+    }));
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockResolvedValue({
+      workspaceId: workspaceA.id,
+      cwd: workspaceA.repoPath,
+      branch: 'main',
+      headSha: 'aaa1111',
+      clean: true,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      truncated: false,
+      generatedAt: TS,
+    } satisfies WorkspaceGitChangesResponse);
+
+    resetWorkspaceSync();
+    useAppStore.setState({
+      ...useAppStore.getInitialState(),
+      locale: 'en',
+      workspaces: [workspaceA, workspaceB],
+      activeWorkspaceId: workspaceA.id,
+      activeWorkspace: workspaceA,
+      panes: [runtimeDevExited],
+      focusedPaneId: paneDev.id,
+      tasks: [makeTask()],
+      adapters: BUILTIN_ADAPTER_IDS.map((id) => ({
+        ...DEFAULT_CLI_ADAPTERS[id],
+        detected: true,
+        capabilities: { hooks: false, osc: false, resume: false, readOnly: false },
+      })),
+      fetchHealth: vi.fn().mockResolvedValue(null),
+      fetchAdapters: vi.fn().mockResolvedValue(undefined),
+      fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
+    }, true);
+
+    host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    act(() => root?.unmount());
+    host?.remove();
+    useAppStore.setState(useAppStore.getInitialState(), true);
+    localStorage.clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  describe('1. Settings unsaved policy guard across sub-tabs, main views, and workspaces', () => {
+    it('prompts before switching settings tabs or views, preserves draft on Keep Editing, discards on confirm, and clears after Save', async () => {
+      const updateWsSpy = vi.spyOn(apiClient, 'updateWorkspace').mockImplementation(async (id, patch) => ({
+        workspace: {
+          ...workspaceA,
+          id,
+          defaultBranch: patch.defaultBranch ?? workspaceA.defaultBranch,
+        },
+      }));
+
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'policy' });
+      await act(async () => {
+        root.render(createElement(SettingsView));
+      });
+
+      const branchInput = byId<HTMLInputElement>('guardrails-branch-input');
+      expect(branchInput.value).toBe('main');
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(false);
+
+      // Modify policy draft
+      await act(async () => {
+        setInputValue(branchInput, 'release/v2');
+      });
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
+      expect(byId('guardrails-dirty-bar')).toBeTruthy();
+
+      // Same-tab click does NOT show confirm dialog
+      await act(async () => {
+        byId('settings-tab-policy').click();
+      });
+      expect(host.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+
+      // Switching sub-tab triggers confirm dialog; "Keep Editing" preserves draft
+      await act(async () => {
+        byId('settings-tab-general').click();
+      });
+      expect(byId('confirm-dialog')).toBeTruthy();
+      expect(useAppStore.getState().settingsTab).toBe('policy');
+
+      await act(async () => {
+        byId('confirm-dialog-cancel').click();
+      });
+      expect(host.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+      expect(useAppStore.getState().settingsTab).toBe('policy');
+      expect(byId<HTMLInputElement>('guardrails-branch-input').value).toBe('release/v2');
+
+      // Saving policy clears dirty state automatically so subsequent navigation is immediate
+      await act(async () => {
+        byId('save-guardrails-button').click();
+        await Promise.resolve();
+      });
+      expect(updateWsSpy).toHaveBeenCalledTimes(1);
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(false);
+
+      await act(async () => {
+        byId('settings-tab-general').click();
+      });
+      expect(host.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+      expect(useAppStore.getState().settingsTab).toBe('general');
+
+      // Go back to policy, dirty again, then confirm "Discard & Leave" to switch sub-tab
+      await act(async () => {
+        byId('settings-tab-policy').click();
+      });
+      await act(async () => {
+        setInputValue(byId<HTMLInputElement>('guardrails-branch-input'), 'temp-branch');
+      });
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
+
+      await act(async () => {
+        byId('settings-tab-squad').click();
+      });
+      expect(byId('confirm-dialog')).toBeTruthy();
+      await act(async () => {
+        byId('confirm-dialog-confirm').click();
+      });
+      expect(host.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+      expect(useAppStore.getState().settingsTab).toBe('squad');
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(false);
+    });
+
+    it('intercepts main view navigation, global shortcuts, and workspace switches while policy draft is dirty', async () => {
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'policy' });
+      await act(async () => {
+        root.render(createElement(App));
+      });
+
+      await act(async () => {
+        setInputValue(byId<HTMLInputElement>('guardrails-branch-input'), 'dirty-feature');
+      });
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
+
+      // Main view switch (nav-patrols) is intercepted
+      await act(async () => {
+        byId('nav-patrols').click();
+      });
+      expect(byId('confirm-dialog')).toBeTruthy();
+      expect(useAppStore.getState().activeView).toBe('settings');
+
+      await act(async () => {
+        byId('confirm-dialog-cancel').click();
+      });
+      expect(byId<HTMLInputElement>('guardrails-branch-input').value).toBe('dirty-feature');
+
+      // Global Cmd/Ctrl+2 shortcut is ALSO intercepted while policy draft is dirty
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(byId('confirm-dialog')).toBeTruthy();
+      expect(useAppStore.getState().activeView).toBe('settings');
+
+      await act(async () => {
+        byId('confirm-dialog-cancel').click();
+      });
+      expect(byId<HTMLInputElement>('guardrails-branch-input').value).toBe('dirty-feature');
+
+      // Workspace switch via SidebarRail is intercepted and executes on confirm
+      await act(async () => {
+        byId(`workspace-option-${workspaceB.id}`).click();
+      });
+      expect(byId('confirm-dialog')).toBeTruthy();
+      expect(useAppStore.getState().activeWorkspaceId).toBe(workspaceA.id);
+
+      await act(async () => {
+        byId('confirm-dialog-confirm').click();
+        await Promise.resolve();
+      });
+      expect(useAppStore.getState().activeWorkspaceId).toBe(workspaceB.id);
+      expect(useAppStore.getState().settingsGuardrailsDirty).toBe(false);
+    });
+  });
+
+  describe('2. TopBar companion highlights & Squad "+ Add Pane" shortcut', () => {
+    it('highlights Changes/Files ONLY when companionDrawerTab is changes/files and navigates to Squad new-pane form from TopBar menu', async () => {
+      await act(async () => {
+        root.render(createElement(App));
+      });
+
+      await act(async () => {
+        useAppStore.getState().openCompanionDrawer('changes');
+      });
+      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('true');
+      expect(byId('topbar-files-toggle').getAttribute('aria-pressed')).toBe('false');
+
+      await act(async () => {
+        useAppStore.getState().openCompanionDrawer('files');
+      });
+      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('false');
+      expect(byId('topbar-files-toggle').getAttribute('aria-pressed')).toBe('true');
+
+      await act(async () => {
+        useAppStore.getState().openCompanionDrawer('commits');
+      });
+      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('false');
+      expect(byId('topbar-files-toggle').getAttribute('aria-pressed')).toBe('false');
+
+      await act(async () => {
+        useAppStore.getState().openCompanionDrawer('gate');
+      });
+      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('false');
+      expect(byId('topbar-files-toggle').getAttribute('aria-pressed')).toBe('false');
+
+      // Open TopBar squad menu -> click "+ Add Pane" -> jumps to Settings > Squad with new-pane form open
+      await act(async () => {
+        byId('topbar-squad-menu-trigger').click();
+      });
+      expect(byId('topbar-add-pane')).toBeTruthy();
+      await act(async () => {
+        byId('topbar-add-pane').click();
+      });
+
+      expect(useAppStore.getState()).toMatchObject({
+        activeView: 'settings',
+        settingsTab: 'squad',
+        pendingSquadNewPane: false,
+      });
+      expect(byId('squad-section')).toBeTruthy();
+      expect(byId('pane-editor-form')).toBeTruthy();
+    });
+
+    it('exposes TopBar + Add Pane menu entry safely in TopBar standalone render', async () => {
+      await act(async () => {
+        root.render(
+          createElement(TopBar, {
+            onQuickNewTask: () => {},
+            onOpenCommandPalette: () => {},
+            onOpenMobileNav: () => {},
+          }),
+        );
+      });
+
+      await act(async () => {
+        byId('topbar-squad-menu-trigger').click();
+      });
+      expect(byId('topbar-add-pane').textContent).toContain('Add Pane');
+    });
+  });
+
+  describe('3. Empty exited-pane centered guide card vs historical output pill', () => {
+    it('renders centered guide card when exited without output and switches to bottom-left pill once live or cached output arrives', async () => {
+      const paneActionSpy = vi.spyOn(useAppStore.getState(), 'paneAction').mockResolvedValue(undefined);
+      let ptyListener: ((data: string, seq: number, isReplay: boolean) => void) | null = null;
+      vi.spyOn(wsClient, 'subscribePane').mockImplementation((_paneId, cb) => {
+        ptyListener = cb;
+        return () => {};
+      });
+
+      const originalRaf = window.requestAnimationFrame;
+      let rafSeq = 0;
+      const queuedFrames = new Map<number, FrameRequestCallback>();
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        const id = ++rafSeq;
+        queuedFrames.set(id, cb);
+        return id;
+      });
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+        queuedFrames.delete(id);
+      });
+
+      try {
+        await act(async () => {
+          root.render(
+            createElement(PaneCard, {
+              config: paneDev,
+              runtime: runtimeDevExited,
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: true,
+              isMaximized: false,
+              onFocus: () => {},
+            }),
+          );
+        });
+
+        // Empty exited state -> centered guide card with role/adapter/model and primary Start Session CTA
+        const guideCard = byId(`pane-empty-exited-${paneDev.id}`);
+        expect(guideCard.textContent).toContain('Dev');
+        expect(guideCard.textContent).toContain('claude / claude-sonnet-4');
+        expect(guideCard.textContent).toContain('Start Session');
+        expect(host.querySelector(`[data-testid="pane-stopped-banner-${paneDev.id}"]`)).toBeNull();
+
+        await act(async () => {
+          byId(`pane-empty-start-${paneDev.id}`).click();
+        });
+        expect(paneActionSpy).toHaveBeenCalledWith(paneDev.id, 'start');
+
+        // Also test live subscription transition: give terminal container non-zero size & run RAF frames
+        const termEl = byId(`terminal-pane-${paneDev.id}`);
+        Object.defineProperty(termEl, 'offsetWidth', { configurable: true, value: 640 });
+        Object.defineProperty(termEl, 'offsetHeight', { configurable: true, value: 360 });
+        await act(async () => {
+          for (let step = 0; step < 3 && queuedFrames.size > 0; step += 1) {
+            const batch = Array.from(queuedFrames.entries());
+            queuedFrames.clear();
+            for (const [, cb] of batch) cb(step * 200);
+          }
+        });
+
+        if (ptyListener) {
+          // Empty replay keeps guide card visible
+          await act(async () => {
+            ptyListener!('', 0, true);
+          });
+          expect(byId(`pane-empty-exited-${paneDev.id}`)).toBeTruthy();
+
+          // Live chunk immediately switches guide card to bottom-left pill so output stays visible
+          await act(async () => {
+            ptyListener!('$ echo hello\r\n', 1, false);
+          });
+          expect(host.querySelector(`[data-testid="pane-empty-exited-${paneDev.id}"]`)).toBeNull();
+          const stoppedBanner = byId(`pane-stopped-banner-${paneDev.id}`);
+          expect(stoppedBanner.textContent).toContain('Pane stopped');
+          expect(stoppedBanner.textContent).toContain('Start');
+        } else {
+          // Fallback verification with pre-cached historical output on mount
+          await act(async () => {
+            vi.spyOn(wsClient, 'getCachedPaneChars').mockReturnValue(42);
+            root.render(null);
+          });
+          await act(async () => {
+            root.render(
+              createElement(PaneCard, {
+                config: paneDev,
+                runtime: runtimeDevExited,
+                workspaceRepoPath: workspaceA.repoPath,
+                draftWaitMs: 15_000,
+                isFocused: true,
+                isMaximized: false,
+                onFocus: () => {},
+              }),
+            );
+          });
+          expect(host.querySelector(`[data-testid="pane-empty-exited-${paneDev.id}"]`)).toBeNull();
+          expect(byId(`pane-stopped-banner-${paneDev.id}`).textContent).toContain('Pane stopped');
+        }
+      } finally {
+        vi.stubGlobal('requestAnimationFrame', originalRaf);
+      }
+    });
+  });
+
+  describe('4. Form micro-interactions & zh-CN adapter preset mapping', () => {
+    it('updates NewTaskModal submit button label dynamically according to dispatch route & column in en and zh-CN', async () => {
+      await act(async () => {
+        root.render(createElement(NewTaskModal, { open: true, onClose: () => {} }));
+      });
+
+      expect(byId('create-task-submit').textContent).toContain('Create & Send to Advisor');
+
+      await act(async () => {
+        byId<HTMLInputElement>('new-task-route-dev').click();
+      });
+      expect(byId('create-task-submit').textContent).toContain('Create & Send to Dev');
+
+      await act(async () => {
+        byId<HTMLInputElement>('new-task-route-none').click();
+      });
+      expect(byId('create-task-submit').textContent).toContain('Save to Inbox');
+
+      await act(async () => {
+        setInputValue(byId<HTMLSelectElement>('task-status-select'), 'active');
+      });
+      expect(byId('create-task-submit').textContent).toContain('Save to In Progress');
+
+      await act(async () => {
+        useAppStore.setState({ locale: 'zh-CN' });
+      });
+      expect(byId('create-task-submit').textContent).toContain('仅保存到进行中');
+
+      await act(async () => {
+        byId<HTMLInputElement>('new-task-route-advisor').click();
+      });
+      expect(byId('create-task-submit').textContent).toContain('创建并交给 Advisor');
+    });
+
+    it('shows 1.5s Saved micro-feedback on inline TaskDetailDrawer updates and removes duplicate read-only Status/Priority rows', async () => {
+      vi.useFakeTimers();
+      const task = makeTask({ mergedSha: '1234567abcdef0' });
+      useAppStore.setState({ tasks: [task] });
+
+      vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({
+        task,
+        events: [],
+        handoffs: [],
+      });
+      vi.spyOn(apiClient, 'updateTask').mockImplementation(async (_wid, _tid, patch) => ({
+        task: { ...task, ...patch },
+      }));
+
+      await act(async () => {
+        root.render(createElement(TaskDetailDrawer, { task, onClose: () => {} }));
+        await Promise.resolve();
+      });
+
+      // Overview <dl> keeps mergedSha and drops duplicate read-only Status & Priority rows
+      const dl = host.querySelector('dl');
+      expect(dl).not.toBeNull();
+      const dts = Array.from(dl!.querySelectorAll('dt'), (el) => el.textContent);
+      expect(dts).not.toContain('Status');
+      expect(dts).not.toContain('Priority');
+      expect(dts).toContain('Merged commit');
+      expect(byId('drawer-merged-sha').textContent).toContain('1234567');
+
+      // Changing priority displays "Saved" feedback and auto-clears after 1500ms
+      expect(host.querySelector('[data-testid="drawer-inline-saved"]')).toBeNull();
+      await act(async () => {
+        setInputValue(byId<HTMLSelectElement>('drawer-priority-select'), 'urgent');
+        await Promise.resolve();
+      });
+      expect(byId('drawer-inline-saved').textContent).toContain('Saved');
+
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(host.querySelector('[data-testid="drawer-inline-saved"]')).toBeNull();
+
+      // Adding a label also triggers Saved micro-feedback
+      await act(async () => {
+        setInputValue(byId<HTMLInputElement>('drawer-label-input'), 'polish');
+      });
+      await act(async () => {
+        byId('drawer-label-add').click();
+        await Promise.resolve();
+      });
+      expect(byId('drawer-inline-saved').textContent).toContain('Saved');
+    });
+
+    it('localizes all 8 built-in adapter preset descriptions in zh-CN while gracefully falling back for custom descriptions', async () => {
+      vi.spyOn(apiClient, 'getCliInstallStatus').mockRejectedValue(new Error('skip network'));
+      useAppStore.setState({ locale: 'zh-CN' });
+      await act(async () => {
+        root.render(createElement(AdaptersSection));
+        await Promise.resolve();
+      });
+      const zhText = host.textContent ?? '';
+      for (const id of BUILTIN_ADAPTER_IDS) {
+        const presetDesc = DEFAULT_CLI_ADAPTERS[id].description;
+        const localized = getLocalizedAdapterDescription(
+          { id, description: presetDesc },
+          'zh-CN',
+        );
+        expect(localized).not.toBe(presetDesc);
+        expect(zhText).toContain(localized);
+      }
+
+      // Custom / modified adapter descriptions fall back gracefully
+      expect(
+        getLocalizedAdapterDescription(
+          { id: 'custom-cli', description: 'My custom internal CLI' },
+          'zh-CN',
+        ),
+      ).toBe('My custom internal CLI');
+      expect(
+        getLocalizedAdapterDescription(
+          { id: 'claude', description: 'User customized Claude description' },
+          'zh-CN',
+        ),
+      ).toBe('User customized Claude description');
+    });
+  });
+
+  describe('5. Shared UnifiedDiffViewer across GitDiffFileList & MergeGateCard', () => {
+    it('renders responsive dual old/new line-number gutters, wrap toggle, expand/collapse, and zero max-h-72 across consumers', async () => {
+      const sampleHunks = [
+        {
+          header: '@@ -10,2 +10,2 @@',
+          oldStart: 10,
+          oldLines: 2,
+          newStart: 10,
+          newLines: 2,
+          lines: [
+            { kind: 'ctx' as const, content: 'const a = 1;', oldLineNumber: 10, newLineNumber: 10 },
+            { kind: 'del' as const, content: 'const b = 2;', oldLineNumber: 11, newLineNumber: null },
+            { kind: 'add' as const, content: 'const b = 3;', oldLineNumber: null, newLineNumber: 11 },
+          ],
+        },
+      ];
+
+      // Standalone UnifiedDiffViewer toolbar (wrap + expand/collapse)
+      await act(async () => {
+        root.render(
+          createElement(UnifiedDiffViewer, {
+            hunks: sampleHunks,
+            fileKey: 'src/demo.ts',
+            showToolbar: true,
+            collapsible: true,
+            truncated: true,
+            truncatedMessage: 'Diff output truncated.',
+            truncatedBannerTestId: 'diff-truncated-banner',
+          }),
+        );
+      });
+
+      const oldGutters = host.querySelectorAll('[data-diff-gutter="old"]');
+      const newGutters = host.querySelectorAll('[data-diff-gutter="new"]');
+      expect(oldGutters).toHaveLength(3);
+      expect(newGutters).toHaveLength(3);
+      expect(oldGutters[1]!.textContent).toBe('11');
+      expect(oldGutters[1]!.className).toContain('@[22rem]:table-cell');
+      expect(newGutters[1]!.textContent).toContain('11'); // narrow fallback keeps old line 11
+      expect(byId('diff-truncated-banner').textContent).toContain('Diff output truncated.');
+
+      // Wrap toggle updates pre-wrap class
+      expect(host.innerHTML).not.toContain('whitespace-pre-wrap');
+      await act(async () => {
+        byId('unified-diff-viewer-wrap-toggle').click();
+      });
+      expect(host.innerHTML).toContain('whitespace-pre-wrap');
+
+      // Expand/collapse hides & restores table
+      expect(host.querySelector('table')).not.toBeNull();
+      await act(async () => {
+        byId('unified-diff-viewer-expand-toggle').click();
+      });
+      expect(host.querySelector('table')).toBeNull();
+      await act(async () => {
+        byId('unified-diff-viewer-expand-toggle').click();
+      });
+      expect(host.querySelector('table')).not.toBeNull();
+
+      // GitDiffFileList delegates expanded file hunks to UnifiedDiffViewer without max-h-72
+      await act(async () => {
+        root.render(
+          createElement(GitDiffFileList, {
+            files: [
+              {
+                path: 'src/demo.ts',
+                indexStatus: ' ',
+                worktreeStatus: 'M',
+                status: 'modified',
+                staged: false,
+                unstaged: true,
+                additions: 1,
+                deletions: 1,
+                isBinary: false,
+                hunks: sampleHunks,
+              },
+            ],
+            fileDetails: {},
+            expandedFiles: { 'src/demo.ts': true },
+            loadingFiles: null,
+            onToggleFile: () => {},
+            testIdPrefix: 'changes-file',
+            wrapLines: true,
+          }),
+        );
+      });
+      expect(byId('unified-diff-viewer')).toBeTruthy();
+      expect(host.querySelectorAll('[data-diff-gutter="old"]').length).toBe(3);
+      expect(host.innerHTML).toContain('whitespace-pre-wrap');
+      expect(host.innerHTML).not.toContain('max-h-72');
+
+      // MergeGateCard also delegates file diff hunks to UnifiedDiffViewer and preserves SHA trust strip
+      const headSha = 'a'.repeat(40);
+      const task = makeTask({ verifiedSha: headSha, reviewedSha: headSha });
+      const preview: MergePreview = {
+        taskId: task.id,
+        workspaceId: workspaceA.id,
+        sourceBranch: task.branchName!,
+        targetBranch: 'main',
+        worktreePath: '/tmp/wt',
+        headSha,
+        targetSha: 'b'.repeat(40),
+        shaMatchesVerification: true,
+        shaMatchesReview: true,
+        verificationOptional: false,
+        canMerge: true,
+        hasWorktreeChanges: false,
+        hasMainRepoChanges: false,
+        aheadCount: 1,
+        behindCount: 0,
+        canFastForward: true,
+        conflictFiles: [],
+        mergeAuthority: 'human',
+        diffStat: '1 file changed',
+        filesChanged: [{ path: 'src/demo.ts', insertions: 1, deletions: 1, status: 'M' }],
+        warnings: [],
+      };
+      const diffResp: TaskDiffResponse = {
+        taskId: task.id,
+        sourceBranch: task.branchName!,
+        targetBranch: 'main',
+        truncated: false,
+        files: [
+          {
+            path: 'src/demo.ts',
+            status: 'M',
+            additions: 1,
+            deletions: 1,
+            isBinary: false,
+            hunks: sampleHunks,
+          },
+        ],
+      };
+      vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+      vi.spyOn(apiClient, 'getTaskDiff').mockResolvedValue(diffResp);
+
+      await act(async () => {
+        root.render(
+          createElement(MergeGateCard, {
+            workspaceId: workspaceA.id,
+            task,
+            onMerged: () => {},
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(byId('merge-sha-trust-strip')).toBeTruthy();
+      await act(async () => {
+        byId('diff-file-toggle-0').click();
+      });
+      expect(byId('diff-viewer')).toBeTruthy();
+      expect(byId('unified-diff-viewer')).toBeTruthy();
+      expect(host.querySelectorAll('[data-diff-gutter="old"]').length).toBe(3);
+      expect(host.innerHTML).not.toContain('max-h-72');
+    });
+
+    it('keeps ChangesCompanionDrawer working-tree integration green via UnifiedDiffViewer', async () => {
+      const changesResp: WorkspaceGitChangesResponse = {
+        workspaceId: workspaceA.id,
+        cwd: workspaceA.repoPath,
+        branch: 'main',
+        headSha: 'abc1234',
+        clean: false,
+        totalAdditions: 1,
+        totalDeletions: 0,
+        truncated: false,
+        generatedAt: TS,
+        files: [
+          {
+            path: 'src/a.ts',
+            status: 'modified',
+            staged: false,
+            isBinary: false,
+            additions: 1,
+            deletions: 0,
+            hunks: [
+              {
+                header: '@@ -1,1 +1,2 @@',
+                lines: [{ kind: 'add', newLineNumber: 2, oldLineNumber: null, content: 'const x = 1;' }],
+              },
+            ],
+          },
+        ],
+      };
+      vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockResolvedValue(changesResp);
+      useAppStore.setState({ changesDrawerOpen: true, companionDrawerTab: 'changes' });
+
+      await act(async () => {
+        root.render(createElement(ChangesCompanionDrawer));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Single file with inline hunks auto-expands on load using shared UnifiedDiffViewer
+      expect(byId('unified-diff-viewer')).toBeTruthy();
+      expect(host.querySelectorAll('[data-diff-gutter="old"]').length).toBe(1);
+      // Clicking toggles collapse cleanly
+      await act(async () => {
+        byId('changes-file-src/a.ts').querySelector('button')?.click();
+      });
+      expect(host.querySelector('[data-testid="unified-diff-viewer"]')).toBeNull();
+    });
+  });
+});

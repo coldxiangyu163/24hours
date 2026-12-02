@@ -5,6 +5,7 @@ import type {
   WorkspaceGitCommitDiffUnavailableReason,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
+import { UnifiedDiffViewer } from '../common/UnifiedDiffViewer';
 
 function ownGet<T>(record: Record<string, T> | undefined, key: string): T | undefined {
   return record && Object.hasOwn(record, key) ? record[key] : undefined;
@@ -199,54 +200,13 @@ export function GitDiffFileList({
                     {t('panes.changes.noHunks')}
                   </div>
                 ) : (
-                  <>
-                    {isSingleFileTruncated && (
-                      <div className="border-b border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1 text-[0.625rem] text-amber-700 dark:text-amber-300">
-                        {t('panes.commits.fileTruncatedNotice')}
-                      </div>
-                    )}
-                    <div className="overflow-x-auto font-mono-code text-[0.6875rem] leading-[1.45]">
-                      {file.hunks.map((hunk, hIdx) => (
-                        <div key={`${file.path}-h-${hIdx}`}>
-                          <div className="bg-[var(--bg-elevated)]/70 px-2.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
-                            {hunk.header}
-                          </div>
-                          {hunk.lines.map((line, lIdx) => {
-                            const rowClass =
-                              line.kind === 'add'
-                                ? 'bg-emerald-500/[0.11] text-emerald-800 dark:text-emerald-200'
-                                : line.kind === 'del'
-                                  ? 'bg-rose-500/[0.11] text-rose-800 dark:text-rose-200'
-                                  : line.kind === 'meta'
-                                    ? 'text-[var(--text-muted)]'
-                                    : 'text-[var(--text-secondary)]';
-                            const prefix =
-                              line.kind === 'add'
-                                ? '+'
-                                : line.kind === 'del'
-                                  ? '-'
-                                  : ' ';
-                            return (
-                              <div
-                                key={`${file.path}-${hIdx}-${lIdx}`}
-                                className={`flex px-2 ${
-                                  wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
-                                } ${rowClass}`}
-                              >
-                                <span className="tabular-nums mr-2 inline-block w-7 shrink-0 select-none text-right text-[0.625rem] text-[var(--text-faint)]">
-                                  {line.newLineNumber ?? line.oldLineNumber ?? ''}
-                                </span>
-                                <span className="mr-1 select-none text-[var(--text-muted)]">
-                                  {prefix}
-                                </span>
-                                <span className="min-w-0 flex-1">{line.content}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
-                  </>
+                  <UnifiedDiffViewer
+                    hunks={file.hunks}
+                    fileKey={file.path}
+                    wrapLines={wrapLines}
+                    truncated={isSingleFileTruncated}
+                    truncatedMessage={t('panes.commits.fileTruncatedNotice')}
+                  />
                 )}
               </div>
             )}
