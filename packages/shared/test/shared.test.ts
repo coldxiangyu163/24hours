@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
@@ -1611,7 +1614,7 @@ describe('@24hours/shared contracts', () => {
     }
   });
 
-  it('embeds reachable-blocker review boundaries and concise handoff discipline into default Squad templates', () => {
+  it('embeds reachable-blocker review boundaries, concise handoff discipline, and Proportional Effort guidance into default Squad templates and SKILL.md', () => {
     const templates = [DEFAULT_SQUAD_TEMPLATE, SQUAD_DUAL_REVIEW_TEMPLATE];
     for (const template of templates) {
       const devPanes = template.panes.filter((p) => p.role === 'dev');
@@ -1625,6 +1628,8 @@ describe('@24hours/shared contracts', () => {
       for (const dev of devPanes) {
         expect(dev.systemPrompt).toContain('minimal safe implementation');
         expect(dev.systemPrompt).toContain('escalate to Advisor');
+        expect(dev.systemPrompt).toContain('Proportional Effort');
+        expect(dev.systemPrompt).toContain('lightweight');
       }
 
       for (const rev of reviewPanes) {
@@ -1633,6 +1638,8 @@ describe('@24hours/shared contracts', () => {
         expect(rev.systemPrompt).toContain('SHOULD/NIT');
         expect(rev.systemPrompt).toContain('unmerged commits');
         expect(rev.systemPrompt).toContain('approved');
+        expect(rev.systemPrompt).toContain('Proportional Effort');
+        expect(rev.systemPrompt).toContain('lightweight');
       }
 
       for (const adv of advisorPanes) {
@@ -1640,8 +1647,15 @@ describe('@24hours/shared contracts', () => {
         expect(adv.systemPrompt).toContain('assign');
         expect(adv.systemPrompt).toContain('rework');
         expect(adv.systemPrompt).toMatch(/filter(?:ing)?\/downgrad(?:e|ing)/i);
+        expect(adv.systemPrompt).toContain('Proportional Effort');
+        expect(adv.systemPrompt).toContain('lightweight');
       }
     }
+
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const skillMd = readFileSync(resolve(repoRoot, 'skills/24hours/SKILL.md'), 'utf8');
+    expect(skillMd).toContain('Proportional Effort');
+    expect(skillMd).toContain('lightweight');
   });
 
   it('exports install routes, error codes, and validates CLI & Skill install requests', () => {

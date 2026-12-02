@@ -24,13 +24,14 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 
 ### Shared Review Boundary & Anti-Overengineering Rules
 - **Minimal safe implementation**: Solve the task cleanly with the simplest safe design that meets acceptance criteria. Do not invent speculative parsers, multi-layer fallbacks, or abstractions outside the task scope.
+- **Proportional Effort (fast lane for lightweight tasks)**: Match implementation, testing, and review depth to change risk. For low-risk lightweight tasks (static assets/icons, copy/i18n tweaks, docs/prompts, or small style edits), skip unnecessary heavyweight ceremony (no pixel-level vector reverse-engineering of finished bitmaps, mandatory headless browsers, bloated boilerplate test suites, or multi-subagent review fan-outs) while still passing standard verification gates.
 - **Reachable blockers only**: Mark `changes_requested` ONLY for concrete defects, regressions, security/data-loss risks, or missing critical tests that are **within the task scope and reachable via normal production entrypoints** (state the exact trigger path and impact). Hand-crafted adversarial inputs without a realistic production trigger, defensive hardening ideas, or style preferences MUST be recorded as non-blocking `SHOULD`/`NIT` — if no real blocker exists, record `approved`.
 - **No compatibility with unmerged draft commits**: Never require schema migrations, config fallbacks, or backwards-compatibility glue for earlier unmerged intermediate commits on the same feature branch.
 - **Concise handoffs (what & why, not line-by-line dictation)**: Keep `assign` and `rework` briefs concise (target ~800–1,200 chars: goal, key decisions/guardrails, acceptance criteria, or verified blockers only). Let Dev own line-level implementation details.
 
 ### Dev Pane
 1. Inspect assignment and branch/worktree: `24h tasks show #N`
-2. Implement the minimal safe solution in the isolated task worktree, run workspace checks/tests, and commit all changes locally (never `git push`). If review feedback would double scope or force over-engineering, escalate to Advisor for a scope decision instead of blindly expanding complexity.
+2. Implement the minimal safe solution in the isolated task worktree, run workspace checks/tests, and commit all changes locally (never `git push`). Apply **Proportional Effort**: keep code, tests, and verification proportionate to risk (avoid pointless heavyweight replays or hundreds of lines of boilerplate assertions on static assets, docs, or small style edits). If review feedback would double scope or force over-engineering, escalate to Advisor for a scope decision instead of blindly expanding complexity.
 3. Set a concise 1-line conclusion: `24h tasks conclude #N "Summary of fix & test results"`
 4. Hand off to Reviewer:
    ```bash
@@ -43,7 +44,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    24h tasks diff #N
    24h tasks merge-preview #N --json
    ```
-2. Apply the **Review Boundary** above and record a SHA-bound verdict (daemon enforces the bounded review-round cap and auto-escalates to Advisor when exceeded). Only block (`changes_requested`) on reachable in-scope defects; note synthetic edge cases or optional hardening as non-blocking `SHOULD`/`NIT` and record `approved` when no real blocker remains:
+2. Apply the **Review Boundary** & **Proportional Effort** rules above and record a SHA-bound verdict (daemon enforces the bounded review-round cap and auto-escalates to Advisor when exceeded). For lightweight tasks (static assets/icons, copy/i18n, docs, small style edits), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Only block (`changes_requested`) on reachable in-scope defects; note synthetic edge cases or optional hardening as non-blocking `SHOULD`/`NIT` and record `approved` when no real blocker remains:
    ```bash
    24h tasks review #N approved "Verified diff and tests; no reachable blockers." --sha <headSha>
    # or
@@ -64,6 +65,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 2. Act as the unified intake entrypoint with a **strict merge-before-next serial lane**: receive new user requirements or patrol findings in `inbox`, inspect the codebase, split/merge/prioritize tasks, and assign clear, **concise** work to Dev (this lazily provisions the task worktree and moves the task to `active`):
    - **Never preempt an in-flight task or branch off stale `main`**: do NOT interrupt a `working` Dev pane and do NOT dispatch a new task while another task is still in `active`, `review`, or unmerged `ready` (unless a human explicitly requests an interrupt). Higher-priority arrivals simply jump to the front of the `inbox` queue and start only after the current task is merged into local `main` (`done`), ensuring every new worktree branches off the latest `main` without overlapping conflicts.
    - **Keep `assign` / `rework` briefs concise (~800–1,200 chars)**: state scope, key architectural decisions/guardrails, and acceptance criteria (or verified blockers only). Do NOT dictate line-by-line code, helper names, or exhaustive synthetic test matrices — let Dev own implementation details.
+   - **Mark lightweight tasks for Proportional Effort**: when dispatching low-risk tasks (static assets/icons, copy/i18n tweaks, docs/prompts, small style edits), explicitly label them as lightweight and avoid adding over-engineered requirements (such as pixel-level pure-vector tracing when a finished bitmap exists, mandatory headless browsers, or bloated boilerplate tests).
    - **Merge locally before picking up the next task**: when `mergeAuthority` is `advisor` or `either`, run `24h tasks merge #N --sha <headSha> --cleanup` (never `git push`) immediately after review verification passes, then dispatch the next `inbox` task. When `mergeAuthority` is `human`, keep the next task in `inbox` until the human merges the `ready` task into `main`.
    ```bash
    24h handoff dev "Pick up #N: <concise goal, guardrails & acceptance criteria>" --task #N --kind assign

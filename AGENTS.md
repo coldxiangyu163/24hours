@@ -23,6 +23,14 @@ pnpm typecheck && pnpm test && pnpm build
 - `pnpm test` builds `@24hours/shared` and runs the full Vitest suite across `shared`, `daemon`, `cli`, `renderer`, and `electron`.
 - `pnpm build` compiles all 5 packages (`shared`, `daemon`, `cli`, `renderer`, `electron`).
 
+## Proportional Effort（按比例投入）
+
+Match implementation, test, and review effort to change risk. For low-risk lightweight tasks (static assets/icons, copy/i18n tweaks, docs/prompts, or small styling edits):
+
+- **Minimal safe diff & tests**: Reuse existing files and test suites with the minimum necessary assertions; avoid hundreds of lines of boilerplate tests, pixel-level vector reverse-engineering when a finished bitmap exists, or pointless heavyweight environment/browser replays.
+- **Fast read-only review**: Reviewers perform a direct, concise check of the diff and verification evidence without spawning multiple subagents or heavyweight end-to-end rehearsals.
+- **Hard guardrails remain unchanged**: Always run the full 5-package verification gate (`pnpm typecheck && pnpm test && pnpm build`), work strictly inside the isolated task worktree, never touch the host `24hours` process, and never run `git push`.
+
 ## Self-Hosting & Safety Guardrails
 
 1. **NEVER touch the host `24hours` process**:
