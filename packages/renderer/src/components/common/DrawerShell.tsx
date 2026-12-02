@@ -35,6 +35,7 @@ export interface DrawerShellProps {
   autoFocus?: boolean;
   trapFocus?: boolean;
   restoreFocus?: boolean;
+  focusSyncKey?: unknown;
   respectWindowsTitlebarOffset?: boolean;
   closeOnBackdropClick?: boolean;
   onBackdropPointerDown?: (e: ReactPointerEvent<HTMLElement>) => void;
@@ -60,9 +61,10 @@ export function DrawerShell({
   dirty,
   side = 'right',
   initialFocusRef,
-  autoFocus = false,
-  trapFocus = false,
+  autoFocus = true,
+  trapFocus = true,
   restoreFocus = true,
+  focusSyncKey,
   respectWindowsTitlebarOffset = true,
   closeOnBackdropClick = true,
   onBackdropPointerDown,
@@ -92,6 +94,7 @@ export function DrawerShell({
     initialFocusRef,
     autoFocus,
     restoreFocus,
+    focusSyncKey,
   });
 
   if (!open) return null;
@@ -124,49 +127,51 @@ export function DrawerShell({
   };
 
   return (
-    <div
-      ref={containerRef}
-      data-testid={testId}
-      data-overlay-role="drawer"
-      data-dirty={dirty !== undefined ? (dirty ? 'true' : 'false') : undefined}
-      data-win-titlebar-overlay-offset={
-        respectWindowsTitlebarOffset ? (offsetTop ? 'top' : 'none') : undefined
-      }
-      role={blocking ? 'dialog' : undefined}
-      aria-modal={blocking ? 'true' : undefined}
-      aria-label={ariaLabel}
-      aria-labelledby={ariaLabelledBy}
-      tabIndex={autoFocus || trapFocus ? -1 : undefined}
-      onKeyDown={handleKeyDown}
-      onPointerDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onBackdropPointerDown?.(e);
+    <>
+      <div
+        ref={containerRef}
+        data-testid={testId}
+        data-overlay-role="drawer"
+        data-dirty={dirty !== undefined ? (dirty ? 'true' : 'false') : undefined}
+        data-win-titlebar-overlay-offset={
+          respectWindowsTitlebarOffset ? (offsetTop ? 'top' : 'none') : undefined
         }
-      }}
-      onMouseDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        onBackdropMouseDown?.(e);
-        if (!e.defaultPrevented && closeOnBackdropClick) {
-          requestClose();
-        }
-      }}
-      className={`fixed z-40 flex ${side === 'left' ? 'justify-start' : 'justify-end'} bg-black/45 backdrop-blur-[1px] outline-none ${positioningClass} ${
-        backdropClassName ?? ''
-      }`}
-    >
-      <aside
-        className={
-          panelClassName ??
-          `@container flex h-full min-w-0 flex-col bg-[var(--bg-surface)] shadow-2xl ${
-            side === 'left'
-              ? 'border-r border-[var(--border-default)]'
-              : 'border-l border-[var(--border-default)]'
-          }`
-        }
+        role={blocking ? 'dialog' : undefined}
+        aria-modal={blocking ? 'true' : undefined}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        tabIndex={autoFocus || trapFocus ? -1 : undefined}
+        onKeyDown={handleKeyDown}
+        onPointerDown={(e) => {
+          if (e.target === e.currentTarget) {
+            onBackdropPointerDown?.(e);
+          }
+        }}
+        onMouseDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          onBackdropMouseDown?.(e);
+          if (!e.defaultPrevented && closeOnBackdropClick) {
+            requestClose();
+          }
+        }}
+        className={`fixed z-40 flex ${side === 'left' ? 'justify-start' : 'justify-end'} bg-black/45 backdrop-blur-[1px] outline-none ${positioningClass} ${
+          backdropClassName ?? ''
+        }`}
       >
-        {children}
-      </aside>
+        <aside
+          className={
+            panelClassName ??
+            `@container flex h-full min-w-0 flex-col bg-[var(--bg-surface)] shadow-2xl ${
+              side === 'left'
+                ? 'border-r border-[var(--border-default)]'
+                : 'border-l border-[var(--border-default)]'
+            }`
+          }
+        >
+          {children}
+        </aside>
+      </div>
       {overlayChildren}
-    </div>
+    </>
   );
 }

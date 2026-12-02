@@ -165,6 +165,7 @@ export function ModalShell({
         aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}
         aria-busy={ariaBusy ? true : undefined}
+        tabIndex={-1}
         onCompositionStart={() => {
           imeComposingRef.current = true;
         }}

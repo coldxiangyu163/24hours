@@ -76,19 +76,19 @@ export function trapFocusWithin(
 
   if (!active || !container.contains(active)) {
     event.preventDefault();
-    (event.shiftKey ? last : first).focus({ preventScroll: true });
+    (event.shiftKey ? last : first).focus();
     return true;
   }
 
   if (event.shiftKey && (active === first || active === container)) {
     event.preventDefault();
-    last.focus({ preventScroll: true });
+    last.focus();
     return true;
   }
 
   if (!event.shiftKey && active === last) {
     event.preventDefault();
-    first.focus({ preventScroll: true });
+    first.focus();
     return true;
   }
 
@@ -320,6 +320,14 @@ export function useOverlayLayer({
         active !== document.documentElement &&
         !(container && container.contains(active));
       if (movedElsewhere) return;
+      // If another overlay remains open (e.g. CommandPalette opened TaskDetailDrawer),
+      // only restore focus if the opener belongs to the currently topmost overlay.
+      if (overlayStack.length > 0) {
+        const topContainer = overlayStack[overlayStack.length - 1]!.getContainer();
+        if (!topContainer || !topContainer.contains(opener)) {
+          return;
+        }
+      }
       opener.focus({ preventScroll: true });
     };
   }, [open, containerRef]);

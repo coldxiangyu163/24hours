@@ -6,10 +6,13 @@ import { act, createElement, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Task, WorkspaceConfig } from '@24hours/shared';
+import { apiClient } from '../src/api/client';
+import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { TransferTaskModal } from '../src/components/board/TransferTaskModal';
 import { DrawerShell } from '../src/components/common/DrawerShell';
 import { ModalShell } from '../src/components/common/ModalShell';
 import { getOverlayStackDepth } from '../src/components/common/overlayStack';
+import { CommandPalette } from '../src/components/layout/CommandPalette';
 import { ConfirmDialog } from '../src/components/layout/ConfirmDialog';
 import { ShortcutsAboutModal } from '../src/components/layout/ShortcutsAboutModal';
 import { PatrolModal } from '../src/components/patrols/PatrolModal';
@@ -308,19 +311,206 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     const btn3 = host.querySelector<HTMLButtonElement>('[data-testid="btn-3"]')!;
     expect(document.activeElement).toBe(btn2);
 
-    // Shift+Tab from first wraps to last
+    // Shift+Tab from first wraps to last without preventScroll so scrolled lists reveal focused items
+    const lastFocusSpy = vi.spyOn(btn3, 'focus');
+    const firstFocusSpy = vi.spyOn(btn1, 'focus');
     act(() => btn1.focus());
+    firstFocusSpy.mockClear();
     fireKey(btn1, 'Tab', { shiftKey: true });
     expect(document.activeElement).toBe(btn3);
+    expect(lastFocusSpy).toHaveBeenCalledWith();
 
-    // Tab from last wraps to first
+    // Tab from last wraps to first without preventScroll
     fireKey(btn3, 'Tab');
     expect(document.activeElement).toBe(btn1);
+    expect(firstFocusSpy).toHaveBeenCalledWith();
 
     // Escape closes and restores focus to trigger
     fireKey(btn1, 'Escape');
     expect(host.querySelector('[data-testid="trap-modal"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('prevents closing CommandPalette from leaking focus back behind a newly-opened DrawerShell', () => {
+    const ws = makeWorkspace('ws-leak', 'Leak Guard');
+    const task: Task = { ...makeTask('t-leak', ws.id), seq: 49, title: 'Overlay focus task' };
+    useAppStore.setState({
+      locale: 'en',
+      activeView: 'board',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws],
+      tasks: [task],
+      selectedTaskId: null,
+    });
+    if (!Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = vi.fn();
+    }
+
+    function PaletteToDrawerHarness({ drawerAutoFocus }: { drawerAutoFocus: boolean }) {
+      const [paletteOpen, setPaletteOpen] = useState(false);
+      const selectedTaskId = useAppStore((s) => s.selectedTaskId);
+      const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+      return createElement(
+        'div',
+        null,
+        createElement('input', {
+          type: 'text',
+          'data-testid': 'bg-quick-input',
+        }),
+        createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'open-palette',
+            onClick: () => setPaletteOpen(true),
+          },
+          'Palette',
+        ),
+        createElement(CommandPalette, {
+          open: paletteOpen,
+          onClose: () => setPaletteOpen(false),
+          onNewTask: vi.fn(),
+          onNewPatrol: vi.fn(),
+        }),
+        createElement(
+          DrawerShell,
+          {
+            open: Boolean(selectedTaskId),
+            onClose: () => setSelectedTaskId(null),
+            autoFocus: drawerAutoFocus,
+            testId: 'opened-drawer',
+          },
+          createElement('button', { type: 'button', 'data-testid': 'drawer-btn' }, 'Inside Drawer'),
+        ),
+      );
+    }
+
+    // Even when the newly opened drawer does NOT autoFocus (so activeElement is document.body),
+    // closing CommandPalette MUST NOT restore focus to bg-quick-input behind the drawer.
+    act(() => root.render(createElement(PaletteToDrawerHarness, { drawerAutoFocus: false })));
+    const bgInput = host.querySelector<HTMLInputElement>('[data-testid="bg-quick-input"]')!;
+    const openPaletteBtn = host.querySelector<HTMLButtonElement>('[data-testid="open-palette"]')!;
+    act(() => {
+      bgInput.focus();
+      openPaletteBtn.click();
+    });
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="command-palette-input"]'));
+
+    const taskItem = host.querySelector<HTMLButtonElement>('[data-testid="command-item-task-t-leak"]')!;
+    act(() => taskItem.click());
+    expect(host.querySelector('[data-testid="command-palette"]')).toBeNull();
+    expect(host.querySelector('[data-testid="opened-drawer"]')).not.toBeNull();
+    expect(document.activeElement).not.toBe(bgInput);
+  });
+
+  it('renders DrawerShell overlayChildren outside backdrop-blur/offset wrapper on Windows to avoid double top offset', () => {
+    const prevBridge = window.twentyFourHours;
+    window.twentyFourHours = { isElectron: true, platform: 'win32' } as typeof window.twentyFourHours;
+    try {
+      act(() => {
+        useAppStore.setState({ windowFullScreen: false });
+        root.render(
+          createElement(
+            DrawerShell,
+            {
+              open: true,
+              onClose: vi.fn(),
+              testId: 'win-drawer',
+              overlayChildren: createElement(ConfirmDialog, {
+                open: true,
+                manageFocus: true,
+                title: 'Discard draft?',
+                description: 'Confirm discard',
+                onConfirm: vi.fn(),
+                onCancel: vi.fn(),
+              }),
+            },
+            createElement('div', null, 'Drawer Header & Body'),
+          ),
+        );
+      });
+
+      const drawer = host.querySelector<HTMLElement>('[data-testid="win-drawer"]')!;
+      const confirm = host.querySelector<HTMLElement>('[data-testid="confirm-dialog"]')!;
+      expect(drawer).not.toBeNull();
+      expect(confirm).not.toBeNull();
+      // ConfirmDialog MUST NOT be nested inside the backdrop-blur/win-drawer-overlay-offset drawer wrapper
+      expect(drawer.contains(confirm)).toBe(false);
+      expect(drawer.dataset.winTitlebarOverlayOffset).toBe('top');
+      expect(confirm.dataset.winTitlebarOverlayOffset).toBe('top');
+      expect(drawer.classList.contains('win-drawer-overlay-offset')).toBe(true);
+      expect(confirm.classList.contains('win-drawer-overlay-offset')).toBe(true);
+    } finally {
+      window.twentyFourHours = prevBridge;
+    }
+  });
+
+  it('focuses TaskDetailDrawer container on open, traps Tab inside drawer without leaking to board, and sets tabIndex=-1 on native dialog', async () => {
+    const ws = makeWorkspace('ws-drawer-trap', 'Drawer Trap');
+    const wsB = makeWorkspace('ws-drawer-other', 'Other');
+    const task = makeTask('t-trap', ws.id);
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({
+      task,
+      events: [],
+      handoffs: [],
+    });
+    useAppStore.setState({
+      locale: 'en',
+      activeView: 'board',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws, wsB],
+      tasks: [task],
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement('button', { type: 'button', 'data-testid': 'bg-board-card' }, 'Board Card'),
+          createElement(TaskDetailDrawer, {
+            task,
+            onClose: vi.fn(),
+          }),
+        ),
+      );
+      await Promise.resolve();
+    });
+
+    const drawer = host.querySelector<HTMLElement>('[data-testid="task-detail-drawer"]')!;
+    const bgCard = host.querySelector<HTMLButtonElement>('[data-testid="bg-board-card"]')!;
+    // Opens focused on the non-editable drawer container (not an input), preserving clean Mod+Shift+A
+    expect(document.activeElement).toBe(drawer);
+    expect(drawer.tabIndex).toBe(-1);
+    expect(drawer.getAttribute('data-dirty')).toBe('false');
+
+    // Shift+Tab from drawer container wraps to last focusable control INSIDE drawer (never to bgCard)
+    fireKey(drawer, 'Tab', { shiftKey: true });
+    expect(drawer.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(drawer);
+    expect(document.activeElement).not.toBe(bgCard);
+
+    // Tab from last focusable control wraps to first focusable control INSIDE drawer
+    const lastFocusable = document.activeElement as HTMLElement;
+    fireKey(lastFocusable, 'Tab');
+    expect(drawer.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(bgCard);
+
+    // Native <dialog> ModalShell (TransferTaskModal) exposes tabIndex=-1 for safe busy fallback focus
+    act(() =>
+      root.render(
+        createElement(TransferTaskModal, {
+          task,
+          targets: [wsB],
+          onTransfer: vi.fn().mockResolvedValue(undefined),
+          onClose: vi.fn(),
+        }),
+      ),
+    );
+    const dialog = host.querySelector<HTMLDialogElement>('[data-testid="transfer-task-modal"]')!;
+    expect(dialog.tabIndex).toBe(-1);
   });
 
   it('protects PatrolModal, TransferTaskModal, and ShortcutsAboutModal against IME-composing Escape events', () => {
