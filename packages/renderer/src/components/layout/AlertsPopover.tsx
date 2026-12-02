@@ -2,7 +2,11 @@ import { useEffect, useRef } from 'react';
 import { Bell, Check, CheckCheck, ExternalLink, X } from 'lucide-react';
 import type { AlertSeverity } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import {
+  getGlobalAlerts,
+  getGlobalUnackedAlertCount,
+  useAppStore,
+} from '../../store/appStore';
 import { formatRelativeTime } from '../../utils/format';
 
 const SEVERITY_DOT_CLASSES: Record<AlertSeverity, string> = {
@@ -24,11 +28,13 @@ export function AlertsPopover() {
   const open = useAppStore((s) => s.alertsPopoverOpen);
   const setOpen = useAppStore((s) => s.setAlertsPopoverOpen);
   const alerts = useAppStore((s) => s.alerts);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const ackAlert = useAppStore((s) => s.ackAlert);
   const ackAllAlerts = useAppStore((s) => s.ackAllAlerts);
-  const jumpToPane = useAppStore((s) => s.jumpToPane);
-  const setActiveView = useAppStore((s) => s.setActiveView);
-  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+  const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
 
   const popoverRef = useRef<HTMLDivElement>(null);
 
@@ -60,7 +66,9 @@ export function AlertsPopover() {
 
   if (!open) return null;
 
-  const unacked = alerts.filter((a) => !a.acknowledged);
+  const currentWorkspaceId = activeWorkspace?.id ?? activeWorkspaceId;
+  const globalAlerts = getGlobalAlerts(alerts, currentWorkspaceId, workspaceSummaries);
+  const unackedCount = getGlobalUnackedAlertCount(alerts, currentWorkspaceId, workspaceSummaries);
 
   return (
     <div
@@ -77,11 +85,11 @@ export function AlertsPopover() {
             {t('alerts.title')}
           </h3>
           <span className="tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-            {t('alerts.unreadCount', { count: unacked.length })}
+            {t('alerts.unreadCount', { count: unackedCount })}
           </span>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {unacked.length > 0 && (
+          {unackedCount > 0 && (
             <button
               type="button"
               onClick={() => void ackAllAlerts()}
@@ -103,25 +111,34 @@ export function AlertsPopover() {
       </div>
 
       <div className="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto overscroll-contain">
-        {alerts.length === 0 ? (
+        {globalAlerts.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
             {t('alerts.empty')}
           </div>
         ) : (
-          alerts.map((alert) => {
+          globalAlerts.map((alert) => {
             const severityLabel = t(SEVERITY_LABEL_KEYS[alert.severity] ?? 'alerts.severity.info');
+            const workspaceName =
+              currentWorkspaceId && alert.workspaceId !== currentWorkspaceId
+                ? workspaces.find((w) => w.id === alert.workspaceId)?.name
+                : undefined;
             return (
               <div
                 key={alert.id}
                 className={`space-y-1.5 px-3.5 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-baseline gap-2">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT_CLASSES[alert.severity]}`}
                       title={severityLabel}
                       aria-label={severityLabel}
                     />
+                    {workspaceName && (
+                      <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
+                        {workspaceName}
+                      </span>
+                    )}
                     <span className="min-w-0 wrap-anywhere text-xs font-medium text-[var(--text-primary)]">
                       {alert.title}
                     </span>
@@ -138,7 +155,11 @@ export function AlertsPopover() {
                     <button
                       type="button"
                       onClick={() => {
-                        jumpToPane(alert.paneId!);
+                        void handleNotificationTarget({
+                          workspaceId: alert.workspaceId,
+                          paneId: alert.paneId,
+                          view: 'panes',
+                        });
                         setOpen(false);
                       }}
                       className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] hover:underline"
@@ -151,8 +172,11 @@ export function AlertsPopover() {
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveView('board');
-                        setSelectedTaskId(alert.taskId!);
+                        void handleNotificationTarget({
+                          workspaceId: alert.workspaceId,
+                          taskId: alert.taskId,
+                          view: 'board',
+                        });
                         setOpen(false);
                       }}
                       className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
@@ -164,7 +188,7 @@ export function AlertsPopover() {
                   {!alert.acknowledged && (
                     <button
                       type="button"
-                      onClick={() => void ackAlert(alert.id)}
+                      onClick={() => void ackAlert(alert.id, alert.workspaceId)}
                       className="ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                     >
                       <Check className="h-3 w-3" />

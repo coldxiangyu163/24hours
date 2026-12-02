@@ -24,7 +24,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { Task, TaskAttachment, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
+import {
+  shouldEscalateReview,
+  type Task,
+  type TaskAttachment,
+  type TaskPriority,
+  type TaskSource,
+  type TaskStatus,
+} from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -176,6 +183,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
+  const handoffs = useAppStore((s) => s.handoffs);
   const alerts = useAppStore((s) => s.alerts);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
@@ -290,10 +298,32 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     };
   }, [filterOpen]);
 
+  const latestReviewRequestRoundByTaskId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const h of handoffs) {
+      if (
+        !h.taskId ||
+        typeof h.round !== 'number' ||
+        h.deliveryStatus === 'failed' ||
+        h.deliveryStatus === 'cancelled'
+      ) {
+        continue;
+      }
+      const isReviewReq =
+        h.kind === 'review_request' ||
+        (h.toRole === 'review' && h.fromRole === 'dev' && h.kind !== 'review_approved');
+      if (!isReviewReq) continue;
+      const prev = map.get(h.taskId) ?? 0;
+      if (h.round > prev) map.set(h.taskId, h.round);
+    }
+    return map;
+  }, [handoffs]);
+
   if (!activeWorkspace) return null;
 
   const devPane = activeWorkspace.panes.find((p) => p.role === 'dev');
-  const reviewPane = activeWorkspace.panes.find((p) => p.role === 'review');
+  const reviewPanes = activeWorkspace.panes.filter((p) => p.role === 'review');
+  const reviewPane = reviewPanes[0];
   const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
@@ -489,14 +519,23 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const handleQuickReview = (task: Task) => {
-    if (!reviewPane) return;
-    void handoffTask(task.id, {
-      fromPaneId: devPane?.id,
-      toPaneId: reviewPane.id,
-      kind: 'review_request',
-      message: `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`,
-      respectDraftShield: true,
-    });
+    if (reviewPanes.length === 0) return;
+    const maxRounds = task.maxReviewRounds || activeWorkspace.maxReviewRounds || 2;
+    const targets = shouldEscalateReview(task.reviewRound, maxRounds)
+      ? [reviewPanes[0]]
+      : reviewPanes;
+    const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`;
+    void Promise.all(
+      targets.map((pane) =>
+        handoffTask(task.id, {
+          fromPaneId: devPane?.id,
+          toPaneId: pane.id,
+          kind: 'review_request',
+          message,
+          respectDraftShield: true,
+        }),
+      ),
+    );
   };
 
   const handleOpenMergeGate = (task: Task) => {
@@ -989,6 +1028,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         taskActions={taskActions}
                         workspaceId={activeWorkspace.id}
                         defaultBranch={activeWorkspace.defaultBranch}
+                        reviewMode={activeWorkspace.reviewMode}
+                        activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
                         panes={activeWorkspace.panes}
                         isSelected={selectedTaskId === task.id}
                         isDragging={draggingTaskId === task.id}
@@ -1196,6 +1237,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                               taskActions={taskActions}
                               workspaceId={activeWorkspace.id}
                               defaultBranch={activeWorkspace.defaultBranch}
+                              reviewMode={activeWorkspace.reviewMode}
+                              activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
                               panes={activeWorkspace.panes}
                               isSelected={selectedTaskId === task.id}
                               isDragging={draggingTaskId === task.id}

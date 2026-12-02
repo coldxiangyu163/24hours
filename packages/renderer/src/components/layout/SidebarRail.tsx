@@ -19,7 +19,7 @@ import {
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import { getGlobalUnackedAlertCount, useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import {
   getWindowControlsOverlay,
@@ -283,7 +283,11 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     }
   }, [expandedWorkspaces]);
 
-  const unackedAlertCount = alerts.filter((a) => !a.acknowledged).length;
+  const unackedAlertCount = getGlobalUnackedAlertCount(
+    alerts,
+    selectedWorkspaceId,
+    workspaceSummaries,
+  );
   const activeReadyCount = tasks.filter((item) => !item.archived && item.status === 'ready').length;
   const enabledPatrolCount = patrols.filter((p) => p.enabled).length;
 

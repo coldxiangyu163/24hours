@@ -63,6 +63,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.card.priorityTitle': '优先级：{priority}',
   'board.card.mergedAtTitle': '已合并 @ {sha}',
   'board.card.escalatedRound': '已升级顾问 · R{round}/{max}',
+  'board.card.verdictPending': '{approved}/{total} 待其余评审',
   'board.card.verifyFailedTitle': '最近一次校验未通过',
   'board.card.verifyFailedAria': '校验未通过',
   'board.card.verifiedAtTitle': '已校验 @ {sha}',
@@ -135,6 +136,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.verdict.decision.approved': '通过',
   'board.verdict.decision.changes_requested': '要求修改',
   'board.verdict.decision.escalated': '已升级',
+  'board.verdict.decision.pending': '待评审',
   'board.verdict.option.escalated': '升级顾问',
 
   // Activity timeline actors & event types

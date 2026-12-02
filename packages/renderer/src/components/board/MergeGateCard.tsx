@@ -371,7 +371,7 @@ export function MergeGateCard({
 
   const [strategy, setStrategy] = useState<MergeStrategy>('merge');
   const [commitMessage, setCommitMessage] = useState('');
-  const [cleanupWorktree, setCleanupWorktree] = useState(false);
+  const [cleanupWorktree, setCleanupWorktree] = useState(true);
   const [allowUnverified, setAllowUnverified] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -409,6 +409,7 @@ export function MergeGateCard({
 
   useEffect(() => {
     setStrategy('merge');
+    setCleanupWorktree(true);
     setAllowUnverified(false);
     setConfirmOpen(false);
     setOptionsOpen(false);
