@@ -344,7 +344,7 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
       expect(first.message).toContain(path);
       const paste = `${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`;
 
-      // Exercise the production submit timer on a real PTY by sending within the paste-settle window.
+      // Exercise the production chunked-write + submit timer on a real PTY by sending within the paste window.
       await delay(110);
       const second = await daemon.orchestrator.sendToPane(workspaceId, paneId, {
         text: 'Check the result',
@@ -353,22 +353,32 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
       expect(second.deliveryStatus).toBe('queued');
       expect(second.deliveredAt).toBeUndefined();
       expect(daemon.store.getHandoff(second.id)?.deliveryStatus).toBe('queued');
-      expect(spy.mock.calls).toEqual([[paste]]);
+      expect(spy.mock.calls.length).toBeGreaterThanOrEqual(1);
+      expect(spy.mock.calls.every(([chunk]) => String(chunk) !== '\r')).toBe(true);
+      expect(spy.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain(second.message);
       expect(session.lastPromptSubmitAtMs).toBe(0);
 
       const expected = `${paste}\r${second.message}\r`;
       expect(await waitFor(() => readInput(pid), (input) => input === expected, 2_000)).toBe(expected);
-      expect(spy.mock.calls).toEqual([[paste], ['\r'], [second.message], ['\r']]);
-      expect(times[1].monotonicMs - times[0].monotonicMs).toBeGreaterThanOrEqual(495);
+      const written = spy.mock.calls.map(([chunk]) => String(chunk));
+      const firstEnterIdx = written.indexOf('\r');
+      expect(firstEnterIdx).toBeGreaterThan(1);
+      const pasteChunks = written.slice(0, firstEnterIdx);
+      expect(pasteChunks.join('')).toBe(paste);
+      expect(pasteChunks.every((chunk) => Buffer.byteLength(chunk, 'utf8') <= 512)).toBe(true);
+      expect(written.slice(firstEnterIdx)).toEqual(['\r', second.message, '\r']);
+      expect(times[firstEnterIdx].monotonicMs - times[firstEnterIdx - 1].monotonicMs).toBeGreaterThanOrEqual(495);
       const baseDelayMs = DEFAULT_CLI_ADAPTERS.omp.promptSubmitDelayMs ?? 40;
-      expect(times[3].monotonicMs - times[2].monotonicMs).toBeGreaterThanOrEqual(baseDelayMs - 5);
-      expect(times[2].lastSubmitAtMs).toBeGreaterThanOrEqual(times[1].epochMs);
-      expect(times[2].lastSubmitAtMs).toBeLessThanOrEqual(times[2].epochMs);
-      expect(session.lastPromptSubmitAtMs).toBeGreaterThanOrEqual(times[3].epochMs);
+      const secondWriteIdx = firstEnterIdx + 1;
+      const secondEnterIdx = firstEnterIdx + 2;
+      expect(times[secondEnterIdx].monotonicMs - times[secondWriteIdx].monotonicMs).toBeGreaterThanOrEqual(baseDelayMs - 5);
+      expect(times[secondWriteIdx].lastSubmitAtMs).toBeGreaterThanOrEqual(times[firstEnterIdx].epochMs);
+      expect(times[secondWriteIdx].lastSubmitAtMs).toBeLessThanOrEqual(times[secondWriteIdx].epochMs);
+      expect(session.lastPromptSubmitAtMs).toBeGreaterThanOrEqual(times[secondEnterIdx].epochMs);
       expect(session.lastPromptSubmitAtMs).toBeLessThanOrEqual(Date.now());
       const delivered = daemon.store.getHandoff(second.id);
       expect(delivered?.deliveryStatus).toBe('delivered');
-      expect(Date.parse(delivered!.deliveredAt!)).toBeGreaterThanOrEqual(times[2].epochMs);
+      expect(Date.parse(delivered!.deliveredAt!)).toBeGreaterThanOrEqual(times[secondWriteIdx].epochMs);
     } finally {
       spy.mockRestore();
     }
@@ -498,7 +508,7 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
       });
       expect(first.deliveryStatus).toBe('delivered');
       expect(queued.deliveryStatus).toBe('queued');
-      expect(session.submitTimer).toBeDefined();
+      expect(daemon.ptyManager.hasPendingAutomatedDeliveries(paneId)).toBe(true);
 
       const statuses: HandoffEvent['deliveryStatus'][] = [];
       let updating = false;
@@ -519,7 +529,12 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
       });
       expect(cancelled.deliveryStatus).toBe('cancelled');
       expect(statuses).toEqual(['queued', 'cancelled']);
-      expect(session.submitTimer).toBeUndefined();
+      expect(daemon.ptyManager.hasPendingAutomatedDeliveries(paneId)).toBe(false);
+      const callsAtStop = spy.mock.calls.map(([chunk]) => String(chunk));
+      expect(callsAtStop.length).toBeGreaterThanOrEqual(1);
+      expect(callsAtStop.join('').length).toBeLessThan(
+        `${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`.length,
+      );
       expect(daemon.store.getHandoff(queued.id)).toMatchObject({
         deliveryStatus: 'cancelled',
         deliveryError: 'Pane stopped',
@@ -536,7 +551,9 @@ describe('Wave 1 Bracketed Paste tracking & multiline framing', () => {
       // Waiting for the replacement's long-paste submit also covers the original timer's deadline.
       const expected = `${BRACKETED_PASTE.START}${replacement.message}${BRACKETED_PASTE.END}\r`;
       expect(await waitFor(() => readInput(replacementPid), (input) => input === expected, 2_000)).toBe(expected);
-      expect(spy.mock.calls).toEqual([[`${BRACKETED_PASTE.START}${first.message}${BRACKETED_PASTE.END}`]]);
+      // Zero additional chunks or '\r' ever leaked to the stopped PTY after stopPane.
+      expect(spy.mock.calls.map(([chunk]) => String(chunk))).toEqual(callsAtStop);
+      expect(callsAtStop).not.toContain('\r');
       expect(daemon.store.getHandoff(first.id)?.deliveryStatus).toBe('delivered');
       expect(daemon.store.getHandoff(queued.id)?.deliveryStatus).toBe('cancelled');
     } finally {

@@ -89,6 +89,9 @@ export interface DaemonServerOptions {
   silenceIdleMs?: number;
   stallCheckIntervalMs?: number;
   restartBackoffBaseMs?: number;
+  automatedWriteChunkBytes?: number;
+  automatedWriteChunkDelayMs?: number;
+  deliveryVerifyMs?: number;
   enablePatrolScheduler?: boolean;
   /** Enable automatic background scheduling for the guarded Advisor idle watchdog (default `true`). */
   enableAdvisorWatchdog?: boolean;
@@ -553,6 +556,9 @@ export async function startDaemonServer(
     silenceIdleMs: options.silenceIdleMs,
     stallCheckIntervalMs: options.stallCheckIntervalMs,
     restartBackoffBaseMs: options.restartBackoffBaseMs,
+    automatedWriteChunkBytes: options.automatedWriteChunkBytes,
+    automatedWriteChunkDelayMs: options.automatedWriteChunkDelayMs,
+    deliveryVerifyMs: options.deliveryVerifyMs,
     shortTmpDirManager,
     callbacks: {
       onData: (ev) => {

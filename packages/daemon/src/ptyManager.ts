@@ -614,6 +614,196 @@ export function formatAutomatedPtyPayload(text: string, bracketedPasteEnabled: b
 }
 
 const MAX_PROMPT_SUBMIT_DELAY_MS = 500;
+const AGY_MAX_PROMPT_SUBMIT_DELAY_MS = 900;
+
+export const DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES = 512;
+export const AGY_DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES = 384;
+export const DEFAULT_AUTOMATED_WRITE_CHUNK_DELAY_MS = 4;
+export const DEFAULT_DELIVERY_VERIFY_MS = 2_500;
+export const MAX_DEGRADED_POINTER_BYTES = 300;
+
+/**
+ * Splits a formatted automated PTY payload into UTF-8 byte-bounded chunks without tearing
+ * Bracketed Paste markers (`\x1b[200~` / `\x1b[201~`), CRLF pairs, or multibyte UTF-8 / surrogate pairs.
+ */
+export function splitAutomatedPtyPayload(
+  payload: string,
+  maxChunkBytes: number = DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES,
+): string[] {
+  const effectiveMax = Math.max(16, Math.floor(maxChunkBytes));
+  if (Buffer.byteLength(payload, 'utf8') <= effectiveMax) {
+    return [payload];
+  }
+
+  const chunks: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+
+  let i = 0;
+  while (i < payload.length) {
+    let token: string;
+    if (payload.startsWith(BRACKETED_PASTE.START, i)) {
+      token = BRACKETED_PASTE.START;
+      i += BRACKETED_PASTE.START.length;
+    } else if (payload.startsWith(BRACKETED_PASTE.END, i)) {
+      token = BRACKETED_PASTE.END;
+      i += BRACKETED_PASTE.END.length;
+    } else if (payload[i] === '\r' && payload[i + 1] === '\n') {
+      token = '\r\n';
+      i += 2;
+    } else {
+      const cp = payload.codePointAt(i)!;
+      const unitLen = cp > 0xffff ? 2 : 1;
+      token = payload.slice(i, i + unitLen);
+      i += unitLen;
+    }
+
+    const tokenBytes = Buffer.byteLength(token, 'utf8');
+    if (current.length > 0 && currentBytes + tokenBytes > effectiveMax) {
+      chunks.push(current);
+      current = token;
+      currentBytes = tokenBytes;
+    } else {
+      current += token;
+      currentBytes += tokenBytes;
+    }
+  }
+
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks.length > 0 ? chunks : [payload];
+}
+
+function sliceUtf8ByBytes(input: string, maxBytes: number): string {
+  if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input;
+  let out = '';
+  let bytes = 0;
+  for (let i = 0; i < input.length; ) {
+    const cp = input.codePointAt(i)!;
+    const unitLen = cp > 0xffff ? 2 : 1;
+    const ch = input.slice(i, i + unitLen);
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+    i += unitLen;
+  }
+  return out;
+}
+
+/**
+ * Resolves the safe fallback handoff file path under `<dataDir>/handoffs/<handoffId>.md`.
+ */
+export function resolveHandoffFallbackFilePath(dataDir: string, handoffId: string): string {
+  const handoffsDir = join(resolve(dataDir), 'handoffs');
+  const safeId = sanitizePathSegment(handoffId.trim() || 'handoff').slice(0, 128) || 'handoff';
+  const targetPath = resolve(handoffsDir, `${safeId}.md`);
+  const prefix = handoffsDir.endsWith(sep) ? handoffsDir : `${handoffsDir}${sep}`;
+  const normalizedTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+  const normalizedPrefix = process.platform === 'win32' ? prefix.toLowerCase() : prefix;
+  if (!normalizedTarget.startsWith(normalizedPrefix)) {
+    throw new Error(`Refusing to persist handoff fallback outside ${handoffsDir}`);
+  }
+  return targetPath;
+}
+
+/**
+ * Persists the complete original handoff message to `<dataDir>/handoffs/<handoffId>.md`
+ * for single-line degraded pointer recovery.
+ */
+export function persistHandoffFallbackFile(
+  dataDir: string,
+  handoffId: string,
+  content: string,
+): string {
+  const targetPath = resolveHandoffFallbackFilePath(dataDir, handoffId);
+  mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+  writeFileSync(targetPath, content, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try {
+      chmodSync(targetPath, 0o600);
+    } catch {
+      // ignore chmod errors on filesystems that do not support POSIX modes
+    }
+  }
+  return targetPath;
+}
+
+/**
+ * Builds a guaranteed single-line, newline-free pointer prompt (`<= 300` UTF-8 bytes)
+ * referencing the persisted fallback handoff file so dropped bracketed pastes can wake the pane.
+ */
+export function buildDegradedHandoffPointerPrompt(options: {
+  handoffId: string;
+  filePath: string;
+  taskId?: string;
+}): string {
+  const safePath = options.filePath.replace(/[\r\n]+/g, ' ').trim();
+  const safeHandoffId = options.handoffId.replace(/[\r\n]+/g, '').trim() || 'handoff';
+  const safeTaskId = options.taskId?.replace(/[\r\n]+/g, '').trim();
+  const taskPart = safeTaskId ? ` (${safeTaskId})` : '';
+
+  const candidates = [
+    `[24h handoff ${safeHandoffId}${taskPart}] Previous paste dropped. Read and act on full instructions in: ${safePath}`,
+    `[24h ${safeHandoffId}] Read full handoff: ${safePath}`,
+    `Read handoff: ${safePath}`,
+  ];
+  for (const candidate of candidates) {
+    if (Buffer.byteLength(candidate, 'utf8') <= MAX_DEGRADED_POINTER_BYTES) {
+      return candidate;
+    }
+  }
+  return sliceUtf8ByBytes(candidates[candidates.length - 1]!, MAX_DEGRADED_POINTER_BYTES);
+}
+
+const PURE_CLOCK_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
+const ALPHA_NUM_RE = /[\p{L}\p{N}]/u;
+
+/**
+ * Determines whether visible PTY output (already stripped of ANSI escapes) represents
+ * substantive non-echo agent output rather than TUI border/clock redraws or terminal echo
+ * of the submitted prompt itself.
+ */
+export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: string): boolean {
+  if (!visibleChunk) return false;
+  const normSubmitted = stripAnsi(submittedText)
+    .replaceAll(BRACKETED_PASTE.START, '')
+    .replaceAll(BRACKETED_PASTE.END, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const cleanedLines: string[] = [];
+  for (const rawLine of visibleChunk.split(/\r?\n/)) {
+    const cleaned = rawLine
+      .replace(/^[>❯$#%│┃|•·\s]+/, '')
+      .replace(/[│┃|\s]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) continue;
+    if (!ALPHA_NUM_RE.test(cleaned)) continue;
+    if (PURE_CLOCK_RE.test(cleaned)) continue;
+    cleanedLines.push(cleaned);
+  }
+
+  if (cleanedLines.length === 0) return false;
+  if (!normSubmitted) return true;
+
+  // Soft-wrapped echo across multiple rows
+  const joined = cleanedLines.join(' ');
+  if (normSubmitted.includes(joined)) return false;
+
+  for (const line of cleanedLines) {
+    if (normSubmitted.includes(line)) continue;
+    if (line.endsWith('...') || line.endsWith('…')) {
+      const core = line.replace(/(?:\.\.\.|…)+$/, '').trim();
+      if (core.length > 0 && normSubmitted.includes(core)) continue;
+    }
+    return true;
+  }
+
+  return false;
+}
 
 /** Time to let a paste settle before sending the automated Enter key. */
 export function computePromptSubmitDelayMs({
@@ -634,14 +824,22 @@ export function computePromptSubmitDelayMs({
   const extraBytes = Math.max(0, Buffer.byteLength(text, 'utf8') - byteThreshold);
   if (!bracketedMultiline && extraBytes === 0) return baseDelayMs;
 
+  const maxDelayMs =
+    adapterId === 'agy' ? AGY_MAX_PROMPT_SUBMIT_DELAY_MS : MAX_PROMPT_SUBMIT_DELAY_MS;
+
   let minimumDelayMs = baseDelayMs;
   if (bracketedPasteEnabled) {
-    const pasteMinimumMs = adapterId === 'omp' || adapterId === 'pi' ? 150 : 80;
+    const pasteMinimumMs =
+      adapterId === 'agy'
+        ? 220
+        : adapterId === 'omp' || adapterId === 'pi'
+          ? 150
+          : 80;
     minimumDelayMs = Math.max(baseDelayMs, pasteMinimumMs);
   }
 
   let delayMs = minimumDelayMs + Math.ceil(extraBytes / 32);
-  if (bracketedMultiline && delayMs < MAX_PROMPT_SUBMIT_DELAY_MS) {
+  if (bracketedMultiline && delayMs < maxDelayMs) {
     let lineBreaks = 0;
     for (let i = 0; i < text.length; i++) {
       const char = text[i];
@@ -651,7 +849,7 @@ export function computePromptSubmitDelayMs({
     }
     delayMs += (lineBreaks - 1) * 4;
   }
-  return Math.min(MAX_PROMPT_SUBMIT_DELAY_MS, delayMs);
+  return Math.min(maxDelayMs, delayMs);
 }
 
 /**
@@ -887,6 +1085,27 @@ export interface AutomatedSendUpdate {
   deliveryError?: string | null;
 }
 
+export interface DeliveryFallbackRetryInfo {
+  workspaceId: string;
+  paneId: string;
+  paneName: string;
+  handoffId: string;
+  taskId?: string;
+  fallbackPath: string;
+  pointerPrompt: string;
+}
+
+export interface DeliveryUnacknowledgedInfo {
+  workspaceId: string;
+  paneId: string;
+  paneName: string;
+  handoffId: string;
+  taskId?: string;
+  fallbackPath?: string;
+  waitMs: number;
+  reason: string;
+}
+
 interface PendingDelivery {
   handoffId: string;
   paneId: string;
@@ -904,7 +1123,32 @@ interface PendingDelivery {
   update?: AutomatedSendUpdate;
   publishingUpdate?: boolean;
   deferredUpdates?: AutomatedSendUpdate[];
+  isDegradedFallback?: boolean;
+  fallbackPath?: string;
+  originalPending?: PendingDelivery;
   onUpdate: (update: AutomatedSendUpdate) => void;
+  onFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
+  onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
+}
+
+interface ActiveAutomatedWrite {
+  pending: PendingDelivery;
+  proc: NodePty.IPty;
+  chunks: string[];
+  nextChunkIndex: number;
+  submitDelayMs?: number;
+  preDeliveryStatus: PaneStatus;
+  echoText: string;
+  chunkTimer?: NodeJS.Timeout;
+}
+
+interface DeliveryVerificationState {
+  pending: PendingDelivery;
+  proc: NodePty.IPty;
+  attempt: 'primary' | 'fallback';
+  fallbackPath?: string;
+  echoReference: string;
+  timer: NodeJS.Timeout;
 }
 
 type PaneDimensions = Pick<PaneRuntimeState, 'cols' | 'rows'>;
@@ -945,8 +1189,10 @@ interface PaneSession {
   restartTimer?: NodeJS.Timeout;
   stoppedQueueFlushTimer?: NodeJS.Timeout;
   sessionCaptureTimer?: NodeJS.Timeout;
+  activeWrite?: ActiveAutomatedWrite;
   submitTimer?: NodeJS.Timeout;
   activeSubmitPending?: PendingDelivery;
+  deliveryVerification?: DeliveryVerificationState;
   drainingDeliveries?: NodePty.IPty;
   pendingDeliveries: Set<PendingDelivery>;
   submitQueue: Set<PendingDelivery>;
@@ -992,6 +1238,8 @@ export interface PtyManagerCallbacks {
     paneName: string;
     detail?: string;
   }) => void;
+  onDeliveryFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
+  onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
 }
 
 export interface PtyManagerOptions {
@@ -1005,6 +1253,12 @@ export interface PtyManagerOptions {
   resizeRedrawGraceMs?: number;
   stallCheckIntervalMs?: number;
   restartBackoffBaseMs?: number;
+  /** Override per-chunk byte limit for controlled automated PTY writes (defaults to 512B; 384B for agy). */
+  automatedWriteChunkBytes?: number;
+  /** Override inter-chunk yield delay in ms for controlled automated PTY writes (defaults to 4ms). */
+  automatedWriteChunkDelayMs?: number;
+  /** Override post-submit verification window in ms before 1x degraded fallback retry (defaults to 2500ms; <=0 disables). */
+  deliveryVerifyMs?: number;
   platform?: NodeJS.Platform;
   gitShimOptions?: EnsureGitShimOptions;
   shortTmpDirManager?: ShortTmpDirManager;
@@ -1026,6 +1280,8 @@ export interface AutomatedSendOptions {
   deliveryMode?: PaneDeliveryMode | 'queue';
   idleTimeoutMs?: number;
   onUpdate: (update: AutomatedSendUpdate) => void;
+  onFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
+  onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
 }
 
 export interface ResolvedPaneSpawnSpec {
@@ -1597,6 +1853,9 @@ export class PtyManager {
   private readonly silenceIdleMs: number;
   private readonly resizeRedrawGraceMs: number;
   private readonly restartBackoffBaseMs: number;
+  private readonly automatedWriteChunkBytes?: number;
+  private readonly automatedWriteChunkDelayMs: number;
+  private readonly deliveryVerifyMs: number;
   private readonly callbacks: PtyManagerCallbacks;
   private readonly sessions = new Map<string, PaneSession>();
   private readonly worktreeRemovalLocks = new Set<{ paths: readonly string[]; removing: boolean }>();
@@ -1614,6 +1873,18 @@ export class PtyManager {
     this.silenceIdleMs = options.silenceIdleMs ?? DEFAULT_SILENCE_IDLE_MS;
     this.resizeRedrawGraceMs = options.resizeRedrawGraceMs ?? RESIZE_REDRAW_GRACE_MS;
     this.restartBackoffBaseMs = options.restartBackoffBaseMs ?? DEFAULT_RESTART_BACKOFF_BASE_MS;
+    this.automatedWriteChunkBytes =
+      options.automatedWriteChunkBytes !== undefined
+        ? Math.max(16, Math.floor(options.automatedWriteChunkBytes))
+        : undefined;
+    this.automatedWriteChunkDelayMs =
+      options.automatedWriteChunkDelayMs !== undefined
+        ? Math.max(0, Math.floor(options.automatedWriteChunkDelayMs))
+        : DEFAULT_AUTOMATED_WRITE_CHUNK_DELAY_MS;
+    this.deliveryVerifyMs =
+      options.deliveryVerifyMs !== undefined
+        ? Math.max(0, Math.floor(options.deliveryVerifyMs))
+        : DEFAULT_DELIVERY_VERIFY_MS;
     this.callbacks = options.callbacks ?? {};
 
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
@@ -1870,7 +2141,7 @@ export class PtyManager {
     return Boolean(session && session.ptyProcess && session.state.status !== 'exited');
   }
 
-  /** Returns true when this pane has any queued/deferred automated deliveries or an in-flight submit timer. */
+  /** Returns true when this pane has any queued/deferred automated deliveries or an in-flight chunked write / submit timer. */
   hasPendingAutomatedDeliveries(paneId: string): boolean {
     const session = this.sessions.get(paneId);
     if (!session) return false;
@@ -1878,6 +2149,7 @@ export class PtyManager {
       session.pendingDeliveries.size > 0 ||
       session.submitQueue.size > 0 ||
       session.stoppedQueue.length > 0 ||
+      Boolean(session.activeWrite) ||
       Boolean(session.submitTimer)
     );
   }
@@ -2377,6 +2649,15 @@ export class PtyManager {
         session.trustPromptAlerted = false;
         session.recentCleanText = '';
       }
+    }
+
+    if (
+      status === 'working' ||
+      status === 'waiting_input' ||
+      status === 'blocked' ||
+      status === 'exited'
+    ) {
+      this.clearDeliveryVerification(session);
     }
 
     if (status === 'exited') {
@@ -3106,6 +3387,20 @@ export class PtyManager {
       return;
     }
 
+    let suppressedPasteEcho = false;
+    if (session.deliveryVerification) {
+      if (isSubstantiveNonEchoOutput(visible, session.deliveryVerification.echoReference)) {
+        this.clearDeliveryVerification(session);
+      } else {
+        suppressedPasteEcho = true;
+      }
+    } else if (session.activeWrite || session.activeSubmitPending) {
+      const inFlightText = session.activeWrite?.echoText ?? session.activeSubmitPending?.text ?? '';
+      if (inFlightText && !isSubstantiveNonEchoOutput(visible, inFlightText)) {
+        suppressedPasteEcho = true;
+      }
+    }
+
     // Opportunistically capture printed session IDs for `captured_id` adapters (codex, opencode)
     const adapterPreset = getAdapterPreset(session.state.adapterId);
     if (adapterPreset?.sessionIsolationMode === 'captured_id') {
@@ -3175,6 +3470,9 @@ export class PtyManager {
     }
 
     if (session.state.status === 'idle' || session.state.status === 'done') {
+      if (suppressedPasteEcho) {
+        return;
+      }
       // Suppress transient SIGWINCH layout/font-zoom redraw flicker when no prompt was submitted after resize
       const withinResizeGrace =
         session.lastResizeAtMs > 0 &&
@@ -3527,6 +3825,7 @@ export class PtyManager {
       }
 
       if (fromHuman) {
+        this.clearDeliveryVerification(session);
         const ws = this.store.getWorkspace(session.workspaceId);
         const draftWaitMs = ws?.draftWaitMs ?? 15_000;
         const nowMs = Date.now();
@@ -3539,6 +3838,7 @@ export class PtyManager {
         session.state.lastHumanInputAt = new Date(nowMs).toISOString();
 
         if (draftWaitMs > 0) {
+          this.abortInFlightDeliveryForDraftShield(session);
           session.state.draftProtectedUntil = new Date(nowMs + draftWaitMs).toISOString();
 
           const scheduleExpiry = (delayMs: number) => {
@@ -3693,6 +3993,8 @@ export class PtyManager {
       idleTimeoutMs: opts.idleTimeoutMs ?? 30_000,
       createdAtMs: Date.now(),
       onUpdate: opts.onUpdate,
+      onFallbackRetry: opts.onFallbackRetry,
+      onDeliveryUnacknowledged: opts.onDeliveryUnacknowledged,
     };
 
     const proc = session.ptyProcess;
@@ -3739,7 +4041,11 @@ export class PtyManager {
           return this.publishDeliveryUpdate(pending, blockedFailure);
         }
       }
-      if (session.submitTimer || session.submitQueue.size > 0 || session.stoppedQueue.length > 0) {
+      if (
+        this.isAutomatedDeliveryInFlight(session) ||
+        session.submitQueue.size > 0 ||
+        session.stoppedQueue.length > 0
+      ) {
         session.submitQueue.add(pending);
       } else {
         session.pendingDeliveries.add(pending);
@@ -3767,6 +4073,10 @@ export class PtyManager {
         else session.stoppedQueue[retained++] = pending;
       }
       session.stoppedQueue.length = retained;
+
+      if (session.deliveryVerification?.pending.taskId === taskId) {
+        this.clearDeliveryVerification(session);
+      }
 
       for (const deliveries of [session.pendingDeliveries, session.submitQueue]) {
         for (const pending of deliveries) {
@@ -3814,6 +4124,14 @@ export class PtyManager {
     if (!failure) return;
 
     const blocked: PendingDelivery[] = [];
+    if (session.activeWrite && !session.activeWrite.pending.allowWhenBlocked) {
+      if (session.activeWrite.chunkTimer) {
+        clearTimeout(session.activeWrite.chunkTimer);
+        session.activeWrite.chunkTimer = undefined;
+      }
+      blocked.push(session.activeWrite.pending);
+      session.activeWrite = undefined;
+    }
     if (
       session.submitTimer &&
       session.activeSubmitPending &&
@@ -3873,7 +4191,7 @@ export class PtyManager {
       while (
         session.ptyProcess === proc &&
         session.state.status !== 'exited' &&
-        !session.submitTimer &&
+        !this.isAutomatedDeliveryInFlight(session) &&
         session.stoppedQueue.length === 0
       ) {
         const waiting = session.pendingDeliveries;
@@ -3995,14 +4313,20 @@ export class PtyManager {
       };
     }
 
-    // 3. Deliver text directly into the interactive PTY (with Bracketed Paste framing when active)
+    // 3. Deliver text directly into the interactive PTY (with Bracketed Paste framing + controlled chunking)
     deliveries.delete(pending);
     this.clearPendingDeliveryTimers(pending);
+    // A new automated delivery supersedes any prior post-submit verification window.
+    this.clearDeliveryVerification(session);
+
+    const preDeliveryStatus = session.state.status;
+    const adapterId = this.store.getPane(session.paneId)?.adapterId ?? session.state.adapterId ?? '';
     const bracketedPasteEnabled = session.bracketedPaste.isEnabled();
     const payload = formatAutomatedPtyPayload(pending.text, bracketedPasteEnabled);
+    const chunkBytes = this.resolveAutomatedWriteChunkBytes(adapterId);
+    const chunks = splitAutomatedPtyPayload(payload, chunkBytes);
     let submitDelayMs: number | undefined;
     if (pending.submit) {
-      const adapterId = this.store.getPane(session.paneId)?.adapterId ?? '';
       submitDelayMs = computePromptSubmitDelayMs({
         baseDelayMs: getAdapterPreset(adapterId)?.promptSubmitDelayMs ?? 40,
         adapterId,
@@ -4012,40 +4336,28 @@ export class PtyManager {
     }
 
     try {
-      proc.write(payload);
-      if (submitDelayMs !== undefined) {
-        if (submitDelayMs <= 0) {
-          proc.write('\r');
-          session.lastPromptSubmitAtMs = Date.now();
-        } else {
-          const submitTimer = setTimeout(() => {
-            if (session.ptyProcess !== proc || session.submitTimer !== submitTimer) return;
-            session.submitTimer = undefined;
-            session.activeSubmitPending = undefined;
-            if (!pending.allowWhenBlocked) {
-              const blockedFailure = this.buildBlockedPaneFailure(session);
-              if (blockedFailure) {
-                this.publishDeliveryUpdate(pending, blockedFailure);
-                this.drainPendingDeliveries(session);
-                return;
-              }
-            }
-            try {
-              proc.write('\r');
-            } catch (err) {
-              this.cancelPendingDeliveries(
-                session,
-                `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`,
-              );
-              return;
-            }
-            session.lastPromptSubmitAtMs = Date.now();
-            this.drainPendingDeliveries(session);
-          }, submitDelayMs);
-          session.submitTimer = submitTimer;
-          session.activeSubmitPending = pending;
-          submitTimer.unref();
-        }
+      proc.write(chunks[0]!);
+      if (chunks.length > 1) {
+        const active: ActiveAutomatedWrite = {
+          pending,
+          proc,
+          chunks,
+          nextChunkIndex: 1,
+          submitDelayMs,
+          preDeliveryStatus,
+          echoText: pending.text,
+        };
+        session.activeWrite = active;
+        this.scheduleNextWriteChunk(session, active);
+      } else {
+        this.scheduleOrExecuteSubmit(
+          session,
+          pending,
+          proc,
+          submitDelayMs,
+          preDeliveryStatus,
+          pending.text,
+        );
       }
     } catch (err) {
       const msg = `Failed to write automated input to pane ${session.paneId}: ${String(err)}`;
@@ -4059,6 +4371,383 @@ export class PtyManager {
       error: null,
       deliveryError: null,
     };
+  }
+
+  private isAutomatedDeliveryInFlight(session: PaneSession): boolean {
+    return Boolean(session.activeWrite || session.submitTimer);
+  }
+
+  private resolveAutomatedWriteChunkBytes(adapterId: string): number {
+    if (this.automatedWriteChunkBytes !== undefined) {
+      return this.automatedWriteChunkBytes;
+    }
+    return adapterId === 'agy'
+      ? AGY_DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES
+      : DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES;
+  }
+
+  private scheduleNextWriteChunk(session: PaneSession, active: ActiveAutomatedWrite): void {
+    const chunkTimer = setTimeout(() => {
+      if (
+        this.stopped ||
+        session.removing ||
+        session.ptyProcess !== active.proc ||
+        session.activeWrite !== active ||
+        session.state.status === 'exited'
+      ) {
+        return;
+      }
+      active.chunkTimer = undefined;
+
+      if (!active.pending.allowWhenBlocked) {
+        const blockedFailure = this.buildBlockedPaneFailure(session);
+        if (blockedFailure) {
+          session.activeWrite = undefined;
+          this.publishDeliveryUpdate(active.pending, blockedFailure);
+          this.drainPendingDeliveries(session);
+          return;
+        }
+      }
+
+      if (active.pending.respectDraftShield) {
+        const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+        if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
+          session.activeWrite = undefined;
+          const reason = `Aborted in-flight automated delivery to pane ${session.paneId} because human input activated Draft Shield`;
+          this.publishDeliveryUpdate(active.pending, {
+            deliveryStatus: 'cancelled',
+            error: reason,
+            deliveryError: reason,
+          });
+          this.drainPendingDeliveries(session);
+          return;
+        }
+      }
+
+      const nextChunk = active.chunks[active.nextChunkIndex]!;
+      try {
+        active.proc.write(nextChunk);
+      } catch (err) {
+        session.activeWrite = undefined;
+        const msg = `Failed to write automated chunk to pane ${session.paneId}: ${String(err)}`;
+        this.publishDeliveryUpdate(active.pending, {
+          deliveryStatus: 'failed',
+          error: msg,
+          deliveryError: msg,
+        });
+        this.cancelPendingDeliveries(session, msg);
+        return;
+      }
+
+      active.nextChunkIndex += 1;
+      if (active.nextChunkIndex < active.chunks.length) {
+        this.scheduleNextWriteChunk(session, active);
+        return;
+      }
+
+      session.activeWrite = undefined;
+      try {
+        this.scheduleOrExecuteSubmit(
+          session,
+          active.pending,
+          active.proc,
+          active.submitDelayMs,
+          active.preDeliveryStatus,
+          active.echoText,
+        );
+      } catch (err) {
+        const msg = `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`;
+        this.publishDeliveryUpdate(active.pending, {
+          deliveryStatus: 'failed',
+          error: msg,
+          deliveryError: msg,
+        });
+        this.cancelPendingDeliveries(session, msg);
+        return;
+      }
+
+      if (!this.isAutomatedDeliveryInFlight(session)) {
+        this.drainPendingDeliveries(session);
+      }
+    }, this.automatedWriteChunkDelayMs);
+    active.chunkTimer = chunkTimer;
+    chunkTimer.unref();
+  }
+
+  private scheduleOrExecuteSubmit(
+    session: PaneSession,
+    pending: PendingDelivery,
+    proc: NodePty.IPty,
+    submitDelayMs: number | undefined,
+    preDeliveryStatus: PaneStatus,
+    echoText: string,
+  ): void {
+    if (submitDelayMs === undefined) return;
+    if (submitDelayMs <= 0) {
+      proc.write('\r');
+      session.lastPromptSubmitAtMs = Date.now();
+      this.armDeliveryVerification(session, pending, proc, preDeliveryStatus, echoText);
+      return;
+    }
+
+    const submitTimer = setTimeout(() => {
+      if (session.ptyProcess !== proc || session.submitTimer !== submitTimer) return;
+      session.submitTimer = undefined;
+      session.activeSubmitPending = undefined;
+      if (!pending.allowWhenBlocked) {
+        const blockedFailure = this.buildBlockedPaneFailure(session);
+        if (blockedFailure) {
+          this.publishDeliveryUpdate(pending, blockedFailure);
+          this.drainPendingDeliveries(session);
+          return;
+        }
+      }
+      if (pending.respectDraftShield) {
+        const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+        if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
+          const reason = `Aborted automated submit to pane ${session.paneId} because human input activated Draft Shield`;
+          this.publishDeliveryUpdate(pending, {
+            deliveryStatus: 'cancelled',
+            error: reason,
+            deliveryError: reason,
+          });
+          this.drainPendingDeliveries(session);
+          return;
+        }
+      }
+      try {
+        proc.write('\r');
+      } catch (err) {
+        this.cancelPendingDeliveries(
+          session,
+          `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`,
+        );
+        return;
+      }
+      session.lastPromptSubmitAtMs = Date.now();
+      this.armDeliveryVerification(session, pending, proc, preDeliveryStatus, echoText);
+      this.drainPendingDeliveries(session);
+    }, submitDelayMs);
+    session.submitTimer = submitTimer;
+    session.activeSubmitPending = pending;
+    submitTimer.unref();
+  }
+
+  private abortInFlightDeliveryForDraftShield(session: PaneSession): void {
+    const aborted: PendingDelivery[] = [];
+    if (session.activeWrite && session.activeWrite.pending.respectDraftShield) {
+      if (session.activeWrite.chunkTimer) {
+        clearTimeout(session.activeWrite.chunkTimer);
+        session.activeWrite.chunkTimer = undefined;
+      }
+      aborted.push(session.activeWrite.pending);
+      session.activeWrite = undefined;
+    }
+    if (
+      session.submitTimer &&
+      session.activeSubmitPending &&
+      session.activeSubmitPending.respectDraftShield
+    ) {
+      clearTimeout(session.submitTimer);
+      session.submitTimer = undefined;
+      aborted.push(session.activeSubmitPending);
+      session.activeSubmitPending = undefined;
+    }
+    if (aborted.length === 0) return;
+
+    const reason = `Aborted in-flight automated delivery to pane ${session.paneId} because human input activated Draft Shield`;
+    for (const pending of aborted) {
+      this.publishDeliveryUpdate(pending, {
+        deliveryStatus: 'cancelled',
+        error: reason,
+        deliveryError: reason,
+      });
+    }
+    this.drainPendingDeliveries(session);
+  }
+
+  private clearDeliveryVerification(session: PaneSession): void {
+    if (session.deliveryVerification) {
+      clearTimeout(session.deliveryVerification.timer);
+      session.deliveryVerification = undefined;
+    }
+  }
+
+  private armDeliveryVerification(
+    session: PaneSession,
+    pending: PendingDelivery,
+    proc: NodePty.IPty,
+    preDeliveryStatus: PaneStatus,
+    echoText: string,
+  ): void {
+    if (this.deliveryVerifyMs <= 0) return;
+    if (!pending.submit) return;
+    if (preDeliveryStatus !== 'idle' && preDeliveryStatus !== 'done') return;
+
+    const adapterId = this.store.getPane(session.paneId)?.adapterId ?? session.state.adapterId ?? '';
+    if (!adapterId || adapterId === 'shell') return;
+
+    this.clearDeliveryVerification(session);
+    const attempt: 'primary' | 'fallback' = pending.isDegradedFallback ? 'fallback' : 'primary';
+    const verification: DeliveryVerificationState = {
+      pending,
+      proc,
+      attempt,
+      fallbackPath: pending.fallbackPath,
+      echoReference: echoText,
+      timer: undefined as unknown as NodeJS.Timeout,
+    };
+    const timer = setTimeout(() => {
+      this.handleDeliveryVerificationTimeout(session, verification);
+    }, this.deliveryVerifyMs);
+    timer.unref();
+    verification.timer = timer;
+    session.deliveryVerification = verification;
+  }
+
+  private handleDeliveryVerificationTimeout(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+  ): void {
+    if (
+      this.stopped ||
+      session.removing ||
+      session.ptyProcess !== verification.proc ||
+      session.deliveryVerification !== verification
+    ) {
+      return;
+    }
+    session.deliveryVerification = undefined;
+
+    const status = session.state.status;
+    if (status === 'exited' || status === 'working') {
+      return;
+    }
+    if (!verification.pending.allowWhenBlocked && isPaneBlockedForAutomatedDelivery(status)) {
+      return;
+    }
+    if (verification.pending.respectDraftShield) {
+      const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+      if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
+        return;
+      }
+    }
+    if (
+      this.isAutomatedDeliveryInFlight(session) ||
+      session.submitQueue.size > 0 ||
+      session.pendingDeliveries.size > 0 ||
+      session.stoppedQueue.length > 0
+    ) {
+      return;
+    }
+
+    if (verification.attempt === 'primary') {
+      this.dispatchDegradedFallback(session, verification);
+      return;
+    }
+
+    const original = verification.pending.originalPending ?? verification.pending;
+    this.reportDeliveryUnacknowledged(session, original, verification.fallbackPath);
+  }
+
+  private dispatchDegradedFallback(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+  ): void {
+    const original = verification.pending;
+    let fallbackPath: string;
+    try {
+      fallbackPath = persistHandoffFallbackFile(this.dataDir, original.handoffId, original.text);
+    } catch (err) {
+      this.reportDeliveryUnacknowledged(
+        session,
+        original,
+        undefined,
+        `Failed to persist handoff fallback file for ${original.handoffId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return;
+    }
+
+    const pointerPrompt = buildDegradedHandoffPointerPrompt({
+      handoffId: original.handoffId,
+      filePath: fallbackPath,
+      taskId: original.taskId,
+    });
+
+    const retryInfo: DeliveryFallbackRetryInfo = {
+      workspaceId: session.workspaceId,
+      paneId: session.paneId,
+      paneName: this.store.getPane(session.paneId)?.name ?? session.state.name,
+      handoffId: original.handoffId,
+      taskId: original.taskId,
+      fallbackPath,
+      pointerPrompt,
+    };
+    original.onFallbackRetry?.(retryInfo);
+    this.callbacks.onDeliveryFallbackRetry?.(retryInfo);
+
+    const fallbackPending: PendingDelivery = {
+      handoffId: original.handoffId,
+      paneId: original.paneId,
+      workspaceId: original.workspaceId,
+      taskId: original.taskId,
+      text: pointerPrompt,
+      submit: true,
+      respectDraftShield: original.respectDraftShield,
+      allowWhenBlocked: original.allowWhenBlocked,
+      waitForIdle: false,
+      idleTimeoutMs: original.idleTimeoutMs,
+      createdAtMs: Date.now(),
+      isDegradedFallback: true,
+      fallbackPath,
+      originalPending: original,
+      onUpdate: () => {},
+    };
+
+    const result = this.attemptDelivery(session, fallbackPending, verification.proc, new Set(), 0);
+    if (result.deliveryStatus === 'failed') {
+      this.reportDeliveryUnacknowledged(
+        session,
+        original,
+        fallbackPath,
+        result.deliveryError ?? result.error ?? undefined,
+      );
+    }
+  }
+
+  private reportDeliveryUnacknowledged(
+    session: PaneSession,
+    pending: PendingDelivery,
+    fallbackPath?: string,
+    detail?: string,
+  ): void {
+    const paneName = this.store.getPane(session.paneId)?.name ?? session.state.name;
+    const reason =
+      detail ??
+      `Automated delivery ${pending.handoffId} was not acknowledged by pane "${paneName}" (${session.paneId}) after degraded single-line fallback${
+        fallbackPath ? ` (${fallbackPath})` : ''
+      }.`;
+
+    this.publishDeliveryUpdate(pending, {
+      deliveryStatus: 'failed',
+      error: reason,
+      deliveryError: reason,
+    });
+
+    const info: DeliveryUnacknowledgedInfo = {
+      workspaceId: session.workspaceId,
+      paneId: session.paneId,
+      paneName,
+      handoffId: pending.handoffId,
+      taskId: pending.taskId,
+      fallbackPath,
+      waitMs: this.deliveryVerifyMs,
+      reason,
+    };
+    pending.onDeliveryUnacknowledged?.(info);
+    this.callbacks.onDeliveryUnacknowledged?.(info);
   }
 
   private publishDeliveryUpdate(
@@ -4099,6 +4788,14 @@ export class PtyManager {
   }
 
   private cancelPendingDeliveries(session: PaneSession, reason: string): void {
+    this.clearDeliveryVerification(session);
+    if (session.activeWrite) {
+      if (session.activeWrite.chunkTimer) {
+        clearTimeout(session.activeWrite.chunkTimer);
+        session.activeWrite.chunkTimer = undefined;
+      }
+      session.activeWrite = undefined;
+    }
     if (session.submitTimer) {
       clearTimeout(session.submitTimer);
       session.submitTimer = undefined;

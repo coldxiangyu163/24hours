@@ -285,6 +285,51 @@ export class Orchestrator {
           this.callbacks.onHandoffCreated?.(workspaceId, updated);
         }
       },
+      onFallbackRetry: (info) => {
+        if (info.taskId && this.store.getTask(info.taskId)) {
+          this.store.addTaskEvent({
+            taskId: info.taskId,
+            workspaceId,
+            type: 'handoff',
+            actor: 'daemon',
+            summary: `Degraded single-line fallback sent to ${info.paneName} (${info.handoffId}) -> ${info.fallbackPath}`,
+            payload: {
+              handoffId: info.handoffId,
+              paneId: info.paneId,
+              degradedFallback: true,
+              fallbackPath: info.fallbackPath,
+            },
+          });
+        }
+      },
+      onDeliveryUnacknowledged: (info) => {
+        const alert = this.store.createAlert({
+          workspaceId,
+          taskId: info.taskId,
+          paneId: info.paneId,
+          kind: 'pane_stalled',
+          severity: 'warning',
+          title: `Automated delivery unacknowledged: ${info.paneName}`,
+          message: info.reason,
+        });
+        this.callbacks.onAlertCreated?.(workspaceId, alert);
+        if (info.taskId && this.store.getTask(info.taskId)) {
+          this.store.addTaskEvent({
+            taskId: info.taskId,
+            workspaceId,
+            type: 'handoff',
+            actor: 'daemon',
+            summary: `Delivery unacknowledged by ${info.paneName} after degraded fallback (${info.handoffId})`,
+            payload: {
+              handoffId: info.handoffId,
+              paneId: info.paneId,
+              unacknowledged: true,
+              ...(info.fallbackPath ? { fallbackPath: info.fallbackPath } : {}),
+              alertId: alert.id,
+            },
+          });
+        }
+      },
     });
 
     const latest =
