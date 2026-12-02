@@ -242,17 +242,34 @@ describe('Desktop-native attachments & desktop-only UI', () => {
       "'/tmp/bob'\\''s $(rm -rf /); `id`.png'",
     );
     expect(escapePathForTerminalShell('-leading-dash.txt', 'linux')).toBe("'-leading-dash.txt'");
-    // Newlines / carriage returns / NUL bytes are stripped so payloads never submit commands
-    expect(escapePathForTerminalShell('/tmp/a\r\nrm -rf /\0.png', 'linux')).toBe(
-      "'/tmp/arm -rf /.png'",
+    // All ASCII control chars (\x00-\x1f, \x7f including \x03, \x1b, \r, \n, \t) are stripped
+    expect(escapePathForTerminalShell('/tmp/a\r\n\x03\x1b[31mrm\x07\x7f.png', 'linux')).toBe(
+      "'/tmp/a[31mrm.png'",
+    );
+    expect(escapePathForTerminalShell('C:\\tmp\\a\x03\x1b\t\r\n.png', 'win32')).toBe(
+      'C:\\tmp\\a.png',
     );
 
-    // Windows: safe bare paths remain readable; spaces/metacharacters use PowerShell literal single quotes
+    // Windows: safe bare paths remain readable (excluding `,` and `@`);
+    // ordinary paths with spaces/punctuation use cmd.exe & PowerShell compatible double quotes;
+    // paths with expansion/quote chars (`"`, `$`, `` ` ``, `%`, `!`, trailing `\`) use PowerShell single quotes
     expect(escapePathForTerminalShell('C:\\Users\\dev\\clip-01.png', 'win32')).toBe(
       'C:\\Users\\dev\\clip-01.png',
     );
+    expect(escapePathForTerminalShell('C:\\Users\\My Name\\shot (1).png', 'win32')).toBe(
+      '"C:\\Users\\My Name\\shot (1).png"',
+    );
+    expect(escapePathForTerminalShell('C:\\Users\\dev\\a,b@2x.png', 'win32')).toBe(
+      '"C:\\Users\\dev\\a,b@2x.png"',
+    );
     expect(escapePathForTerminalShell("C:\\Users\\O'Brien\\My Shot $(calc); dir.png", 'win32')).toBe(
       "'C:\\Users\\O''Brien\\My Shot $(calc); dir.png'",
+    );
+    expect(escapePathForTerminalShell('C:\\tmp\\%TEMP%\\a.png', 'win32')).toBe(
+      "'C:\\tmp\\%TEMP%\\a.png'",
+    );
+    expect(escapePathForTerminalShell('C:\\tmp\\a"b.png', 'win32')).toBe(
+      "'C:\\tmp\\a\"b.png'",
     );
 
     const payload = formatTerminalPathPayload(

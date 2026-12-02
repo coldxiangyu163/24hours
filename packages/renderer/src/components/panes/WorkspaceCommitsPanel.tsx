@@ -304,8 +304,8 @@ function WorkspaceCommitsScope({
     );
     autoRefreshTimerRef.current = setTimeout(() => {
       autoRefreshTimerRef.current = null;
-      if (!mountedRef.current || selectedCommitRef.current !== null) return;
-      if (listAbortRef.current !== null) {
+      if (!mountedRef.current) return;
+      if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
         pendingAutoRefreshRef.current = true;
         return;
       }

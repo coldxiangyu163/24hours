@@ -5,31 +5,39 @@ import { detectRendererPlatform, type RendererPlatform } from './platform';
 export const MAX_CLIENT_ATTACHMENTS = 32;
 
 const SAFE_POSIX_BARE_PATH_RE = /^[A-Za-z0-9_./:@%+=,-]+$/;
-const SAFE_WINDOWS_BARE_PATH_RE = /^[A-Za-z0-9_.:\\/@+,-]+$/;
+const SAFE_WINDOWS_BARE_PATH_RE = /^[A-Za-z0-9_.:\\/+-]+$/;
+const WINDOWS_DOUBLE_QUOTE_UNSAFE_RE = /["$`%!]|\\$/;
+const ASCII_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g;
 
 /**
  * Escapes a single local filesystem path for safe injection into an interactive
- * terminal PTY without executing shell metacharacters or submitting newlines.
+ * terminal PTY without executing shell metacharacters or submitting control bytes.
  *
- * - Strips `\r`, `\n`, and `\0` so dropped/pasted paths can never inject commands or Enter.
+ * - Strips all ASCII control characters (`\x00-\x1f`, `\x7f`) so dropped/pasted paths can
+ *   never write `\x03`, `\x1b`, `\r`, `\n`, or NUL bytes directly to the PTY.
  * - POSIX (`linux`/`darwin`): leaves strictly safe bare paths unquoted; wraps all other
  *   paths in POSIX single quotes (`'...'` with `'` -> `'\''`), neutralizing spaces, quotes,
  *   `$()`, backticks, globs, pipes, semicolons, and variable expansion.
- * - Windows (`win32`): leaves strictly safe bare paths unquoted; wraps all other paths in
- *   PowerShell literal single quotes (`'...'` with `'` -> `''`), neutralizing spaces, `$()`,
- *   backticks, `;`, `|`, `&`, `%`, quotes, and subexpressions.
+ * - Windows (`win32`): leaves strictly safe bare paths (excluding `,` and `@`) unquoted;
+ *   uses double quotes (`"..."`) for ordinary paths with spaces/punctuation so both `cmd.exe`
+ *   and PowerShell treat them as a single argument; falls back to PowerShell literal single
+ *   quotes (`'...'` with `'` -> `''`) whenever the path contains `"`, `$`, `` ` ``, `%`, `!`,
+ *   or ends with `\`.
  */
 export function escapePathForTerminalShell(
   rawPath: string,
   platform?: RendererPlatform,
 ): string {
-  const sanitized = rawPath.replace(/[\r\n\0]+/g, '');
+  const sanitized = rawPath.replace(ASCII_CONTROL_CHARS_RE, '');
   if (!sanitized) return '';
 
   const targetPlatform = platform ?? detectRendererPlatform();
   if (targetPlatform === 'win32') {
     if (!sanitized.startsWith('-') && SAFE_WINDOWS_BARE_PATH_RE.test(sanitized)) {
       return sanitized;
+    }
+    if (!WINDOWS_DOUBLE_QUOTE_UNSAFE_RE.test(sanitized)) {
+      return `"${sanitized}"`;
     }
     return `'${sanitized.replace(/'/g, "''")}'`;
   }

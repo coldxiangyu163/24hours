@@ -732,4 +732,49 @@ describe('WorkspaceCommitsPanel', () => {
       vi.useRealTimers();
     }
   });
+
+  it('records pending refresh when throttle timer fires during commit detail view and refreshes upon returning to list', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: WsServerEvent) => void>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+
+    const initialCommit = makeCommit({ sha: sha2, subject: 'Before detail' });
+    const newerCommit = makeCommit({ sha: sha1, subject: 'Landed while viewing detail' });
+
+    listCommits
+      .mockResolvedValueOnce(makeCommitsPage([initialCommit]))
+      .mockResolvedValueOnce(makeCommitsPage([newerCommit, initialCommit]));
+    getDetail.mockResolvedValueOnce(makeDetail(initialCommit, []));
+
+    try {
+      await render();
+      expect(listCommits).toHaveBeenCalledTimes(1);
+
+      // WS event schedules throttle timer while still on list
+      act(() => {
+        for (const listener of listeners) {
+          listener({ type: 'board:updated', workspaceId: panel.workspaceId, reason: 'task_merged', ts: timestamp });
+        }
+      });
+
+      // User enters commit detail BEFORE the throttle timer expires
+      await click(`commit-item-${sha2}`);
+      expect(get('workspace-commit-detail')).toBeTruthy();
+
+      // Timer expires while viewing detail -> must NOT fetch list yet, must record pendingAutoRefresh
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS + 100); });
+      expect(listCommits).toHaveBeenCalledTimes(1);
+
+      // Returning to list triggers refresh and surfaces the newer HEAD commit
+      await click('commit-detail-back');
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS + 100); });
+      expect(listCommits).toHaveBeenCalledTimes(2);
+      expect(get(`commit-item-${sha1}`).textContent).toContain('Landed while viewing detail');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -422,9 +422,13 @@ export function MergeGateCard({
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [preview, setPreview] = useState<MergePreview | null>(null);
+  const [rawPreview, setPreview] = useState<MergePreview | null>(null);
   const [loading, setLoading] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [rawPreviewError, setRawPreviewError] = useState<{
+    taskId: string;
+    workspaceId: string;
+    message: string;
+  } | null>(null);
 
   const [strategy, setStrategy] = useState<MergeStrategy>('merge');
   const [commitMessage, setCommitMessage] = useState('');
@@ -453,6 +457,19 @@ export function MergeGateCard({
 
   const effectiveTask =
     verifiedTaskOverride && verifiedTaskOverride.id === task.id ? verifiedTaskOverride : task;
+  // Never pair a previous task's cached preview with the newly selected task's SHAs.
+  const preview =
+    rawPreview &&
+    rawPreview.taskId === effectiveTask.id &&
+    rawPreview.workspaceId === workspaceId
+      ? rawPreview
+      : null;
+  const previewError =
+    rawPreviewError &&
+    rawPreviewError.taskId === effectiveTask.id &&
+    rawPreviewError.workspaceId === workspaceId
+      ? rawPreviewError.message
+      : null;
 
   // Inline diff viewer state
   const [wrapLines, setWrapLines] = useState(false);
@@ -485,6 +502,8 @@ export function MergeGateCard({
   }, []);
 
   useEffect(() => {
+    setPreview(null);
+    setRawPreviewError(null);
     setStrategy('merge');
     setCleanupWorktree(true);
     setAllowUnverified(false);
@@ -492,13 +511,13 @@ export function MergeGateCard({
     setOptionsOpen(false);
     setVerifying(false);
     resetDiffState();
-  }, [task.id, resetDiffState]);
+  }, [task.id, workspaceId, resetDiffState]);
 
   const loadPreview = useCallback(async () => {
     const seq = ++previewSeqRef.current;
     if (!shouldLoadPreview) {
       setPreview(null);
-      setPreviewError(null);
+      setRawPreviewError(null);
       setConfirmOpen(false);
       setLoading(false);
       resetDiffState();
@@ -510,7 +529,7 @@ export function MergeGateCard({
       return;
     }
     setLoading(true);
-    setPreviewError(null);
+    setRawPreviewError(null);
     setConfirmOpen(false);
     resetDiffState();
     try {
@@ -527,13 +546,16 @@ export function MergeGateCard({
       if (!mountedRef.current || previewSeqRef.current !== seq) return;
       setPreview(null);
       onPreviewSummary?.(null);
-      setPreviewError(
-        err instanceof ApiClientError
-          ? err.message
-          : err instanceof Error
+      setRawPreviewError({
+        taskId: task.id,
+        workspaceId,
+        message:
+          err instanceof ApiClientError
             ? err.message
-            : t('board.merge.error.previewLoad'),
-      );
+            : err instanceof Error
+              ? err.message
+              : t('board.merge.error.previewLoad'),
+      });
     } finally {
       if (mountedRef.current && previewSeqRef.current === seq) {
         setLoading(false);
@@ -786,9 +808,15 @@ export function MergeGateCard({
   const reviewStyle = SHA_STATUS_STYLES[reviewStatus];
 
   return (
-    <section data-testid="merge-gate-card" className="flex min-h-full flex-col">
-      {/* Compact Gate Summary Header (sticky so SHA trust strip stays visible while inspecting diffs) */}
-      <div className="sticky top-0 z-10 shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3">
+    <section
+      data-testid="merge-gate-card"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      {/* Fixed Gate Summary Header outside the diff scroll container so sticky file headers never overlap */}
+      <div
+        data-testid="merge-gate-header"
+        className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3"
+      >
         {/* Row 1: Branch Arrow + Ahead/Behind + Copyable SHA + Refresh | Policy Tags */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1021,8 +1049,8 @@ export function MergeGateCard({
         )}
       </div>
 
-      {/* Main Content Area */}
-      <div className="flex-1">
+      {/* Independent Scrollable Content Area (per-file sticky headers stay strictly below the fixed header) */}
+      <div data-testid="merge-gate-scroll-body" className="min-h-0 flex-1 overflow-y-auto">
         {isUnbranchedInbox && (
           <div
             data-testid="merge-gate-inbox-guidance"
@@ -1284,9 +1312,12 @@ export function MergeGateCard({
         )}
       </div>
 
-      {/* Sticky Bottom Merge Action Bar */}
-      {shouldLoadPreview && preview && !task.mergedSha && (
-        <div className="sticky bottom-0 z-20 mt-auto border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-5 py-3 backdrop-blur-sm">
+      {/* Fixed Bottom Merge Action Bar */}
+      {shouldLoadPreview && preview && !effectiveTask.mergedSha && (
+        <div
+          data-testid="merge-gate-footer"
+          className="shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-5 py-3 backdrop-blur-sm"
+        >
           {/* Collapsible Merge Options Disclosure */}
           {optionsOpen && !confirmOpen && (
             <div className="mb-3 space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3">

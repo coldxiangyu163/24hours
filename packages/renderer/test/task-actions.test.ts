@@ -6,6 +6,7 @@ import type { Alert, MergePreview, Task, TransferTaskResponse, WorkspaceConfig }
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
+import { MergeGateCard } from '../src/components/board/MergeGateCard';
 import { translate } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
@@ -1039,5 +1040,106 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(byId('merge-trust-verify').getAttribute('data-status')).toBe('aligned');
     expect(byId('merge-trust-verify').textContent).toContain(headSha.slice(0, 7));
     expect(useAppStore.getState().tasks.find((item) => item.id === task.id)?.verifiedSha).toBe(headSha);
+
+    // Fixed header sits outside scroll body so per-file sticky toggle never overlaps trust strip or Run Verify
+    const header = byId('merge-gate-header');
+    const scrollBody = byId('merge-gate-scroll-body');
+    expect(header.className).not.toContain('sticky');
+    expect(scrollBody.className).toContain('overflow-y-auto');
+    expect(scrollBody.contains(header)).toBe(false);
+    expect(scrollBody.contains(byId('diff-file-toggle-0'))).toBe(true);
+    expect(header.contains(byId('merge-sha-trust-strip'))).toBe(true);
+    expect(header.contains(byId('merge-run-verify-btn'))).toBe(true);
+  });
+
+  it('clears stale MergeGate preview immediately when switching tasks before the next preview resolves', async () => {
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    const targetSha = 'f'.repeat(40);
+    const taskA: Task = {
+      ...makeTask('switch-a', source.id, 'ready'),
+      branchName: '24h/switch-a',
+      verifiedSha: shaA,
+      reviewedSha: shaA,
+    };
+    const taskB: Task = {
+      ...makeTask('switch-b', source.id, 'review'),
+      branchName: '24h/switch-b',
+      // Deliberately equals shaA so any stale Task A preview bleed would falsely display 'aligned'
+      verifiedSha: shaA,
+      reviewedSha: undefined,
+    };
+
+    const previewA: MergePreview = {
+      taskId: taskA.id, workspaceId: source.id, sourceBranch: taskA.branchName!, targetBranch: 'main',
+      worktreePath: '/tmp/switch-a', headSha: shaA, targetSha, shaMatchesVerification: true,
+      shaMatchesReview: true, verificationOptional: false, canMerge: true,
+      hasWorktreeChanges: false, hasMainRepoChanges: false,
+      aheadCount: 1, behindCount: 0, canFastForward: false, conflictFiles: [],
+      mergeAuthority: 'human', diffStat: '1 file changed', filesChanged: ['a.ts'], warnings: [],
+    };
+    const pendingPreviewB = Promise.withResolvers<{ preview: MergePreview }>();
+
+    vi.spyOn(apiClient, 'getMergePreview').mockImplementation(async (_wsId, taskId) => {
+      if (taskId === taskA.id) return { preview: previewA };
+      return pendingPreviewB.promise;
+    });
+
+    await act(() => useAppStore.setState({ tasks: [taskA, taskB] }));
+    const gateHost = document.body.appendChild(document.createElement('div'));
+    const gateRoot = createRoot(gateHost);
+    const gateItem = (id: string) => {
+      const el = gateHost.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      if (!el) throw new Error(`Missing ${id}`);
+      return el;
+    };
+
+    try {
+      await act(async () => {
+        gateRoot.render(createElement(MergeGateCard, {
+          workspaceId: source.id,
+          task: taskA,
+          onMerged: () => {},
+        }));
+        await Promise.resolve();
+      });
+      expect(gateItem('merge-trust-head').textContent).toContain(shaA.slice(0, 7));
+      expect(gateItem('merge-trust-verify').getAttribute('data-status')).toBe('aligned');
+
+      // Re-render the SAME MergeGateCard instance with Task B while Task B's preview is still pending
+      await act(async () => {
+        gateRoot.render(createElement(MergeGateCard, {
+          workspaceId: source.id,
+          task: taskB,
+          onMerged: () => {},
+        }));
+        await Promise.resolve();
+      });
+      expect(gateItem('merge-trust-head').textContent).not.toContain(shaA.slice(0, 7));
+      expect(gateItem('merge-trust-head').textContent).toContain('—');
+      expect(gateItem('merge-trust-verify').getAttribute('data-status')).toBe('pending');
+      expect(gateItem('merge-trust-review').getAttribute('data-status')).toBe('missing');
+
+      // Once Task B preview resolves with shaB, trust strip accurately marks Task B's old shaA as stale
+      await act(async () => {
+        pendingPreviewB.resolve({
+          preview: {
+            ...previewA,
+            taskId: taskB.id,
+            sourceBranch: taskB.branchName!,
+            headSha: shaB,
+            shaMatchesVerification: false,
+            shaMatchesReview: false,
+            canMerge: false,
+          },
+        });
+        await Promise.resolve();
+      });
+      expect(gateItem('merge-trust-head').textContent).toContain(shaB.slice(0, 7));
+      expect(gateItem('merge-trust-verify').getAttribute('data-status')).toBe('stale');
+    } finally {
+      act(() => gateRoot.unmount());
+      gateHost.remove();
+    }
   });
 });

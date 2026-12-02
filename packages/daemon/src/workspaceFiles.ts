@@ -462,6 +462,7 @@ function runGitLsFiles(
 
         const outBuf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? '');
         const paths: string[] = [];
+        const seen = new Set<string>();
         let start = 0;
         for (let i = 0; i <= outBuf.length; i += 1) {
           if (i === outBuf.length || outBuf[i] === 0) {
@@ -471,7 +472,10 @@ function runGitLsFiles(
                 const decoded = pathDecoder.decode(slice);
                 if (Buffer.from(decoded, 'utf8').equals(slice)) {
                   const normalized = normalizeSafeSearchRelativePath(decoded);
-                  if (normalized) paths.push(normalized);
+                  if (normalized && !seen.has(normalized)) {
+                    seen.add(normalized);
+                    paths.push(normalized);
+                  }
                 }
               } catch {
                 // Skip non-UTF-8 paths that cannot be queried losslessly.
@@ -591,85 +595,93 @@ export async function searchWorkspaceFiles(
     throw new DaemonHttpError(400, 'INVALID_QUERY', 'Invalid file search query.');
   }
 
-  const target = await resolveTarget(scope.rootPath, baseSubpath);
-  requireDirectory(target.stats);
-  const rootPath = target.rootBytes.toString('utf8');
-  const query = (rawQuery ?? '').trim();
-  if (!query) {
+  try {
+    const target = await resolveTarget(scope.rootPath, baseSubpath);
+    requireDirectory(target.stats);
+    const rootPath = target.rootBytes.toString('utf8');
+    const query = (rawQuery ?? '').trim();
+    if (!query) {
+      return {
+        ...scope,
+        rootPath,
+        query: '',
+        matches: [],
+        truncated: false,
+        source: 'git',
+        generatedAt: new Date().toISOString(),
+      };
+    }
+
+    const targetDirPath = target.targetBytes.toString('utf8');
+    let source: WorkspaceFileSearchSource = 'git';
+    let rawPaths: string[];
+    let sourceTruncated = false;
+
+    const gitResult = await runGitLsFiles(targetDirPath, options.signal);
+    if ('fallback' in gitResult) {
+      source = 'walk';
+      const walked = await walkWorkspaceFilesForSearch(target.rootBytes, target.targetBytes, options.signal);
+      rawPaths = walked.paths;
+      sourceTruncated = walked.truncated;
+    } else {
+      rawPaths = gitResult.paths;
+    }
+
+    if (options.signal?.aborted) throw createAbortError();
+
+    const queryLower = query.toLocaleLowerCase('en');
+    const tokens = queryLower.split(/\s+/).filter(Boolean);
+    const ranked: Array<{ path: string; rank: number }> = [];
+    const seenPaths = new Set<string>();
+
+    for (const rel of rawPaths) {
+      const fullRel = baseSubpath ? `${baseSubpath}/${rel}` : rel;
+      if (seenPaths.has(fullRel)) continue;
+      seenPaths.add(fullRel);
+      const rank = rankSearchPath(fullRel, queryLower, tokens);
+      if (rank !== null) {
+        ranked.push({ path: fullRel, rank });
+      }
+    }
+
+    ranked.sort((a, b) => a.rank - b.rank || a.path.length - b.path.length || compareNames(a.path, b.path));
+
+    const matches: WorkspaceFileSearchMatch[] = [];
+    let hasMore = false;
+
+    for (let offset = 0; offset < ranked.length && !hasMore; offset += SEARCH_VERIFY_BATCH_SIZE) {
+      if (options.signal?.aborted) throw createAbortError();
+      const batch = ranked.slice(offset, offset + SEARCH_VERIFY_BATCH_SIZE);
+      const checks = await Promise.all(
+        batch.map((candidate) => isSafeSearchFileMatch(target.rootBytes, candidate.path)),
+      );
+      for (let i = 0; i < batch.length; i += 1) {
+        if (!checks[i]) continue;
+        if (matches.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        const matchPath = batch[i]!.path;
+        const dir = posix.dirname(matchPath);
+        matches.push({
+          path: matchPath,
+          name: posix.basename(matchPath),
+          dir: dir === '.' ? '' : dir,
+        });
+      }
+    }
+
     return {
       ...scope,
       rootPath,
-      query: '',
-      matches: [],
-      truncated: false,
-      source: 'git',
+      query,
+      matches,
+      truncated: hasMore || sourceTruncated,
+      source,
       generatedAt: new Date().toISOString(),
     };
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw filesystemError(error);
   }
-
-  const targetDirPath = target.targetBytes.toString('utf8');
-  let source: WorkspaceFileSearchSource = 'git';
-  let rawPaths: string[];
-  let sourceTruncated = false;
-
-  const gitResult = await runGitLsFiles(targetDirPath, options.signal);
-  if ('fallback' in gitResult) {
-    source = 'walk';
-    const walked = await walkWorkspaceFilesForSearch(target.rootBytes, target.targetBytes, options.signal);
-    rawPaths = walked.paths;
-    sourceTruncated = walked.truncated;
-  } else {
-    rawPaths = gitResult.paths;
-  }
-
-  if (options.signal?.aborted) throw createAbortError();
-
-  const queryLower = query.toLocaleLowerCase('en');
-  const tokens = queryLower.split(/\s+/).filter(Boolean);
-  const ranked: Array<{ path: string; rank: number }> = [];
-
-  for (const rel of rawPaths) {
-    const fullRel = baseSubpath ? `${baseSubpath}/${rel}` : rel;
-    const rank = rankSearchPath(fullRel, queryLower, tokens);
-    if (rank !== null) {
-      ranked.push({ path: fullRel, rank });
-    }
-  }
-
-  ranked.sort((a, b) => a.rank - b.rank || a.path.length - b.path.length || compareNames(a.path, b.path));
-
-  const matches: WorkspaceFileSearchMatch[] = [];
-  let hasMore = false;
-
-  for (let offset = 0; offset < ranked.length && !hasMore; offset += SEARCH_VERIFY_BATCH_SIZE) {
-    if (options.signal?.aborted) throw createAbortError();
-    const batch = ranked.slice(offset, offset + SEARCH_VERIFY_BATCH_SIZE);
-    const checks = await Promise.all(
-      batch.map((candidate) => isSafeSearchFileMatch(target.rootBytes, candidate.path)),
-    );
-    for (let i = 0; i < batch.length; i += 1) {
-      if (!checks[i]) continue;
-      if (matches.length >= limit) {
-        hasMore = true;
-        break;
-      }
-      const matchPath = batch[i]!.path;
-      const dir = posix.dirname(matchPath);
-      matches.push({
-        path: matchPath,
-        name: posix.basename(matchPath),
-        dir: dir === '.' ? '' : dir,
-      });
-    }
-  }
-
-  return {
-    ...scope,
-    rootPath,
-    query,
-    matches,
-    truncated: hasMore || sourceTruncated,
-    source,
-    generatedAt: new Date().toISOString(),
-  };
 }

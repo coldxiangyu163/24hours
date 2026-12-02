@@ -664,4 +664,84 @@ describe('workspace file HTTP routes', () => {
       { path: 'nested/sub/walk-hit.md', name: 'walk-hit.md', dir: 'nested/sub' },
     ]);
   });
+
+  it('maps missing/dangling/forbidden search paths via filesystemError without leaking host paths and deduplicates git merge conflicts', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoPath });
+    writeFileSync(join(repoPath, 'conflict.ts'), 'base\n');
+    writeFileSync(join(repoPath, 'conflict-other.ts'), 'other\n');
+    execFileSync('git', ['add', 'conflict.ts', 'conflict-other.ts'], { cwd: repoPath });
+    execFileSync(
+      'git',
+      ['-c', 'user.email=test@24hours.local', '-c', 'user.name=24hours Test', 'commit', '-m', 'base'],
+      { cwd: repoPath },
+    );
+
+    // Create an unmerged Git conflict (stages 1, 2, 3) so git ls-files emits conflict.ts 3 times
+    execFileSync('git', ['checkout', '-b', 'side'], { cwd: repoPath });
+    writeFileSync(join(repoPath, 'conflict.ts'), 'side\n');
+    execFileSync(
+      'git',
+      ['-c', 'user.email=test@24hours.local', '-c', 'user.name=24hours Test', 'commit', '-am', 'side'],
+      { cwd: repoPath },
+    );
+    execFileSync('git', ['checkout', 'main'], { cwd: repoPath });
+    writeFileSync(join(repoPath, 'conflict.ts'), 'main\n');
+    execFileSync(
+      'git',
+      ['-c', 'user.email=test@24hours.local', '-c', 'user.name=24hours Test', 'commit', '-am', 'main'],
+      { cwd: repoPath },
+    );
+    try {
+      execFileSync('git', ['merge', 'side'], { cwd: repoPath, stdio: 'ignore' });
+    } catch {
+      // Expected merge conflict leaving stages 1/2/3 in the index
+    }
+
+    const dedupRes = await get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), {
+      q: 'conflict',
+      limit: '2',
+    });
+    expect(dedupRes.status).toBe(200);
+    const dedupBody = (await dedupRes.json()) as WorkspaceFileSearchResponse;
+    expect(dedupBody.source).toBe('git');
+    expect(dedupBody.truncated).toBe(false);
+    expect(dedupBody.matches.map((m) => m.path)).toEqual(['conflict.ts', 'conflict-other.ts']);
+
+    // Missing subdirectory -> 404 FILE_NOT_FOUND with no host path leak
+    const missingErr = await expectError(
+      get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'conflict', path: 'no-such-dir' }),
+      404,
+      'FILE_NOT_FOUND',
+    );
+    expect(missingErr.error.message).not.toContain(repoPath);
+
+    // Dangling symlink -> 404 FILE_NOT_FOUND
+    if (process.platform !== 'win32') {
+      symlinkSync(join(repoPath, 'missing-target'), join(repoPath, 'dangling-dir'));
+      const danglingErr = await expectError(
+        get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'conflict', path: 'dangling-dir' }),
+        404,
+        'FILE_NOT_FOUND',
+      );
+      expect(danglingErr.error.message).not.toContain(repoPath);
+    }
+
+    // Permission denied subdirectory -> 403 PERMISSION_DENIED (non-root POSIX)
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const secretDir = join(repoPath, 'locked-dir');
+      mkdirSync(join(secretDir, 'inner'), { recursive: true });
+      chmodSync(secretDir, 0o000);
+      try {
+        const permErr = await expectError(
+          get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'conflict', path: 'locked-dir/inner' }),
+          403,
+          'PERMISSION_DENIED',
+        );
+        expect(permErr.error.message).not.toContain(repoPath);
+      } finally {
+        chmodSync(secretDir, 0o755);
+      }
+    }
+  });
 });

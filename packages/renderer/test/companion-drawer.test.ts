@@ -560,4 +560,101 @@ describe('terminal companion drawer', () => {
       vi.useRealTimers();
     }
   });
+
+  it('preserves expanded lazy file diffs across silent WS refresh and refetches fresh hunks without flashing empty', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: WsServerEvent) => void>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+
+    const summaryFile = {
+      path: 'src/lazy.ts',
+      indexStatus: ' ',
+      worktreeStatus: 'M',
+      status: 'modified' as const,
+      staged: false,
+      unstaged: true,
+      additions: 1,
+      deletions: 0,
+      isBinary: false,
+      hunks: [],
+    };
+    const makeSummary = (headSha: string): WorkspaceGitChangesResponse => ({
+      workspaceId: workspaceA.id,
+      paneId: config.id,
+      cwd: workspaceA.repoPath,
+      branch: 'main',
+      headSha,
+      clean: false,
+      files: [summaryFile],
+      totalAdditions: 1,
+      totalDeletions: 0,
+      truncated: true,
+      generatedAt: timestamp,
+    });
+    const makeDetail = (line: string): WorkspaceGitChangesResponse => ({
+      ...makeSummary('detail-sha'),
+      truncated: false,
+      files: [{
+        ...summaryFile,
+        hunks: [{
+          header: '@@ -1,1 +1,2 @@',
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 2,
+          lines: [{ kind: 'add', content: line, newLineNumber: 2 }],
+        }],
+      }],
+    });
+
+    const pendingRefetch = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    let summaryCalls = 0;
+    let detailCalls = 0;
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockImplementation(async (_wsId, query) => {
+      if (query?.file === 'src/lazy.ts') {
+        detailCalls += 1;
+        return detailCalls === 1 ? makeDetail('old lazy hunk line') : pendingRefetch.promise;
+      }
+      summaryCalls += 1;
+      return makeSummary(`head-${summaryCalls}`);
+    });
+
+    try {
+      await renderApp();
+      await click(changesToggle);
+      expect(summaryCalls).toBe(1);
+
+      // Expand truncated file -> lazy-loads its diff hunks
+      await act(async () => {
+        item('changes-file-src/lazy.ts').querySelector('button')!.click();
+        await Promise.resolve();
+      });
+      expect(detailCalls).toBe(1);
+      expect(item('changes-file-src/lazy.ts').textContent).toContain('old lazy hunk line');
+
+      // WS event triggers silent refresh -> keeps old hunks visible while refetching single-file detail
+      act(() => {
+        for (const listener of listeners) {
+          listener({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_updated', ts: timestamp });
+        }
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(summaryCalls).toBe(2);
+      expect(detailCalls).toBe(2);
+      expect(item('changes-file-src/lazy.ts').textContent).toContain('old lazy hunk line');
+      expect(item('changes-file-src/lazy.ts').textContent).not.toContain('No line changes to preview');
+
+      // Refetch finishes -> transitions seamlessly to fresh hunk
+      await act(async () => {
+        pendingRefetch.resolve(makeDetail('fresh lazy hunk line'));
+        await Promise.resolve();
+      });
+      expect(item('changes-file-src/lazy.ts').textContent).toContain('fresh lazy hunk line');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
