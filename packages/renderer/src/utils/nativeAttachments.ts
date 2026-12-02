@@ -1,7 +1,94 @@
 import type { TaskAttachment } from '@24hours/shared';
 import type { AttachmentThumbnailResult } from '../vite-env';
+import { detectRendererPlatform, type RendererPlatform } from './platform';
 
 export const MAX_CLIENT_ATTACHMENTS = 32;
+
+const SAFE_POSIX_BARE_PATH_RE = /^[A-Za-z0-9_./:@%+=,-]+$/;
+const SAFE_WINDOWS_BARE_PATH_RE = /^[A-Za-z0-9_.:\\/+-]+$/;
+const WINDOWS_DOUBLE_QUOTE_UNSAFE_RE = /["$`%!]|\\$/;
+const ASCII_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g;
+
+/**
+ * Escapes a single local filesystem path for safe injection into an interactive
+ * terminal PTY without executing shell metacharacters or submitting control bytes.
+ *
+ * - Strips all ASCII control characters (`\x00-\x1f`, `\x7f`) so dropped/pasted paths can
+ *   never write `\x03`, `\x1b`, `\r`, `\n`, or NUL bytes directly to the PTY.
+ * - POSIX (`linux`/`darwin`): leaves strictly safe bare paths unquoted; wraps all other
+ *   paths in POSIX single quotes (`'...'` with `'` -> `'\''`), neutralizing spaces, quotes,
+ *   `$()`, backticks, globs, pipes, semicolons, and variable expansion.
+ * - Windows (`win32`): leaves strictly safe bare paths (excluding `,` and `@`) unquoted;
+ *   uses double quotes (`"..."`) for ordinary paths with spaces/punctuation so both `cmd.exe`
+ *   and PowerShell treat them as a single argument; falls back to PowerShell literal single
+ *   quotes (`'...'` with `'` -> `''`) whenever the path contains `"`, `$`, `` ` ``, `%`, `!`,
+ *   or ends with `\`.
+ */
+export function escapePathForTerminalShell(
+  rawPath: string,
+  platform?: RendererPlatform,
+): string {
+  const sanitized = rawPath.replace(ASCII_CONTROL_CHARS_RE, '');
+  if (!sanitized) return '';
+
+  const targetPlatform = platform ?? detectRendererPlatform();
+  if (targetPlatform === 'win32') {
+    if (!sanitized.startsWith('-') && SAFE_WINDOWS_BARE_PATH_RE.test(sanitized)) {
+      return sanitized;
+    }
+    if (!WINDOWS_DOUBLE_QUOTE_UNSAFE_RE.test(sanitized)) {
+      return `"${sanitized}"`;
+    }
+    return `'${sanitized.replace(/'/g, "''")}'`;
+  }
+
+  if (!sanitized.startsWith('-') && SAFE_POSIX_BARE_PATH_RE.test(sanitized)) {
+    return sanitized;
+  }
+  return `'${sanitized.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Formats one or more local paths into a single space-separated terminal input payload.
+ * Strictly preserves local paths only and NEVER appends `\r` or `\n`.
+ */
+export function formatTerminalPathPayload(
+  paths: readonly string[],
+  platform?: RendererPlatform,
+): string {
+  return paths
+    .map((p) => escapePathForTerminalShell(p, platform))
+    .filter((p) => p.length > 0)
+    .join(' ');
+}
+
+/**
+ * Checks whether a paste event carries file or image items (as opposed to plain text).
+ */
+export function hasClipboardFileOrImage(data: ClipboardEventLike['clipboardData']): boolean {
+  if (!data) return false;
+  const items = data.items ? Array.from(data.items) : [];
+  const files = data.files ? Array.from(data.files) : [];
+  return (
+    files.length > 0 ||
+    items.some((item) => item.kind === 'file' || item.type.startsWith('image/'))
+  );
+}
+
+/**
+ * Reads clipboard image/file attachments directly via Electron native IPC
+ * (used by non-macOS `Ctrl+Shift+V` terminal paste when clipboard holds screenshots or files).
+ * Returns `[]` for plain text or when Electron bridge is unavailable.
+ */
+export async function readNativeClipboardAttachmentsDirect(): Promise<TaskAttachment[]> {
+  const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+  if (!bridge?.readClipboardAttachments) return [];
+  try {
+    return await bridge.readClipboardAttachments();
+  } catch {
+    return [];
+  }
+}
 
 const THUMBNAIL_CACHE_LIMIT = 200;
 const thumbnailCache = new Map<string, AttachmentThumbnailResult>();

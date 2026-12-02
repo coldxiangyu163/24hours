@@ -1708,7 +1708,7 @@ export function TaskDetailDrawer({
 
         {/* Tab 2: Changes & Merge (Full-Bleed inside Wide Drawer) */}
         {activeTab === 'changes' && (
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <MergeGateCard
               workspaceId={activeWorkspace.id}
               task={task}

@@ -49,6 +49,8 @@ import {
   type WorkspaceConfig,
   type WorkspaceFileContentQuery,
   type WorkspaceFileContentResponse,
+  type WorkspaceFileSearchQuery,
+  type WorkspaceFileSearchResponse,
   type WorkspaceFilesQuery,
   type WorkspaceFilesResponse,
   type WorkspaceGitChangesResponse,
@@ -275,9 +277,23 @@ export class DaemonApiClient {
     });
   }
 
+  searchWorkspaceFiles(
+    workspaceId: string,
+    { q, paneId, path, limit, signal }: WorkspaceFileSearchQuery & { signal?: AbortSignal },
+  ): Promise<WorkspaceFileSearchResponse> {
+    const params = new URLSearchParams({ q });
+    if (paneId !== undefined) params.set('paneId', paneId);
+    if (path !== undefined) params.set('path', path);
+    if (limit !== undefined) params.set('limit', String(limit));
+    return this.request<WorkspaceFileSearchResponse>(`${API_ROUTES.workspaceFilesSearch(workspaceId)}?${params}`, {
+      signal,
+      cache: 'no-store',
+    });
+  }
+
   getWorkspaceGitChanges(
     workspaceId: string,
-    opts?: { paneId?: string; file?: string; maxBytes?: number; maxLines?: number },
+    opts?: { paneId?: string; file?: string; maxBytes?: number; maxLines?: number; signal?: AbortSignal },
   ): Promise<WorkspaceGitChangesResponse> {
     const params = new URLSearchParams();
     if (opts?.paneId?.trim()) params.set('paneId', opts.paneId.trim());
@@ -286,7 +302,10 @@ export class DaemonApiClient {
     if (typeof opts?.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
     const qs = params.toString();
     const path = `${API_ROUTES.workspaceGitChanges(workspaceId)}${qs ? `?${qs}` : ''}`;
-    return this.request<WorkspaceGitChangesResponse>(path);
+    return this.request<WorkspaceGitChangesResponse>(path, {
+      signal: opts?.signal,
+      cache: 'no-store',
+    });
   }
 
   getWorkspaceGitCommits(

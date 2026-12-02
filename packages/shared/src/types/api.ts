@@ -63,6 +63,8 @@ export const API_ROUTES = {
   workspaceFiles: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/files`,
   workspaceFileContent: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/files/content`,
+  workspaceFilesSearch: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/files/search`,
   panes: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/panes`,
   pane: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}`,
@@ -496,6 +498,32 @@ export interface WorkspaceFileContentResponse {
   content: string | null;
   truncated: boolean;
   lineCount?: number;
+  generatedAt: string;
+}
+
+export interface WorkspaceFileSearchQuery {
+  q: string;
+  paneId?: string;
+  path?: string;
+  limit?: number;
+}
+
+export interface WorkspaceFileSearchMatch {
+  path: string;
+  name: string;
+  dir: string;
+}
+
+export type WorkspaceFileSearchSource = 'git' | 'walk';
+
+export interface WorkspaceFileSearchResponse {
+  workspaceId: string;
+  paneId?: string;
+  rootPath: string;
+  query: string;
+  matches: WorkspaceFileSearchMatch[];
+  truncated: boolean;
+  source: WorkspaceFileSearchSource;
   generatedAt: string;
 }
 

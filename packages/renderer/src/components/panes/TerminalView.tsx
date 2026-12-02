@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
+import { ArrowDown, ChevronDown, ChevronUp, FileUp, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
@@ -21,6 +21,14 @@ import {
 } from '../../store/appStore';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
+import {
+  formatTerminalPathPayload,
+  hasClipboardFileOrImage,
+  inspectDroppedNativeAttachments,
+  isFileDragEvent,
+  readNativeAttachmentsOnPaste,
+  readNativeClipboardAttachmentsDirect,
+} from '../../utils/nativeAttachments';
 import {
   DEFAULT_TERMINAL_FONT_FAMILY,
   WINDOWS_TERMINAL_FONT_FAMILY,
@@ -181,6 +189,10 @@ export function TerminalView({
   const authoritativeSizeRef = useRef<PtySize | null>(null);
   const gridOverflowsRef = useRef<boolean>(false);
   const outerPinnedToBottomRef = useRef<boolean>(true);
+  const dragDepthRef = useRef<number>(0);
+  const mountedPaneIdRef = useRef<string | null>(paneId);
+
+  const [isFileDragOver, setIsFileDragOver] = useState<boolean>(false);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -195,6 +207,31 @@ export function TerminalView({
   const [devicePixelRatio, setDevicePixelRatio] = useState<number>(readDevicePixelRatio);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
+
+  useEffect(() => {
+    mountedPaneIdRef.current = paneId;
+    dragDepthRef.current = 0;
+    setIsFileDragOver(false);
+    return () => {
+      if (mountedPaneIdRef.current === paneId) {
+        mountedPaneIdRef.current = null;
+      }
+      dragDepthRef.current = 0;
+    };
+  }, [paneId]);
+
+  const injectAttachmentPaths = useCallback(
+    (paths: readonly string[], targetPaneId: string = paneId) => {
+      if (mountedPaneIdRef.current !== targetPaneId) return;
+      const payload = formatTerminalPathPayload(paths);
+      if (!payload) return;
+      onFocus();
+      wsClient.sendInput(targetPaneId, payload, true);
+      termRef.current?.focus();
+    },
+    [onFocus, paneId],
+  );
+  const injectAttachmentPathsEvent = useEffectEvent(injectAttachmentPaths);
 
   useLayoutEffect(() => {
     // Update at commit and on the visibility event itself so hidden panes never send pty:resize,
@@ -788,18 +825,24 @@ export function TerminalView({
         case 'paste':
           if (isKeyDown) {
             event.preventDefault();
-            if (navigator.clipboard?.readText) {
-              void navigator.clipboard
-                .readText()
-                .then((text) => {
-                  if (text) {
+            void (async () => {
+              const attachments = await readNativeClipboardAttachmentsDirect();
+              if (cancelled) return;
+              if (attachments.length > 0) {
+                injectAttachmentPathsEvent(attachments.map((item) => item.path));
+                return;
+              }
+              if (navigator.clipboard?.readText) {
+                try {
+                  const text = await navigator.clipboard.readText();
+                  if (!cancelled && text) {
                     term.paste(text);
                   }
-                })
-                .catch(() => {
+                } catch {
                   // ignore clipboard read permission errors
-                });
-            }
+                }
+              }
+            })();
           }
           return false;
       }
@@ -1047,6 +1090,86 @@ export function TerminalView({
     }
   }, [isFocused, isPaneVisible, searchOpen]);
 
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const handleNativePasteCapture = (e: ClipboardEvent) => {
+      if (typeof window === 'undefined' || !window.twentyFourHours?.readClipboardAttachments) {
+        return;
+      }
+      const hasFileOrImage = hasClipboardFileOrImage(e.clipboardData);
+      const plainText = e.clipboardData?.getData ? e.clipboardData.getData('text/plain') : '';
+      if (!hasFileOrImage && plainText.length > 0) {
+        // Plain-text paste: pass straight through to xterm untouched.
+        return;
+      }
+      if (hasFileOrImage) {
+        // Prevent xterm's native helper-textarea paste listener from running before IPC completes.
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      const targetPaneId = paneId;
+      void readNativeAttachmentsOnPaste(e).then((attachments) => {
+        if (attachments.length > 0) {
+          injectAttachmentPathsEvent(
+            attachments.map((item) => item.path),
+            targetPaneId,
+          );
+        }
+      });
+    };
+
+    container.addEventListener('paste', handleNativePasteCapture, { capture: true });
+    return () => {
+      container.removeEventListener('paste', handleNativePasteCapture, { capture: true });
+    };
+  }, [paneId]);
+
+  const handleTerminalDragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsFileDragOver(true);
+  }, []);
+
+  const handleTerminalDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    setIsFileDragOver(true);
+  }, []);
+
+  const handleTerminalDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDragEvent(e.dataTransfer)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsFileDragOver(false);
+    }
+  }, []);
+
+  const handleTerminalDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      if (!isFileDragEvent(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepthRef.current = 0;
+      setIsFileDragOver(false);
+      const targetPaneId = paneId;
+      void inspectDroppedNativeAttachments(e.dataTransfer).then((attachments) => {
+        if (attachments.length > 0) {
+          injectAttachmentPaths(
+            attachments.map((item) => item.path),
+            targetPaneId,
+          );
+        }
+      });
+    },
+    [injectAttachmentPaths, paneId],
+  );
+
   const matchLabel = !searchQuery
     ? ''
     : searchMatch.count > 0 && searchMatch.index >= 0
@@ -1054,7 +1177,13 @@ export function TerminalView({
       : '0/0';
 
   return (
-    <div className="@container/terminal relative h-full w-full overflow-hidden bg-[var(--bg-terminal)]">
+    <div
+      className="@container/terminal relative h-full w-full overflow-hidden bg-[var(--bg-terminal)]"
+      onDragEnter={handleTerminalDragEnter}
+      onDragOver={handleTerminalDragOver}
+      onDragLeave={handleTerminalDragLeave}
+      onDrop={handleTerminalDrop}
+    >
       <div
         ref={containerRef}
         data-testid={`terminal-pane-${paneId}`}
@@ -1065,6 +1194,20 @@ export function TerminalView({
           gridOverflows ? 'overflow-auto' : 'overflow-hidden'
         }`}
       />
+
+      {/* Lightweight file drag-and-drop overlay */}
+      {isFileDragOver && (
+        <div
+          data-testid="terminal-drop-overlay"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-md border border-dashed border-[var(--accent)] bg-[var(--bg-app)]/80 backdrop-blur-[1px]"
+        >
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface)]/95 px-3 py-1 text-xs font-medium text-[var(--accent-fg)] shadow-sm">
+            <FileUp className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('panes.terminal.dropHint')}</span>
+          </span>
+        </div>
+      )}
 
       {/* Floating Search Overlay (Cmd/Ctrl+F) */}
       {searchOpen && (

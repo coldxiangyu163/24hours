@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowLeft, ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Link2, RefreshCw, Search } from 'lucide-react';
-import type { WorkspaceFileContentResponse, WorkspaceFileEntry, WorkspaceFilesResponse } from '@24hours/shared';
+import type {
+  WorkspaceFileContentResponse,
+  WorkspaceFileEntry,
+  WorkspaceFileSearchResponse,
+  WorkspaceFilesResponse,
+} from '@24hours/shared';
 import { ApiClientError, apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { formatAttachmentSize } from '../../utils/nativeAttachments';
@@ -9,6 +14,8 @@ import { WorkspaceFileCode } from './WorkspaceFileCode';
 
 const MAX_DIRECTORY_ENTRIES = 250;
 const MAX_PREVIEW_BYTES = 128 * 1024;
+const MAX_SEARCH_RESULTS = 100;
+const SEARCH_DEBOUNCE_MS = 150;
 const FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
 const ACTION = `inline-flex min-h-7 items-center justify-center rounded-md px-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${FOCUS}`;
 const ICON_ACTION = `${ACTION} min-w-7 shrink-0`;
@@ -26,6 +33,7 @@ type LoadState<T> =
   | { status: 'error'; message: TranslationKey };
 type DirectoryState = LoadState<WorkspaceFilesResponse>;
 type FileState = LoadState<WorkspaceFileContentResponse> & { path: string };
+type SearchState = LoadState<WorkspaceFileSearchResponse> & { query: string };
 
 function errorMessage(error: unknown, fallback: TranslationKey): TranslationKey {
   if (error instanceof ApiClientError) {
@@ -270,8 +278,13 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
   const [collapsedMatches, setCollapsedMatches] = useState(() => new Set<string>());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [file, setFile] = useState<FileState | null>(null);
+  const [searchState, setSearchState] = useState<SearchState | null>(null);
+  const [searchReloadNonce, setSearchReloadNonce] = useState(0);
   const directoryRequests = useRef(new Map<string, AbortController>());
   const fileRequest = useRef<AbortController | null>(null);
+  const searchRequest = useRef<AbortController | null>(null);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeq = useRef(0);
   const filterRef = useRef<HTMLInputElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
@@ -288,10 +301,19 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
     fileRequest.current?.abort();
     fileRequest.current = null;
   }, []);
+  const abortSearch = useCallback(() => {
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
+    searchRequest.current?.abort();
+    searchRequest.current = null;
+  }, []);
   useEffect(() => () => {
     abortDirectories();
     abortFile();
-  }, [abortDirectories, abortFile]);
+    abortSearch();
+  }, [abortDirectories, abortFile, abortSearch]);
 
   const loadDirectory = useCallback(async (path: string) => {
     if (directoryRequests.current.has(path)) return;
@@ -375,14 +397,70 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
     wasViewing.current = filePath !== undefined;
   }, [filePath]);
 
+  const trimmedFilter = filter.trim();
+
+  useEffect(() => {
+    abortSearch();
+    if (!trimmedFilter) {
+      setSearchState(null);
+      return;
+    }
+
+    const seq = ++searchSeq.current;
+    searchTimer.current = setTimeout(() => {
+      searchTimer.current = null;
+      const controller = new AbortController();
+      searchRequest.current = controller;
+      const isCurrent = () =>
+        searchSeq.current === seq &&
+        searchRequest.current === controller &&
+        !controller.signal.aborted;
+
+      setSearchState({ status: 'loading', query: trimmedFilter });
+      void apiClient
+        .searchWorkspaceFiles(workspaceId, {
+          q: trimmedFilter,
+          paneId,
+          limit: MAX_SEARCH_RESULTS,
+          signal: controller.signal,
+        })
+        .then((data) => {
+          if (!isCurrent()) return;
+          if (data.workspaceId !== workspaceId || data.paneId !== paneId || data.query !== trimmedFilter) {
+            setSearchState({ status: 'error', query: trimmedFilter, message: 'panes.files.searchError' });
+            return;
+          }
+          setSearchState({ status: 'ready', query: trimmedFilter, data });
+        })
+        .catch((error) => {
+          if (!isCurrent()) return;
+          setSearchState({
+            status: 'error',
+            query: trimmedFilter,
+            message: errorMessage(error, 'panes.files.searchError'),
+          });
+        })
+        .finally(() => {
+          if (isCurrent()) searchRequest.current = null;
+        });
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      abortSearch();
+    };
+  }, [abortSearch, paneId, searchReloadNonce, trimmedFilter, workspaceId]);
+
   function refreshTree() {
     abortDirectories();
     setDirectories(new Map());
     setDirectoryLinks(new Set());
     void loadDirectory('');
+    if (filter.trim()) {
+      setSearchReloadNonce((count) => count + 1);
+    }
   }
 
-  const needle = filter.trim().toLocaleLowerCase(locale);
+  const needle = trimmedFilter.toLocaleLowerCase(locale);
   const matchingAncestors = useMemo(() => {
     const ancestors = new Set<string>();
     if (!needle) return ancestors;
@@ -537,7 +615,94 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
           aria-label={t('panes.files.treeLabel')}
           className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-1.5"
         >
-          {needle && root?.status === 'ready' && root.data.entries.length > 0 && !matchingAncestors.has('') && (
+          {trimmedFilter && searchState?.query === trimmedFilter && (
+            <section
+              data-testid="workspace-files-search-results"
+              aria-label={t('panes.files.searchResultsLabel')}
+              className="mb-2 border-b border-[var(--border-subtle)] pb-2"
+            >
+              <div className="flex items-center justify-between gap-2 px-2 pb-1 text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                <span>{t('panes.files.searchHeading')}</span>
+                {searchState.status === 'ready' && (
+                  <span data-testid="workspace-files-search-count" className="font-mono-code tabular-nums">
+                    {searchState.data.matches.length}
+                    {searchState.data.truncated ? '+' : ''}
+                  </span>
+                )}
+              </div>
+              {searchState.status === 'loading' && (
+                <p role="status" className="px-2 py-1 text-[var(--text-secondary)]">
+                  {t('panes.files.searching')}
+                </p>
+              )}
+              {searchState.status === 'error' && (
+                <div data-testid="workspace-files-search-error" className="px-2 py-1">
+                  <p role="alert" className="text-[var(--text-primary)]">{t(searchState.message)}</p>
+                  <button
+                    type="button"
+                    data-testid="workspace-files-search-retry"
+                    onClick={() => setSearchReloadNonce((count) => count + 1)}
+                    className={`${ACTION} mt-1 border border-[var(--border-default)]`}
+                  >
+                    {t('panes.files.retry')}
+                  </button>
+                </div>
+              )}
+              {searchState.status === 'ready' && searchState.data.matches.length === 0 && (
+                <p role="status" data-testid="workspace-files-search-empty" className="px-2 py-1 text-[var(--text-secondary)]">
+                  {t('panes.files.searchEmpty')}
+                </p>
+              )}
+              {searchState.status === 'ready' && searchState.data.matches.length > 0 && (
+                <ul>
+                  {searchState.data.matches.map((match) => {
+                    const active = selectedPath === match.path;
+                    return (
+                      <li key={`search:${match.path}`}>
+                        <button
+                          ref={active ? selectedRef : undefined}
+                          type="button"
+                          data-testid="workspace-files-search-result"
+                          data-path={match.path}
+                          title={match.path}
+                          aria-current={active || undefined}
+                          onClick={() => {
+                            setSelectedPath(match.path);
+                            void loadFile(match.path);
+                          }}
+                          className={`flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-start hover:bg-[var(--bg-hover)] ${FOCUS} ${
+                            active
+                              ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <FileText className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[var(--text-primary)]">{match.name}</span>
+                            {match.dir && (
+                              <span className="font-mono-code block truncate text-[0.65625rem] text-[var(--text-muted)]">
+                                {match.dir}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {searchState.status === 'ready' && searchState.data.truncated && (
+                <p data-testid="workspace-files-search-truncated" className="px-2 pt-1 text-[0.6875rem] text-[var(--text-secondary)]">
+                  {t('panes.files.searchTruncated', { count: searchState.data.matches.length })}
+                </p>
+              )}
+            </section>
+          )}
+          {needle &&
+            !(searchState?.status === 'ready' && searchState.query === trimmedFilter && searchState.data.matches.length > 0) &&
+            root?.status === 'ready' &&
+            root.data.entries.length > 0 &&
+            !matchingAncestors.has('') && (
             <p role="status" className="px-2 py-1 text-[var(--text-secondary)]">{t('panes.files.noMatches')}</p>
           )}
           {renderDirectory('', 0)}

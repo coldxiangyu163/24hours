@@ -1,11 +1,21 @@
 // @vitest-environment jsdom
-import type { PaneConfig, PaneRuntimeState, WorkspaceConfig, WorkspaceFilesResponse, WorkspaceSnapshotResponse } from '@24hours/shared';
+import type { PaneConfig, PaneRuntimeState, WorkspaceConfig, WorkspaceFilesResponse, WorkspaceGitChangesResponse, WorkspaceSnapshotResponse, WsServerEvent } from '@24hours/shared';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App, resolveGlobalAppShortcut } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
+import {
+  COMPANION_DRAWER_WIDTH_STORAGE_KEY,
+  DEFAULT_COMPANION_DRAWER_WIDTH,
+  MIN_COMPANION_DRAWER_WIDTH,
+  clampCompanionDrawerWidth,
+  loadCompanionDrawerWidth,
+  saveCompanionDrawerWidth,
+} from '../src/components/panes/ChangesCompanionDrawer';
+import { GitDiffFileList } from '../src/components/panes/GitDiffFileList';
+import { COMPANION_AUTO_REFRESH_THROTTLE_MS } from '../src/components/panes/companionRefresh';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 vi.hoisted(() => {
@@ -73,7 +83,7 @@ describe('terminal companion drawer', () => {
   async function renderApp(compact = false) {
     vi.stubGlobal('matchMedia', (media: string) => Object.assign(new EventTarget(), {
       media,
-      matches: compact && (media === '(max-width: 639px)' || media === '(width < 64rem)'),
+      matches: compact && (media === '(max-width: 639px)' || media === '(width < 80rem)'),
       addListener: vi.fn(),
       removeListener: vi.fn(),
     }));
@@ -378,5 +388,373 @@ describe('terminal companion drawer', () => {
     expect(item(commitsTab).getAttribute('aria-selected')).toBe('true');
     expect(item(commitsTab).textContent).toBe(copy.tabLabel);
     expectPressed(true, false);
+  });
+
+  it('persists clamped drawer width via left-edge drag resize, switches to overlay below 1280px, and removes max-h-72 from diff hunks', async () => {
+    expect(clampCompanionDrawerWidth(200, 1440)).toBe(MIN_COMPANION_DRAWER_WIDTH);
+    expect(clampCompanionDrawerWidth(1200, 1440)).toBe(Math.floor(1440 * 0.65));
+    saveCompanionDrawerWidth(540, 1440);
+    expect(localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY)).toBe('540');
+    expect(loadCompanionDrawerWidth(1440)).toBe(540);
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    await renderApp(false);
+    await click(changesToggle);
+
+    const panel = item(drawer);
+    expect(panel.getAttribute('data-overlay')).toBe('false');
+    expect(panel.style.width).toBe('540px');
+    const handle = item('companion-drawer-resize-handle');
+
+    // Drag left by 80px -> increases width from 540px to 620px and persists on pointerup
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 900 }));
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 820 }));
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 820 }));
+    });
+    expect(panel.style.width).toBe('620px');
+    expect(localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY)).toBe('620');
+
+    // Double-click resets width to default
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(panel.style.width).toBe(`${DEFAULT_COMPANION_DRAWER_WIDTH}px`);
+    expect(localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY)).toBe(String(DEFAULT_COMPANION_DRAWER_WIDTH));
+
+    // Narrow viewport (< 1280px / 80rem) renders overlay without resize handle and marks panes stage inert
+    await act(async () => { root.render(null); });
+    await renderApp(true);
+    expect(item(drawer).getAttribute('data-overlay')).toBe('true');
+    expect(item('panes-stage').parentElement?.hasAttribute('inert')).toBe(true);
+    expect(host.querySelector('[data-testid="companion-drawer-resize-handle"]')).toBeNull();
+
+    // GitDiffFileList renders diff hunks with overflow-x-auto and NO max-h-72 nested vertical cap
+    const diffHost = document.body.appendChild(document.createElement('div'));
+    const diffRoot = createRoot(diffHost);
+    try {
+      await act(async () => {
+        diffRoot.render(createElement(GitDiffFileList, {
+          files: [{
+            path: 'src/long.ts',
+            indexStatus: ' ',
+            worktreeStatus: 'M',
+            status: 'modified',
+            staged: false,
+            unstaged: true,
+            additions: 1,
+            deletions: 0,
+            isBinary: false,
+            hunks: [{
+              header: '@@ -1,1 +1,2 @@',
+              oldStart: 1,
+              oldLines: 1,
+              newStart: 1,
+              newLines: 2,
+              lines: [{ kind: 'add', content: 'export const x = 1;', newLineNumber: 2 }],
+            }],
+          }],
+          expandedFiles: { 'src/long.ts': true },
+          fileDetails: {},
+          loadingFiles: null,
+          onToggleFile: () => {},
+          testIdPrefix: 'test-diff',
+          labels: {
+            truncatedNotice: 'truncated',
+            fileTruncatedNotice: 'file truncated',
+            binaryFile: 'binary',
+            noHunks: 'no hunks',
+            stagedTag: 'staged',
+            renamedFrom: (oldPath) => oldPath,
+            binaryTag: 'BIN',
+          },
+        }));
+      });
+      const hunkContainer = diffHost.querySelector('.font-mono-code.overflow-x-auto');
+      expect(hunkContainer).not.toBeNull();
+      expect(hunkContainer?.className).not.toContain('max-h-72');
+    } finally {
+      act(() => diffRoot.unmount());
+      diffHost.remove();
+    }
+  });
+
+  it('throttles WS auto-refreshes for Changes, defers while in-flight, and cleans up timer on unmount', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: WsServerEvent) => void>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+
+    const pendingSecond = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    const getChanges = vi.spyOn(apiClient, 'getWorkspaceGitChanges')
+      .mockResolvedValueOnce({
+        workspaceId: workspaceA.id, paneId: config.id, cwd: workspaceA.repoPath, branch: 'main', headSha: 'aaa1111',
+        clean: true, files: [], totalAdditions: 0, totalDeletions: 0, truncated: false, generatedAt: timestamp,
+      })
+      .mockReturnValueOnce(pendingSecond.promise)
+      .mockResolvedValueOnce({
+        workspaceId: workspaceA.id, paneId: config.id, cwd: workspaceA.repoPath, branch: 'main', headSha: 'ccc3333',
+        clean: false,
+        files: [{
+          path: 'updated.ts', indexStatus: ' ', worktreeStatus: 'M', status: 'modified',
+          staged: false, unstaged: true, additions: 2, deletions: 0, isBinary: false, hunks: [],
+        }],
+        totalAdditions: 2, totalDeletions: 0, truncated: false, generatedAt: timestamp,
+      });
+
+    try {
+      await renderApp();
+      await click(changesToggle);
+      expect(getChanges).toHaveBeenCalledTimes(1);
+
+      const emit = (event: WsServerEvent) => {
+        for (const listener of listeners) listener(event);
+      };
+
+      // Other workspace events are ignored
+      act(() => {
+        emit({ type: 'board:updated', workspaceId: workspaceB.id, reason: 'task_merged', ts: timestamp });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS + 100); });
+      expect(getChanges).toHaveBeenCalledTimes(1);
+
+      // Burst of events for active workspace coalesces into exactly 1 refresh
+      act(() => {
+        emit({ type: 'pty:status', workspaceId: workspaceA.id, paneId: config.id, state: runtime, ts: timestamp });
+        emit({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_updated', ts: timestamp });
+        emit({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_merged', ts: timestamp });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(getChanges).toHaveBeenCalledTimes(2);
+      const secondSignal = getChanges.mock.calls[1]?.[1]?.signal;
+      expect(secondSignal?.aborted).toBe(false);
+
+      // Event arriving while 2nd request is in flight does NOT abort/overwrite it; queues trailing refresh
+      act(() => {
+        emit({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_merged', ts: timestamp });
+      });
+      expect(secondSignal?.aborted).toBe(false);
+      expect(getChanges).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        pendingSecond.resolve({
+          workspaceId: workspaceA.id, paneId: config.id, cwd: workspaceA.repoPath, branch: 'main', headSha: 'bbb2222',
+          clean: true, files: [], totalAdditions: 0, totalDeletions: 0, truncated: false, generatedAt: timestamp,
+        });
+        await Promise.resolve();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(getChanges).toHaveBeenCalledTimes(3);
+      expect(item(drawer).textContent).toContain('updated.ts');
+
+      // Queue another refresh then close drawer -> timer is cleared on unmount
+      act(() => {
+        emit({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_updated', ts: timestamp });
+      });
+      await click('changes-close-btn');
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS * 2); });
+      expect(getChanges).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves expanded lazy file diffs across silent WS refresh and refetches fresh hunks without flashing empty', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: WsServerEvent) => void>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+
+    const summaryFile = {
+      path: 'src/lazy.ts',
+      indexStatus: ' ',
+      worktreeStatus: 'M',
+      status: 'modified' as const,
+      staged: false,
+      unstaged: true,
+      additions: 1,
+      deletions: 0,
+      isBinary: false,
+      hunks: [],
+    };
+    const makeSummary = (headSha: string): WorkspaceGitChangesResponse => ({
+      workspaceId: workspaceA.id,
+      paneId: config.id,
+      cwd: workspaceA.repoPath,
+      branch: 'main',
+      headSha,
+      clean: false,
+      files: [summaryFile],
+      totalAdditions: 1,
+      totalDeletions: 0,
+      truncated: true,
+      generatedAt: timestamp,
+    });
+    const makeDetail = (line: string): WorkspaceGitChangesResponse => ({
+      ...makeSummary('detail-sha'),
+      truncated: false,
+      files: [{
+        ...summaryFile,
+        hunks: [{
+          header: '@@ -1,1 +1,2 @@',
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 2,
+          lines: [{ kind: 'add', content: line, newLineNumber: 2 }],
+        }],
+      }],
+    });
+
+    const pendingRefetch = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    let summaryCalls = 0;
+    let detailCalls = 0;
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockImplementation(async (_wsId, query) => {
+      if (query?.file === 'src/lazy.ts') {
+        detailCalls += 1;
+        return detailCalls === 1 ? makeDetail('old lazy hunk line') : pendingRefetch.promise;
+      }
+      summaryCalls += 1;
+      return makeSummary(`head-${summaryCalls}`);
+    });
+
+    try {
+      await renderApp();
+      await click(changesToggle);
+      expect(summaryCalls).toBe(1);
+
+      // Expand truncated file -> lazy-loads its diff hunks
+      await act(async () => {
+        item('changes-file-src/lazy.ts').querySelector('button')!.click();
+        await Promise.resolve();
+      });
+      expect(detailCalls).toBe(1);
+      expect(item('changes-file-src/lazy.ts').textContent).toContain('old lazy hunk line');
+
+      // WS event triggers silent refresh -> keeps old hunks visible while refetching single-file detail
+      act(() => {
+        for (const listener of listeners) {
+          listener({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_updated', ts: timestamp });
+        }
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(summaryCalls).toBe(2);
+      expect(detailCalls).toBe(2);
+      expect(item('changes-file-src/lazy.ts').textContent).toContain('old lazy hunk line');
+      expect(item('changes-file-src/lazy.ts').textContent).not.toContain('No line changes to preview');
+
+      // Refetch finishes -> transitions seamlessly to fresh hunk
+      await act(async () => {
+        pendingRefetch.resolve(makeDetail('fresh lazy hunk line'));
+        await Promise.resolve();
+      });
+      expect(item('changes-file-src/lazy.ts').textContent).toContain('fresh lazy hunk line');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears loadingFiles when an in-flight initial lazy diff load is taken over by a silent WS refresh', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: WsServerEvent) => void>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+
+    const summaryFile = {
+      path: 'src/slow.ts',
+      indexStatus: ' ',
+      worktreeStatus: 'M',
+      status: 'modified' as const,
+      staged: false,
+      unstaged: true,
+      additions: 1,
+      deletions: 0,
+      isBinary: false,
+      hunks: [],
+    };
+    const makeSummary = (headSha: string): WorkspaceGitChangesResponse => ({
+      workspaceId: workspaceA.id,
+      paneId: config.id,
+      cwd: workspaceA.repoPath,
+      branch: 'main',
+      headSha,
+      clean: false,
+      files: [summaryFile],
+      totalAdditions: 1,
+      totalDeletions: 0,
+      truncated: true,
+      generatedAt: timestamp,
+    });
+    const makeDetail = (line: string): WorkspaceGitChangesResponse => ({
+      ...makeSummary('detail-sha'),
+      truncated: false,
+      files: [{
+        ...summaryFile,
+        hunks: [{
+          header: '@@ -1,1 +1,2 @@',
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 2,
+          lines: [{ kind: 'add', content: line, newLineNumber: 2 }],
+        }],
+      }],
+    });
+
+    const firstLazyLoad = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    const silentTakeoverLoad = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    let firstLazySignal: AbortSignal | undefined;
+    let detailCalls = 0;
+
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockImplementation(async (_wsId, query) => {
+      if (query?.file === 'src/slow.ts') {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          firstLazySignal = query.signal;
+          return firstLazyLoad.promise;
+        }
+        return silentTakeoverLoad.promise;
+      }
+      return makeSummary('head-1');
+    });
+
+    try {
+      await renderApp();
+      await click(changesToggle);
+
+      // First expand enters loading state while single-file diff is in flight
+      await act(async () => {
+        item('changes-file-src/slow.ts').querySelector('button')!.click();
+        await Promise.resolve();
+      });
+      expect(detailCalls).toBe(1);
+      expect(item('changes-file-src/slow.ts').querySelector('.animate-spin')).not.toBeNull();
+
+      // Silent WS refresh arrives before the initial lazy fetch resolves and takes over the single-file fetch
+      act(() => {
+        for (const listener of listeners) {
+          listener({ type: 'board:updated', workspaceId: workspaceA.id, reason: 'task_updated', ts: timestamp });
+        }
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(detailCalls).toBe(2);
+      expect(firstLazySignal?.aborted).toBe(true);
+
+      // Silent takeover resolves -> must clear loadingFiles spinner and display the fresh hunk
+      await act(async () => {
+        silentTakeoverLoad.resolve(makeDetail('recovered after silent takeover'));
+        await Promise.resolve();
+      });
+      expect(item('changes-file-src/slow.ts').querySelector('.animate-spin')).toBeNull();
+      expect(item('changes-file-src/slow.ts').textContent).toContain('recovered after silent takeover');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   FileDiff,
   FolderOpen,
@@ -14,13 +23,77 @@ import type {
   WorkspaceGitChangesResponse,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
+import { wsClient } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { MergeGateCard } from '../board/MergeGateCard';
+import {
+  COMPANION_AUTO_REFRESH_COALESCE_MS,
+  COMPANION_AUTO_REFRESH_THROTTLE_MS,
+  isCompanionRefreshEvent,
+} from './companionRefresh';
 import { GitDiffFileList } from './GitDiffFileList';
 import { WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
+
+export const COMPANION_DRAWER_WIDTH_STORAGE_KEY = '24hours:companionDrawerWidth';
+export const MIN_COMPANION_DRAWER_WIDTH = 360;
+export const DEFAULT_COMPANION_DRAWER_WIDTH = 420;
+export const MAX_COMPANION_DRAWER_VIEWPORT_RATIO = 0.65;
+const RESIZE_KEYBOARD_STEP_PX = 24;
+
+function readViewportWidth(): number {
+  if (typeof window === 'undefined') return 1440;
+  return Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1440;
+}
+
+export function clampCompanionDrawerWidth(width: number, viewportWidth: number): number {
+  const safeViewport = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  const maxWidth = Math.max(
+    MIN_COMPANION_DRAWER_WIDTH,
+    Math.floor(safeViewport * MAX_COMPANION_DRAWER_VIEWPORT_RATIO),
+  );
+  if (!Number.isFinite(width)) {
+    return Math.min(DEFAULT_COMPANION_DRAWER_WIDTH, maxWidth);
+  }
+  return Math.min(maxWidth, Math.max(MIN_COMPANION_DRAWER_WIDTH, Math.round(width)));
+}
+
+export function loadCompanionDrawerWidth(viewportWidth: number = readViewportWidth()): number {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return clampCompanionDrawerWidth(parsed, viewportWidth);
+        }
+      }
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return clampCompanionDrawerWidth(DEFAULT_COMPANION_DRAWER_WIDTH, viewportWidth);
+}
+
+export function saveCompanionDrawerWidth(width: number, viewportWidth: number = readViewportWidth()): number {
+  const clamped = clampCompanionDrawerWidth(width, viewportWidth);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY, String(clamped));
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return clamped;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === 'AbortError'
+    : err instanceof Error && err.name === 'AbortError';
+}
 
 const COMPANION_TABS = [
   { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: FileDiff },
@@ -49,8 +122,76 @@ export function ChangesCompanionDrawer() {
   const [error, setError] = useState<string | null>(null);
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
   const [fileDetails, setFileDetails] = useState<Record<string, WorkspaceGitChangeFile>>({});
-  const [loadingFile, setLoadingFile] = useState<string | null>(null);
+  const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
+  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
+  const [isOverlayViewport, setIsOverlayViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && (window.matchMedia?.('(width < 80rem)').matches ?? false),
+  );
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => loadCompanionDrawerWidth());
+  const [isResizing, setIsResizing] = useState(false);
+
+  const mountedRef = useRef(true);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const changesRef = useRef(changes);
+  changesRef.current = changes;
+  const expandedFilesRef = useRef(expandedFiles);
+  expandedFilesRef.current = expandedFiles;
+  const changesAbortRef = useRef<AbortController | null>(null);
+  const changesSeqRef = useRef(0);
+  const changesInFlightRef = useRef(false);
+  const fileDetailAbortsRef = useRef(new Map<string, AbortController>());
+  const fileDetailSeqRef = useRef(new Map<string, number>());
+  const pendingAutoRefreshRef = useRef(false);
+  const autoRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastRefreshAtRef = useRef(0);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const scheduleAutoRefreshRef = useRef<() => void>(() => {});
+
+  const abortAllFileDetails = useCallback(() => {
+    for (const controller of fileDetailAbortsRef.current.values()) {
+      controller.abort();
+    }
+    fileDetailAbortsRef.current.clear();
+  }, []);
+
+  const clearAutoRefreshTimer = useCallback(() => {
+    if (autoRefreshTimerRef.current !== null) {
+      clearTimeout(autoRefreshTimerRef.current);
+      autoRefreshTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      changesAbortRef.current?.abort();
+      changesAbortRef.current = null;
+      changesInFlightRef.current = false;
+      abortAllFileDetails();
+      pendingAutoRefreshRef.current = false;
+      clearAutoRefreshTimer();
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, [abortAllFileDetails, clearAutoRefreshTimer]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const media = window.matchMedia?.('(width < 80rem)');
+    const onMediaChange = () => setIsOverlayViewport(media?.matches ?? false);
+    onMediaChange();
+    media?.addEventListener('change', onMediaChange);
+
+    const onWindowResize = () => setViewportWidth(readViewportWidth());
+    window.addEventListener('resize', onWindowResize);
+    return () => {
+      media?.removeEventListener('change', onMediaChange);
+      window.removeEventListener('resize', onWindowResize);
+    };
+  }, []);
 
   const workspaceId = activeWorkspace?.id ?? '';
   const focusedConfig = activeWorkspace?.panes.find((p) => p.id === focusedPaneId);
@@ -83,34 +224,223 @@ export function ChangesCompanionDrawer() {
     });
   }, [focusedRuntime?.activeTaskId, openTasks, tasks]);
 
-  const loadChanges = useCallback(async () => {
+  const fetchSingleFileDetail = useCallback(
+    async (filePath: string, opts: { silent?: boolean } = {}) => {
+      if (!workspaceId) return;
+      fileDetailAbortsRef.current.get(filePath)?.abort();
+      const controller = new AbortController();
+      fileDetailAbortsRef.current.set(filePath, controller);
+      const nextSeq = (fileDetailSeqRef.current.get(filePath) ?? 0) + 1;
+      fileDetailSeqRef.current.set(filePath, nextSeq);
+
+      const isCurrent = () =>
+        mountedRef.current &&
+        fileDetailSeqRef.current.get(filePath) === nextSeq &&
+        fileDetailAbortsRef.current.get(filePath) === controller &&
+        !controller.signal.aborted;
+
+      if (!opts.silent) {
+        setLoadingFiles((prev) => {
+          const next = new Set(prev);
+          next.add(filePath);
+          return next;
+        });
+      }
+
+      try {
+        const single = await apiClient.getWorkspaceGitChanges(workspaceId, {
+          paneId: focusedPaneId || undefined,
+          file: filePath,
+          signal: controller.signal,
+        });
+        if (!isCurrent()) return;
+        const matched = single.files.find((f) => f.path === filePath);
+        setFileDetails((prev) => {
+          if (matched) {
+            return { ...prev, [filePath]: matched };
+          }
+          if (!Object.hasOwn(prev, filePath)) return prev;
+          const next = { ...prev };
+          delete next[filePath];
+          return next;
+        });
+      } catch (err) {
+        if (!isCurrent() || isAbortError(err)) return;
+        // Keep previously rendered detail or summary-only state on transient error.
+      } finally {
+        if (isCurrent()) {
+          fileDetailAbortsRef.current.delete(filePath);
+          setLoadingFiles((prev) => {
+            if (!prev.has(filePath)) return prev;
+            const next = new Set(prev);
+            next.delete(filePath);
+            return next;
+          });
+        }
+      }
+    },
+    [focusedPaneId, workspaceId],
+  );
+
+  const loadChanges = useCallback(async (opts: { silent?: boolean } = {}) => {
     if (!workspaceId) return;
-    setLoading(true);
-    setError(null);
+    const silent = Boolean(opts.silent);
+    if (silent && changesInFlightRef.current) {
+      // Never abort or overwrite an active request on background WS events.
+      pendingAutoRefreshRef.current = true;
+      return;
+    }
+
+    if (!silent) {
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
+      changesAbortRef.current?.abort();
+      abortAllFileDetails();
+      setLoadingFiles(new Set());
+    }
+
+    const controller = new AbortController();
+    changesAbortRef.current = controller;
+    changesInFlightRef.current = true;
+    lastRefreshAtRef.current = Date.now();
+    const seq = ++changesSeqRef.current;
+
+    const isCurrent = () =>
+      mountedRef.current &&
+      changesSeqRef.current === seq &&
+      changesAbortRef.current === controller &&
+      !controller.signal.aborted;
+
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
+
     try {
       const res = await apiClient.getWorkspaceGitChanges(workspaceId, {
         paneId: focusedPaneId || undefined,
+        signal: controller.signal,
       });
+      if (!isCurrent()) return;
       setChanges(res);
-      setFileDetails({});
-      // Auto-expand first file when there are 1-3 modified files with inline hunks
-      if (res.files.length > 0 && res.files.length <= 3 && res.files[0]?.hunks?.length) {
-        setExpandedFiles({ [res.files[0].path]: true });
+      setError(null);
+      if (silent) {
+        const filesByPath = new Map(res.files.map((item) => [item.path, item]));
+        const preservedExpanded: Record<string, boolean> = {};
+        for (const [filePath, isOpen] of Object.entries(expandedFilesRef.current)) {
+          if (isOpen && filesByPath.has(filePath)) {
+            preservedExpanded[filePath] = true;
+          }
+        }
+        setExpandedFiles(preservedExpanded);
+
+        const pathsToRefetch: string[] = [];
+        for (const [filePath, item] of filesByPath) {
+          if (
+            preservedExpanded[filePath] &&
+            !item.isBinary &&
+            (!item.hunks || item.hunks.length === 0)
+          ) {
+            pathsToRefetch.push(filePath);
+          }
+        }
+
+        // Preserve still-expanded lazy details during transit so diffs never flash empty;
+        // drop stale entries for removed files or files that now carry fresh inline hunks.
+        setFileDetails((prev) => {
+          const next: Record<string, WorkspaceGitChangeFile> = {};
+          for (const [filePath, detail] of Object.entries(prev)) {
+            const fresh = filesByPath.get(filePath);
+            if (
+              fresh &&
+              preservedExpanded[filePath] &&
+              !fresh.isBinary &&
+              (!fresh.hunks || fresh.hunks.length === 0)
+            ) {
+              next[filePath] = detail;
+            }
+          }
+          return next;
+        });
+
+        for (const filePath of pathsToRefetch) {
+          void fetchSingleFileDetail(filePath, { silent: true });
+        }
       } else {
-        setExpandedFiles({});
+        setFileDetails({});
+        if (res.files.length > 0 && res.files.length <= 3 && res.files[0]?.hunks?.length) {
+          // Auto-expand first file when there are 1-3 modified files with inline hunks
+          setExpandedFiles({ [res.files[0].path]: true });
+        } else {
+          setExpandedFiles({});
+        }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('panes.changes.loadError'));
+      if (!isCurrent() || isAbortError(err)) return;
+      if (!silent || !changesRef.current) {
+        setError(err instanceof Error ? err.message : t('panes.changes.loadError'));
+      }
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        changesAbortRef.current = null;
+        changesInFlightRef.current = false;
+        if (!silent) {
+          setLoading(false);
+        }
+        if (pendingAutoRefreshRef.current) {
+          pendingAutoRefreshRef.current = false;
+          scheduleAutoRefreshRef.current();
+        }
+      }
     }
-  }, [workspaceId, focusedPaneId, t]);
+  }, [abortAllFileDetails, clearAutoRefreshTimer, fetchSingleFileDetail, focusedPaneId, t, workspaceId]);
+
+  const scheduleAutoRefresh = useCallback(() => {
+    if (!mountedRef.current || activeTabRef.current !== 'changes' || !workspaceId) return;
+    if (changesInFlightRef.current) {
+      pendingAutoRefreshRef.current = true;
+      return;
+    }
+    if (autoRefreshTimerRef.current !== null) return;
+    const elapsed = Date.now() - lastRefreshAtRef.current;
+    const delay = Math.max(
+      COMPANION_AUTO_REFRESH_COALESCE_MS,
+      COMPANION_AUTO_REFRESH_THROTTLE_MS - elapsed,
+    );
+    autoRefreshTimerRef.current = setTimeout(() => {
+      autoRefreshTimerRef.current = null;
+      if (!mountedRef.current || activeTabRef.current !== 'changes') return;
+      if (changesInFlightRef.current) {
+        pendingAutoRefreshRef.current = true;
+        return;
+      }
+      void loadChanges({ silent: true });
+    }, delay);
+  }, [loadChanges, workspaceId]);
+  scheduleAutoRefreshRef.current = scheduleAutoRefresh;
 
   useEffect(() => {
     if (activeTab === 'changes') {
       void loadChanges();
+    } else {
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
     }
-  }, [activeTab, loadChanges]);
+  }, [activeTab, clearAutoRefreshTimer, loadChanges]);
+
+  useEffect(() => {
+    if (activeTab !== 'changes' || !workspaceId) return;
+    const unsubscribe = wsClient.onEvent((event) => {
+      if (isCompanionRefreshEvent(event, workspaceId)) {
+        scheduleAutoRefresh();
+      }
+    });
+    return () => {
+      unsubscribe();
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
+    };
+  }, [activeTab, clearAutoRefreshTimer, scheduleAutoRefresh, workspaceId]);
 
   if (!activeWorkspace) return null;
 
@@ -148,31 +478,111 @@ export function ChangesCompanionDrawer() {
       (!file.hunks || file.hunks.length === 0) &&
       !Object.hasOwn(fileDetails, file.path)
     ) {
-      setLoadingFile(file.path);
-      try {
-        const single = await apiClient.getWorkspaceGitChanges(workspaceId, {
-          paneId: focusedPaneId || undefined,
-          file: file.path,
-        });
-        const matched = single.files.find((f) => f.path === file.path);
-        if (matched) {
-          setFileDetails((prev) => ({ ...prev, [file.path]: matched }));
-        }
-      } catch {
-        // leave summary-only state
-      } finally {
-        setLoadingFile((cur) => (cur === file.path ? null : cur));
-      }
+      await fetchSingleFileDetail(file.path);
     }
+  };
+
+  const maxDrawerWidth = Math.max(
+    MIN_COMPANION_DRAWER_WIDTH,
+    Math.floor(viewportWidth * MAX_COMPANION_DRAWER_VIEWPORT_RATIO),
+  );
+  const effectiveDrawerWidth = clampCompanionDrawerWidth(drawerWidth, viewportWidth);
+
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isOverlayViewport || event.button !== 0) return;
+    event.preventDefault();
+    dragCleanupRef.current?.();
+    const startX = event.clientX;
+    const startWidth = effectiveDrawerWidth;
+    let latestWidth = startWidth;
+    setIsResizing(true);
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      latestWidth = clampCompanionDrawerWidth(
+        startWidth + (startX - moveEvent.clientX),
+        readViewportWidth(),
+      );
+      setDrawerWidth(latestWidth);
+    };
+
+    const finish = () => {
+      cleanup();
+      setIsResizing(false);
+      const saved = saveCompanionDrawerWidth(latestWidth, readViewportWidth());
+      setDrawerWidth(saved);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
+  const handleResizeDoubleClick = () => {
+    if (isOverlayViewport) return;
+    const saved = saveCompanionDrawerWidth(DEFAULT_COMPANION_DRAWER_WIDTH, readViewportWidth());
+    setDrawerWidth(saved);
+  };
+
+  const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isOverlayViewport) return;
+    let targetWidth: number | null = null;
+    switch (event.key) {
+      case 'ArrowLeft':
+        targetWidth = effectiveDrawerWidth + RESIZE_KEYBOARD_STEP_PX;
+        break;
+      case 'ArrowRight':
+        targetWidth = effectiveDrawerWidth - RESIZE_KEYBOARD_STEP_PX;
+        break;
+      case 'Home':
+        targetWidth = MIN_COMPANION_DRAWER_WIDTH;
+        break;
+      case 'End':
+        targetWidth = maxDrawerWidth;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const saved = saveCompanionDrawerWidth(targetWidth, readViewportWidth());
+    setDrawerWidth(saved);
   };
 
   return (
     <aside
       id="changes-companion-drawer"
       data-testid="changes-companion-drawer"
+      data-overlay={isOverlayViewport ? 'true' : 'false'}
       aria-label={t('companion.ariaLabel')}
-      className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] lg:static lg:z-auto lg:h-full lg:w-[23.75rem] lg:max-w-[48%] lg:shrink-0 lg:border-l lg:border-[var(--border-subtle)] xl:w-[26.25rem]"
+      style={isOverlayViewport ? undefined : { width: `${effectiveDrawerWidth}px` }}
+      className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:relative xl:inset-auto xl:z-auto xl:h-full xl:shrink-0 xl:border-l xl:border-[var(--border-subtle)]"
     >
+      {!isOverlayViewport && (
+        <div
+          role="separator"
+          tabIndex={0}
+          data-testid="companion-drawer-resize-handle"
+          aria-orientation="vertical"
+          aria-label={t('panes.changes.resizeHandleTitle')}
+          aria-valuemin={MIN_COMPANION_DRAWER_WIDTH}
+          aria-valuemax={maxDrawerWidth}
+          aria-valuenow={effectiveDrawerWidth}
+          title={t('panes.changes.resizeHandleTitle')}
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={handleResizeDoubleClick}
+          onKeyDown={handleResizeKeyDown}
+          className={`group absolute inset-y-0 left-0 z-20 hidden w-1.5 cursor-col-resize select-none xl:block focus-visible:outline-none ${
+            isResizing ? 'bg-[var(--accent)]/60' : 'hover:bg-[var(--accent)]/40'
+          }`}
+        />
+      )}
       <header className="flex shrink-0 items-start justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/65 px-2 py-1">
         <div
           role="tablist"
@@ -311,7 +721,7 @@ export function ChangesCompanionDrawer() {
                   files={changes.files}
                   fileDetails={fileDetails}
                   expandedFiles={expandedFiles}
-                  loadingFiles={loadingFile}
+                  loadingFiles={loadingFiles}
                   onToggleFile={(file) => void toggleFileExpand(file)}
                   testIdPrefix="changes-file"
                   showStagedTag
@@ -365,7 +775,7 @@ export function ChangesCompanionDrawer() {
                   ))}
                 </select>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <MergeGateCard
                   workspaceId={activeWorkspace.id}
                   task={selectedTask}

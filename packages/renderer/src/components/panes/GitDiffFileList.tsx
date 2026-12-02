@@ -203,7 +203,7 @@ export function GitDiffFileList({
                         {t('panes.commits.fileTruncatedNotice')}
                       </div>
                     )}
-                    <div className="max-h-72 overflow-auto font-mono-code text-[0.6875rem] leading-[1.45]">
+                    <div className="overflow-x-auto font-mono-code text-[0.6875rem] leading-[1.45]">
                       {file.hunks.map((hunk, hIdx) => (
                         <div key={`${file.path}-h-${hIdx}`}>
                           <div className="bg-[var(--bg-elevated)]/70 px-2.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">

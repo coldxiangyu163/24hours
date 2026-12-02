@@ -1,14 +1,31 @@
+import { execFile } from 'node:child_process';
 import { constants, type BigIntStats, type Dirent } from 'node:fs';
 import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { posix, sep } from 'node:path';
-import type { WorkspaceFileContentResponse, WorkspaceFileEntry, WorkspaceFilesResponse } from '@24hours/shared';
+import type {
+  WorkspaceFileContentResponse,
+  WorkspaceFileEntry,
+  WorkspaceFileSearchMatch,
+  WorkspaceFileSearchResponse,
+  WorkspaceFileSearchSource,
+  WorkspaceFilesResponse,
+} from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
 
 const DEFAULT_MAX_ENTRIES = 500;
 const HARD_MAX_ENTRIES = 2_000;
 const DEFAULT_MAX_BYTES = 256 * 1024;
 const HARD_MAX_BYTES = 1024 * 1024;
+const DEFAULT_SEARCH_LIMIT = 100;
+const HARD_SEARCH_LIMIT = 500;
+const MAX_SEARCH_QUERY_LENGTH = 256;
+const GIT_LS_FILES_MAX_BUFFER = 16 * 1024 * 1024;
+const GIT_LS_FILES_TIMEOUT_MS = 10_000;
+const WALK_MAX_SCANNED_ENTRIES = 15_000;
+const WALK_MAX_DEPTH = 16;
+const WALK_SKIP_DIR_NAMES = new Set(['.git', 'node_modules']);
+const SEARCH_VERIFY_BATCH_SIZE = 16;
 const BINARY_SAMPLE_BYTES = 8_192;
 const METADATA_BATCH_SIZE = 32;
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
@@ -365,6 +382,306 @@ export async function readWorkspaceFileContent(
       await handle.close();
     }
   } catch (error) {
+    throw filesystemError(error);
+  }
+}
+
+export interface SearchWorkspaceFilesOptions {
+  path?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error &&
+      (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ABORT_ERR'))
+  );
+}
+
+function createAbortError(): Error {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function normalizeSafeSearchRelativePath(raw: string): string | null {
+  if (!raw || raw.startsWith('/') || raw.endsWith('/')) return null;
+  const segments = raw.split('/');
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..' || segment === '.git' || !validPathSegment(segment)) {
+      return null;
+    }
+  }
+  return segments.join('/');
+}
+
+function runGitLsFiles(
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<{ paths: string[] } | { fallback: true }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) {
+      rejectPromise(createAbortError());
+      return;
+    }
+    execFile(
+      'git',
+      ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+      {
+        cwd,
+        encoding: 'buffer',
+        maxBuffer: GIT_LS_FILES_MAX_BUFFER,
+        timeout: GIT_LS_FILES_TIMEOUT_MS,
+        signal,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          if (signal?.aborted || isAbortError(error)) {
+            rejectPromise(error);
+            return;
+          }
+          const code = (error as NodeJS.ErrnoException).code;
+          const stderrText = Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? '');
+          const exitCode = typeof (error as { status?: unknown; code?: unknown }).code === 'number'
+            ? (error as { code: number }).code
+            : undefined;
+          if (
+            code === 'ENOENT' ||
+            exitCode === 128 ||
+            /not a git repository/i.test(stderrText)
+          ) {
+            resolvePromise({ fallback: true });
+            return;
+          }
+          resolvePromise({ fallback: true });
+          return;
+        }
+
+        const outBuf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? '');
+        const paths: string[] = [];
+        const seen = new Set<string>();
+        let start = 0;
+        for (let i = 0; i <= outBuf.length; i += 1) {
+          if (i === outBuf.length || outBuf[i] === 0) {
+            if (i > start) {
+              const slice = outBuf.subarray(start, i);
+              try {
+                const decoded = pathDecoder.decode(slice);
+                if (Buffer.from(decoded, 'utf8').equals(slice)) {
+                  const normalized = normalizeSafeSearchRelativePath(decoded);
+                  if (normalized && !seen.has(normalized)) {
+                    seen.add(normalized);
+                    paths.push(normalized);
+                  }
+                }
+              } catch {
+                // Skip non-UTF-8 paths that cannot be queried losslessly.
+              }
+            }
+            start = i + 1;
+          }
+        }
+        resolvePromise({ paths });
+      },
+    );
+  });
+}
+
+async function walkWorkspaceFilesForSearch(
+  rootBytes: Buffer,
+  startDirBytes: Buffer,
+  signal?: AbortSignal,
+): Promise<{ paths: string[]; truncated: boolean }> {
+  const paths: string[] = [];
+  let scanned = 0;
+  let truncated = false;
+
+  const queue: Array<{ dirBytes: Buffer; relPrefix: string; depth: number }> = [
+    { dirBytes: startDirBytes, relPrefix: '', depth: 0 },
+  ];
+
+  while (queue.length > 0) {
+    if (signal?.aborted) throw createAbortError();
+    const current = queue.shift()!;
+    let dirents: Dirent<Buffer>[];
+    try {
+      dirents = await readdir(current.dirBytes, { withFileTypes: true, encoding: 'buffer' });
+    } catch {
+      continue;
+    }
+
+    for (const dirent of dirents) {
+      if (signal?.aborted) throw createAbortError();
+      scanned += 1;
+      if (scanned > WALK_MAX_SCANNED_ENTRIES) {
+        truncated = true;
+        return { paths, truncated };
+      }
+
+      const safeName = queryName(dirent.name);
+      if (!safeName) continue;
+
+      if (dirent.isDirectory()) {
+        if (WALK_SKIP_DIR_NAMES.has(safeName)) continue;
+        if (current.depth >= WALK_MAX_DEPTH) {
+          truncated = true;
+          continue;
+        }
+        const childDirBytes = Buffer.concat([withTrailingSeparator(current.dirBytes), dirent.name]);
+        try {
+          const canonicalChild = await canonicalPath(childDirBytes);
+          assertContained(rootBytes, canonicalChild);
+          queue.push({
+            dirBytes: canonicalChild,
+            relPrefix: current.relPrefix ? `${current.relPrefix}/${safeName}` : safeName,
+            depth: current.depth + 1,
+          });
+        } catch {
+          // Skip inaccessible or escaping directories.
+        }
+        continue;
+      }
+
+      if (dirent.isFile() || dirent.isSymbolicLink()) {
+        const relPath = current.relPrefix ? `${current.relPrefix}/${safeName}` : safeName;
+        paths.push(relPath);
+      }
+    }
+  }
+
+  return { paths, truncated };
+}
+
+function rankSearchPath(relPath: string, queryLower: string, tokens: readonly string[]): number | null {
+  const lowerPath = relPath.toLocaleLowerCase('en');
+  for (const token of tokens) {
+    if (!lowerPath.includes(token)) return null;
+  }
+  const baseLower = posix.basename(relPath).toLocaleLowerCase('en');
+  if (baseLower === queryLower) return 0;
+  if (baseLower.startsWith(queryLower)) return 1;
+  if (baseLower.includes(queryLower) || tokens.every((token) => baseLower.includes(token))) return 2;
+  if (lowerPath.includes(queryLower)) return 3;
+  return 4;
+}
+
+async function isSafeSearchFileMatch(rootBytes: Buffer, relPath: string): Promise<boolean> {
+  try {
+    const candidateBytes = Buffer.concat([
+      withTrailingSeparator(rootBytes),
+      Buffer.from(relPath.replaceAll('/', sep)),
+    ]);
+    const resolved = await canonicalPath(candidateBytes);
+    assertContained(rootBytes, resolved);
+    const stats = await stat(resolved, { bigint: true });
+    return stats.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function searchWorkspaceFiles(
+  scope: WorkspaceFileScope,
+  rawQuery?: string,
+  options: SearchWorkspaceFilesOptions = {},
+): Promise<WorkspaceFileSearchResponse> {
+  const baseSubpath = relativePath(options.path ?? '');
+  const limit = boundedLimit(options.limit, DEFAULT_SEARCH_LIMIT, HARD_SEARCH_LIMIT);
+
+  if (typeof rawQuery === 'string' && (rawQuery.length > MAX_SEARCH_QUERY_LENGTH || /\p{Cc}/u.test(rawQuery))) {
+    throw new DaemonHttpError(400, 'INVALID_QUERY', 'Invalid file search query.');
+  }
+
+  try {
+    const target = await resolveTarget(scope.rootPath, baseSubpath);
+    requireDirectory(target.stats);
+    const rootPath = target.rootBytes.toString('utf8');
+    const query = (rawQuery ?? '').trim();
+    if (!query) {
+      return {
+        ...scope,
+        rootPath,
+        query: '',
+        matches: [],
+        truncated: false,
+        source: 'git',
+        generatedAt: new Date().toISOString(),
+      };
+    }
+
+    const targetDirPath = target.targetBytes.toString('utf8');
+    let source: WorkspaceFileSearchSource = 'git';
+    let rawPaths: string[];
+    let sourceTruncated = false;
+
+    const gitResult = await runGitLsFiles(targetDirPath, options.signal);
+    if ('fallback' in gitResult) {
+      source = 'walk';
+      const walked = await walkWorkspaceFilesForSearch(target.rootBytes, target.targetBytes, options.signal);
+      rawPaths = walked.paths;
+      sourceTruncated = walked.truncated;
+    } else {
+      rawPaths = gitResult.paths;
+    }
+
+    if (options.signal?.aborted) throw createAbortError();
+
+    const queryLower = query.toLocaleLowerCase('en');
+    const tokens = queryLower.split(/\s+/).filter(Boolean);
+    const ranked: Array<{ path: string; rank: number }> = [];
+    const seenPaths = new Set<string>();
+
+    for (const rel of rawPaths) {
+      const fullRel = baseSubpath ? `${baseSubpath}/${rel}` : rel;
+      if (seenPaths.has(fullRel)) continue;
+      seenPaths.add(fullRel);
+      const rank = rankSearchPath(fullRel, queryLower, tokens);
+      if (rank !== null) {
+        ranked.push({ path: fullRel, rank });
+      }
+    }
+
+    ranked.sort((a, b) => a.rank - b.rank || a.path.length - b.path.length || compareNames(a.path, b.path));
+
+    const matches: WorkspaceFileSearchMatch[] = [];
+    let hasMore = false;
+
+    for (let offset = 0; offset < ranked.length && !hasMore; offset += SEARCH_VERIFY_BATCH_SIZE) {
+      if (options.signal?.aborted) throw createAbortError();
+      const batch = ranked.slice(offset, offset + SEARCH_VERIFY_BATCH_SIZE);
+      const checks = await Promise.all(
+        batch.map((candidate) => isSafeSearchFileMatch(target.rootBytes, candidate.path)),
+      );
+      for (let i = 0; i < batch.length; i += 1) {
+        if (!checks[i]) continue;
+        if (matches.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        const matchPath = batch[i]!.path;
+        const dir = posix.dirname(matchPath);
+        matches.push({
+          path: matchPath,
+          name: posix.basename(matchPath),
+          dir: dir === '.' ? '' : dir,
+        });
+      }
+    }
+
+    return {
+      ...scope,
+      rootPath,
+      query,
+      matches,
+      truncated: hasMore || sourceTruncated,
+      source,
+      generatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    if (isAbortError(error)) throw error;
     throw filesystemError(error);
   }
 }

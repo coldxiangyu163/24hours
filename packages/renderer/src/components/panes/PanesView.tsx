@@ -71,7 +71,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
 
   const isCompactViewport = useViewportMatch('(max-width: 639px)');
-  const isDrawerOverlay = useViewportMatch('(width < 64rem)');
+  const isDrawerOverlay = useViewportMatch('(width < 80rem)');
   const stageViewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageHeight, setStageHeight] = useState(0);
