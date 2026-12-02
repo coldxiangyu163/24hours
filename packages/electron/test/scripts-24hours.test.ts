@@ -138,7 +138,7 @@ describe('scripts/24hours.sh stale build warning', () => {
     expect(missingOut.stderr).toContain('--build');
   });
 
-  it('warns on start --ui and restart --ui when embedded @24hours/daemon sources are newer than dist', () => {
+  it('warns on start --ui and restart --ui when embedded @24hours/daemon or @24hours/cli builds are stale or missing', () => {
     const { repoRoot, binDir } = createFixtureRepo();
     const future = new Date(1_700_000_120_000);
     utimesSync(join(repoRoot, 'packages', 'daemon', 'src', 'entry.ts'), future, future);
@@ -153,6 +153,20 @@ describe('scripts/24hours.sh stale build warning', () => {
       expect(res.stderr).toContain('packages/daemon/src');
       expect(res.stderr).toContain('--build');
     }
+
+    const past = new Date(1_700_000_000_000);
+    utimesSync(join(repoRoot, 'packages', 'daemon', 'src', 'entry.ts'), past, past);
+    utimesSync(join(repoRoot, 'packages', 'cli', 'src', 'entry.ts'), future, future);
+    const staleCliUi = runScript(repoRoot, binDir, ['start', '--ui']);
+    expect(staleCliUi.status).toBe(0);
+    expect(staleCliUi.stderr).toContain('packages/cli/src');
+    expect(staleCliUi.stderr).toContain('--build');
+
+    rmSync(join(repoRoot, 'packages', 'cli', 'dist'), { recursive: true, force: true });
+    const missingCliUi = runScript(repoRoot, binDir, ['start', '--ui']);
+    expect(missingCliUi.status).toBe(0);
+    expect(missingCliUi.stderr).toContain('packages/cli/dist missing');
+    expect(missingCliUi.stderr).toContain('--build');
   });
 
   it('skips stale-build warning when --build is explicitly passed', () => {
