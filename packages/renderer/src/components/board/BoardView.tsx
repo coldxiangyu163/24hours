@@ -183,6 +183,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
+  const handoffs = useAppStore((s) => s.handoffs);
   const alerts = useAppStore((s) => s.alerts);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
@@ -296,6 +297,27 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [filterOpen]);
+
+  const latestReviewRequestRoundByTaskId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const h of handoffs) {
+      if (
+        !h.taskId ||
+        typeof h.round !== 'number' ||
+        h.deliveryStatus === 'failed' ||
+        h.deliveryStatus === 'cancelled'
+      ) {
+        continue;
+      }
+      const isReviewReq =
+        h.kind === 'review_request' ||
+        (h.toRole === 'review' && h.fromRole === 'dev' && h.kind !== 'review_approved');
+      if (!isReviewReq) continue;
+      const prev = map.get(h.taskId) ?? 0;
+      if (h.round > prev) map.set(h.taskId, h.round);
+    }
+    return map;
+  }, [handoffs]);
 
   if (!activeWorkspace) return null;
 
@@ -1007,6 +1029,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         workspaceId={activeWorkspace.id}
                         defaultBranch={activeWorkspace.defaultBranch}
                         reviewMode={activeWorkspace.reviewMode}
+                        activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
                         panes={activeWorkspace.panes}
                         isSelected={selectedTaskId === task.id}
                         isDragging={draggingTaskId === task.id}
@@ -1215,6 +1238,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                               workspaceId={activeWorkspace.id}
                               defaultBranch={activeWorkspace.defaultBranch}
                               reviewMode={activeWorkspace.reviewMode}
+                              activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
                               panes={activeWorkspace.panes}
                               isSelected={selectedTaskId === task.id}
                               isDragging={draggingTaskId === task.id}

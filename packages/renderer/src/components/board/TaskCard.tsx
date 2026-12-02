@@ -38,6 +38,7 @@ interface TaskCardProps {
   workspaceId?: string;
   defaultBranch?: string;
   reviewMode?: ReviewMode;
+  activeReviewRequestRound?: number;
   panes: PaneConfig[];
   isSelected: boolean;
   isDragging?: boolean;
@@ -190,11 +191,18 @@ function normalizeVerdictSha(headSha?: string): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+export interface SummarizeVerdictsOptions {
+  taskStatus?: Task['status'];
+  activeReviewRequestRound?: number;
+  verifiedSha?: string;
+}
+
 export function summarizeLatestRoundVerdicts(
   verdicts: readonly ReviewVerdict[],
   panes: readonly PaneConfig[],
   t: TranslateFn,
   reviewMode: ReviewMode = DEFAULT_REVIEW_MODE,
+  options?: SummarizeVerdictsOptions,
 ): {
   label: string;
   tooltip: string;
@@ -203,15 +211,53 @@ export function summarizeLatestRoundVerdicts(
   const latestRound = verdicts.reduce((max, v) => Math.max(max, v.round), 0);
   const sameRound = verdicts.filter((v) => v.round === latestRound);
 
-  // Scope verdicts to the latest active headSha within the round so approvals across
-  // different SHAs never combine into a false consensus.
-  let latestVerdict: ReviewVerdict | undefined;
-  for (const v of sameRound) {
-    if (!latestVerdict || latestVerdict.createdAt <= v.createdAt) {
-      latestVerdict = v;
+  // Pick the headSha whose first appearance in this round is latest so a late verdict
+  // arriving for an older SHA cannot regress activeSha back and combine stale approvals.
+  const firstSeenBySha = new Map<string | undefined, { createdAt: string; index: number }>();
+  sameRound.forEach((v, index) => {
+    const sha = normalizeVerdictSha(v.headSha);
+    const prior = firstSeenBySha.get(sha);
+    if (!prior || v.createdAt < prior.createdAt) {
+      firstSeenBySha.set(sha, { createdAt: v.createdAt, index });
+    }
+  });
+  let activeSha: string | undefined;
+  let latestFirstSeen: { createdAt: string; index: number } | undefined;
+  for (const [sha, seen] of firstSeenBySha) {
+    if (
+      !latestFirstSeen ||
+      seen.createdAt > latestFirstSeen.createdAt ||
+      (seen.createdAt === latestFirstSeen.createdAt && seen.index > latestFirstSeen.index)
+    ) {
+      latestFirstSeen = seen;
+      activeSha = sha;
     }
   }
-  const activeSha = normalizeVerdictSha(latestVerdict?.headSha);
+
+  const paneById = new Map(panes.map((p) => [p.id, p]));
+  const reviewPanes = panes.filter((p) => p.role === 'review');
+  const reviewPaneIds = new Set(reviewPanes.map((p) => p.id));
+  const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
+
+  const requestedRound = options?.activeReviewRequestRound ?? 0;
+  const hasNewerReviewRound = requestedRound > latestRound;
+  const currentVerifiedSha = normalizeVerdictSha(options?.verifiedSha);
+  const hasNewerVerifiedSha = Boolean(
+    currentVerifiedSha && activeSha && currentVerifiedSha !== activeSha,
+  );
+  if (options?.taskStatus === 'review' && (hasNewerReviewRound || hasNewerVerifiedSha)) {
+    const displayRound = hasNewerReviewRound ? requestedRound : latestRound;
+    const expectedSeats = isMultiReview ? reviewPanes.length : 1;
+    const tooltipLines = reviewPanes.map(
+      (pending) => `R${displayRound} ${pending.name}: ${t('board.verdict.decision.pending')}`,
+    );
+    return {
+      label: t('board.card.verdictPending', { approved: 0, total: expectedSeats }),
+      tooltip: tooltipLines.join('\n'),
+      toneClass: 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300',
+    };
+  }
+
   const latestByReviewer = new Map<string, ReviewVerdict>();
   for (const v of sameRound) {
     if (normalizeVerdictSha(v.headSha) !== activeSha) continue;
@@ -221,10 +267,6 @@ export function summarizeLatestRoundVerdicts(
     }
   }
   const roundVerdicts = [...latestByReviewer.values()];
-  const paneById = new Map(panes.map((p) => [p.id, p]));
-  const reviewPanes = panes.filter((p) => p.role === 'review');
-  const reviewPaneIds = new Set(reviewPanes.map((p) => p.id));
-  const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
 
   const paneName = (id: string) => paneById.get(id)?.name ?? id;
   const tooltipLines = roundVerdicts.map(
@@ -317,6 +359,7 @@ export function TaskCard({
   workspaceId,
   defaultBranch = 'main',
   reviewMode = DEFAULT_REVIEW_MODE,
+  activeReviewRequestRound,
   panes,
   isSelected,
   isDragging = false,
@@ -345,7 +388,11 @@ export function TaskCard({
   const trimmedDescription = task.description?.trim() || '';
   const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
   const verdictSummary = hasVerdicts
-    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t, reviewMode)
+    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t, reviewMode, {
+        taskStatus: task.status,
+        activeReviewRequestRound,
+        verifiedSha: task.verifiedSha,
+      })
     : null;
 
   const handleDragStart = (e: DragEvent<HTMLDivElement>) => {

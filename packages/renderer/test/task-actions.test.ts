@@ -689,6 +689,59 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     const singleModeChip = byId('task-card-verdicts');
     expect(singleModeChip.textContent).toBe('✓ 1/1');
     expect(singleModeChip.className).toContain('emerald');
+
+    // 5. R2 review_request handoff on a task with R1 2/2 approvals renders 0/2 pending (NOT stale R1 green)
+    const r1ApprovedInR2Task: Task = {
+      ...makeTask('dual-review', source.id, 'review'),
+      reviewRound: 1,
+      verifiedSha: 'sha111',
+      reviewVerdicts: [
+        {
+          round: 1,
+          reviewerPaneId: 'p-rev-a',
+          decision: 'approved',
+          headSha: 'sha111',
+          summary: 'R1 A approved',
+          createdAt: timestamp,
+        },
+        {
+          round: 1,
+          reviewerPaneId: 'p-rev-b',
+          decision: 'approved',
+          headSha: 'sha111',
+          summary: 'R1 B approved',
+          createdAt: timestamp,
+        },
+      ],
+    };
+    await act(() =>
+      useAppStore.setState({
+        activeWorkspace: { ...dualWorkspace, reviewMode: 'dual_consensus' },
+        tasks: [activeTask, r1ApprovedInR2Task],
+        handoffs: [
+          {
+            id: 'hof-r2-a',
+            workspaceId: source.id,
+            taskId: r1ApprovedInR2Task.id,
+            fromPaneId: 'p-dev',
+            fromRole: 'dev',
+            toPaneId: 'p-rev-a',
+            toRole: 'review',
+            kind: 'review_request',
+            message: 'Please review R2',
+            round: 2,
+            maxRounds: 3,
+            escalatedToAdvisor: false,
+            deliveryStatus: 'delivered',
+            respectDraftShield: false,
+            createdAt: timestamp,
+          },
+        ],
+      }),
+    );
+    const r2PendingChip = byId('task-card-verdicts');
+    expect(r2PendingChip.textContent).toBe('0/2 pending');
+    expect(r2PendingChip.className).not.toContain('emerald');
   });
 
   it('defaults MergeGateCard cleanupWorktree switch to true and respects manual toggle off', async () => {

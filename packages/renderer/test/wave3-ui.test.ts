@@ -1364,6 +1364,305 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     const singleOk = summarizeLatestRoundVerdicts([revAApproved], singlePanes, tEn, 'single');
     expect(singleOk.label).toBe('✓ 1/1');
     expect(singleOk.toneClass).toContain('emerald');
+
+    // 6. Late old-SHA verdict must NOT regress activeSha back to SHA1 to forge green ✓ 2/2
+    const revAApprovedSha2 = {
+      round: 1,
+      reviewerPaneId: 'p-rev-a',
+      decision: 'approved' as const,
+      headSha: 'sha222',
+      summary: 'Approved newer SHA2',
+      createdAt: '2026-01-01T00:02:00.000Z',
+    };
+    const revBLateOldSha1 = {
+      round: 1,
+      reviewerPaneId: 'p-rev-b',
+      decision: 'approved' as const,
+      headSha: 'sha111',
+      summary: 'Late approval on older SHA1',
+      createdAt: '2026-01-01T00:03:00.000Z',
+    };
+    const lateOldSha = summarizeLatestRoundVerdicts(
+      [revAApproved, revAApprovedSha2, revBLateOldSha1],
+      dualPanes,
+      tEn,
+      'dual_consensus',
+    );
+    expect(lateOldSha.label).toBe('1/2 pending');
+    expect(lateOldSha.toneClass).not.toContain('emerald');
+    expect(lateOldSha.tooltip).toContain('R1 Review A: Approved');
+    expect(lateOldSha.tooltip).toContain('R1 Review B: Pending');
+
+    // 7. Re-entered review round (R2 handoff > R1 verdicts) or newer verifiedSha shows 0/2 pending, NOT stale R1 green
+    const awaitingR2 = summarizeLatestRoundVerdicts(
+      [revAApproved, revBApprovedSameSha],
+      dualPanes,
+      tEn,
+      'dual_consensus',
+      { taskStatus: 'review', activeReviewRequestRound: 2, verifiedSha: 'sha111' },
+    );
+    expect(awaitingR2.label).toBe('0/2 pending');
+    expect(awaitingR2.toneClass).not.toContain('emerald');
+    expect(awaitingR2.tooltip).toContain('R2 Review A: Pending');
+    expect(awaitingR2.tooltip).toContain('R2 Review B: Pending');
+
+    const awaitingNewVerifiedSha = summarizeLatestRoundVerdicts(
+      [revAApproved, revBApprovedSameSha],
+      dualPanes,
+      tEn,
+      'dual_consensus',
+      { taskStatus: 'review', verifiedSha: 'sha222' },
+    );
+    expect(awaitingNewVerifiedSha.label).toBe('0/2 pending');
+    expect(awaitingNewVerifiedSha.toneClass).not.toContain('emerald');
+
+    // Ready task with matching R1 approvals keeps green ✓ 2/2 even if an older or newer field is passed
+    const stillReady = summarizeLatestRoundVerdicts(
+      [revAApproved, revBApprovedSameSha],
+      dualPanes,
+      tEn,
+      'dual_consensus',
+      { taskStatus: 'ready', activeReviewRequestRound: 2, verifiedSha: 'sha222' },
+    );
+    expect(stillReady.label).toBe('✓ 2/2');
+    expect(stillReady.toneClass).toContain('emerald');
+  });
+
+  it('prevents startup baseline fabrication before listWorkspaces resolves and isolates events when no workspace is selected', async () => {
+    const wsA: WorkspaceConfig = {
+      ...makeWorkspace([
+        { id: 'a-dev', workspaceId: 'ws-a', name: 'A Dev', role: 'dev', adapterId: 'claude', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
+      ]),
+      id: 'ws-a',
+      name: 'repo-a',
+    };
+    const wsB: WorkspaceConfig = {
+      ...makeWorkspace([
+        { id: 'b-dev', workspaceId: 'ws-b', name: 'B Dev', role: 'dev', adapterId: 'claude', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
+      ]),
+      id: 'ws-b',
+      name: 'repo-b',
+    };
+
+    // Start with NO selected workspace and NO loaded summary baseline
+    useAppStore.setState({
+      activeWorkspaceId: null,
+      activeWorkspace: null,
+      workspaces: [],
+      workspaceSummaries: {},
+      panes: [],
+      tasks: [],
+      alerts: [],
+    });
+
+    const listSpy = vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({
+      workspaces: [wsA, wsB],
+      summaries: {
+        'ws-a': { runningPaneCount: 1, openTaskCount: 3, readyTaskCount: 1, enabledPatrolCount: 0 },
+        'ws-b': { runningPaneCount: 1, openTaskCount: 6, readyTaskCount: 2, enabledPatrolCount: 0 },
+      },
+    });
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValue({
+      workspace: wsA,
+      panes: [],
+      tasks: [],
+      handoffs: [],
+      patrols: [],
+      recentPatrolRuns: [],
+      alerts: [],
+    });
+    vi.spyOn(apiClient, 'listAlerts').mockResolvedValue({ alerts: [] });
+
+    // A pty:status arrives before listWorkspaces -> creates only a synthetic pane summary (not a task baseline)
+    useAppStore.getState().handleWsEvent({
+      type: 'pty:status',
+      workspaceId: 'ws-b',
+      paneId: 'b-dev',
+      state: makePaneRuntime({ paneId: 'b-dev', workspaceId: 'ws-b', status: 'working' }),
+      ts: '2026-01-01T00:01:00.000Z',
+    });
+
+    // Cross-workspace board:updated & alert:created while activeWorkspaceId === null must NOT pollute display arrays
+    useAppStore.getState().handleWsEvent({
+      type: 'board:updated',
+      workspaceId: 'ws-a',
+      reason: 'task_created',
+      taskId: 'ta-1',
+      task: makeTask({ id: 'ta-1', workspaceId: 'ws-a', status: 'inbox' }) as Task,
+      ts: '2026-01-01T00:01:01.000Z',
+    });
+    useAppStore.getState().handleWsEvent({
+      type: 'board:updated',
+      workspaceId: 'ws-b',
+      reason: 'task_created',
+      taskId: 'tb-1',
+      task: makeTask({ id: 'tb-1', workspaceId: 'ws-b', status: 'active' }) as Task,
+      ts: '2026-01-01T00:01:02.000Z',
+    });
+    useAppStore.getState().handleWsEvent({
+      type: 'alert:created',
+      workspaceId: 'ws-b',
+      alert: {
+        id: 'al-b-early',
+        workspaceId: 'ws-b',
+        kind: 'pane_stalled',
+        severity: 'warning',
+        title: 'Early BG Alert',
+        message: 'Before selection',
+        acknowledged: false,
+        createdAt: '2026-01-01T00:01:03.000Z',
+      },
+      ts: '2026-01-01T00:01:03.000Z',
+    });
+
+    expect(useAppStore.getState().tasks).toEqual([]);
+    expect(useAppStore.getState().alerts).toEqual([]);
+
+    // Authoritative listWorkspaces baseline (6/2) must NOT be clobbered by a fabricated 1/0 count
+    await vi.waitFor(() => {
+      expect(useAppStore.getState().workspaceSummaries['ws-b']).toMatchObject({
+        openTaskCount: 6,
+        readyTaskCount: 2,
+      });
+    }, { interval: 5 });
+    expect(listSpy).toHaveBeenCalled();
+  });
+
+  it('retains all unacked alerts beyond 100-item window and keeps badge count, ackAllAlerts, and out-of-cache acks consistent', async () => {
+    const activeWs: WorkspaceConfig = {
+      ...makeWorkspace([
+        { id: 'act-dev', workspaceId: 'ws-active', name: 'Active Dev', role: 'dev', adapterId: 'claude', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
+      ]),
+      id: 'ws-active',
+      name: 'active-repo',
+    };
+    const bgWs: WorkspaceConfig = {
+      ...makeWorkspace([
+        { id: 'bg-dev', workspaceId: 'ws-bg', name: 'BG Dev', role: 'dev', adapterId: 'claude', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
+      ]),
+      id: 'ws-bg',
+      name: 'bg-repo',
+    };
+
+    const makeIndexedAlert = (i: number, acknowledged: boolean): Alert => ({
+      id: `al-bg-${String(i).padStart(3, '0')}`,
+      workspaceId: 'ws-bg',
+      kind: 'pane_stalled',
+      severity: 'warning',
+      title: `Alert ${i}`,
+      message: `Message ${i}`,
+      acknowledged,
+      ...(acknowledged ? { acknowledgedAt: '2026-01-01T02:00:00.000Z' } : {}),
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+    });
+
+    useAppStore.setState({
+      activeWorkspaceId: 'ws-active',
+      activeWorkspace: activeWs,
+      workspaces: [activeWs, bgWs],
+      workspaceSummaries: {
+        'ws-active': { runningPaneCount: 1, openTaskCount: 0, readyTaskCount: 0, enabledPatrolCount: 0 },
+        'ws-bg': { runningPaneCount: 1, openTaskCount: 0, readyTaskCount: 0, enabledPatrolCount: 0 },
+      },
+      alerts: [],
+    });
+
+    // 1. 105 unacked live alerts in ws-bg must ALL be retained so badge and ackAllAlerts stay 100% consistent
+    for (let i = 1; i <= 105; i++) {
+      const alert = makeIndexedAlert(i, false);
+      useAppStore.getState().handleWsEvent({
+        type: 'alert:created',
+        workspaceId: 'ws-bg',
+        alert,
+        ts: alert.createdAt,
+      });
+    }
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']?.unackedAlertCount).toBe(105);
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']?.alerts).toHaveLength(105);
+    expect(
+      getGlobalUnackedAlertCount(
+        useAppStore.getState().alerts,
+        'ws-active',
+        useAppStore.getState().workspaceSummaries,
+      ),
+    ).toBe(105);
+
+    const ackSpy = vi.spyOn(apiClient, 'ackAlert').mockImplementation(async (wid, alertId) => ({
+      alert: {
+        id: alertId,
+        workspaceId: wid,
+        kind: 'pane_stalled',
+        severity: 'warning',
+        title: 'Acked',
+        message: 'Acked',
+        acknowledged: true,
+        acknowledgedAt: '2026-01-01T03:00:00.000Z',
+        createdAt: '2026-01-01T00:01:00.000Z',
+      },
+    }));
+    await useAppStore.getState().ackAllAlerts();
+    expect(ackSpy).toHaveBeenCalledTimes(105);
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']?.unackedAlertCount).toBe(0);
+    expect(
+      getGlobalUnackedAlertCount(
+        useAppStore.getState().alerts,
+        'ws-active',
+        useAppStore.getState().workspaceSummaries,
+      ),
+    ).toBe(0);
+
+    // 2. 100 newer acked + 2 older unacked alerts: unacked alerts are never dropped by 100-item trim
+    const olderUnacked = [makeIndexedAlert(1, false), makeIndexedAlert(2, false)];
+    const newerAcked = Array.from({ length: 100 }, (_, idx) => makeIndexedAlert(idx + 3, true));
+    vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValueOnce({
+      workspaces: [activeWs, bgWs],
+      summaries: {
+        'ws-active': { runningPaneCount: 1, openTaskCount: 0, readyTaskCount: 0, enabledPatrolCount: 0 },
+        'ws-bg': { runningPaneCount: 1, openTaskCount: 0, readyTaskCount: 0, enabledPatrolCount: 0 },
+      },
+    });
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValueOnce({
+      workspace: activeWs,
+      panes: [],
+      tasks: [],
+      handoffs: [],
+      patrols: [],
+      recentPatrolRuns: [],
+      alerts: [],
+    });
+    vi.spyOn(apiClient, 'listAlerts').mockResolvedValueOnce({
+      alerts: [...newerAcked, ...olderUnacked],
+    });
+    await useAppStore.getState().fetchWorkspaces();
+    await vi.waitFor(() => {
+      expect(useAppStore.getState().workspaceSummaries['ws-bg']?.unackedAlertCount).toBe(2);
+    }, { interval: 5 });
+    const retainedIds = (useAppStore.getState().workspaceSummaries['ws-bg']?.alerts ?? []).map((a) => a.id);
+    expect(retainedIds).toHaveLength(100);
+    expect(retainedIds).toContain('al-bg-001');
+    expect(retainedIds).toContain('al-bg-002');
+
+    // 3. Out-of-cache alert:updated (acknowledged: true) decrements baseCount cleanly when alerts array is already populated
+    useAppStore.setState({
+      workspaceSummaries: {
+        ...useAppStore.getState().workspaceSummaries,
+        'ws-bg': {
+          runningPaneCount: 1,
+          openTaskCount: 0,
+          readyTaskCount: 0,
+          enabledPatrolCount: 0,
+          unackedAlertCount: 1,
+          alerts: [makeIndexedAlert(50, true)],
+        },
+      },
+    });
+    useAppStore.getState().handleWsEvent({
+      type: 'alert:updated',
+      workspaceId: 'ws-bg',
+      alert: makeIndexedAlert(999, true),
+      ts: '2026-01-01T04:00:00.000Z',
+    });
+    expect(useAppStore.getState().workspaceSummaries['ws-bg']?.unackedAlertCount).toBe(0);
   });
 });
 
