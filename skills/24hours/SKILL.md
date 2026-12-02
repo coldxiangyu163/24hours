@@ -84,8 +84,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 24h workspaces list --json
 24h workspaces show -w my-repo
 24h panes start all -w my-repo
-24h tasks create "Fix OAuth callback" --priority high -w my-repo
-# Route through Advisor (unified intake) or directly to Dev:
+24h tasks create "Fix OAuth callback" --priority high --assign advisor -w my-repo
+# Or hand off directly to Advisor / Dev (wakes immediately unless --if-idle):
 24h handoff advisor "New requirement #1: triage, split if needed, and assign Dev" --task #1 --kind assign --queue -w my-repo
 24h handoff dev "Pick up #1 and add regression tests" --task #1 --kind assign --queue -w my-repo
 24h patrols run "Git Watchdog" -w my-repo
@@ -112,8 +112,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h escalate <reason...> [--task #N] [--if-idle] [--force] [--queue]` | Escalate to Advisor (or human review if no Advisor pane; `--force` overrides Draft Shield & blocked guard) |
 | `24h tasks list [--status <col>] [--all]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`; alias `24h task`) |
 | `24h tasks show <id\|#N>` | Full task detail, attachments, verdicts, handoffs & events |
-| `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Create a task (repeatable `--attach` attaches real local file/image paths) |
-| `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>]` | Update task fields & attachments |
+| `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>]` | Create a task (`--assign` sets `assignedPaneId` by role/name/id for quiet Advisor/Watchdog queueing; repeatable `--attach` attaches real local file/image paths) |
+| `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>]` | Update task fields, attachments, or assigned pane (`--assign`) |
 | `24h tasks move <id\|#N> <status>` | Move task to Kanban column |
 | `24h tasks archive <id\|#N> [--unarchive]` | Archive or restore a task |
 | `24h tasks delete <id\|#N> --yes [--workspace <id\|name>] [--json]` | Permanently delete a task record |

@@ -901,10 +901,16 @@ export class DaemonStore {
     const stallTimeoutMs =
       req.stallTimeoutMs ?? repoCfg?.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
     // Never silently enable advisorWatchdogEnabled from an untrusted .24hours/workspace.json
+    const repoWatchdogEnabled =
+      typeof repoCfg?.advisorWatchdogEnabled === 'boolean'
+        ? repoCfg.advisorWatchdogEnabled === false
+          ? false
+          : repoConfigTrusted
+            ? true
+            : false
+        : undefined;
     const advisorWatchdogEnabled =
-      req.advisorWatchdogEnabled ??
-      (repoConfigTrusted && repoCfg?.advisorWatchdogEnabled === true ? true : undefined) ??
-      DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+      req.advisorWatchdogEnabled ?? repoWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
     const advisorWatchdogEnabledSource: 'default' | 'local' | 'repo_trust' =
       req.advisorWatchdogEnabled !== undefined
         ? 'local'

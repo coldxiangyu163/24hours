@@ -146,6 +146,53 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     }
   });
 
+  it('enables advisorWatchdogEnabled by default for plain workspaces while honoring .24hours/workspace.json opt-out', async () => {
+    const root = createTempDir('24h-t51-default-');
+    const plainRepo = join(root, 'plain-repo');
+    const optOutRepo = join(root, 'optout-repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(plainRepo);
+    initGitRepo(optOutRepo);
+
+    mkdirSync(join(optOutRepo, '.24hours'), { recursive: true });
+    writeFileSync(
+      join(optOutRepo, '.24hours', 'workspace.json'),
+      JSON.stringify({ advisorWatchdogEnabled: false }, null, 2),
+      'utf8',
+    );
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: true,
+    });
+    handles.push(daemon);
+
+    const plainRes = await fetch(`${daemon.url}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Plain Default Repo', repoPath: plainRepo }),
+    });
+    expect(plainRes.status).toBe(201);
+    const plainWs = ((await plainRes.json()) as { workspace: WorkspaceConfig }).workspace;
+    expect(plainWs.advisorWatchdogEnabled).toBe(true);
+    expect(daemon.advisorWatchdog.hasTimer(plainWs.id)).toBe(true);
+
+    const optOutRes = await fetch(`${daemon.url}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'OptOut Repo', repoPath: optOutRepo }),
+    });
+    expect(optOutRes.status).toBe(201);
+    const optOutWs = ((await optOutRes.json()) as { workspace: WorkspaceConfig }).workspace;
+    expect(optOutWs.repoConfigTrusted).toBe(true);
+    expect(optOutWs.advisorWatchdogEnabled).toBe(false);
+    expect(daemon.advisorWatchdog.hasTimer(optOutWs.id)).toBe(false);
+  });
+
   it('blocks untrusted .24hours/workspace.json from silently enabling advisorWatchdogEnabled and tracks repo_trust vs local provenance', async () => {
     const root = createTempDir('24h-t27-trust-');
     const repoDir = join(root, 'repo');
@@ -1016,7 +1063,7 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     });
     handles.push(daemon);
 
-    // 1. Default workspace has advisorWatchdogEnabled=false -> zero timers
+    // 1. Default workspace has advisorWatchdogEnabled=true -> default 120s timer scheduled immediately
     const createRes = await fetch(`${daemon.url}/api/workspaces`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1024,8 +1071,10 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     });
     expect(createRes.status).toBe(201);
     const ws1 = ((await createRes.json()) as { workspace: WorkspaceConfig }).workspace;
-    expect(daemon.advisorWatchdog.hasTimer(ws1.id)).toBe(false);
-    expect(daemon.advisorWatchdog.getScheduledWorkspaceCount()).toBe(0);
+    expect(ws1.advisorWatchdogEnabled).toBe(true);
+    expect(daemon.advisorWatchdog.hasTimer(ws1.id)).toBe(true);
+    expect(daemon.advisorWatchdog.getScheduledIntervalMs(ws1.id)).toBe(120_000);
+    expect(daemon.advisorWatchdog.getScheduledWorkspaceCount()).toBe(1);
 
     // 2. PATCH enables watchdog with 45s interval -> timer created
     const enableRes = await fetch(`${daemon.url}/api/workspaces/${ws1.id}`, {

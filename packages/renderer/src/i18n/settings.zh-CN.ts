@@ -150,7 +150,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.advisorWatchdogSection': 'Advisor 自愈巡检',
   'settings.policy.advisorWatchdog': 'Advisor 空闲巡检自愈',
   'settings.policy.advisorWatchdogHint':
-    '默认关闭（空闲 0 Token）。定期检查是否存在停滞或待续接任务，并在满足全部守卫条件时向空闲 Advisor 发送简明摘要以恢复协同。',
+    '默认开启（空闲 0 Token）。定期检查是否存在停滞或待续接任务，并在满足全部守卫条件时向空闲 Advisor 发送简明摘要以恢复协同。',
   'settings.policy.advisorWatchdogBoundary':
     '安全边界：仅监控未归档的 active、review、可由 Advisor 合并的 ready 任务，以及明确指派给 Advisor 的 inbox 任务（需同时满足 Advisor 空闲静默 >= 60 秒、未命中输入防打断保护、无正在正常运行的 dev/review 窗格、无未消警人工阻塞告警）；绝不擅自启动或触碰未指派的 inbox 草稿。',
   'settings.policy.advisorWatchdogInterval': '检查间隔',

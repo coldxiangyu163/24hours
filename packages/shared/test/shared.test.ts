@@ -1468,7 +1468,7 @@ describe('@24hours/shared contracts', () => {
   });
 
   it('validates guarded Advisor idle auto-wake watchdog fields and bounds', () => {
-    expect(DEFAULT_ADVISOR_WATCHDOG_ENABLED).toBe(false);
+    expect(DEFAULT_ADVISOR_WATCHDOG_ENABLED).toBe(true);
     expect(DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS).toBe(120);
     expect(MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS).toBe(30);
     expect(MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS).toBe(86_400);

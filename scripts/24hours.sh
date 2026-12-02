@@ -180,6 +180,102 @@ do_build() {
   (cd "$ROOT_DIR" && pnpm build)
 }
 
+# Find newest regular file in a directory using POSIX/BSD/GNU-compatible find + bash -nt.
+newest_file_in_dir() {
+  local dir="$1"
+  local newest=""
+  local candidate=""
+  [[ -d "$dir" ]] || return 0
+  while IFS= read -r -d '' candidate; do
+    if [[ -z "$newest" || "$candidate" -nt "$newest" ]]; then
+      newest="$candidate"
+    fi
+  done < <(find "$dir" -type f -print0 2>/dev/null || true)
+  if [[ -n "$newest" ]]; then
+    printf '%s\n' "$newest"
+  fi
+}
+
+dir_has_newer_files() {
+  local src_dir="$1"
+  local ref_file="$2"
+  shift 2
+  [[ -d "$src_dir" && -f "$ref_file" ]] || return 1
+  local hit=""
+  hit="$(find "$src_dir" -type f "$@" -newer "$ref_file" 2>/dev/null || true)"
+  [[ -n "$hit" ]]
+}
+
+warn_if_stale_build() {
+  local scope="$1"
+  local stale_reasons=()
+  local src_dir=""
+
+  for src_dir in "$ROOT_DIR"/packages/*/src; do
+    [[ -d "$src_dir" ]] || continue
+    local pkg_dir=""
+    local pkg_name=""
+    pkg_dir="$(dirname "$src_dir")"
+    pkg_name="$(basename "$pkg_dir")"
+
+    if [[ "$scope" == "ui" && ( "$pkg_name" == "daemon" || "$pkg_name" == "cli" ) ]]; then
+      continue
+    fi
+    if [[ "$scope" == "daemon" && ( "$pkg_name" == "renderer" || "$pkg_name" == "electron" ) ]]; then
+      continue
+    fi
+
+    local out_dir="${pkg_dir}/dist"
+    local out_label="packages/${pkg_name}/dist"
+    if [[ "$pkg_name" == "electron" || ( ! -d "${pkg_dir}/dist" && -d "${pkg_dir}/out" ) ]]; then
+      out_dir="${pkg_dir}/out"
+      out_label="packages/${pkg_name}/out"
+    fi
+
+    local newest_out=""
+    newest_out="$(newest_file_in_dir "$out_dir")"
+    if [[ -z "$newest_out" ]]; then
+      stale_reasons+=("packages/${pkg_name} (${out_label} missing)")
+    elif dir_has_newer_files "$src_dir" "$newest_out"; then
+      stale_reasons+=("packages/${pkg_name}/src (newer than ${out_label})")
+    fi
+  done
+
+  if [[ "$scope" == "all" || "$scope" == "ui" ]]; then
+    local electron_out_dir="${ROOT_DIR}/packages/electron/out"
+    local electron_newest=""
+    electron_newest="$(newest_file_in_dir "$electron_out_dir")"
+    if [[ -n "$electron_newest" ]]; then
+      if [[ -d "${ROOT_DIR}/build" ]] && dir_has_newer_files "${ROOT_DIR}/build" "$electron_newest" -name 'icon.*'; then
+        stale_reasons+=("build/icon.* (newer than packages/electron/out)")
+      fi
+      if [[ -d "${ROOT_DIR}/packages/renderer/src" ]] && dir_has_newer_files "${ROOT_DIR}/packages/renderer/src" "$electron_newest"; then
+        stale_reasons+=("packages/renderer/src (newer than packages/electron/out)")
+      fi
+    fi
+  fi
+
+  if [[ "${#stale_reasons[@]}" -eq 0 ]]; then
+    return 0
+  fi
+
+  local yellow_on=""
+  local color_off=""
+  if [[ -t 2 ]]; then
+    yellow_on=$'\033[1;33m'
+    color_off=$'\033[0m'
+  fi
+
+  {
+    printf '%s[24hours] WARNING: Compiled build artifacts are missing or older than source files:%s\n' "$yellow_on" "$color_off"
+    local reason=""
+    for reason in "${stale_reasons[@]}"; do
+      printf '  - %s\n' "$reason"
+    done
+    printf '%s[24hours] Re-run with `--build` (e.g. `scripts/24hours.sh %s --build`) or run `pnpm build` so your changes take effect.%s\n' "$yellow_on" "${TOOL_CMD_NAME:-restart}" "$color_off"
+  } >&2
+}
+
 do_start() {
   local scope="$1"     # all | ui | daemon
   local foreground="$2" # 0 | 1
@@ -327,6 +423,8 @@ main() {
   # Build BEFORE stopping old processes so a failed build never kills your running app
   if [[ "$run_build" -eq 1 ]]; then
     do_build
+  else
+    TOOL_CMD_NAME="$cmd" warn_if_stale_build "$scope"
   fi
 
   if [[ "$cmd" == "restart" ]]; then

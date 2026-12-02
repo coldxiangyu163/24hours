@@ -517,6 +517,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           conclusion?: string;
           priority?: Task['priority'];
           status?: Task['status'];
+          assignedPaneId?: string;
         };
         const nextSeq =
           mockTasks.reduce((max, t) => Math.max(max, t.seq ?? 0), 0) + 1;
@@ -528,6 +529,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           conclusion: body.conclusion ?? null,
           priority: body.priority ?? 'medium',
           status: body.status ?? 'inbox',
+          ...(body.assignedPaneId ? { assignedPaneId: body.assignedPaneId } : {}),
         });
         mockTasks.push(created);
         sendJson(201, { task: created });
@@ -641,6 +643,9 @@ describe('24h CLI end-to-end against local mock daemon', () => {
             ...(body.archived !== undefined ? { archived: body.archived } : {}),
             ...(body.conclusion !== undefined ? { conclusion: body.conclusion } : {}),
             ...(body.labels !== undefined ? { labels: body.labels } : {}),
+            ...(body.assignedPaneId !== undefined
+              ? { assignedPaneId: body.assignedPaneId ?? undefined }
+              : {}),
           };
           const idx = mockTasks.findIndex((t) => t.id === matchedTask.id);
           if (idx >= 0) mockTasks[idx] = updated;
@@ -3138,5 +3143,69 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(skillRes.stdout).toContain('--mode unwrapped');
     expect(skillRes.stdout).toContain('recent');
     expect(skillRes.stdout).toContain('visible');
+  });
+
+  it('supports --assign <pane> on tasks create and tasks update to queue quietly without waking panes', async () => {
+    const env = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+
+    // 1. tasks create --assign advisor resolves role -> paneId and never sends PTY messages
+    requests = [];
+    const createRes = await execCli(
+      ['tasks', 'create', 'Queued follow-up', '--assign', 'advisor', '--json'],
+      env,
+    );
+    expect(createRes.code).toBe(0);
+    const createdJson = JSON.parse(createRes.stdout) as { task: Task };
+    expect(createdJson.task.assignedPaneId).toBe('p-adv');
+    const createReq = requests.find((r) => r.method === 'POST' && r.pathname === '/api/workspaces/ws-1/tasks');
+    expect(createReq?.body).toMatchObject({
+      title: 'Queued follow-up',
+      assignedPaneId: 'p-adv',
+      source: 'cli',
+    });
+    expect(
+      requests.some((r) => r.pathname.endsWith('/send') || r.pathname.endsWith('/handoff')),
+    ).toBe(false);
+
+    // 2. tasks update --assign=reviewer (or pane name / ID) updates assignedPaneId quietly
+    requests = [];
+    const updateRes = await execCli(
+      ['tasks', 'update', 'task-1', '--assign=reviewer', '--json'],
+      env,
+    );
+    expect(updateRes.code).toBe(0);
+    const updatedJson = JSON.parse(updateRes.stdout) as { task: Task };
+    expect(updatedJson.task.assignedPaneId).toBe('p-rev');
+    const patchReq = requests.find(
+      (r) => r.method === 'PATCH' && r.pathname === '/api/workspaces/ws-1/tasks/task-1',
+    );
+    expect(patchReq?.body).toEqual({ assignedPaneId: 'p-rev' });
+    expect(
+      requests.some((r) => r.pathname.endsWith('/send') || r.pathname.endsWith('/handoff')),
+    ).toBe(false);
+
+    // 3. Invalid or empty --assign selector fails cleanly with exit code 2 and sends zero mutations
+    requests = [];
+    const badCreate = await execCli(['tasks', 'create', 'Bad assign', '--assign', 'nonexistent'], env);
+    expect(badCreate.code).toBe(2);
+    expect(badCreate.stderr).toContain('not found');
+    expect(requests.some((r) => r.method === 'POST' || r.method === 'PATCH')).toBe(false);
+
+    requests = [];
+    const emptyUpdate = await execCli(['tasks', 'update', 'task-1', '--assign', '   '], env);
+    expect(emptyUpdate.code).toBe(2);
+    expect(emptyUpdate.stderr).toContain('--assign');
+    expect(requests).toHaveLength(0);
+
+    // 4. Help output & SKILL.md stay synced with --assign <pane>
+    const helpRes = await execCli(['--help'], env);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout).toContain('--assign <pane>');
+    const skillRes = await execCli(['--skill'], {});
+    expect(skillRes.code).toBe(0);
+    expect(skillRes.stdout).toContain('--assign <pane>');
   });
 });

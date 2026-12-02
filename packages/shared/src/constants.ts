@@ -47,7 +47,7 @@ export const MAX_WORKTREE_SETUP_COMMAND_LENGTH = 2048 as const;
 export const DEFAULT_WORKTREE_SETUP_TIMEOUT_MS = 120_000 as const;
 
 /** Guarded Advisor idle auto-wake watchdog defaults and validation bounds. */
-export const DEFAULT_ADVISOR_WATCHDOG_ENABLED = false as const;
+export const DEFAULT_ADVISOR_WATCHDOG_ENABLED = true as const;
 export const DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS = 120 as const;
 export const MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS = 30 as const;
 export const MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS = 86_400 as const;

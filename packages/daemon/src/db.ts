@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   max_review_rounds INTEGER NOT NULL DEFAULT 2,
   draft_wait_ms INTEGER NOT NULL DEFAULT 15000,
   stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
-  advisor_watchdog_enabled INTEGER NOT NULL DEFAULT 0,
+  advisor_watchdog_enabled INTEGER NOT NULL DEFAULT 1,
   advisor_watchdog_enabled_source TEXT NOT NULL DEFAULT 'default',
   advisor_watchdog_interval_seconds INTEGER NOT NULL DEFAULT 120,
   advisor_watchdog_cooldown_seconds INTEGER NOT NULL DEFAULT 600,
@@ -473,7 +473,7 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     name: 'workspace_advisor_watchdog',
     up: (db) => {
       if (!hasTable(db, 'workspaces')) return;
-      addColumnIfMissing(db, 'workspaces', 'advisor_watchdog_enabled', 'INTEGER NOT NULL DEFAULT 0');
+      addColumnIfMissing(db, 'workspaces', 'advisor_watchdog_enabled', 'INTEGER NOT NULL DEFAULT 1');
       addColumnIfMissing(
         db,
         'workspaces',

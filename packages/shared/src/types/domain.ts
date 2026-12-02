@@ -592,7 +592,7 @@ export interface WorkspaceConfig {
   mergeAuthority?: MergeAuthority;
   draftWaitMs: number;
   stallTimeoutMs: number;
-  /** When true (default `false`), runs a guarded idle auto-wake watchdog for the workspace Advisor pane. */
+  /** When true (default `true`), runs a guarded idle auto-wake watchdog for the workspace Advisor pane. */
   advisorWatchdogEnabled?: boolean;
   /** Guarded Advisor watchdog check interval in seconds (default `120`, range `30..86400`). */
   advisorWatchdogIntervalSeconds?: number;

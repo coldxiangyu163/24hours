@@ -243,6 +243,36 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
     expect('advisorWatchdogCooldownSeconds' in payload).toBe(false);
   });
 
+  it('defaults Advisor watchdog switch to ON when omitted and saves manual disable in en & zh-CN', async () => {
+    const updateWorkspaceMock = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: makeWorkspace({ advisorWatchdogEnabled: undefined }),
+      updateWorkspace: updateWorkspaceMock,
+    });
+
+    await act(async () => root.render(createElement(GuardrailsSection)));
+    const watchdogSwitch = get<HTMLButtonElement>('guardrails-advisor-watchdog-switch');
+    expect(watchdogSwitch.getAttribute('aria-checked')).toBe('true');
+    expect(host.textContent).toContain('On by default (0 tokens when idle)');
+
+    await act(async () => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
+    expect(host.textContent).toContain('默认开启（空闲 0 Token）');
+
+    await act(async () => {
+      watchdogSwitch.click();
+    });
+    expect(watchdogSwitch.getAttribute('aria-checked')).toBe('false');
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+    expect(updateWorkspaceMock).toHaveBeenCalledWith(
+      expect.objectContaining({ advisorWatchdogEnabled: false }),
+    );
+  });
+
   it('surfaces enablesAdvisorWatchdog in formatPausedRepoConfigFields and UntrustedRepoConfigBanner (en & zh-CN)', async () => {
     const summary: RepoConfigTrustSummary = {
       hasVerifyCommands: false,
