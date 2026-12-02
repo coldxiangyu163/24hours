@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -536,6 +539,20 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     const briefingHtml = renderToStaticMarkup(createElement(MorningBriefingBar));
     expect(briefingHtml).toContain('1 项待合并');
+  });
+
+  it('keeps renderer public/favicon.svg synchronized with build/icon.svg owl-eyes brand icon and preserves index.html favicon link', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const faviconSvg = readFileSync(join(repoRoot, 'packages/renderer/public/favicon.svg'), 'utf8');
+    const buildSvg = readFileSync(join(repoRoot, 'build/icon.svg'), 'utf8');
+    const indexHtml = readFileSync(join(repoRoot, 'packages/renderer/index.html'), 'utf8');
+
+    expect(faviconSvg).toBe(buildSvg);
+    expect(faviconSvg).toContain('viewBox="0 0 512 512"');
+    expect(faviconSvg).toContain('fill="#000000"');
+    expect(faviconSvg).toContain('fill="#ffffff"');
+    expect(faviconSvg).not.toMatch(/#10b981|#34d399|#071713|data:image\/|<image\b/i);
+    expect(indexHtml).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />');
   });
 
   it('maps Ctrl+, and Cmd+, to settings navigation without hijacking Alt/Shift/terminal shortcuts', () => {

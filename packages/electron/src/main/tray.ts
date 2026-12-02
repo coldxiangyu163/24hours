@@ -136,42 +136,56 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /**
- * Builds a crisp, self-contained 16x16 RGBA PNG fallback icon so system tray / window
- * icons never fail due to missing external asset paths across Linux, macOS, and Windows.
+ * 16x16 black-and-white sun-and-moon owl eyes fallback bitmap:
+ * '.' = transparent rounded corner, '#' = solid black (#000000), 'W' = crisp white (#ffffff).
  */
-function createFallbackTrayIconImage(): Electron.NativeImage {
+const FALLBACK_TRAY_ICON_BITMAP = [
+  '...##########...',
+  '..############..',
+  '.##############.',
+  '################',
+  '################',
+  '#WW##########WW#',
+  '##WWWWW##WWWWW##',
+  '######WWWW######',
+  '##W#WW#WW#W##W##',
+  '##W#WW####WW#W##',
+  '###W########W###',
+  '####WWW##WWW####',
+  '################',
+  '.##############.',
+  '..############..',
+  '...##########...',
+] as const;
+
+/**
+ * Encodes the self-contained 16x16 RGBA PNG fallback icon in pure black/white
+ * owl-eyes branding with transparent rounded corners.
+ */
+export function createFallbackTrayIconPngBuffer(): Buffer {
   const size = 16;
   const raw = Buffer.alloc((size * 4 + 1) * size);
   for (let y = 0; y < size; y += 1) {
+    const row = FALLBACK_TRAY_ICON_BITMAP[y]!;
     const rowStart = y * (size * 4 + 1);
     raw[rowStart] = 0; // filter type 0
     for (let x = 0; x < size; x += 1) {
       const px = rowStart + 1 + x * 4;
-      const inBorder = x === 1 || x === size - 2 || y === 1 || y === size - 2;
-      const inOuter = x === 0 || x === size - 1 || y === 0 || y === size - 1;
-      const inDot = x >= 6 && x <= 9 && y >= 6 && y <= 9;
-      if (inOuter) {
+      const cell = row[x];
+      if (cell === '.') {
         raw[px] = 0;
         raw[px + 1] = 0;
         raw[px + 2] = 0;
         raw[px + 3] = 0;
-      } else if (inDot) {
-        // Emerald pulse center (#34d399)
-        raw[px] = 52;
-        raw[px + 1] = 211;
-        raw[px + 2] = 153;
-        raw[px + 3] = 255;
-      } else if (inBorder) {
-        // Indigo frame (#6366f1)
-        raw[px] = 99;
-        raw[px + 1] = 102;
-        raw[px + 2] = 241;
+      } else if (cell === 'W') {
+        raw[px] = 255;
+        raw[px + 1] = 255;
+        raw[px + 2] = 255;
         raw[px + 3] = 255;
       } else {
-        // Dark surface (#0b0d12)
-        raw[px] = 11;
-        raw[px + 1] = 13;
-        raw[px + 2] = 18;
+        raw[px] = 0;
+        raw[px + 1] = 0;
+        raw[px + 2] = 0;
         raw[px + 3] = 255;
       }
     }
@@ -186,14 +200,20 @@ function createFallbackTrayIconImage(): Electron.NativeImage {
   ihdr[11] = 0;
   ihdr[12] = 0;
 
-  const png = Buffer.concat([
+  return Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
     pngChunk('IHDR', ihdr),
     pngChunk('IDAT', deflateSync(raw)),
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
+}
 
-  const img = nativeImage.createFromBuffer(png);
+/**
+ * Builds a crisp, self-contained 16x16 RGBA PNG fallback icon so system tray / window
+ * icons never fail due to missing external asset paths across Linux, macOS, and Windows.
+ */
+export function createFallbackTrayIconImage(): Electron.NativeImage {
+  const img = nativeImage.createFromBuffer(createFallbackTrayIconPngBuffer());
   if (process.platform === 'darwin') {
     img.setTemplateImage(false);
   }
@@ -249,11 +269,11 @@ export function loadAppIconImage(mainDir?: string): Electron.NativeImage {
   return createFallbackTrayIconImage();
 }
 
-function createTrayIconImage(mainDir?: string): Electron.NativeImage {
+export function createTrayIconImage(mainDir?: string): Electron.NativeImage {
   const appIcon = loadAppIconImage(mainDir);
   if (!appIcon.isEmpty()) {
     try {
-      const resized = appIcon.resize({ width: 16, height: 16 });
+      const resized = appIcon.resize({ width: 16, height: 16, quality: 'best' });
       if (!resized.isEmpty()) {
         if (process.platform === 'darwin') {
           resized.setTemplateImage(false);
@@ -269,6 +289,39 @@ function createTrayIconImage(mainDir?: string): Electron.NativeImage {
     return appIcon;
   }
   return createFallbackTrayIconImage();
+}
+
+export interface ApplyMacDockIconOptions {
+  platform?: NodeJS.Platform;
+  headless?: boolean;
+  dock?: { setIcon?: (image: Electron.NativeImage) => void } | null;
+}
+
+/**
+ * Applies the 24hours app icon to the macOS Dock so both unpackaged dev launches
+ * and packaged bundles consistently display the owl-eyes brand icon.
+ */
+export function applyMacDockIcon(
+  mainDir?: string,
+  options?: ApplyMacDockIconOptions,
+): boolean {
+  const platform = options?.platform ?? process.platform;
+  if (platform !== 'darwin') return false;
+
+  const headless = options?.headless ?? isHeadlessSession({ commandLine: app?.commandLine });
+  if (headless) return false;
+
+  const dock = options?.dock !== undefined ? options.dock : app?.dock;
+  if (!dock || typeof dock.setIcon !== 'function') return false;
+
+  try {
+    const icon = loadAppIconImage(mainDir);
+    if (icon.isEmpty()) return false;
+    dock.setIcon(icon);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export interface TrayCallbacks {
