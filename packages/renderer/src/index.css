@@ -296,6 +296,10 @@ body,
   background: transparent;
 }
 
+*::-webkit-scrollbar-button {
+  display: none;
+}
+
 /* The terminal canvas and its surrounding padding share the preset background. */
 .xterm {
   height: 100%;

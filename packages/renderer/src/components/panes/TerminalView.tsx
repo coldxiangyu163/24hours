@@ -30,6 +30,7 @@ import {
 } from '../../utils/platform';
 import {
   isImeComposingEvent,
+  isMacShortcutPlatform,
   resolveGlobalAppShortcut,
   type ShortcutKeyEventLike,
 } from '../../utils/shortcuts';
@@ -62,7 +63,7 @@ export function decideTerminalKeyEvent(
     return 'passthrough';
   }
 
-  if (resolveGlobalAppShortcut(event) !== null) {
+  if (resolveGlobalAppShortcut(event, isMac) !== null) {
     return 'delegate-global';
   }
 
@@ -137,8 +138,7 @@ export function shouldAttachWebgl(ctx: ShouldAttachWebglContext): boolean {
 }
 
 function isMacPlatform(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  return isMacShortcutPlatform();
 }
 
 function readDocumentVisible(): boolean {
@@ -151,6 +151,7 @@ export interface TerminalViewProps {
   isFocused: boolean;
   isPaneVisible?: boolean;
   layoutKey?: string;
+  isLayoutDragging?: boolean;
   searchRequestSeq?: number;
   onFocus: () => void;
 }
@@ -160,6 +161,7 @@ export function TerminalView({
   isFocused,
   isPaneVisible = true,
   layoutKey,
+  isLayoutDragging = false,
   searchRequestSeq = 0,
   onFocus,
 }: TerminalViewProps) {
@@ -170,8 +172,10 @@ export function TerminalView({
   const webglUnsupportedRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
+  const cancelPendingResizeRef = useRef<(() => void) | null>(null);
   const pauseForHideRef = useRef<(() => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
+  const isLayoutDraggingRef = useRef<boolean>(isLayoutDragging);
   const lastSizeRef = useRef<PtySize | null>(null);
   const lastContainerSizeRef = useRef<PtySize | null>(null);
   const authoritativeSizeRef = useRef<PtySize | null>(null);
@@ -219,6 +223,13 @@ export function TerminalView({
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [isPaneVisible, paneId]);
+
+  useLayoutEffect(() => {
+    isLayoutDraggingRef.current = isLayoutDragging;
+    if (isLayoutDragging) {
+      cancelPendingResizeRef.current?.();
+    }
+  }, [isLayoutDragging]);
 
   useLayoutEffect(() => () => stopStreamingRef.current?.(), [paneId]);
 
@@ -649,9 +660,16 @@ export function TerminalView({
       });
     };
     const scheduleFit = (settleLayout = false) => {
-      if (cancelled || !effectivelyVisibleRef.current) return;
+      if (cancelled || !effectivelyVisibleRef.current || isLayoutDraggingRef.current) return;
       waitForLayout ||= settleLayout;
       pendingRaf ??= window.requestAnimationFrame(fitFrame);
+    };
+    const cancelPendingResize = () => {
+      if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      pendingRaf = null;
+      resizeTimer = null;
+      waitForLayout = false;
     };
     const pauseForHide = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
@@ -684,6 +702,7 @@ export function TerminalView({
       unsubscribePty = null;
     };
     scheduleFitRef.current = scheduleFit;
+    cancelPendingResizeRef.current = cancelPendingResize;
     pauseForHideRef.current = pauseForHide;
     stopStreamingRef.current = stopStreaming;
     scheduleFit(true);
@@ -809,10 +828,11 @@ export function TerminalView({
     container.addEventListener('scroll', onContainerScroll, { passive: true });
 
     const observer = new ResizeObserver(() => {
-      if (cancelled || !effectivelyVisibleRef.current) return;
+      if (cancelled || !effectivelyVisibleRef.current || isLayoutDraggingRef.current) return;
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         resizeTimer = null;
+        if (isLayoutDraggingRef.current) return;
         scheduleFit();
       }, 45);
     });
@@ -835,6 +855,7 @@ export function TerminalView({
       window.removeEventListener?.('resize', onWindowResize);
       container.removeEventListener('scroll', onContainerScroll);
       scheduleFitRef.current = null;
+      cancelPendingResizeRef.current = null;
       pauseForHideRef.current = null;
       stopStreamingRef.current = null;
       observer.disconnect();
@@ -973,10 +994,10 @@ export function TerminalView({
     }
   }, [terminalFontSize]);
 
-  // Let visibility changes and split layouts reach the DOM before measuring.
+  // Let visibility changes and committed split layouts reach the DOM before measuring.
   useEffect(() => {
-    if (effectivelyVisible) scheduleFitRef.current?.(true);
-  }, [effectivelyVisible, layoutKey]);
+    if (effectivelyVisible && !isLayoutDragging) scheduleFitRef.current?.(true);
+  }, [effectivelyVisible, layoutKey, isLayoutDragging]);
 
   useEffect(() => {
     const previous = previousPaneRef.current;
@@ -1064,7 +1085,8 @@ export function TerminalView({
                 runSearch('next', next, caseSensitive, true);
               }}
               onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+                const searchMod = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey || e.metaKey;
+                if (searchMod && !e.altKey && e.key.toLowerCase() === 'f') {
                   e.preventDefault();
                   searchInputRef.current?.select();
                   return;

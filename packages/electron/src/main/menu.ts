@@ -274,31 +274,6 @@ export function buildApplicationMenuTemplate(
           ],
     },
     {
-      label: 'Navigate',
-      submenu: [
-        {
-          label: 'Live Panes',
-          accelerator: 'CmdOrCtrl+1',
-          click: () => navigate('panes'),
-        },
-        {
-          label: 'Kanban Board',
-          accelerator: 'CmdOrCtrl+2',
-          click: () => navigate('board'),
-        },
-        {
-          label: '24h Patrols',
-          accelerator: 'CmdOrCtrl+3',
-          click: () => navigate('patrols'),
-        },
-        {
-          label: 'Runtimes & Settings',
-          accelerator: 'CmdOrCtrl+4',
-          click: () => navigate('settings'),
-        },
-      ],
-    },
-    {
       label: 'View',
       submenu: [
         { role: 'forceReload' },

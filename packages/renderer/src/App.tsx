@@ -31,6 +31,7 @@ import { PatrolsView } from './components/patrols/PatrolsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { applyRendererPlatformAttribute } from './utils/platform';
 import {
+  isEditableInputTarget,
   isImeComposingEvent,
   resolveGlobalAppShortcut,
   type GlobalAppShortcutAction,
@@ -218,13 +219,23 @@ export function App() {
       const action = resolveGlobalAppShortcut(e);
       if (!action) return;
 
-      e.preventDefault();
       if (action === 'toggle-palette') {
         if (!commandPaletteOpen && !canOpenCommandPalette()) return;
+        e.preventDefault();
         setNavigationDialog((open) => open === 'palette' ? null : 'palette');
         return;
       }
       if (hasVisibleModal()) return;
+      if (
+        isEditableInputTarget(e.target) &&
+        (action === 'toggle-zoom' ||
+          action === 'prev-tab' ||
+          action === 'next-tab' ||
+          (typeof action === 'object' && action.type === 'select-workspace'))
+      ) {
+        return;
+      }
+      e.preventDefault();
       if (action === 'toggle-sidebar') {
         useAppStore.getState().toggleRailCollapsed();
         return;

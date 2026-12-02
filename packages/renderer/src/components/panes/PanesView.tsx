@@ -85,6 +85,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
 
   const [draggingDivider, setDraggingDivider] = useState<SplitDividerSpec | null>(null);
   const draggingDividerId = draggingDivider?.id ?? null;
+  const [committedResizeSeq, setCommittedResizeSeq] = useState(0);
 
   // Load persisted split ratios whenever switching workspace
   useEffect(() => {
@@ -199,6 +200,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       if (workspaceId) {
         saveWorkspaceSplitRatios(workspaceId, ratiosRef.current);
       }
+      setCommittedResizeSeq((seq) => seq + 1);
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -213,6 +215,8 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     };
   }, [draggingDivider, minimumPaneHeight, workspaceId]);
 
+  // Keep live drag `ratios` out of layoutSignature so pointermove only updates CSS geometry
+  // and commits a single fit/resize after pointerup/pointercancel (no SIGWINCH storm).
   const layoutSignature = useMemo(
     () =>
       [
@@ -223,13 +227,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         validMaximizedPaneId ?? '',
         isCompactViewport ? 'm' : 'd',
         minimumPaneHeight,
-        ratios.autopilotCol.toFixed(3),
-        ratios.autopilotRightRow.toFixed(3),
-        ratios.split2Col.toFixed(3),
-        ratios.split3Cols[0].toFixed(3),
-        ratios.split3Cols[1].toFixed(3),
-        ratios.gridCol.toFixed(3),
-        ratios.gridRow.toFixed(3),
+        committedResizeSeq,
       ].join('|'),
     [
       activeTab,
@@ -239,7 +237,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       validMaximizedPaneId,
       isCompactViewport,
       minimumPaneHeight,
-      ratios,
+      committedResizeSeq,
     ],
   );
 
@@ -275,6 +273,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       }
       return next;
     });
+    setCommittedResizeSeq((seq) => seq + 1);
   };
 
   return (
@@ -373,6 +372,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     }
                     isPaneVisible={paneVisible}
                     layoutKey={layoutSignature}
+                    isLayoutDragging={Boolean(draggingDividerId)}
                     onFocus={() => focusPane(cfg.id, false)}
                   />
                 </div>

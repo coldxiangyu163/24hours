@@ -806,6 +806,15 @@ describe('Electron app icon & application menu template', () => {
     expect(viewRoles).not.toContain('zoomIn');
     expect(viewRoles).not.toContain('zoomOut');
 
+    // Legacy Navigate submenu (CmdOrCtrl+1..4) is removed so tab/terminal shortcuts are never hijacked
+    expect(macTemplate.find((m) => m.label === 'Navigate')).toBeUndefined();
+    const accelerators = allItems.map((i) => i.accelerator).filter(Boolean);
+    for (const stale of ['CmdOrCtrl+1', 'CmdOrCtrl+2', 'CmdOrCtrl+3', 'CmdOrCtrl+4']) {
+      expect(accelerators).not.toContain(stale);
+    }
+    const linuxItems = collectMenuItems(buildApplicationMenuTemplate(callbacks, 'linux'));
+    expect(linuxItems.map((i) => i.accelerator).filter(Boolean)).not.toContain('CmdOrCtrl+1');
+
     // Help -> About & Keyboard Shortcuts still opens the local dialog cleanly
     const helpMenu = macTemplate.find((m) => m.role === 'help');
     expect(helpMenu).toBeDefined();

@@ -69,11 +69,20 @@ describe('shell and terminal presets', () => {
     expect(contrast(xtermTheme.foreground, xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it('keeps xterm v6 virtual scrollbar CSS free of legacy viewport overflow and screen width overrides', () => {
+  it('keeps xterm v6 virtual scrollbar CSS free of legacy viewport overflow and screen width overrides and hides scrollbar arrows', () => {
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).not.toMatch(/\.xterm\s+\.xterm-viewport\s*\{[^}]*overflow-y\s*:/s);
     expect(css).not.toMatch(/\.xterm-screen\s*\{[^}]*width\s*:\s*100%/s);
+    expect(css).toMatch(/\*::-webkit-scrollbar-button\s*\{\s*display\s*:\s*none\s*;/s);
   });
+
+  it.each(['everforest-dark', 'nord', 'tokyo-night'] as const)(
+    '%s keeps terminal brightBlack at >= 3.8:1 contrast against its terminal background',
+    (id) => {
+      const { xtermTheme } = getThemePreset(id);
+      expect(contrast(xtermTheme.brightBlack, xtermTheme.background)).toBeGreaterThanOrEqual(3.8);
+    },
+  );
 
   it.each(THEME_PRESETS)('$id keeps action labels and body text readable in every state', (preset) => {
     const color = shellColors(preset);
@@ -118,7 +127,7 @@ describe('shell and terminal presets', () => {
     });
     expect(ansiSlots.map((slot) => preset.xtermTheme[slot])).toEqual([
       '#2d353b', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa',
-      '#475258', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa',
+      '#859289', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa',
     ]);
     const color = shellColors(preset);
     expect(color('--border-default')).toBe('#475258');

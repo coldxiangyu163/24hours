@@ -794,4 +794,162 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       cleanupWorktree: false,
     }));
   });
+
+  it('guards TaskDetailDrawer Escape against IME composition and unsaved title/description/conclusion edits', async () => {
+    const task = makeTask('esc-guard', source.id, 'active');
+    await act(() => useAppStore.setState({ tasks: [task] }));
+
+    // Open drawer and verify IME composing Escape never closes it
+    await click(card(task));
+    expect(query('task-detail-drawer')).not.toBeNull();
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    expect(query('task-detail-drawer')).not.toBeNull();
+
+    // Dirty title edit: Escape opens discard confirm dialog instead of silently dropping draft
+    const titleInput = byId<HTMLTextAreaElement>('drawer-title-input');
+    const setTextAreaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(() => {
+      setTextAreaValue.call(titleInput, 'Unsaved Title Draft');
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).not.toBeNull();
+    expect(query('task-detail-drawer')).not.toBeNull();
+
+    // Cancel keeps editing with draft preserved
+    await click('confirm-dialog-cancel');
+    expect(query('confirm-dialog')).toBeNull();
+    expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Unsaved Title Draft');
+
+    // Revert title, make conclusion dirty -> Escape also prompts confirmation
+    await act(() => {
+      setTextAreaValue.call(titleInput, task.title);
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const conclusionInput = byId<HTMLTextAreaElement>('task-conclusion-input');
+    await act(() => {
+      setTextAreaValue.call(conclusionInput, 'Unsaved conclusion draft');
+      conclusionInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).not.toBeNull();
+
+    // Confirm discard closes drawer cleanly
+    await click('confirm-dialog-confirm');
+    expect(query('confirm-dialog')).toBeNull();
+    expect(query('task-detail-drawer')).toBeNull();
+
+    // Reopen clean drawer -> Escape closes immediately without confirm dialog
+    await click(card(task));
+    expect(query('task-detail-drawer')).not.toBeNull();
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).toBeNull();
+    expect(query('task-detail-drawer')).toBeNull();
+  });
+
+  it('does not trigger conclusion onBlur autosave or overwrite title/description drafts when ConfirmDialog steals focus on Escape', async () => {
+    const task: Task = {
+      ...makeTask('esc-blur-guard', source.id, 'active'),
+      title: 'Original Title',
+      description: 'Original Description',
+      conclusion: 'Original Conclusion',
+    };
+    const updateTaskSpy = vi.spyOn(apiClient, 'updateTask').mockImplementation(async (_wid, _tid, patch) => ({
+      task: {
+        ...task,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.conclusion !== undefined ? { conclusion: patch.conclusion ?? undefined } : {}),
+      },
+    }));
+    const setTextAreaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(() => useAppStore.setState({ tasks: [task] }));
+
+    // Case 1: Focus conclusion input, edit it, press Escape -> ConfirmDialog steals focus -> Discard & Close must NOT call updateTask
+    await click(card(task));
+    const conclusion1 = byId<HTMLTextAreaElement>('task-conclusion-input');
+    await act(() => {
+      conclusion1.focus();
+      setTextAreaValue.call(conclusion1, 'Should Be Discarded');
+      conclusion1.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(conclusion1);
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).not.toBeNull();
+    expect(updateTaskSpy).not.toHaveBeenCalled();
+
+    await click('confirm-dialog-confirm');
+    expect(query('confirm-dialog')).toBeNull();
+    expect(query('task-detail-drawer')).toBeNull();
+    expect(updateTaskSpy).not.toHaveBeenCalled();
+
+    // Case 2: Edit title + description + focused conclusion, press Escape -> Keep Editing preserves ALL 3 drafts with 0 updateTask calls
+    await click(card(task));
+    const title2 = byId<HTMLTextAreaElement>('drawer-title-input');
+    const desc2 = byId<HTMLTextAreaElement>('drawer-desc-input');
+    const conclusion2 = byId<HTMLTextAreaElement>('task-conclusion-input');
+    await act(() => {
+      setTextAreaValue.call(title2, 'Draft Title Kept');
+      title2.dispatchEvent(new Event('input', { bubbles: true }));
+      setTextAreaValue.call(desc2, 'Draft Desc Kept');
+      desc2.dispatchEvent(new Event('input', { bubbles: true }));
+      conclusion2.focus();
+      setTextAreaValue.call(conclusion2, 'Draft Conclusion Kept');
+      conclusion2.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(conclusion2);
+
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(query('confirm-dialog')).not.toBeNull();
+    expect(updateTaskSpy).not.toHaveBeenCalled();
+
+    await click('confirm-dialog-cancel');
+    expect(query('confirm-dialog')).toBeNull();
+    expect(query('task-detail-drawer')).not.toBeNull();
+    expect(updateTaskSpy).not.toHaveBeenCalled();
+    expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Draft Title Kept');
+    expect(byId<HTMLTextAreaElement>('drawer-desc-input').value).toBe('Draft Desc Kept');
+    expect(byId<HTMLTextAreaElement>('task-conclusion-input').value).toBe('Draft Conclusion Kept');
+
+    // Case 3: Clicking close button while conclusion input is focused also suppresses blur autosave
+    await act(() => {
+      byId<HTMLTextAreaElement>('task-conclusion-input').focus();
+    });
+    const closeBtn = byId<HTMLButtonElement>('close-task-drawer');
+    await act(() => {
+      closeBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+      closeBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      byId<HTMLTextAreaElement>('task-conclusion-input').blur();
+      closeBtn.click();
+    });
+    expect(query('confirm-dialog')).not.toBeNull();
+    expect(updateTaskSpy).not.toHaveBeenCalled();
+    await click('confirm-dialog-cancel');
+    expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Draft Title Kept');
+    expect(byId<HTMLTextAreaElement>('drawer-desc-input').value).toBe('Draft Desc Kept');
+    expect(byId<HTMLTextAreaElement>('task-conclusion-input').value).toBe('Draft Conclusion Kept');
+
+    // Case 4: Deliberate conclusion update (or external task.conclusion change) never overwrites unsaved title/description drafts
+    await act(() => {
+      useAppStore.setState({
+        tasks: [{ ...task, conclusion: 'Updated From Server' }],
+      });
+    });
+    expect(byId<HTMLTextAreaElement>('task-conclusion-input').value).toBe('Updated From Server');
+    expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Draft Title Kept');
+    expect(byId<HTMLTextAreaElement>('drawer-desc-input').value).toBe('Draft Desc Kept');
+  });
 });

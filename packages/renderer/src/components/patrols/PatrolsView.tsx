@@ -491,7 +491,19 @@ export function PatrolsView({
               {t('patrols.stats.health')}
             </div>
             <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              {roiStats.failingPatrols > 0 ? (
+              {roiStats.totalPatrols === 0 ? (
+                <span
+                  data-testid="patrol-health-unconfigured"
+                  className="inline-flex items-baseline gap-1.5 text-[var(--text-muted)]"
+                >
+                  <span className="tabular-nums text-base font-semibold tracking-[-0.02em]">
+                    —
+                  </span>
+                  <span className="text-[0.6875rem]">
+                    {t('patrols.stats.notConfigured')}
+                  </span>
+                </span>
+              ) : roiStats.failingPatrols > 0 ? (
                 <>
                   <span className="inline-flex items-center gap-1.5 text-base font-semibold tracking-[-0.02em] text-rose-600 dark:text-rose-400">
                     <span className="h-1.5 w-1.5 rounded-full bg-rose-500" aria-hidden="true" />

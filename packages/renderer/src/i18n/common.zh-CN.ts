@@ -8,7 +8,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'fmt.role.custom': '自定义',
 
   // format.ts — Pane statuses
-  'fmt.paneStatus.working': '运行中',
+  'fmt.paneStatus.working': '工作中',
   'fmt.paneStatus.idle': '空闲',
   'fmt.paneStatus.waiting_input': '等待输入',
   'fmt.paneStatus.blocked': '已阻塞',

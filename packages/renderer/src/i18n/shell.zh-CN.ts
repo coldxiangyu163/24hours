@@ -58,7 +58,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shell.daemonLive': 'Daemon 运行中',
   'shell.wsReconnecting': 'WS 重连中',
   'shell.daemonOffline': 'Daemon 已离线',
-  'shell.paneStatus.working': '运行中',
+  'shell.paneStatus.working': '工作中',
   'shell.paneStatus.idle': '空闲',
   'shell.paneStatus.waiting_input': '等待输入',
   'shell.paneStatus.blocked': '已阻塞',

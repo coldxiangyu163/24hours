@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import type { PaneRuntimeState } from '@24hours/shared';
+import type { PaneRuntimeState, WorkspaceConfig } from '@24hours/shared';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { wsClient } from '../src/api/ws';
+import { PanesView } from '../src/components/panes/PanesView';
 import { TerminalView, type TerminalViewProps } from '../src/components/panes/TerminalView';
 import { useAppStore } from '../src/store/appStore';
 
@@ -864,3 +865,192 @@ it('serializes in-flight writes before an incoming authoritative term.resize so 
   }
   expect(visibleLines).toEqual(['NARROW-STATUS-OK', 'AFTER_HANDOFF']);
 });
+
+it('suppresses intermediate SIGWINCH resizes while dragging split dividers and commits once on release', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const view = mountTerminal();
+  view.setGrid(100, 30);
+  view.settle();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+
+  // Begin split drag: layoutKey stays constant and ResizeObserver callbacks during drag emit 0 resizes
+  view.render({ isLayoutDragging: true });
+  for (let cols = 96; cols >= 72; cols -= 4) {
+    view.setGrid(cols, 30);
+    view.resizeContainer();
+    vi.advanceTimersByTime(60);
+    view.frame();
+  }
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  // Release divider (pointerup/pointercancel): commits single layoutKey update -> exactly 1 resize
+  view.render({ isLayoutDragging: false, layoutKey: 'committed-split-1' });
+  view.frame();
+  view.frame();
+  expect(view.sendResize).toHaveBeenCalledTimes(2);
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 72, 30);
+
+  // Outside drag, 45ms ResizeObserver debounce still triggers normally without bypass
+  view.setGrid(88, 30);
+  view.resizeContainer();
+  vi.advanceTimersByTime(40);
+  view.frame();
+  expect(view.sendResize).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(10);
+  view.frame();
+  expect(view.sendResize).toHaveBeenCalledTimes(3);
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 30);
+});
+
+it.each(['pointerup', 'pointercancel'] as const)(
+  'updates CSS split widths smoothly in PanesView during drag and sends zero intermediate resizes until %s',
+  (releaseEvent) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const prevBridge = window.twentyFourHours;
+    window.twentyFourHours = { ...prevBridge, isElectron: true, platform: 'linux' };
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+
+    let frameId = 0;
+    let frameTime = 0;
+    const frames = new Map<number, FrameRequestCallback>();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.set(++frameId, callback);
+      return frameId;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => { frames.delete(id); });
+    const flushFrames = (elapsed = 16) => act(() => {
+      frameTime += elapsed;
+      for (const [id, callback] of [...frames]) {
+        if (frames.delete(id)) callback(frameTime);
+      }
+    });
+
+    const resizeCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(notify: (entries: ResizeObserverEntry[]) => void) {
+        resizeCallbacks.push(notify);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      media,
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+    }));
+
+    let grid = { cols: 80, rows: 24 };
+    vi.spyOn(Terminal.prototype, 'open').mockImplementation((container) => {
+      Object.defineProperties(container, {
+        offsetWidth: { get: () => 500 },
+        offsetHeight: { get: () => 500 },
+      });
+    });
+    vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockImplementation(() => ({ ...grid }));
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'panes-stage') {
+        return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) };
+      }
+      return { width: 500, height: 500, top: 0, left: 0, right: 500, bottom: 500, x: 0, y: 0, toJSON: () => ({}) };
+    });
+
+    const sendResize = vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+    vi.spyOn(wsClient, 'setPaneVisibility').mockImplementation(() => {});
+    vi.spyOn(wsClient, 'subscribePane').mockImplementation(() => () => {});
+
+    const ws: WorkspaceConfig = {
+      id: 'ws-drag-test',
+      name: 'Drag Test',
+      repoPath: '/tmp/drag-test',
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      maxReviewRounds: 2,
+      draftWaitMs: 15_000,
+      stallTimeoutMs: 600_000,
+      verifyCommands: [],
+      panes: [
+        { id: 'p-left', workspaceId: 'ws-drag-test', name: 'Dev', role: 'dev', adapterId: 'shell', tab: 'Main', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
+        { id: 'p-right', workspaceId: 'ws-drag-test', name: 'Advisor', role: 'advisor', adapterId: 'shell', tab: 'Main', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 1 },
+      ],
+      patrols: [],
+      autoStartPanes: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const prevState = useAppStore.getState();
+    useAppStore.setState({
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws],
+      activeWorkspaceTabId: 'group:Main',
+      focusedPaneId: 'p-left',
+      maximizedPaneId: null,
+      splitComparePaneId: null,
+      changesDrawerOpen: false,
+      panes: ws.panes.map((p, idx) => ({
+        paneId: p.id, workspaceId: ws.id, name: p.name, role: p.role, adapterId: p.adapterId,
+        status: 'idle', statusSource: 'manual', pid: 200 + idx, cwd: ws.repoPath,
+        cols: 80, rows: 24, restartCount: 0, stalled: false,
+      })),
+    });
+
+    disposeFixture = () => {
+      act(() => root.unmount());
+      host.remove();
+      window.twentyFourHours = prevBridge;
+      useAppStore.setState({
+        activeWorkspaceId: prevState.activeWorkspaceId,
+        activeWorkspace: prevState.activeWorkspace,
+        workspaces: prevState.workspaces,
+        activeWorkspaceTabId: prevState.activeWorkspaceTabId,
+        focusedPaneId: prevState.focusedPaneId,
+        panes: prevState.panes,
+      });
+    };
+
+    act(() => root.render(createElement(PanesView, { isVisible: true })));
+    flushFrames();
+    flushFrames();
+    flushFrames(160);
+    const baselineCalls = sendResize.mock.calls.length;
+    expect(baselineCalls).toBe(2);
+
+    const divider = host.querySelector<HTMLElement>('[data-testid="split-divider-split2-col"]')!;
+    const leftSlot = host.querySelector<HTMLElement>('[data-testid="pane-slot-p-left"]')!;
+    expect(divider).toBeTruthy();
+
+    // Start drag and fire 5 intermediate pointermove events (with simulated ResizeObserver ticks)
+    act(() => {
+      divider.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 500 }));
+    });
+    for (const x of [480, 440, 400, 360, 320]) {
+      grid = { cols: Math.round(x / 8), rows: 24 };
+      act(() => {
+        window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x }));
+        for (const cb of resizeCallbacks) {
+          cb([{ contentRect: { height: 600 } } as ResizeObserverEntry]);
+        }
+      });
+      vi.advanceTimersByTime(60);
+      flushFrames();
+    }
+    // CSS width updated smoothly to 32%, yet 0 intermediate SIGWINCH resizes were sent during drag!
+    expect(leftSlot.style.width).toBe('32%');
+    expect(sendResize).toHaveBeenCalledTimes(baselineCalls);
+
+    // Release drag (pointerup / pointercancel): commits ONE fit/resize per visible pane
+    act(() => {
+      window.dispatchEvent(new MouseEvent(releaseEvent, { bubbles: true }));
+    });
+    flushFrames();
+    flushFrames();
+    expect(sendResize).toHaveBeenCalledTimes(baselineCalls + 2);
+    expect(sendResize).toHaveBeenCalledWith('p-left', 40, 24);
+    expect(sendResize).toHaveBeenCalledWith('p-right', 40, 24);
+  },
+);

@@ -21,6 +21,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.stats.errorTickSingle': '{count} 次出错',
   'patrols.stats.errorTickPlural': '{count} 次出错',
   'patrols.stats.allNominal': '全部正常',
+  'patrols.stats.notConfigured': '未配置',
 
   // Compact outcome labels (cards & run ledger pills)
   'patrols.outcome.quiet': '静默 · 0 tok',

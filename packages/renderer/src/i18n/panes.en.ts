@@ -41,6 +41,7 @@ export const PANES_EN = {
   'panes.card.worktreeTitle': 'Isolated Worktree: {path}',
   'panes.card.directoryTitle': 'Directory: {path}',
   'panes.card.activeTaskTitle': '{task} — click to inspect',
+  'panes.card.activeTaskWithBranchTitle': '{task} ({branch}) — click to inspect',
   'panes.card.activeTaskFallbackTitle': 'Active task: {id} — click to inspect',
   'panes.card.stalled': 'Stalled',
   'panes.card.stalledTitle': 'Pane exceeded stall timeout',

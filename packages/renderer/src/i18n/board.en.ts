@@ -248,6 +248,11 @@ export const BOARD_EN = {
   'board.drawer.deleteDialog.desc':
     'Are you sure you want to permanently delete "{title}"? This action cannot be undone.',
   'board.drawer.deleteDialog.confirm': 'Delete Task',
+  'board.drawer.discardDialog.title': 'Discard unsaved changes?',
+  'board.drawer.discardDialog.desc':
+    'You have unsaved edits in this task drawer. Closing now will discard them.',
+  'board.drawer.discardDialog.confirm': 'Discard & Close',
+  'board.drawer.discardDialog.cancel': 'Keep Editing',
 
   // MergeGateCard
   'board.merge.title': 'Merge Gate',
