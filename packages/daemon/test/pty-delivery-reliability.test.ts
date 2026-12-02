@@ -1,0 +1,1423 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import {
+  API_ROUTES,
+  BRACKETED_PASTE,
+  PANE_WAITING_INPUT_ERROR_CODE,
+  type PaneConfig,
+  type WsServerEvent,
+} from '@24hours/shared';
+import {
+  CliScanner,
+  DaemonStore,
+  MAX_DEGRADED_POINTER_BYTES,
+  PtyManager,
+  buildDegradedHandoffPointerPrompt,
+  formatAutomatedPtyPayload,
+  isSubstantiveNonEchoOutput,
+  openDaemonDatabase,
+  persistHandoffFallbackFile,
+  resolveHandoffFallbackFilePath,
+  splitAutomatedPtyPayload,
+  startDaemonServer,
+  type DaemonServerHandle,
+} from '../src/index.js';
+import {
+  computePromptSubmitDelayMs,
+  type AutomatedSendUpdate,
+  type DeliveryFallbackRetryInfo,
+  type DeliveryUnacknowledgedInfo,
+} from '../src/ptyManager.js';
+
+const handles: DaemonServerHandle[] = [];
+const sockets: WebSocket[] = [];
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function initTempGitRepo(): string {
+  const repoDir = makeTempDir('24h-rel-repo-');
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@24hours.local'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', '24hours Test'], { cwd: repoDir });
+  writeFileSync(join(repoDir, 'README.md'), '# Reliability Test\n', 'utf8');
+  execFileSync('git', ['add', 'README.md'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+  return repoDir;
+}
+
+async function waitFor<T>(
+  check: () => T | Promise<T>,
+  predicate: (v: T) => boolean,
+  timeoutMs = 3_000,
+  intervalMs = 20,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: T = await check();
+  while (!predicate(last) && Date.now() < deadline) {
+    await delay(intervalMs);
+    last = await check();
+  }
+  return last;
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  while (sockets.length > 0) {
+    const ws = sockets.pop()!;
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
+  while (handles.length > 0) {
+    await handles.pop()!.stop();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function createMockPtyFixture(options?: {
+  adapterId?: PaneConfig['adapterId'];
+  draftWaitMs?: number;
+  automatedWriteChunkBytes?: number;
+  automatedWriteChunkDelayMs?: number;
+  deliveryVerifyMs?: number;
+  resizeRedrawGraceMs?: number;
+  onDeliveryFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
+  onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
+}) {
+  const dataDir = makeTempDir('24h-rel-pty-');
+  const db = openDaemonDatabase(':memory:');
+  const store = new DaemonStore(db);
+  const ptyManager = new PtyManager({
+    store,
+    scanner: new CliScanner(),
+    dataDir,
+    daemonUrl: 'http://127.0.0.1:24042',
+    automatedWriteChunkBytes: options?.automatedWriteChunkBytes,
+    automatedWriteChunkDelayMs: options?.automatedWriteChunkDelayMs,
+    deliveryVerifyMs: options?.deliveryVerifyMs,
+    resizeRedrawGraceMs: options?.resizeRedrawGraceMs,
+    callbacks: {
+      onDeliveryFallbackRetry: options?.onDeliveryFallbackRetry,
+      onDeliveryUnacknowledged: options?.onDeliveryUnacknowledged,
+    },
+  });
+
+  const workspace = store.createWorkspace({
+    name: 'Reliability WS',
+    repoPath: join(dataDir, 'repo'),
+    draftWaitMs: options?.draftWaitMs ?? 1_000,
+    worktreeEnabled: false,
+    panes: [
+      {
+        name: 'AgyDev',
+        role: 'dev',
+        adapterId: options?.adapterId ?? 'agy',
+        permissionScope: 'workspace-write',
+        autoRestart: false,
+        persistent: false,
+        order: 0,
+      },
+    ],
+  });
+  const pane = workspace.panes[0]!;
+  ptyManager.getPaneState(pane);
+  const session = ptyManager['sessions'].get(pane.id)!;
+  const writes: string[] = [];
+  const write = vi.fn<(input: string) => void>((input) => {
+    writes.push(input);
+  });
+  const proc: Pick<NonNullable<typeof session.ptyProcess>, 'pid' | 'write' | 'kill' | 'resize'> = {
+    pid: process.pid,
+    write,
+    kill: vi.fn(),
+    resize: vi.fn(),
+  };
+  session.ptyProcess = proc as NonNullable<typeof session.ptyProcess>;
+  session.state.pid = proc.pid;
+  // Enable DEC mode 2004 Bracketed Paste + start in OSC idle (mirroring real agy TUI)
+  session.bracketedPaste.feed(BRACKETED_PASTE.ENABLE);
+  ptyManager.reportStatus(workspace.id, pane.id, 'idle', 'osc');
+
+  function emitOutput(rawChunk: string) {
+    ptyManager['handlePtyOutput'](session, rawChunk);
+  }
+
+  return {
+    dataDir,
+    db,
+    store,
+    ptyManager,
+    workspace,
+    pane,
+    session,
+    writes,
+    write,
+    emitOutput,
+    close() {
+      ptyManager.stopAll();
+      db.close();
+    },
+  };
+}
+
+describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent-drop self-healing', () => {
+  it('splits large/multiline payloads into byte-bounded chunks without tearing bracketed paste markers, CRLF, or UTF-8/emoji', () => {
+    // Craft payload with CJK (3-byte), emoji surrogate pairs (4-byte), and CRLF right across boundaries
+    const body = `${'中文测试🚀'.repeat(40)}\r\n${'line-with-utf8-é-🔥\n'.repeat(30)}`;
+    const wrapped = formatAutomatedPtyPayload(body, true);
+    expect(wrapped.startsWith(BRACKETED_PASTE.START)).toBe(true);
+    expect(wrapped.endsWith(BRACKETED_PASTE.END)).toBe(true);
+
+    for (const maxBytes of [256, 300, 384, 512]) {
+      const chunks = splitAutomatedPtyPayload(wrapped, maxBytes);
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.join('')).toBe(wrapped);
+
+      for (const chunk of chunks) {
+        expect(Buffer.byteLength(chunk, 'utf8')).toBeLessThanOrEqual(maxBytes);
+        // Never emit a torn surrogate pair (valid UTF-8 round-trip)
+        expect(Buffer.from(chunk, 'utf8').toString('utf8')).toBe(chunk);
+        // Never tear ESC[200~ or ESC[201~ across chunk boundaries
+        expect(chunk).not.toMatch(/\x1b(?:\[(?:2(?:0(?:0|1)?)?)?)?$/);
+        expect(chunk).not.toMatch(/^(?:\[)?20[01]~/);
+      }
+
+      expect(chunks[0]!.startsWith(BRACKETED_PASTE.START)).toBe(true);
+      expect(chunks[chunks.length - 1]!.endsWith(BRACKETED_PASTE.END)).toBe(true);
+    }
+
+    // CRLF atomic check on unbracketed text
+    const crlfText = `${'a'.repeat(255)}\r\n${'b'.repeat(260)}`;
+    const crlfChunks = splitAutomatedPtyPayload(crlfText, 256);
+    expect(crlfChunks.join('')).toBe(crlfText);
+    expect(crlfChunks[0]!.endsWith('\r')).toBe(false);
+    expect(crlfChunks[1]!.startsWith('\n')).toBe(false);
+  });
+
+  it('relaxes agy paste settle minimum and upper cap while preserving other adapters', () => {
+    const agyOpts = { adapterId: 'agy', baseDelayMs: 60, bracketedPasteEnabled: true };
+    expect(computePromptSubmitDelayMs({ ...agyOpts, text: 'short single line' })).toBe(60);
+    expect(computePromptSubmitDelayMs({ ...agyOpts, text: 'line1\nline2' })).toBeGreaterThanOrEqual(220);
+    expect(
+      computePromptSubmitDelayMs({ ...agyOpts, text: `${'x'.repeat(200)}\n`.repeat(100) }),
+    ).toBe(900);
+
+    // Other adapters retain their 500ms cap
+    expect(
+      computePromptSubmitDelayMs({
+        adapterId: 'codex',
+        baseDelayMs: 60,
+        text: `${'x'.repeat(200)}\n`.repeat(60),
+        bracketedPasteEnabled: true,
+      }),
+    ).toBe(500);
+  });
+
+  it('persists fallback handoff safely inside <dataDir>/handoffs and builds <=300B single-line pointer prompts', () => {
+    const dataDir = makeTempDir('24h-fallback-path-');
+    const safePath = resolveHandoffFallbackFilePath(dataDir, '../../etc/passwd?bad\nname');
+    const handoffsDir = resolve(dataDir, 'handoffs');
+    expect(safePath.startsWith(`${handoffsDir}${sep}`)).toBe(true);
+    expect(safePath.endsWith('.md')).toBe(true);
+    expect(safePath).not.toContain('..');
+
+    const fullMsg = 'Line 1: 完整任务说明\nLine 2: 详细步骤\nLine 3: 验收标准';
+    const persistedPath = persistHandoffFallbackFile(dataDir, 'hof_abc123', fullMsg);
+    expect(persistedPath).toBe(join(handoffsDir, 'hof_abc123.md'));
+    expect(readFileSync(persistedPath, 'utf8')).toBe(fullMsg);
+
+    // Normal and ultra-long paths both stay single-line and <= 300 UTF-8 bytes
+    for (const candidatePath of [
+      persistedPath,
+      join(handoffsDir, `${'very-long-segment-'.repeat(20)}hof_long.md`),
+    ]) {
+      const pointer = buildDegradedHandoffPointerPrompt({
+        handoffId: 'hof_abc123\ninjected',
+        taskId: 'task_123\r\n',
+        filePath: candidatePath,
+      });
+      expect(pointer).not.toMatch(/[\r\n]/);
+      expect(Buffer.byteLength(pointer, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
+      expect(pointer.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('distinguishes paste echoes / border redraws / clocks from substantive non-echo agent output', () => {
+    const submitted = '[Task: task_43]\nFix PTY chunked delivery reliability\nVerify with unit tests';
+    expect(isSubstantiveNonEchoOutput('❯', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('╭──────────────╮\n│ > │\n╰──────────────╯', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('15:32:08', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('│ [Task: task_43] │\n│ Fix PTY chunked delivery reliability │', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('❯ [Task: task_43] Fix PTY chunked...', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('Fix PTY chunked\ndelivery reliability', submitted)).toBe(false);
+    // Paste collapse badges & ANSI-cursor-glued / column-wrapped echoes
+    expect(isSubstantiveNonEchoOutput('[Pasted text #1 +15 lines]', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('❯ [Pasted ~12 lines]', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('│ [15 lines pasted] │', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('Fix PTY chunkeddelivery reliability', submitted)).toBe(false);
+    expect(isSubstantiveNonEchoOutput('Fix PTY chunk\ned delivery reliability', submitted)).toBe(false);
+
+    // Real agent responses cancel verification immediately (including short replies & `•` bullets)
+    expect(isSubstantiveNonEchoOutput('● Reading packages/daemon/src/ptyManager.ts', submitted)).toBe(true);
+    expect(isSubstantiveNonEchoOutput('Thinking...', submitted)).toBe(true);
+    expect(isSubstantiveNonEchoOutput('[Task: task_43]\n好的，我开始排查 ptyManager.ts', submitted)).toBe(true);
+    expect(isSubstantiveNonEchoOutput('• OK', 'Reply with OK')).toBe(true);
+    expect(isSubstantiveNonEchoOutput('OK', 'Reply with OK')).toBe(true);
+  });
+
+  it('writes large multiline agy payloads in <=384B yielded chunks and preserves strict FIFO across concurrent sends', () => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({
+      adapterId: 'agy',
+      automatedWriteChunkDelayMs: 5,
+      deliveryVerifyMs: 0, // isolate chunking & FIFO behavior
+    });
+    try {
+      const msg1 = `FIRST_MSG\n${'中文A'.repeat(240)}\nFIRST_END`;
+      const msg2 = `SECOND_MSG\n${'B🚀'.repeat(220)}\nSECOND_END`;
+      const msg3 = 'THIRD_SHORT_MSG';
+
+      const r1 = fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_fifo_1',
+        text: msg1,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      const r2 = fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_fifo_2',
+        text: msg2,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      const r3 = fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_fifo_3',
+        text: msg3,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+
+      expect(r1.deliveryStatus).toBe('delivered');
+      expect(r2.deliveryStatus).toBe('queued');
+      expect(r3.deliveryStatus).toBe('queued');
+      // Only chunk 0 of msg1 written synchronously
+      expect(fx.writes).toHaveLength(1);
+      expect(Buffer.byteLength(fx.writes[0]!, 'utf8')).toBeLessThanOrEqual(384);
+      expect(fx.ptyManager.hasPendingAutomatedDeliveries(fx.pane.id)).toBe(true);
+
+      // Advance past all chunks + agy paste settle delays for all 3 deliveries
+      vi.advanceTimersByTime(3_000);
+      expect(fx.ptyManager.hasPendingAutomatedDeliveries(fx.pane.id)).toBe(false);
+
+      // Verify zero interleaving: msg1 chunks -> \r -> msg2 chunks -> \r -> msg3 -> \r
+      const enterIndices = fx.writes.reduce<number[]>((acc, w, idx) => {
+        if (w === '\r') acc.push(idx);
+        return acc;
+      }, []);
+      expect(enterIndices).toHaveLength(3);
+
+      const seg1 = fx.writes.slice(0, enterIndices[0]!);
+      const seg2 = fx.writes.slice(enterIndices[0]! + 1, enterIndices[1]!);
+      const seg3 = fx.writes.slice(enterIndices[1]! + 1, enterIndices[2]!);
+
+      expect(seg1.length).toBeGreaterThan(2);
+      expect(seg2.length).toBeGreaterThan(2);
+      expect(seg3).toEqual([msg3]);
+
+      for (const chunk of [...seg1, ...seg2]) {
+        expect(Buffer.byteLength(chunk, 'utf8')).toBeLessThanOrEqual(384);
+      }
+
+      expect(seg1.join('')).toBe(formatAutomatedPtyPayload(msg1, true));
+      expect(seg2.join('')).toBe(formatAutomatedPtyPayload(msg2, true));
+    } finally {
+      fx.close();
+    }
+  });
+
+  it('aborts remaining unwritten chunks and Enter immediately on waiting_input, Draft Shield human typing, or pane stop', () => {
+    vi.useFakeTimers();
+
+    // Case A: waiting_input mid-chunk
+    const fxBlocked = createMockPtyFixture({
+      adapterId: 'agy',
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10,
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const updates: AutomatedSendUpdate[] = [];
+      const longText = `BLOCK_START\n${'X'.repeat(1_600)}\nBLOCK_END`;
+      fxBlocked.ptyManager.sendAutomatedMessage({
+        workspaceId: fxBlocked.workspace.id,
+        paneId: fxBlocked.pane.id,
+        handoffId: 'hof_block_mid',
+        text: longText,
+        respectDraftShield: false,
+        onUpdate: (u) => updates.push(u),
+      });
+      // Advance 1 chunk tick -> 2 chunks written out of ~7
+      vi.advanceTimersByTime(10);
+      expect(fxBlocked.writes).toHaveLength(2);
+
+      fxBlocked.ptyManager.reportStatus(fxBlocked.workspace.id, fxBlocked.pane.id, 'waiting_input', 'hook', 'Approve?');
+      const countAtBlock = fxBlocked.writes.length;
+      // Mid-chunk abort closes unclosed Bracketed Paste with ESC[201~ (never '\r') so TUI does not stay stuck in paste mode
+      expect(fxBlocked.writes[countAtBlock - 1]).toBe(BRACKETED_PASTE.END);
+      vi.advanceTimersByTime(2_000);
+      expect(fxBlocked.writes).toHaveLength(countAtBlock);
+      expect(fxBlocked.writes).not.toContain('\r');
+      expect(updates[updates.length - 1]?.deliveryStatus).toBe('failed');
+      expect(updates[updates.length - 1]?.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    } finally {
+      fxBlocked.close();
+    }
+
+    // Case B: human typing activates Draft Shield mid-chunk -> closes Bracketed Paste before keystroke, zero further automated writes
+    const fxDraft = createMockPtyFixture({
+      adapterId: 'agy',
+      draftWaitMs: 5_000,
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10,
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const updates: AutomatedSendUpdate[] = [];
+      const queuedUpdates: AutomatedSendUpdate[] = [];
+      fxDraft.ptyManager.sendAutomatedMessage({
+        workspaceId: fxDraft.workspace.id,
+        paneId: fxDraft.pane.id,
+        handoffId: 'hof_draft_mid',
+        text: `DRAFT_START\n${'Y'.repeat(1_400)}\nDRAFT_END`,
+        respectDraftShield: true,
+        onUpdate: (u) => updates.push(u),
+      });
+      fxDraft.ptyManager.sendAutomatedMessage({
+        workspaceId: fxDraft.workspace.id,
+        paneId: fxDraft.pane.id,
+        handoffId: 'hof_draft_next',
+        text: 'NEXT_AFTER_DRAFT',
+        respectDraftShield: true,
+        onUpdate: (u) => queuedUpdates.push(u),
+      });
+
+      vi.advanceTimersByTime(10);
+      expect(fxDraft.writes).toHaveLength(2);
+
+      // Human types into pane -> closes Bracketed Paste (\x1b[201~) BEFORE 'h', aborts remaining chunks & Enter; queued item waits
+      fxDraft.ptyManager.writeInput(fxDraft.pane.id, 'h', true);
+      expect(fxDraft.writes).toHaveLength(4); // 2 automated chunks + '\x1b[201~' + 'h'
+      expect(fxDraft.writes[2]).toBe(BRACKETED_PASTE.END);
+      expect(fxDraft.writes[3]).toBe('h');
+      vi.advanceTimersByTime(1_000);
+      expect(fxDraft.writes).toHaveLength(4); // zero unwritten chunks, zero '\r', zero 'NEXT_AFTER_DRAFT'
+      expect(updates[updates.length - 1]?.deliveryStatus).toBe('cancelled');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('waiting_draft_shield');
+    } finally {
+      fxDraft.close();
+    }
+  });
+
+  it('suppresses pre-Enter preview/footer/badge redraws from flipping pty_activity to working and handles multi-OSC, pre-Enter explicit activity, and short replies without duplicate fallback', () => {
+    vi.useFakeTimers();
+
+    // A. Pre-Enter preview/badge redraws during activeWrite & submitTimer must not flip idle -> working
+    const retriesA: DeliveryFallbackRetryInfo[] = [];
+    const fxA = createMockPtyFixture({
+      adapterId: 'codex',
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 5,
+      deliveryVerifyMs: 180,
+      onDeliveryFallbackRetry: (info) => retriesA.push(info),
+    });
+    try {
+      fxA.ptyManager.reportStatus(fxA.workspace.id, fxA.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+      fxA.ptyManager.sendAutomatedMessage({
+        workspaceId: fxA.workspace.id,
+        paneId: fxA.pane.id,
+        handoffId: 'hof_pre_enter_redraw',
+        text: `HEADER\n${'Payload line content here. '.repeat(25)}\nEND`,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      // Emit TUI paste preview footer & badge BEFORE Enter fires
+      vi.advanceTimersByTime(10);
+      fxA.emitOutput('Paste preview footer: 27 lines buffered\n[Pasted text #1 +27 lines]\n');
+      expect(fxA.session.state.status).toBe('idle');
+      // Advance past chunks + codex submit delay (~15ms + ~100ms), still inside 180ms verify window
+      vi.advanceTimersByTime(140);
+      expect(fxA.writes[fxA.writes.length - 1]).toBe('\r');
+      expect(fxA.session.state.status).toBe('idle');
+      expect(retriesA).toHaveLength(0);
+      // After verify window expires -> single degraded fallback fires cleanly
+      vi.advanceTimersByTime(200);
+      expect(retriesA).toHaveLength(1);
+    } finally {
+      fxA.close();
+    }
+
+    // B. Multi-OSC chunk (working + body + done) in one chunk cancels verification immediately
+    const retriesB: DeliveryFallbackRetryInfo[] = [];
+    const fxB = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retriesB.push(info),
+    });
+    try {
+      fxB.ptyManager.sendAutomatedMessage({
+        workspaceId: fxB.workspace.id,
+        paneId: fxB.pane.id,
+        handoffId: 'hof_multi_osc',
+        text: 'Reply with OK',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(80);
+      expect(fxB.writes[fxB.writes.length - 1]).toBe('\r');
+      // Single chunk carries working -> body -> done
+      fxB.emitOutput('\x1b]7501;working\x07• OK\x1b]7501;done\x07');
+      vi.advanceTimersByTime(600);
+      expect(retriesB).toHaveLength(0);
+    } finally {
+      fxB.close();
+    }
+
+    // C. Explicit OSC/hook working or done BEFORE delayed Enter fires prevents arming verification
+    const retriesC: DeliveryFallbackRetryInfo[] = [];
+    const fxC = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retriesC.push(info),
+    });
+    try {
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_early_osc',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      // Before 220ms agy settle delay expires, CLI already reports working -> done
+      vi.advanceTimersByTime(50);
+      fxC.ptyManager.reportStatus(fxC.workspace.id, fxC.pane.id, 'working', 'osc');
+      fxC.ptyManager.reportStatus(fxC.workspace.id, fxC.pane.id, 'done', 'osc');
+      vi.advanceTimersByTime(800);
+      expect(retriesC).toHaveLength(0);
+    } finally {
+      fxC.close();
+    }
+
+    // D. Short assistant reply "• OK" to "Reply with OK" cancels verification (no echo false positive)
+    const retriesD: DeliveryFallbackRetryInfo[] = [];
+    const fxD = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retriesD.push(info),
+    });
+    try {
+      fxD.ptyManager.sendAutomatedMessage({
+        workspaceId: fxD.workspace.id,
+        paneId: fxD.pane.id,
+        handoffId: 'hof_short_ok',
+        text: 'Reply with OK',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(80);
+      fxD.emitOutput('• OK\n');
+      vi.advanceTimersByTime(600);
+      expect(retriesD).toHaveLength(0);
+    } finally {
+      fxD.close();
+    }
+  });
+
+  it('surfaces async fallback/submit failures cleanly to unacknowledged alerts (idempotently) and aborts in-flight task deliveries on task deletion', () => {
+    vi.useFakeTimers();
+
+    // A. Fallback blocked during its 60ms submitTimer routes cleanly to reportDeliveryUnacknowledged (once)
+    const retriesA: DeliveryFallbackRetryInfo[] = [];
+    const unacksA: DeliveryUnacknowledgedInfo[] = [];
+    const updatesA: AutomatedSendUpdate[] = [];
+    const fxA = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 120,
+      onDeliveryFallbackRetry: (info) => retriesA.push(info),
+      onDeliveryUnacknowledged: (info) => unacksA.push(info),
+    });
+    try {
+      fxA.ptyManager.sendAutomatedMessage({
+        workspaceId: fxA.workspace.id,
+        paneId: fxA.pane.id,
+        handoffId: 'hof_fallback_blocked',
+        taskId: 'task_fb_1',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => updatesA.push(u),
+      });
+      // Advance past 220ms submit + 120ms primary verify -> fallback pointer written, 60ms fallback submitTimer armed
+      vi.advanceTimersByTime(360);
+      expect(retriesA).toHaveLength(1);
+      // Pane enters waiting_input BEFORE fallback Enter fires
+      fxA.ptyManager.reportStatus(fxA.workspace.id, fxA.pane.id, 'waiting_input', 'hook', 'Need approval');
+      vi.advanceTimersByTime(500);
+      expect(unacksA).toHaveLength(1);
+      expect(unacksA[0]!.handoffId).toBe('hof_fallback_blocked');
+      expect(updatesA[updatesA.length - 1]?.deliveryStatus).toBe('failed');
+    } finally {
+      fxA.close();
+    }
+
+    // B. Synchronous write throw on fallback skips onFallbackRetry and reports unacknowledged
+    const retriesB: DeliveryFallbackRetryInfo[] = [];
+    const unacksB: DeliveryUnacknowledgedInfo[] = [];
+    const fxB = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 100,
+      onDeliveryFallbackRetry: (info) => retriesB.push(info),
+      onDeliveryUnacknowledged: (info) => unacksB.push(info),
+    });
+    try {
+      fxB.ptyManager.sendAutomatedMessage({
+        workspaceId: fxB.workspace.id,
+        paneId: fxB.pane.id,
+        handoffId: 'hof_fallback_sync_err',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(240);
+      // Make next write (fallback pointer) throw synchronously
+      fxB.write.mockImplementationOnce(() => {
+        throw new Error('EIO simulated write error');
+      });
+      vi.advanceTimersByTime(120);
+      expect(retriesB).toHaveLength(0);
+      expect(unacksB).toHaveLength(1);
+      expect(unacksB[0]!.reason).toContain('EIO simulated write error');
+    } finally {
+      fxB.close();
+    }
+
+    // C. scheduleOrExecuteSubmit Enter throw marks pending failed BEFORE cancelling trailing queued items
+    const fxC = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const firstUpdates: AutomatedSendUpdate[] = [];
+      const secondUpdates: AutomatedSendUpdate[] = [];
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_enter_throw',
+        text: 'Short prompt',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => firstUpdates.push(u),
+      });
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_queued_behind_throw',
+        text: 'Queued behind',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => secondUpdates.push(u),
+      });
+      fxC.write.mockImplementationOnce(() => {
+        throw new Error('EBADF on CR');
+      });
+      vi.advanceTimersByTime(100);
+      expect(firstUpdates[firstUpdates.length - 1]?.deliveryStatus).toBe('failed');
+      expect(firstUpdates[firstUpdates.length - 1]?.deliveryError).toContain('EBADF on CR');
+      expect(secondUpdates[secondUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+    } finally {
+      fxC.close();
+    }
+
+    // D. cancelDeliveriesForTask aborts matching in-flight activeWrite (closing ESC[201~),
+    // serializes a single Ctrl+C draft-clear + settle window (suppressing ^C redraws),
+    // prevents fallback file creation, and then drains unrelated queued sends cleanly without concatenation
+    const retriesD: DeliveryFallbackRetryInfo[] = [];
+    const fxD = createMockPtyFixture({
+      adapterId: 'agy',
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10,
+      deliveryVerifyMs: 120,
+      onDeliveryFallbackRetry: (info) => retriesD.push(info),
+    });
+    try {
+      // Put pane in pty_activity idle (past explicit grace) to prove ^C redraw does not flip status to working
+      fxD.ptyManager.reportStatus(fxD.workspace.id, fxD.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      const deletedUpdates: AutomatedSendUpdate[] = [];
+      const keptUpdates: AutomatedSendUpdate[] = [];
+      fxD.ptyManager.sendAutomatedMessage({
+        workspaceId: fxD.workspace.id,
+        paneId: fxD.pane.id,
+        handoffId: 'hof_deleted_task_chunk',
+        taskId: 'task_to_delete',
+        text: `DELETED_START\n${'D'.repeat(1_200)}\nDELETED_END`,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => deletedUpdates.push(u),
+      });
+      fxD.ptyManager.sendAutomatedMessage({
+        workspaceId: fxD.workspace.id,
+        paneId: fxD.pane.id,
+        handoffId: 'hof_unrelated_keep',
+        taskId: 'task_unrelated',
+        text: 'UNRELATED_PROMPT',
+        submit: true,
+        waitForIdle: true,
+        respectDraftShield: false,
+        onUpdate: (u) => keptUpdates.push(u),
+      });
+
+      vi.advanceTimersByTime(10); // 2 chunks written, paste still open
+      fxD.ptyManager.cancelDeliveriesForTask(fxD.workspace.id, 'task_to_delete', 'Task deleted');
+
+      expect(deletedUpdates[deletedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+      // Unfinished Bracketed Paste closed immediately with ESC[201~; cleanup window holds UNRELATED_PROMPT back
+      const closeIdx = fxD.writes.indexOf(BRACKETED_PASTE.END);
+      expect(closeIdx).toBeGreaterThan(0);
+      expect(fxD.ptyManager.hasPendingAutomatedDeliveries(fxD.pane.id)).toBe(true);
+      expect(fxD.writes).not.toContain('\x03');
+      expect(fxD.writes).not.toContain('UNRELATED_PROMPT');
+
+      // Pre-delay elapses -> single Ctrl+C sent; still settling before draining UNRELATED_PROMPT
+      vi.advanceTimersByTime(40);
+      const ctrlCIdx = fxD.writes.indexOf('\x03');
+      expect(ctrlCIdx).toBe(closeIdx + 1);
+      expect(fxD.writes).not.toContain('UNRELATED_PROMPT');
+      expect(fxD.ptyManager.hasPendingAutomatedDeliveries(fxD.pane.id)).toBe(true);
+
+      // ^C / prompt clear redraw during settle window must NOT flip pty_activity idle -> working
+      fxD.emitOutput('^C\nPrompt cleared\n❯ \n');
+      expect(fxD.session.state.status).toBe('idle');
+
+      // Settle delay elapses -> UNRELATED_PROMPT drains cleanly right after single \x03
+      vi.advanceTimersByTime(60);
+      const unrelatedIdx = fxD.writes.indexOf('UNRELATED_PROMPT');
+      expect(unrelatedIdx).toBe(ctrlCIdx + 1);
+      expect(fxD.writes.slice(0, unrelatedIdx)).not.toContain('\r');
+      expect(fxD.writes.filter((w) => w === '\x03')).toHaveLength(1);
+
+      // UNRELATED_PROMPT submits independently with its own Enter
+      vi.advanceTimersByTime(80);
+      expect(fxD.writes.slice(unrelatedIdx)).toEqual(['UNRELATED_PROMPT', '\r']);
+      expect(keptUpdates[keptUpdates.length - 1]?.deliveryStatus).toBe('delivered');
+
+      // Wake pane for UNRELATED_PROMPT, then advance well past verify window to ensure deleted task never retries
+      fxD.ptyManager.reportStatus(fxD.workspace.id, fxD.pane.id, 'working', 'osc');
+      vi.advanceTimersByTime(1_000);
+      expect(existsSync(join(resolve(fxD.dataDir), 'handoffs', 'hof_deleted_task_chunk.md'))).toBe(false);
+      expect(retriesD.some((r) => r.handoffId === 'hof_deleted_task_chunk')).toBe(false);
+    } finally {
+      fxD.close();
+    }
+
+    // E. cancelDeliveriesForTask during submitTimer aborts Enter, clears residual draft with single Ctrl+C,
+    // and delivers a queued unrelated task independently after settle
+    const retriesE: DeliveryFallbackRetryInfo[] = [];
+    const fxE = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 120,
+      onDeliveryFallbackRetry: (info) => retriesE.push(info),
+    });
+    try {
+      const deletedUpdates: AutomatedSendUpdate[] = [];
+      const nextUpdates: AutomatedSendUpdate[] = [];
+      fxE.ptyManager.sendAutomatedMessage({
+        workspaceId: fxE.workspace.id,
+        paneId: fxE.pane.id,
+        handoffId: 'hof_deleted_task_submit',
+        taskId: 'task_delete_submit',
+        text: 'Short prompt waiting submit',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => deletedUpdates.push(u),
+      });
+      fxE.ptyManager.sendAutomatedMessage({
+        workspaceId: fxE.workspace.id,
+        paneId: fxE.pane.id,
+        handoffId: 'hof_next_after_submit_cancel',
+        taskId: 'task_keep_submit',
+        text: 'INDEPENDENT_TASK_B',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => nextUpdates.push(u),
+      });
+      // Immediately cancel before 60ms submitTimer fires
+      fxE.ptyManager.cancelDeliveriesForTask(fxE.workspace.id, 'task_delete_submit', 'Task deleted');
+      expect(deletedUpdates[deletedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+      expect(fxE.writes).toEqual(['Short prompt waiting submit']);
+      expect(fxE.ptyManager.hasPendingAutomatedDeliveries(fxE.pane.id)).toBe(true);
+
+      // Pre-delay writes single \x03; settle delay then writes INDEPENDENT_TASK_B; submitTimer writes \r
+      vi.advanceTimersByTime(40);
+      expect(fxE.writes).toEqual(['Short prompt waiting submit', '\x03']);
+      vi.advanceTimersByTime(60);
+      expect(fxE.writes).toEqual(['Short prompt waiting submit', '\x03', 'INDEPENDENT_TASK_B']);
+      vi.advanceTimersByTime(80);
+      expect(fxE.writes).toEqual(['Short prompt waiting submit', '\x03', 'INDEPENDENT_TASK_B', '\r']);
+      expect(nextUpdates[nextUpdates.length - 1]?.deliveryStatus).toBe('delivered');
+
+      fxE.ptyManager.reportStatus(fxE.workspace.id, fxE.pane.id, 'working', 'osc');
+      vi.advanceTimersByTime(1_000);
+      expect(retriesE).toHaveLength(0);
+    } finally {
+      fxE.close();
+    }
+  });
+
+  it('cancels aborted-input Ctrl+C cleanup without disturbing human drafts, working turns, blocked prompts, or stopped panes', () => {
+    vi.useFakeTimers();
+
+    // 1. Human typing activates Draft Shield during pre-Ctrl+C cleanup window -> zero \x03, queued B waits for Draft Shield
+    const fxHuman = createMockPtyFixture({
+      adapterId: 'agy',
+      draftWaitMs: 5_000,
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10,
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const queuedUpdates: AutomatedSendUpdate[] = [];
+      fxHuman.ptyManager.sendAutomatedMessage({
+        workspaceId: fxHuman.workspace.id,
+        paneId: fxHuman.pane.id,
+        handoffId: 'hof_cleanup_human_a',
+        taskId: 'task_a',
+        text: `ABORT_ME\n${'A'.repeat(900)}\nEND`,
+        submit: true,
+        respectDraftShield: true,
+        onUpdate: vi.fn(),
+      });
+      fxHuman.ptyManager.sendAutomatedMessage({
+        workspaceId: fxHuman.workspace.id,
+        paneId: fxHuman.pane.id,
+        handoffId: 'hof_cleanup_human_b',
+        taskId: 'task_b',
+        text: 'QUEUED_B',
+        submit: true,
+        respectDraftShield: true,
+        onUpdate: (u) => queuedUpdates.push(u),
+      });
+      vi.advanceTimersByTime(10);
+      fxHuman.ptyManager.cancelDeliveriesForTask(fxHuman.workspace.id, 'task_a', 'Task deleted');
+      expect(fxHuman.writes[fxHuman.writes.length - 1]).toBe(BRACKETED_PASTE.END);
+
+      // Human types before 40ms pre-delay elapses -> cancels cleanup before \x03
+      vi.advanceTimersByTime(15);
+      fxHuman.ptyManager.writeInput(fxHuman.pane.id, 'my manual draft', true);
+      vi.advanceTimersByTime(500);
+      expect(fxHuman.writes).not.toContain('\x03');
+      expect(fxHuman.writes[fxHuman.writes.length - 1]).toBe('my manual draft');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('waiting_draft_shield');
+    } finally {
+      fxHuman.close();
+    }
+
+    // 2. Pane transitions to working during cleanup window (or was already working) -> zero \x03
+    const fxWorking = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      fxWorking.ptyManager.sendAutomatedMessage({
+        workspaceId: fxWorking.workspace.id,
+        paneId: fxWorking.pane.id,
+        handoffId: 'hof_cleanup_work_a',
+        taskId: 'task_work',
+        text: 'Cancel while waking',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      fxWorking.ptyManager.cancelDeliveriesForTask(fxWorking.workspace.id, 'task_work', 'Task deleted');
+      vi.advanceTimersByTime(15);
+      fxWorking.ptyManager.reportStatus(fxWorking.workspace.id, fxWorking.pane.id, 'working', 'osc');
+      vi.advanceTimersByTime(300);
+      expect(fxWorking.writes).toEqual(['Cancel while waking']);
+      expect(fxWorking.writes).not.toContain('\x03');
+    } finally {
+      fxWorking.close();
+    }
+
+    // 3. Pane enters waiting_input during cleanup window -> zero \x03, queued B fails with waiting_input error
+    const fxBlocked = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const queuedUpdates: AutomatedSendUpdate[] = [];
+      fxBlocked.ptyManager.sendAutomatedMessage({
+        workspaceId: fxBlocked.workspace.id,
+        paneId: fxBlocked.pane.id,
+        handoffId: 'hof_cleanup_blk_a',
+        taskId: 'task_blk',
+        text: 'Cancel before prompt',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      fxBlocked.ptyManager.sendAutomatedMessage({
+        workspaceId: fxBlocked.workspace.id,
+        paneId: fxBlocked.pane.id,
+        handoffId: 'hof_cleanup_blk_b',
+        taskId: 'task_blk_next',
+        text: 'BLOCKED_NEXT',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => queuedUpdates.push(u),
+      });
+      fxBlocked.ptyManager.cancelDeliveriesForTask(fxBlocked.workspace.id, 'task_blk', 'Task deleted');
+      vi.advanceTimersByTime(15);
+      fxBlocked.ptyManager.reportStatus(fxBlocked.workspace.id, fxBlocked.pane.id, 'waiting_input', 'hook', 'Approve tool?');
+      vi.advanceTimersByTime(300);
+      expect(fxBlocked.writes).toEqual(['Cancel before prompt']);
+      expect(fxBlocked.writes).not.toContain('\x03');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('failed');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    } finally {
+      fxBlocked.close();
+    }
+
+    // 4. Pane stops during cleanup window -> zero \x03, queued B is cancelled cleanly
+    const fxStopped = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const queuedUpdates: AutomatedSendUpdate[] = [];
+      fxStopped.ptyManager.sendAutomatedMessage({
+        workspaceId: fxStopped.workspace.id,
+        paneId: fxStopped.pane.id,
+        handoffId: 'hof_cleanup_stop_a',
+        taskId: 'task_stop',
+        text: 'Cancel before stop',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      fxStopped.ptyManager.sendAutomatedMessage({
+        workspaceId: fxStopped.workspace.id,
+        paneId: fxStopped.pane.id,
+        handoffId: 'hof_cleanup_stop_b',
+        taskId: 'task_stop_next',
+        text: 'STOPPED_NEXT',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => queuedUpdates.push(u),
+      });
+      fxStopped.ptyManager.cancelDeliveriesForTask(fxStopped.workspace.id, 'task_stop', 'Task deleted');
+      vi.advanceTimersByTime(15);
+      fxStopped.ptyManager.stopPane(fxStopped.workspace.id, fxStopped.pane.id);
+      vi.advanceTimersByTime(300);
+      expect(fxStopped.writes).toEqual(['Cancel before stop']);
+      expect(fxStopped.writes).not.toContain('\x03');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+    } finally {
+      fxStopped.close();
+    }
+  });
+
+  it('does not let post-Enter SIGWINCH resize redraws cancel delivery verification, while explicit OSC/hook and post-grace output still cancel it', () => {
+    vi.useFakeTimers();
+
+    // A. Post-Enter resize triggers non-echo TUI footer/prompt redraw (and OSC idle + redraw) inside grace ->
+    // verification stays armed and silent drop still triggers 1x degraded fallback
+    const retriesA: DeliveryFallbackRetryInfo[] = [];
+    const fxA = createMockPtyFixture({
+      adapterId: 'codex',
+      deliveryVerifyMs: 400,
+      resizeRedrawGraceMs: 600,
+      onDeliveryFallbackRetry: (info) => retriesA.push(info),
+    });
+    try {
+      fxA.ptyManager.reportStatus(fxA.workspace.id, fxA.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      fxA.ptyManager.sendAutomatedMessage({
+        workspaceId: fxA.workspace.id,
+        paneId: fxA.pane.id,
+        handoffId: 'hof_resize_silent_drop',
+        text: 'Line 1: implement task\nLine 2: run tests',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      // Advance past codex paste settle (~84ms) so Enter fires and verification arms
+      vi.advanceTimersByTime(100);
+      expect(fxA.writes[fxA.writes.length - 1]).toBe('\r');
+      expect(fxA.session.deliveryVerification).toBeDefined();
+
+      // Resize pane shortly after Enter -> emits SIGWINCH layout/footer redraw (non-echo text)
+      vi.advanceTimersByTime(20);
+      fxA.ptyManager.resize(fxA.pane.id, 112, 34);
+      vi.advanceTimersByTime(20);
+      fxA.emitOutput('Model: gpt-5.3-codex | 112x34 | Ready for prompt\n❯ \n');
+      expect(fxA.session.state.status).toBe('idle');
+      expect(fxA.session.deliveryVerification).toBeDefined();
+
+      // OSC idle + footer redraw inside resize grace also keeps verification armed
+      fxA.emitOutput('\x1b]7501;idle\x07Workspace ready (112x34)\n');
+      expect(fxA.session.state.status).toBe('idle');
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(retriesA).toHaveLength(0);
+
+      // Once deliveryVerifyMs expires, 1x degraded fallback fires cleanly
+      vi.advanceTimersByTime(420);
+      expect(retriesA).toHaveLength(1);
+      expect(retriesA[0]!.handoffId).toBe('hof_resize_silent_drop');
+    } finally {
+      fxA.close();
+    }
+
+    // B. Explicit OSC working or hook during post-Enter resize grace STILL clears verification immediately
+    const retriesB: DeliveryFallbackRetryInfo[] = [];
+    const fxB = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 400,
+      resizeRedrawGraceMs: 600,
+      onDeliveryFallbackRetry: (info) => retriesB.push(info),
+    });
+    try {
+      fxB.ptyManager.sendAutomatedMessage({
+        workspaceId: fxB.workspace.id,
+        paneId: fxB.pane.id,
+        handoffId: 'hof_resize_explicit_osc',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(240);
+      expect(fxB.writes[fxB.writes.length - 1]).toBe('\r');
+      fxB.ptyManager.resize(fxB.pane.id, 108, 32);
+      vi.advanceTimersByTime(20);
+      // Explicit OSC working inside resize grace cancels verification immediately
+      fxB.emitOutput('\x1b]7501;working\x07Thinking...\n');
+      expect(fxB.session.state.status).toBe('working');
+      expect(fxB.session.deliveryVerification).toBeUndefined();
+      vi.advanceTimersByTime(1_000);
+      expect(retriesB).toHaveLength(0);
+    } finally {
+      fxB.close();
+    }
+
+    // C. Substantive non-echo output AFTER resize grace expires (still inside deliveryVerifyMs) cancels verification
+    const retriesC: DeliveryFallbackRetryInfo[] = [];
+    const fxC = createMockPtyFixture({
+      adapterId: 'codex',
+      deliveryVerifyMs: 900,
+      resizeRedrawGraceMs: 300,
+      onDeliveryFallbackRetry: (info) => retriesC.push(info),
+    });
+    try {
+      fxC.ptyManager.reportStatus(fxC.workspace.id, fxC.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_resize_post_grace_output',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(100);
+      expect(fxC.writes[fxC.writes.length - 1]).toBe('\r');
+      fxC.ptyManager.resize(fxC.pane.id, 104, 30);
+      // Inside 300ms resize grace: redraw ignored, verification remains armed
+      vi.advanceTimersByTime(50);
+      fxC.emitOutput('Status bar refreshed 104x30\n');
+      expect(fxC.session.deliveryVerification).toBeDefined();
+      // Past 300ms resize grace (still inside 900ms verify window): substantive agent output clears verification
+      vi.advanceTimersByTime(300);
+      fxC.emitOutput('● Inspecting packages/daemon/src/ptyManager.ts\n');
+      expect(fxC.session.deliveryVerification).toBeUndefined();
+      expect(fxC.session.state.status).toBe('working');
+      vi.advanceTimersByTime(1_000);
+      expect(retriesC).toHaveLength(0);
+    } finally {
+      fxC.close();
+    }
+  });
+
+  it('triggers exactly ONE <=300B single-line degraded fallback when silent drop occurs (ignoring echo/clock), and stops once woken', () => {
+    vi.useFakeTimers();
+    const retries: DeliveryFallbackRetryInfo[] = [];
+    const unacks: DeliveryUnacknowledgedInfo[] = [];
+    const fx = createMockPtyFixture({
+      adapterId: 'agy',
+      automatedWriteChunkBytes: 384,
+      automatedWriteChunkDelayMs: 4,
+      deliveryVerifyMs: 200,
+      onDeliveryFallbackRetry: (info) => retries.push(info),
+      onDeliveryUnacknowledged: (info) => unacks.push(info),
+    });
+    try {
+      const updates: AutomatedSendUpdate[] = [];
+      const originalMsg = `[Task: task_43]\n${'执行详细步骤说明。'.repeat(60)}\nEND_OF_HANDOFF`;
+      fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_silent_drop_1',
+        taskId: 'task_43',
+        text: originalMsg,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => updates.push(u),
+      });
+
+      // Advance just past all chunks + agy paste settle delay (~20ms chunks + ~265ms settle), still inside 200ms verify window
+      vi.advanceTimersByTime(320);
+      const writesAfterPrimary = fx.writes.length;
+      expect(fx.writes[writesAfterPrimary - 1]).toBe('\r');
+      expect(retries).toHaveLength(0);
+
+      // Simulate TUI echoing pasted text + clock tick + prompt redraw without actually waking up
+      fx.emitOutput('│ [Task: task_43] │\n');
+      fx.emitOutput('15:31:02\n');
+      fx.emitOutput('❯ \n');
+
+      // Expire the 200ms post-submit verification window -> triggers single degraded fallback
+      vi.advanceTimersByTime(220);
+      expect(retries).toHaveLength(1);
+      const retry = retries[0]!;
+      expect(retry.handoffId).toBe('hof_silent_drop_1');
+      expect(retry.fallbackPath).toBe(join(resolve(fx.dataDir), 'handoffs', 'hof_silent_drop_1.md'));
+      expect(existsSync(retry.fallbackPath)).toBe(true);
+      expect(readFileSync(retry.fallbackPath, 'utf8')).toBe(originalMsg);
+      expect(retry.pointerPrompt).not.toMatch(/[\r\n]/);
+      expect(Buffer.byteLength(retry.pointerPrompt, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
+      expect(retry.pointerPrompt).toContain(retry.fallbackPath);
+
+      // Pointer prompt was written without Bracketed Paste markers, followed by \r
+      vi.advanceTimersByTime(80);
+      const fallbackWrites = fx.writes.slice(writesAfterPrimary);
+      expect(fallbackWrites).toEqual([retry.pointerPrompt, '\r']);
+      expect(retry.pointerPrompt).not.toContain(BRACKETED_PASTE.START);
+
+      // Now pane wakes up into working -> cancels fallback verification, zero 2nd retry, zero failure alert
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'working', 'osc');
+      vi.advanceTimersByTime(1_000);
+      expect(retries).toHaveLength(1);
+      expect(unacks).toHaveLength(0);
+      expect(updates[updates.length - 1]?.deliveryStatus).toBe('delivered');
+    } finally {
+      fx.close();
+    }
+  });
+
+  it('does not let paste echoes during chunked write or post-submit window falsely flip pty_activity idle to working', () => {
+    vi.useFakeTimers();
+    const retries: DeliveryFallbackRetryInfo[] = [];
+    const fx = createMockPtyFixture({
+      adapterId: 'codex',
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 5,
+      deliveryVerifyMs: 200,
+      onDeliveryFallbackRetry: (info) => retries.push(info),
+    });
+    try {
+      // Simulate non-OSC CLI whose idle status comes purely from pty_activity (past explicit grace window)
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      const payloadText = `[Task: task_43]\n${'Review this chunked paste payload carefully. '.repeat(25)}\nDONE`;
+      fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_echo_pty_activity',
+        text: payloadText,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+
+      // Terminal echoes pasted text while chunks are still writing & before Enter fires
+      vi.advanceTimersByTime(10);
+      fx.emitOutput('│ [Task: task_43] │\n');
+      fx.emitOutput('Review this chunked paste payload carefully.\n');
+      expect(fx.session.state.status).toBe('idle');
+
+      // Advance past chunks + submit delay so Enter fires and verification arms
+      vi.advanceTimersByTime(320);
+      expect(fx.writes[fx.writes.length - 1]).toBe('\r');
+      expect(fx.session.state.status).toBe('idle');
+
+      // Echo right after Enter also must not flip pty_activity to working or cancel verification
+      fx.emitOutput('❯ [Task: task_43] Review this chunked...\n');
+      expect(fx.session.state.status).toBe('idle');
+
+      // After verification window expires -> 1x degraded fallback fires cleanly
+      vi.advanceTimersByTime(220);
+      expect(retries).toHaveLength(1);
+      expect(existsSync(retries[0]!.fallbackPath)).toBe(true);
+    } finally {
+      fx.close();
+    }
+  });
+
+  it('never duplicates delivery when pane enters working, emits substantive output, becomes blocked/stopped, gets human input, is superseded, is already working, is shell, or submit=false', () => {
+    vi.useFakeTimers();
+
+    const cases: Array<{
+      name: string;
+      adapterId?: PaneConfig['adapterId'];
+      preStatus?: 'idle' | 'done' | 'working';
+      submit?: boolean;
+      duringVerify?: (fx: ReturnType<typeof createMockPtyFixture>) => void;
+    }> = [
+      {
+        name: 'transitions to working via OSC',
+        duringVerify: (fx) => fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'working', 'osc'),
+      },
+      {
+        name: 'emits substantive non-echo output while still OSC idle',
+        duringVerify: (fx) => fx.emitOutput('● Analyzing packages/daemon/src/ptyManager.ts...\n'),
+      },
+      {
+        name: 'transitions to waiting_input',
+        duringVerify: (fx) => fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'waiting_input', 'hook'),
+      },
+      {
+        name: 'transitions to blocked',
+        duringVerify: (fx) => fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'blocked', 'hook'),
+      },
+      {
+        name: 'stops / exits',
+        duringVerify: (fx) => fx.ptyManager.stopPane(fx.workspace.id, fx.pane.id),
+      },
+      {
+        name: 'receives human input',
+        duringVerify: (fx) => fx.ptyManager.writeInput(fx.pane.id, 'x', true),
+      },
+      {
+        name: 'is superseded by another delivery',
+        duringVerify: (fx) => {
+          fx.ptyManager.sendAutomatedMessage({
+            workspaceId: fx.workspace.id,
+            paneId: fx.pane.id,
+            handoffId: 'hof_superseder',
+            text: 'superseding prompt',
+            submit: false,
+            respectDraftShield: false,
+            onUpdate: vi.fn(),
+          });
+        },
+      },
+      {
+        name: 'pre-delivery status was working (not idle/done)',
+        preStatus: 'working',
+      },
+      {
+        name: 'adapter is raw shell',
+        adapterId: 'shell',
+      },
+      {
+        name: 'submit is false',
+        submit: false,
+      },
+    ];
+
+    for (const c of cases) {
+      const retries: DeliveryFallbackRetryInfo[] = [];
+      const unacks: DeliveryUnacknowledgedInfo[] = [];
+      const fx = createMockPtyFixture({
+        adapterId: c.adapterId ?? 'agy',
+        deliveryVerifyMs: 150,
+        onDeliveryFallbackRetry: (info) => retries.push(info),
+        onDeliveryUnacknowledged: (info) => unacks.push(info),
+      });
+      try {
+        if (c.preStatus) {
+          fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, c.preStatus, 'osc');
+        }
+        fx.ptyManager.sendAutomatedMessage({
+          workspaceId: fx.workspace.id,
+          paneId: fx.pane.id,
+          handoffId: `hof_nodup_${c.name.replace(/\W+/g, '_')}`,
+          text: 'Line one\nLine two',
+          submit: c.submit ?? true,
+          respectDraftShield: false,
+          onUpdate: vi.fn(),
+        });
+
+        // Advance past submit delay so verification (if armed) starts
+        vi.advanceTimersByTime(300);
+        c.duringVerify?.(fx);
+
+        // Advance well past verification window
+        vi.advanceTimersByTime(1_000);
+        expect(retries, `case "${c.name}" must not trigger degraded fallback`).toHaveLength(0);
+        expect(unacks, `case "${c.name}" must not trigger unacknowledged failure`).toHaveLength(0);
+      } finally {
+        fx.close();
+      }
+    }
+  });
+
+  it('records an explicit alert, task event, and failed handoff (with max 1 retry) when degraded fallback also fails to wake the pane', async () => {
+    const dataDir = makeTempDir('24h-rel-e2e-');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 2,
+      deliveryVerifyMs: 100,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Rel E2E WS',
+      repoPath: initTempGitRepo(),
+      worktreeEnabled: false,
+      draftWaitMs: 0,
+      panes: [
+        {
+          name: 'AgySilent',
+          role: 'dev',
+          adapterId: 'agy',
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Test silent drop alert',
+      description: 'Verify degraded fallback and unacknowledged alert',
+      status: 'active',
+    });
+
+    // Attach silent mock PTY (enabled bracketed paste, stays idle forever)
+    daemon.ptyManager.getPaneState(pane);
+    const session = daemon.ptyManager['sessions'].get(pane.id)!;
+    const writes: string[] = [];
+    session.ptyProcess = {
+      pid: process.pid,
+      write: (chunk: string) => {
+        writes.push(chunk);
+      },
+      kill: vi.fn(),
+    } as unknown as NonNullable<typeof session.ptyProcess>;
+    session.state.pid = process.pid;
+    session.bracketedPaste.feed(BRACKETED_PASTE.ENABLE);
+    daemon.ptyManager.reportStatus(ws.id, pane.id, 'idle', 'osc');
+
+    // Subscribe over WebSocket to verify alert broadcast
+    const wsEvents: WsServerEvent[] = [];
+    const client = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}${API_ROUTES.WS}`);
+    sockets.push(client);
+    await new Promise<void>((res, rej) => {
+      client.once('open', () => res());
+      client.once('error', rej);
+    });
+    client.on('message', (raw) => {
+      wsEvents.push(JSON.parse(String(raw)) as WsServerEvent);
+    });
+    client.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+    await delay(30);
+
+    const longBody = `SILENT_DROP_HEADER\n${'请检查并修复该长消息投递问题。'.repeat(30)}\nSILENT_DROP_TAIL`;
+    const handoff = await daemon.orchestrator.sendToPane(
+      ws.id,
+      pane.id,
+      {
+        taskId: task.id,
+        text: longBody,
+        kind: 'assign',
+        submit: true,
+        respectDraftShield: false,
+      },
+    );
+    expect(handoff.deliveryStatus).toBe('delivered');
+
+    // Wait for primary submit -> 100ms verify -> 1x degraded fallback -> 100ms verify -> unacknowledged alert
+    const unackAlert = await waitFor(
+      () =>
+        daemon.store
+          .listAlerts(ws.id)
+          .find((a) => a.paneId === pane.id && a.taskId === task.id && a.kind === 'pane_stalled'),
+      (a) => Boolean(a),
+      3_000,
+    );
+    expect(unackAlert).toBeDefined();
+    expect(unackAlert!.title).toContain('AgySilent');
+    expect(unackAlert!.message).toContain(handoff.id);
+
+    // Fallback markdown file exists with complete original message
+    const fallbackPath = join(resolve(dataDir), 'handoffs', `${handoff.id}.md`);
+    expect(existsSync(fallbackPath)).toBe(true);
+    expect(readFileSync(fallbackPath, 'utf8')).toBe(handoff.message);
+    expect(unackAlert!.message).toContain(fallbackPath);
+
+    // Wait extra time to prove STRICTLY max 1 degraded retry (never loops!)
+    const writesAtFailure = writes.length;
+    await delay(260);
+    expect(writes).toHaveLength(writesAtFailure);
+
+    // Count how many times the fallbackPath was written into PTY: strictly 1
+    const pointerWrites = writes.filter((w) => w.includes(fallbackPath));
+    expect(pointerWrites).toHaveLength(1);
+    expect(pointerWrites[0]!).not.toMatch(/[\r\n]/);
+    expect(Buffer.byteLength(pointerWrites[0]!, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
+
+    // Handoff updated to failed with clear diagnostic error
+    const finalHandoff = daemon.store.getHandoff(handoff.id);
+    expect(finalHandoff?.deliveryStatus).toBe('failed');
+    expect(finalHandoff?.deliveryError).toContain(handoff.id);
+
+    // Task events recorded both degraded fallback retry and unacknowledged failure
+    const taskEvents = daemon.store.listTaskEvents(task.id);
+    expect(taskEvents.some((ev) => ev.payload?.degradedFallback === true && ev.payload?.handoffId === handoff.id)).toBe(true);
+    expect(taskEvents.some((ev) => ev.payload?.unacknowledged === true && ev.payload?.handoffId === handoff.id)).toBe(true);
+
+    // Alert broadcast over WebSocket
+    const wsAlert = await waitFor(
+      () => wsEvents.find((ev) => ev.type === 'alert:created' && ev.alert.id === unackAlert!.id),
+      (ev) => Boolean(ev),
+      1_000,
+    );
+    expect(wsAlert).toBeDefined();
+  });
+});
