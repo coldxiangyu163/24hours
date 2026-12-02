@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -60,6 +60,30 @@ function makeTempDir(prefix: string): string {
 function realGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
   const gitBin = resolveRealGitPath() ?? 'git';
   return execFileSync(gitBin, args, { cwd, env: env ?? process.env, encoding: 'utf8' }).trim();
+}
+
+function toStringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === 'string') out[k] = v;
+  }
+  return out;
+}
+
+function buildExternalShimEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  shimBinDir: string,
+): NodeJS.ProcessEnv {
+  const cleaned = stripManaged24hoursGitConfigEnv(toStringEnv(baseEnv));
+  const externalEnv: NodeJS.ProcessEnv = {
+    ...cleaned,
+    PATH: `${shimBinDir}${delimiter}${cleaned.PATH ?? ''}`,
+  };
+  delete externalEnv[HOOK_ENV_VARS.BLOCK_GIT_PUSH];
+  delete externalEnv[HOOK_ENV_VARS.BLOCK_PUSH];
+  delete externalEnv[HOOK_ENV_VARS.PANE_ID];
+  delete externalEnv[HOOK_ENV_VARS.REAL_GIT];
+  return externalEnv;
 }
 
 function initTempGitRepo(branch = 'main'): string {
@@ -532,20 +556,82 @@ describe('Git push PATH shim: single-source dual POSIX + Node runtime matrix & a
       expect(String(poisonedRes.stdout)).toContain('git version');
     }
 
-    // External env transparently allows push
-    const externalEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      PATH: `${shim.binDir}:${process.env.PATH ?? ''}`,
-    };
-    delete externalEnv[HOOK_ENV_VARS.BLOCK_GIT_PUSH];
-    delete externalEnv[HOOK_ENV_VARS.BLOCK_PUSH];
-    delete externalEnv[HOOK_ENV_VARS.PANE_ID];
-    delete externalEnv[HOOK_ENV_VARS.REAL_GIT];
+    // External env transparently allows push (stripping any inherited host-pane 24hours GIT_CONFIG_*)
+    const externalEnv = buildExternalShimEnv(process.env, shim.binDir);
 
     const extPush = runners[0]!.run(['push', 'origin', 'main'], externalEnv);
     expect(extPush.status, String(extPush.stderr)).toBe(0);
     expect(realGit(bareRemote, ['branch'])).toContain('main');
   }, 20_000);
+
+  it('isolates external shim push checks when a self-hosted parent pane injects pushInsteadOf GIT_CONFIG_* and an outer git shim PATH', () => {
+    const dataDir = makeTempDir('24h-selfhost-shim-');
+    const hostShimDataDir = makeTempDir('24h-selfhost-outer-shim-');
+    const bareRemote = makeTempDir('24h-selfhost-bare-');
+    const workRepo = initTempGitRepo('main');
+    realGit(bareRemote, ['init', '--bare']);
+    realGit(workRepo, ['remote', 'add', 'origin', bareRemote]);
+
+    const shim = ensureGitShim(dataDir, { isElectron: false });
+    const outerHostShim = ensureGitShim(hostShimDataDir, { isElectron: false });
+
+    // Simulate a self-hosted 24hours-managed parent pane environment with both #25 layers active
+    const simulatedHostPaneEnv: NodeJS.ProcessEnv = {
+      ...stripManaged24hoursGitConfigEnv(toStringEnv(process.env)),
+      PATH: `${outerHostShim.binDir}${delimiter}${process.env.PATH ?? ''}`,
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: GIT_PUSH_BLOCKED_URL_KEY,
+      GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: 'user.name',
+      GIT_CONFIG_VALUE_1: 'Preserved Host User',
+      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1',
+      [HOOK_ENV_VARS.BLOCK_PUSH]: '1',
+      [HOOK_ENV_VARS.PANE_ID]: 'pane_selfhost_outer',
+      [HOOK_ENV_VARS.REAL_GIT]: shim.realGitPath,
+    };
+
+    // Without stripManaged24hoursGitConfigEnv, clearing only TWENTYFOUR_* still fails via inherited pushInsteadOf
+    const unstrippedExternalEnv: NodeJS.ProcessEnv = {
+      ...simulatedHostPaneEnv,
+      PATH: `${shim.binDir}${delimiter}${simulatedHostPaneEnv.PATH ?? ''}`,
+    };
+    delete unstrippedExternalEnv[HOOK_ENV_VARS.BLOCK_GIT_PUSH];
+    delete unstrippedExternalEnv[HOOK_ENV_VARS.BLOCK_PUSH];
+    delete unstrippedExternalEnv[HOOK_ENV_VARS.PANE_ID];
+    delete unstrippedExternalEnv[HOOK_ENV_VARS.REAL_GIT];
+
+    const unstrippedPush = spawnSync(shim.posixShimPath, ['push', 'origin', 'main'], {
+      cwd: workRepo,
+      env: unstrippedExternalEnv,
+      encoding: 'utf8',
+    });
+    expect(unstrippedPush.status).not.toBe(0);
+    expect(String(unstrippedPush.stderr)).toContain('24hours-push-blocked');
+    expect(realGit(bareRemote, ['branch'])).toBe('');
+
+    // Cleaned external env strips only 24hours GIT_CONFIG_* while preserving user entries and allows push
+    const externalEnv = buildExternalShimEnv(simulatedHostPaneEnv, shim.binDir);
+    expect(externalEnv.GIT_CONFIG_COUNT).toBe('1');
+    expect(externalEnv.GIT_CONFIG_KEY_0).toBe('user.name');
+    expect(externalEnv.GIT_CONFIG_VALUE_0).toBe('Preserved Host User');
+
+    const posixPush = spawnSync(shim.posixShimPath, ['push', 'origin', 'main'], {
+      cwd: workRepo,
+      env: externalEnv,
+      encoding: 'utf8',
+    });
+    expect(posixPush.status, String(posixPush.stderr)).toBe(0);
+    expect(realGit(bareRemote, ['branch'])).toContain('main');
+
+    // Node shim runner also succeeds under the cleaned external env (even with outer host shim on PATH)
+    const nodePush = spawnSync(process.execPath, [shim.nodeShimPath, 'push', 'origin', 'HEAD:refs/heads/node-ok'], {
+      cwd: workRepo,
+      env: externalEnv,
+      encoding: 'utf8',
+    });
+    expect(nodePush.status, String(nodePush.stderr)).toBe(0);
+    expect(realGit(bareRemote, ['branch'])).toContain('node-ok');
+  });
 
   it('strips inherited legacy 24hours core.hooksPath while preserving user GIT_CONFIG_* and .husky hooks inside a live PTY, and blocks direct real-git pushes even with multiple remote.<name>.pushurl entries', async () => {
     const dataDir = makeTempDir('24h-husky-pty-data-');

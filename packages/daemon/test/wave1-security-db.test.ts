@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
@@ -19,8 +19,10 @@ import {
   type WorkspaceConfig,
 } from '@24hours/shared';
 import {
+  GIT_PUSH_BLOCKED_URL_KEY,
   LATEST_SCHEMA_VERSION,
   ensureGitPrePushHook,
+  ensureGitShim,
   injectGitHooksPathEnv,
   isLoopbackHost,
   isOriginAllowed,
@@ -28,7 +30,9 @@ import {
   normalizeInternalDaemonUrl,
   openDaemonDatabase,
   parseRequestUrl,
+  resolveRealGitPath,
   startDaemonServer,
+  stripManaged24hoursGitConfigEnv,
   type DaemonServerHandle,
 } from '../src/index.js';
 
@@ -471,6 +475,34 @@ describe('Wave 1 Data Foundation: SQLite schema_migrations v1 -> v2 upgrade', ()
   });
 });
 
+function toStringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === 'string') out[k] = v;
+  }
+  return out;
+}
+
+function buildPrePushHookTestEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  hooksDir: string,
+  managed?: { paneId: string },
+): NodeJS.ProcessEnv {
+  const cleaned = stripManaged24hoursGitConfigEnv(toStringEnv(baseEnv));
+  delete cleaned[HOOK_ENV_VARS.BLOCK_GIT_PUSH];
+  delete cleaned[HOOK_ENV_VARS.BLOCK_PUSH];
+  delete cleaned[HOOK_ENV_VARS.PANE_ID];
+  delete cleaned[HOOK_ENV_VARS.REAL_GIT];
+  const next: NodeJS.ProcessEnv = {
+    ...injectGitHooksPathEnv(cleaned, hooksDir),
+  };
+  if (managed) {
+    next[HOOK_ENV_VARS.PANE_ID] = managed.paneId;
+    next[HOOK_ENV_VARS.BLOCK_PUSH] = '1';
+  }
+  return next;
+}
+
 describe('Wave 1 Security: Cross-platform env-gated git pre-push hard block', () => {
   it('blocks git push when TWENTYFOUR_PANE_ID is set, allows push without it, chains repo hook, and preserves GIT_CONFIG_*', () => {
     const dataDir = makeTempDir('24h-hook-data-');
@@ -498,18 +530,18 @@ describe('Wave 1 Security: Cross-platform env-gated git pre-push hard block', ()
     expect(mergedEnv.GIT_CONFIG_KEY_1).toBe('core.hooksPath');
     expect(mergedEnv.GIT_CONFIG_VALUE_1).toBe(hooksDir);
 
-    // 1. Inside managed pane (TWENTYFOUR_PANE_ID set) -> git push MUST FAIL!
-    const managedEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...injectGitHooksPathEnv({}, hooksDir),
-      [HOOK_ENV_VARS.PANE_ID]: 'pane_dev_123',
-      [HOOK_ENV_VARS.BLOCK_PUSH]: '1',
-    };
+    // Resolve real git so self-hosted parent pane PATH shims do not intercept the legacy pre-push hook under test
+    const realGitBin = resolveRealGitPath() ?? 'git';
+
+    // 1. Inside managed pane (TWENTYFOUR_PANE_ID set) -> git push MUST FAIL via legacy pre-push hook!
+    const managedEnv = buildPrePushHookTestEnv(process.env, hooksDir, {
+      paneId: 'pane_dev_123',
+    });
 
     let blockedStderr = '';
     expect(() => {
       try {
-        execFileSync('git', ['push', 'origin', 'main'], {
+        execFileSync(realGitBin, ['push', 'origin', 'main'], {
           cwd: workRepo,
           env: managedEnv,
           encoding: 'utf8',
@@ -532,13 +564,81 @@ describe('Wave 1 Security: Cross-platform env-gated git pre-push hard block', ()
     writeFileSync(repoHookPath, `#!/bin/sh\necho "chained-ok" > "${markerFile}"\nexit 0\n`, 'utf8');
     chmodSync(repoHookPath, 0o755);
 
-    const unmanagedEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...injectGitHooksPathEnv({}, hooksDir),
-    };
-    delete unmanagedEnv[HOOK_ENV_VARS.PANE_ID];
+    const unmanagedEnv = buildPrePushHookTestEnv(process.env, hooksDir);
 
-    execFileSync('git', ['push', 'origin', 'main'], {
+    execFileSync(realGitBin, ['push', 'origin', 'main'], {
+      cwd: workRepo,
+      env: unmanagedEnv,
+      encoding: 'utf8',
+    });
+
+    expect(git(bareRemote, ['branch'])).toContain('main');
+    expect(readFileSync(markerFile, 'utf8').trim()).toBe('chained-ok');
+  });
+
+  it('isolates legacy pre-push hook checks when a self-hosted parent pane injects pushInsteadOf GIT_CONFIG_* and an outer git shim PATH', () => {
+    const dataDir = makeTempDir('24h-selfhost-hook-data-');
+    const outerHostDir = makeTempDir('24h-selfhost-outer-host-');
+    const bareRemote = makeTempDir('24h-selfhost-hook-bare-');
+    const workRepo = initTempGitRepo('main');
+
+    git(bareRemote, ['init', '--bare']);
+    git(workRepo, ['remote', 'add', 'origin', bareRemote]);
+
+    const { hooksDir } = ensureGitPrePushHook(dataDir);
+    const outerHostShim = ensureGitShim(outerHostDir, { isElectron: false });
+
+    // Simulate a self-hosted managed parent pane carrying both #25 defense layers + a user GIT_CONFIG_* entry
+    const simulatedHostPaneEnv: NodeJS.ProcessEnv = {
+      ...stripManaged24hoursGitConfigEnv(toStringEnv(process.env)),
+      PATH: `${outerHostShim.binDir}${delimiter}${process.env.PATH ?? ''}`,
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: GIT_PUSH_BLOCKED_URL_KEY,
+      GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: 'user.name',
+      GIT_CONFIG_VALUE_1: 'Host User',
+      [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1',
+      [HOOK_ENV_VARS.BLOCK_PUSH]: '1',
+      [HOOK_ENV_VARS.PANE_ID]: 'pane_outer_host',
+      [HOOK_ENV_VARS.REAL_GIT]: outerHostShim.realGitPath,
+    };
+
+    const managedEnv = buildPrePushHookTestEnv(simulatedHostPaneEnv, hooksDir, {
+      paneId: 'pane_dev_123',
+    });
+    const realGitBin = resolveRealGitPath(managedEnv.PATH, undefined, managedEnv) ?? 'git';
+    expect(managedEnv.GIT_CONFIG_COUNT).toBe('2');
+    expect(managedEnv.GIT_CONFIG_KEY_0).toBe('user.name');
+    expect(managedEnv.GIT_CONFIG_VALUE_0).toBe('Host User');
+    expect(managedEnv.GIT_CONFIG_KEY_1).toBe('core.hooksPath');
+    expect(managedEnv.GIT_CONFIG_VALUE_1).toBe(hooksDir);
+
+    let blockedStderr = '';
+    expect(() => {
+      try {
+        execFileSync(realGitBin, ['push', 'origin', 'main'], {
+          cwd: workRepo,
+          env: managedEnv,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err: unknown) {
+        blockedStderr = String((err as { stderr?: string }).stderr ?? '');
+        throw err;
+      }
+    }).toThrow();
+    expect(blockedStderr).toContain('Blocked git push');
+    expect(blockedStderr).toContain('pane_dev_123');
+    expect(blockedStderr).not.toContain('[24hours guardrail]');
+    expect(git(bareRemote, ['branch'])).toBe('');
+
+    const markerFile = join(dataDir, 'selfhost-chained-hook.txt');
+    const repoHookPath = join(workRepo, '.git', 'hooks', 'pre-push');
+    writeFileSync(repoHookPath, `#!/bin/sh\necho "chained-ok" > "${markerFile}"\nexit 0\n`, 'utf8');
+    chmodSync(repoHookPath, 0o755);
+
+    const unmanagedEnv = buildPrePushHookTestEnv(simulatedHostPaneEnv, hooksDir);
+    execFileSync(realGitBin, ['push', 'origin', 'main'], {
       cwd: workRepo,
       env: unmanagedEnv,
       encoding: 'utf8',
