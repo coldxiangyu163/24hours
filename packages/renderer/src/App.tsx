@@ -5,6 +5,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { wsClient } from './api/ws';
 import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
 import { syncNativeWindowTheme, useAppStore } from './store/appStore';
+import { hasOpenOverlay } from './components/common/overlayStack';
 import { SidebarRail } from './components/layout/SidebarRail';
 import { TopBar } from './components/layout/TopBar';
 import { CommandPalette } from './components/layout/CommandPalette';
@@ -47,7 +48,7 @@ function isElementVisible(el: HTMLElement): boolean {
   return el.checkVisibility?.({ visibilityProperty: true }) !== false;
 }
 
-function hasVisibleModalDialog(excludedContainer?: HTMLElement | null): boolean {
+function hasVisibleBlockingModal(excludedContainer?: HTMLElement | null): boolean {
   for (const dialog of document.querySelectorAll<HTMLElement>(
     '[role="dialog"][aria-modal="true"]',
   )) {
@@ -58,10 +59,10 @@ function hasVisibleModalDialog(excludedContainer?: HTMLElement | null): boolean 
   return false;
 }
 
-function hasVisibleTaskDetailDrawer(onlyDirty = false): boolean {
+function hasVisibleDrawer(onlyDirty = false): boolean {
   const selector = onlyDirty
-    ? '[data-testid="task-detail-drawer"][data-dirty="true"]'
-    : '[data-testid="task-detail-drawer"]';
+    ? '[data-testid="task-detail-drawer"][data-dirty="true"], [data-overlay-role="drawer"][data-dirty="true"]'
+    : '[data-testid="task-detail-drawer"], [data-overlay-role="drawer"]';
   for (const drawer of document.querySelectorAll<HTMLElement>(selector)) {
     if (isElementVisible(drawer)) {
       return true;
@@ -71,7 +72,7 @@ function hasVisibleTaskDetailDrawer(onlyDirty = false): boolean {
 }
 
 function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
-  return hasVisibleModalDialog(excludedContainer) || hasVisibleTaskDetailDrawer(false);
+  return hasVisibleBlockingModal(excludedContainer) || hasVisibleDrawer(false);
 }
 
 export function App() {
@@ -227,7 +228,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
 
-      if (e.key === 'Escape' && mobileNavOpen) {
+      if (e.key === 'Escape' && mobileNavOpen && !e.defaultPrevented && !hasOpenOverlay()) {
         closeNavigationDialog();
         return;
       }
@@ -243,8 +244,8 @@ export function App() {
       }
       if (action === 'jump-next-attention') {
         if (
-          hasVisibleModalDialog() ||
-          hasVisibleTaskDetailDrawer(true) ||
+          hasVisibleBlockingModal() ||
+          hasVisibleDrawer(true) ||
           isEditableInputTarget(e.target)
         ) {
           return;

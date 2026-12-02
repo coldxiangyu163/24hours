@@ -22,6 +22,7 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { ROLE_META, type DetectedAdapter } from '../../utils/format';
+import { ModalShell } from '../common/ModalShell';
 import { ModelCombobox } from '../common/ModelCombobox';
 import { formatPausedRepoConfigFields } from './SecurityBanners';
 
@@ -791,7 +792,7 @@ export function WorkspaceCreatorForm({
           type="submit"
           data-testid="create-workspace-submit"
           disabled={submitting}
-          className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
+          className="focus-ring inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
         >
           <Rocket className="h-3.5 w-3.5 shrink-0" />
           <span>
@@ -814,58 +815,42 @@ export function NewWorkspaceModal() {
   const open = useAppStore((s) => s.newWorkspaceModalOpen);
   const setOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
-        e.preventDefault();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, setOpen]);
-
   if (!open) return null;
 
   return (
-    <div
-      data-testid="new-workspace-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('newWorkspace.modalTitle')}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setOpen(false);
-      }}
+    <ModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      testId="new-workspace-modal"
+      ariaLabel={t('newWorkspace.modalTitle')}
+      backdropClassName="z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+      panelClassName="flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
     >
-      <div className="flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div>
-            <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-              {t('newWorkspace.modalTitle')}
-            </h2>
-            <p className="text-xs text-[var(--text-muted)]">
-              {t('newWorkspace.modalSubtitle')}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            aria-label={t('newWorkspace.closeModal')}
-            className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div>
+          <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+            {t('newWorkspace.modalTitle')}
+          </h2>
+          <p className="text-xs text-[var(--text-muted)]">
+            {t('newWorkspace.modalSubtitle')}
+          </p>
         </div>
-
-        <div className="min-h-0 overflow-y-auto overscroll-contain p-5">
-          <WorkspaceCreatorForm
-            onSuccess={() => setOpen(false)}
-            onCancel={() => setOpen(false)}
-          />
-        </div>
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          aria-label={t('newWorkspace.closeModal')}
+          className="focus-ring shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-4 w-4" />
+        </button>
       </div>
-    </div>
+
+      <div className="min-h-0 overflow-y-auto overscroll-contain p-5">
+        <WorkspaceCreatorForm
+          onSuccess={() => setOpen(false)}
+          onCancel={() => setOpen(false)}
+        />
+      </div>
+    </ModalShell>
   );
 }

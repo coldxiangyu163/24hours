@@ -31,11 +31,9 @@ import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n
 import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
-
-function isImeKey(event: KeyboardEvent): boolean {
-  return event.isComposing || event.keyCode === 229;
-}
+import { ModalShell } from '../common/ModalShell';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -822,21 +820,7 @@ export function CommandPalette({
     if (!open) return;
     setQuery('');
     setSelectedIndex(0);
-    const frame = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-    const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeKey(e)) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onGlobalKeyDown);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.removeEventListener('keydown', onGlobalKeyDown);
-    };
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -859,70 +843,58 @@ export function CommandPalette({
   };
 
   return (
-    <div
-      data-testid="command-palette"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('palette.title')}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
-      onKeyDown={(e) => {
-        if (e.key !== 'Tab') return;
-        const first = inputRef.current;
-        const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled');
-        const last = buttons[buttons.length - 1] ?? first;
-        if (e.target === (e.shiftKey ? first : last)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first)?.focus();
-        }
-      }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      initialFocusRef={inputRef}
+      testId="command-palette"
+      ariaLabel={t('palette.title')}
+      backdropClassName="z-50 flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
+      panelClassName="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
     >
-      <div className="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
-        {/* Search Input */}
-        <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-          <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-          <input
-            ref={inputRef}
-            type="text"
-            data-testid="command-palette-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeKey(e.nativeEvent)) return;
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                if (filtered.length > 0) {
-                  setSelectedIndex((idx) => (idx + 1) % filtered.length);
-                }
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                if (filtered.length > 0) {
-                  setSelectedIndex((idx) => (idx - 1 + filtered.length) % filtered.length);
-                }
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                executeItem(filtered[selectedIndex]);
+      {/* Search Input */}
+      <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+        <input
+          ref={inputRef}
+          type="text"
+          data-testid="command-palette-input"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (isImeComposingEvent(e.nativeEvent)) return;
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              if (filtered.length > 0) {
+                setSelectedIndex((idx) => (idx + 1) % filtered.length);
               }
-            }}
-            placeholder={t('palette.placeholder')}
-            className="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              aria-label={t('palette.clearSearch')}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] sm:inline-block">
-            Esc
-          </kbd>
-        </div>
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (filtered.length > 0) {
+                setSelectedIndex((idx) => (idx - 1 + filtered.length) % filtered.length);
+              }
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              executeItem(filtered[selectedIndex]);
+            }
+          }}
+          placeholder={t('palette.placeholder')}
+          className="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            className="focus-ring rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            aria-label={t('palette.clearSearch')}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+        <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] sm:inline-block">
+          Esc
+        </kbd>
+      </div>
 
         <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
@@ -953,7 +925,7 @@ export function CommandPalette({
                     data-testid={`command-item-${item.id}`}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
+                    className={`focus-ring-inset relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
                       isSelected
                         ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70'
@@ -1027,7 +999,6 @@ export function CommandPalette({
             {t('palette.commandCount', { count: filtered.length })}
           </span>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

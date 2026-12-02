@@ -404,8 +404,23 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(preventDefault).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().shortcutsModalOpen).toBe(false);
 
+    // IME-composing Escape must not close the modal
+    useAppStore.setState({ shortcutsModalOpen: true });
+    expect(
+      handleShortcutsModalKeyDown(
+        { key: 'Escape', isComposing: true, preventDefault: vi.fn() },
+        () => useAppStore.getState().setShortcutsModalOpen(false),
+      ),
+    ).toBe(false);
+    expect(
+      handleShortcutsModalKeyDown(
+        { key: 'Escape', keyCode: 229, preventDefault: vi.fn() },
+        () => useAppStore.getState().setShortcutsModalOpen(false),
+      ),
+    ).toBe(false);
+    expect(useAppStore.getState().shortcutsModalOpen).toBe(true);
+
     // Non-Escape key does not close
-    useAppStore.getState().setShortcutsModalOpen(true);
     expect(
       handleShortcutsModalKeyDown({ key: 'Enter', preventDefault: vi.fn() }, () =>
         useAppStore.getState().setShortcutsModalOpen(false),
