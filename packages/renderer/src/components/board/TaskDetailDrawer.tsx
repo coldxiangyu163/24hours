@@ -62,9 +62,9 @@ import {
   mergeAttachments,
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
-import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
+import { DrawerShell } from '../common/DrawerShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
@@ -287,7 +287,6 @@ export function TaskDetailDrawer({
   const handoffTask = useAppStore((s) => s.handoffTask);
   const recordReview = useAppStore((s) => s.recordReview);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
-  const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [activeTab, setActiveTab] = useState<DrawerTabId>(() =>
@@ -438,31 +437,25 @@ export function TaskDetailDrawer({
   const conclusionDirty = conclusionInput.trim() !== savedConclusion.trim();
   const hasUnsavedChanges = isDirty || conclusionDirty;
 
-  const requestClose = useCallback(() => {
+  const handleBeforeClose = useCallback(() => {
     if (hasUnsavedChanges) {
       suppressConclusionBlurSaveRef.current = true;
       setConfirmDiscardOpen(true);
-    } else {
+      return false;
+    }
+    return true;
+  }, [hasUnsavedChanges]);
+
+  const requestClose = useCallback(() => {
+    if (handleBeforeClose() !== false) {
       onClose();
     }
-  }, [hasUnsavedChanges, onClose]);
+  }, [handleBeforeClose, onClose]);
 
   useEffect(() => {
     suppressConclusionBlurSaveRef.current = false;
     setConfirmDiscardOpen(false);
   }, [task.id]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || isImeComposingEvent(e)) return;
-      if (confirmDiscardOpen) return;
-      if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]')) return;
-      e.preventDefault();
-      requestClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmDiscardOpen, requestClose]);
 
   if (!activeWorkspace) return null;
 
@@ -761,41 +754,47 @@ export function TaskDetailDrawer({
       ? 'border-l-emerald-500 bg-emerald-500/[0.06]'
       : 'border-l-[var(--border-strong)] bg-[var(--bg-elevated)]/45';
 
-  const titleBarLayout = resolveWindowTitleBarLayout({
-    bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
-    isFullScreen: windowFullScreen,
-    railCollapsed: false,
-  });
-
   return (
-    <div
-      data-testid="task-detail-drawer"
-      data-dirty={hasUnsavedChanges ? 'true' : 'false'}
-      data-win-titlebar-overlay-offset={titleBarLayout.drawerWindowsOverlayOffset ? 'top' : 'none'}
-      className={`fixed z-40 flex justify-end bg-black/45 backdrop-blur-[1px] ${
-        titleBarLayout.drawerWindowsOverlayOffset
-          ? 'inset-x-0 bottom-0 win-drawer-overlay-offset'
-          : 'inset-0'
+    <DrawerShell
+      open
+      onClose={onClose}
+      onBeforeClose={handleBeforeClose}
+      blocking={false}
+      dirty={hasUnsavedChanges}
+      testId="task-detail-drawer"
+      panelClassName={`@container flex h-full min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
+        isWide ? 'w-full sm:w-[920px] sm:max-w-[94vw]' : 'w-full sm:w-[680px] sm:max-w-[92vw]'
       }`}
-      onPointerDown={(e) => {
-        if (e.target === e.currentTarget && hasUnsavedChanges) {
+      onBackdropPointerDown={() => {
+        if (hasUnsavedChanges) {
           suppressConclusionBlurSaveRef.current = true;
         }
       }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          if (hasUnsavedChanges) {
-            suppressConclusionBlurSaveRef.current = true;
-          }
-          requestClose();
+      onBackdropMouseDown={() => {
+        if (hasUnsavedChanges) {
+          suppressConclusionBlurSaveRef.current = true;
         }
       }}
+      overlayChildren={
+        <ConfirmDialog
+          open={confirmDiscardOpen}
+          manageFocus
+          title={t('board.drawer.discardDialog.title')}
+          description={t('board.drawer.discardDialog.desc')}
+          confirmLabel={t('board.drawer.discardDialog.confirm')}
+          cancelLabel={t('board.drawer.discardDialog.cancel')}
+          onConfirm={() => {
+            suppressConclusionBlurSaveRef.current = true;
+            setConfirmDiscardOpen(false);
+            onClose();
+          }}
+          onCancel={() => {
+            suppressConclusionBlurSaveRef.current = false;
+            setConfirmDiscardOpen(false);
+          }}
+        />
+      }
     >
-      <aside
-        className={`@container flex h-full min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
-          isWide ? 'w-full sm:w-[920px] sm:max-w-[94vw]' : 'w-full sm:w-[680px] sm:max-w-[92vw]'
-        }`}
-      >
         {/* Sticky header */}
         <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 @[24rem]:px-5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -932,7 +931,7 @@ export function TaskDetailDrawer({
               }}
               onClick={requestClose}
               aria-label={t('board.drawer.closeAria')}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="focus-ring inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1826,24 +1825,6 @@ export function TaskDetailDrawer({
             )}
           </div>
         )}
-      </aside>
-      <ConfirmDialog
-        open={confirmDiscardOpen}
-        manageFocus
-        title={t('board.drawer.discardDialog.title')}
-        description={t('board.drawer.discardDialog.desc')}
-        confirmLabel={t('board.drawer.discardDialog.confirm')}
-        cancelLabel={t('board.drawer.discardDialog.cancel')}
-        onConfirm={() => {
-          suppressConclusionBlurSaveRef.current = true;
-          setConfirmDiscardOpen(false);
-          onClose();
-        }}
-        onCancel={() => {
-          suppressConclusionBlurSaveRef.current = false;
-          setConfirmDiscardOpen(false);
-        }}
-      />
-    </div>
+    </DrawerShell>
   );
 }

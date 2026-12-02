@@ -1,4 +1,4 @@
-import { useState, useEffect, type ComponentType, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
   GitBranch,
   Globe,
@@ -18,6 +18,7 @@ import {
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { formatInterval, formatPaneWithRole, getPatrolKindLabel } from '../../utils/format';
+import { ModalShell } from '../common/ModalShell';
 import { Switch } from '../common/Switch';
 
 interface PatrolModalProps {
@@ -122,6 +123,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
   const [enabled, setEnabled] = useState(true);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -153,18 +155,6 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
       setEnabled(true);
     }
   }, [open, editingPatrol, defaultTarget]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, submitting, onClose]);
 
   if (!open || !activeWorkspace) return null;
 
@@ -258,38 +248,37 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
       : t('patrols.modal.dedupOff');
 
   return (
-    <div
-      data-testid="patrol-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="patrol-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
-      }}
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      closeDisabled={submitting}
+      initialFocusRef={nameInputRef}
+      testId="patrol-modal"
+      ariaLabelledBy="patrol-modal-title"
+      backdropClassName="z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+      panelClassName="@container flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
     >
-      <div className="@container flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <Radar className="h-4 w-4 shrink-0 text-[var(--accent-fg)]" />
-            <h3
-              id="patrol-modal-title"
-              className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
-            >
-              {editingPatrol ? t('patrols.modal.editTitle') : t('patrols.modal.newTitle')}
-            </h3>
-          </div>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onClose}
-            aria-label={t('patrols.modal.closeAria')}
-            className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:opacity-50"
+      {/* Header */}
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Radar className="h-4 w-4 shrink-0 text-[var(--accent-fg)]" />
+          <h3
+            id="patrol-modal-title"
+            className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
           >
-            <X className="h-4 w-4" />
-          </button>
+            {editingPatrol ? t('patrols.modal.editTitle') : t('patrols.modal.newTitle')}
+          </h3>
         </div>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={onClose}
+          aria-label={t('patrols.modal.closeAria')}
+          className="focus-ring shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
 
         <form onSubmit={handleSubmit} noValidate className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
           {/* 2x2 Selectable Starter Preset Mini-Cards */}
@@ -310,7 +299,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                       data-testid={`patrol-preset-${preset.id}`}
                       aria-pressed={isSelected}
                       onClick={() => applyPreset(preset.id)}
-                      className={`group flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
+                      className={`focus-ring group flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition ${
                         isSelected
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-app)] hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]'
@@ -360,6 +349,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 {t('patrols.modal.nameLabel')}
               </label>
               <input
+                ref={nameInputRef}
                 id="patrol-name-input"
                 type="text"
                 required
@@ -489,7 +479,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                       data-testid={`patrol-cadence-${preset.label}`}
                       aria-pressed={active}
                       onClick={() => setIntervalSeconds(preset.seconds)}
-                      className={`font-mono-code tabular-nums cursor-pointer rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
+                      className={`focus-ring font-mono-code tabular-nums cursor-pointer rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium transition ${
                         active
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
@@ -672,7 +662,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              className="focus-ring cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               {t('patrols.modal.cancel')}
             </button>
@@ -680,7 +670,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               type="submit"
               data-testid="patrol-submit-button"
               disabled={submitting}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>
@@ -693,7 +683,6 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

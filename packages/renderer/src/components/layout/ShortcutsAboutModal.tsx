@@ -1,8 +1,10 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { X } from 'lucide-react';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { isImeComposingEvent } from '../../utils/shortcuts';
+import { ModalShell } from '../common/ModalShell';
 
 export interface ShortcutRow {
   label: string;
@@ -92,9 +94,10 @@ export function buildShortcutSections(options: {
 }
 
 export function handleShortcutsModalKeyDown(
-  e: Pick<KeyboardEvent, 'key' | 'preventDefault'>,
+  e: Pick<KeyboardEvent, 'key' | 'preventDefault'> & { isComposing?: boolean; keyCode?: number },
   close: () => void,
 ): boolean {
+  if (isImeComposingEvent(e)) return false;
   if (e.key === 'Escape') {
     e.preventDefault();
     close();
@@ -127,15 +130,7 @@ export function ShortcutsAboutModal({
   const setStoreOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const open = openProp ?? storeOpen;
   const close = onClose ?? (() => setStoreOpen(false));
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      handleShortcutsModalKeyDown(e, close);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, close]);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   if (!open) return null;
 
@@ -157,48 +152,47 @@ export function ShortcutsAboutModal({
   const sections = buildShortcutSections({ isMac, locale });
 
   return (
-    <div
-      data-testid="shortcuts-about-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('palette.shortcutsAbout')}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-3 backdrop-blur-xs sm:px-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
+    <ModalShell
+      open={open}
+      onClose={close}
+      initialFocusRef={closeBtnRef}
+      testId="shortcuts-about-modal"
+      ariaLabel={t('palette.shortcutsAbout')}
+      backdropClassName="z-50 flex items-center justify-center bg-black/55 px-3 backdrop-blur-xs sm:px-4"
+      panelClassName="flex max-h-[84vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
     >
-      <div className="flex max-h-[84vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
-        {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
-          <div className="flex min-w-0 items-center gap-3">
-            <img src="./favicon.svg" alt="" className="h-7 w-7 shrink-0 rounded-md" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-                  {APP_NAME}
-                </h2>
-                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-secondary)]">
-                  v{versionLabel}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
-                {runtimeVersions
-                  ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
-                  : t('shortcuts.electronDesktop')}
-              </p>
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <img src="./favicon.svg" alt="" className="h-7 w-7 shrink-0 rounded-md" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                {APP_NAME}
+              </h2>
+              <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-secondary)]">
+                v{versionLabel}
+              </span>
             </div>
+            <p className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
+              {runtimeVersions
+                ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
+                : t('shortcuts.electronDesktop')}
+            </p>
           </div>
-
-          <button
-            type="button"
-            data-testid="shortcuts-about-close"
-            onClick={close}
-            aria-label={t('shortcuts.closeAria')}
-            className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-          >
-            <X className="h-4 w-4" />
-          </button>
         </div>
+
+        <button
+          ref={closeBtnRef}
+          type="button"
+          data-testid="shortcuts-about-close"
+          onClick={close}
+          aria-label={t('shortcuts.closeAria')}
+          className="focus-ring shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
 
         {/* Grouped Shortcut Reference */}
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
@@ -245,7 +239,6 @@ export function ShortcutsAboutModal({
             <span>{t('common.close')}</span>
           </span>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

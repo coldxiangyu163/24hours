@@ -20,6 +20,10 @@
   --border-strong: color-mix(in srgb, var(--text-primary) 28%, transparent);
   --accent-soft: color-mix(in srgb, var(--accent-fg) 12%, transparent);
   --accent-border: color-mix(in srgb, var(--accent-fg) 35%, transparent);
+  --focus-ring-color: var(--accent-fg);
+  --focus-ring-offset-color: var(--bg-surface);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
 }
 
 :where(:root), [data-theme='light'] {
@@ -204,6 +208,24 @@ body,
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Unified keyboard focus-ring contract across modals, drawers, and interactive controls */
+.focus-ring:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--accent-fg));
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.focus-ring-inset:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--accent-fg));
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .focus-ring:focus-visible,
+  .focus-ring-inset:focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 .sidebar-workspace-tree button:focus-visible,

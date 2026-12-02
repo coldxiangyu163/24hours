@@ -25,6 +25,7 @@ import {
   mergeAttachments,
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
+import { ModalShell } from '../common/ModalShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 
 const dispatchTargets = ['advisor', 'dev', 'none'] as const;
@@ -94,25 +95,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     if (!open || !openingWorkspaceId) return;
     setError(null);
     setDragOver(false);
-    const opener = document.activeElement;
-    const frame = window.requestAnimationFrame(() => titleInput.current?.focus());
-    return () => {
-      window.cancelAnimationFrame(frame);
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
-    };
   }, [open, openingWorkspaceId]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !submitting) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, submitting, onClose]);
 
   if (!open || !activeWorkspace) return null;
 
@@ -258,30 +241,16 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   };
 
   return (
-    <div
-      data-testid="new-task-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="new-task-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
-      onKeyDown={(e) => {
-        if (e.key !== 'Tab') return;
-        const controls = e.currentTarget.querySelectorAll<HTMLElement>(
-          'button:enabled, input:enabled, select:enabled, textarea:enabled',
-        );
-        const first = controls[0];
-        const last = controls[controls.length - 1];
-        if (e.shiftKey && e.target === first) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && e.target === last) {
-          e.preventDefault();
-          first?.focus();
-        }
-      }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
-      }}
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      closeDisabled={submitting}
+      initialFocusRef={titleInput}
+      focusSyncKey={openingWorkspaceId}
+      testId="new-task-modal"
+      ariaLabelledBy="new-task-modal-title"
+      backdropClassName="z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
+      bare
     >
       <div
         onDragOver={(e) => {
@@ -313,7 +282,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 value={targetWorkspaceId}
                 disabled={submitting}
                 onChange={(event) => setSelectedWorkspaceId(event.target.value)}
-                className="h-8 min-w-0 max-w-64 truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] pointer-coarse:h-11"
+                className="focus-ring h-8 min-w-0 max-w-64 truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)] pointer-coarse:h-11"
               >
                 {!selectedWorkspace && (
                   <option value={targetWorkspaceId} disabled>{t('board.newTaskModal.targetUnavailable')}</option>
@@ -342,7 +311,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             disabled={submitting}
             onClick={onClose}
             aria-label={t('board.newTaskModal.closeAria')}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="focus-ring inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -372,7 +341,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 onChange={(e) => setTitle(e.target.value)}
                 aria-invalid={missingContent || undefined}
                 aria-describedby={missingContent ? 'new-task-title-error' : 'new-task-title-hint'}
-                className="mt-1 block w-full rounded bg-transparent px-1.5 py-1 text-base font-semibold text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+                className="focus-ring mt-1 block w-full rounded bg-transparent px-1.5 py-1 text-base font-semibold text-[var(--text-primary)]"
               />
               {missingContent ? (
                 <p id="new-task-title-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
@@ -396,7 +365,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={t('board.newTaskModal.descPlaceholder')}
-                className="mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+                className="focus-ring mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
             </div>
 
@@ -416,7 +385,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 aria-label={t('board.field.priority')}
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+                className="focus-ring h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)]"
               >
                 <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
                 <option value="high">{getPriorityLabel('high', locale)}</option>
@@ -431,7 +400,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 title={effectiveDispatchTarget === 'none' ? t('board.newTaskModal.initialColumnTitle') : routeHint}
                 value={initialStatus}
                 onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] disabled:opacity-55"
+                className="focus-ring h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)] disabled:opacity-55"
               >
                 {KANBAN_COLUMNS.map((col) => (
                   <option key={col} value={col}>
@@ -451,7 +420,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setLabelsInput(e.target.value)}
                   placeholder={t('board.newTaskModal.labelsPlaceholder')}
                   aria-label={t('board.field.labels')}
-                  className="h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+                  className="focus-ring h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)]"
                 />
               </div>
 
@@ -466,7 +435,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setBranchName(e.target.value)}
                   placeholder={t('board.newTaskModal.branchPlaceholder')}
                   aria-label={t('board.newTaskModal.branchAria')}
-                  className="font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]"
+                  className="focus-ring font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)]"
                 />
               </div>
             </div>
@@ -517,7 +486,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
-                className="min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 {t('common.cancel')}
               </button>
@@ -525,7 +494,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 type="submit"
                 data-testid="create-task-submit"
                 disabled={submitting || !selectedWorkspace}
-                className={`group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
+                className={`focus-ring group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 ${
                   !submitting && !selectedWorkspace
                     ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]'
                     : `border-transparent bg-[var(--accent)] text-white forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${submitting ? 'cursor-wait' : 'cursor-pointer'}`
@@ -544,6 +513,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
           </footer>
         </form>
       </div>
-    </div>
+    </ModalShell>
   );
 }
