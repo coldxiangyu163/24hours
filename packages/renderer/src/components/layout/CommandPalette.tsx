@@ -313,7 +313,8 @@ export function CommandPalette({
 
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
-  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
+  const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
@@ -642,8 +643,10 @@ export function CommandPalette({
           statusDotClass: TASK_STATUS_DOT[task.status] ?? TASK_STATUS_DOT.inbox,
           searchOnly: !showInDefault,
           run: () => {
-            setSelectedTaskId(task.id);
-            setActiveView('board');
+            requestSettingsNavigation(() => {
+              setSelectedTaskId(task.id);
+              setActiveView('board');
+            });
           },
         });
       }
@@ -745,8 +748,7 @@ export function CommandPalette({
       keywords: 'manage workspaces repos projects rename delete 管理 工作区 仓库 项目',
       icon: SlidersHorizontal,
       run: () => {
-        setSettingsTab('workspaces');
-        setActiveView('settings');
+        openSettingsTab('workspaces');
       },
     });
 
@@ -783,7 +785,8 @@ export function CommandPalette({
     setLocale,
     setActiveView,
     setSelectedTaskId,
-    setSettingsTab,
+    openSettingsTab,
+    requestSettingsNavigation,
     selectWorkspace,
     refreshActiveWorkspace,
     jumpToPane,

@@ -405,6 +405,10 @@ export interface AppState {
   locale: Locale;
   activeView: NavViewId;
   settingsTab: SettingsTabId;
+  settingsGuardrailsDirty: boolean;
+  guardrailsDiscardSeq: number;
+  pendingSettingsNavigation: (() => void) | null;
+  pendingSquadNewPane: boolean;
   railCollapsed: boolean;
   windowFullScreen: boolean;
   paneLayout: PaneLayoutMode;
@@ -460,6 +464,13 @@ export interface AppState {
   setLocale: (locale: Locale) => void;
   setActiveView: (view: NavViewId) => void;
   setSettingsTab: (tab: SettingsTabId) => void;
+  setSettingsGuardrailsDirty: (dirty: boolean) => void;
+  requestSettingsNavigation: (action: () => void) => boolean;
+  confirmPendingSettingsNavigation: () => void;
+  cancelPendingSettingsNavigation: () => void;
+  openSettingsTab: (tab: SettingsTabId) => void;
+  openAddPaneInSettings: () => void;
+  consumePendingSquadNewPane: () => void;
   toggleRailCollapsed: () => void;
   setWindowFullScreen: (fullScreen: boolean) => void;
   setPaneLayout: (layout: PaneLayoutMode) => void;
@@ -505,7 +516,10 @@ export interface AppState {
   fetchAdapterModels: (adapterId: AdapterId, refresh?: boolean) => Promise<void>;
   fetchWorkspaces: () => Promise<void>;
   refreshWorkspaceSummaries: () => Promise<void>;
-  selectWorkspace: (workspaceId: string | null) => Promise<void>;
+  selectWorkspace: (
+    workspaceId: string | null,
+    options?: { skipDraftGuard?: boolean },
+  ) => Promise<void>;
   refreshActiveWorkspace: () => Promise<void>;
   handleWsEvent: (event: WsServerEvent) => void;
 
@@ -1232,10 +1246,10 @@ function reconcileWorkspaceSelection(): Promise<void> | undefined {
   if (activeWorkspaceId && workspaces.some((workspace) => workspace.id === activeWorkspaceId)) {
     return state.loadingSnapshot || displayed?.id === activeWorkspaceId
       ? state.refreshActiveWorkspace()
-      : state.selectWorkspace(activeWorkspaceId);
+      : state.selectWorkspace(activeWorkspaceId, { skipDraftGuard: true });
   }
   if (activeWorkspaceId || displayed) {
-    return state.selectWorkspace(displayed?.id ?? workspaces[0]?.id ?? null);
+    return state.selectWorkspace(displayed?.id ?? workspaces[0]?.id ?? null, { skipDraftGuard: true });
   }
   return selectWorkspaceIfEmpty();
 }
@@ -1270,6 +1284,8 @@ function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     changesDrawerOpen: false,
     companionDrawerTab: 'changes',
     settingsTab: state.settingsTab === 'squad' || state.settingsTab === 'policy' ? 'general' : state.settingsTab,
+    settingsGuardrailsDirty: false,
+    pendingSettingsNavigation: null,
   };
 }
 
@@ -1324,7 +1340,7 @@ function removeWorkspace(workspaceId: string): Promise<void> | undefined {
   if (sel !== selectionSeq) return;
   if (!deletingTarget && (!deletingDisplayed || (state.activeWorkspaceId && state.loadingSnapshot))) return;
   const displayed = workspaces.find((item) => item.id === state.activeWorkspace?.id);
-  return useAppStore.getState().selectWorkspace(displayed?.id ?? workspaces[0]?.id ?? null);
+  return useAppStore.getState().selectWorkspace(displayed?.id ?? workspaces[0]?.id ?? null, { skipDraftGuard: true });
 }
 
 function selectWorkspaceIfEmpty(workspaceId?: string): Promise<void> | undefined {
@@ -1333,7 +1349,7 @@ function selectWorkspaceIfEmpty(workspaceId?: string): Promise<void> | undefined
   const workspace = workspaceId
     ? state.workspaces.find((item) => item.id === workspaceId)
     : state.workspaces[0];
-  if (workspace) return state.selectWorkspace(workspace.id);
+  if (workspace) return state.selectWorkspace(workspace.id, { skipDraftGuard: true });
 }
 
 interface WorkspaceSnapshotVersion {
@@ -1433,6 +1449,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   locale: initialLocale,
   activeView: 'panes',
   settingsTab: 'general',
+  settingsGuardrailsDirty: false,
+  guardrailsDiscardSeq: 0,
+  pendingSettingsNavigation: null,
+  pendingSquadNewPane: false,
   railCollapsed: readStorage(STORAGE_KEYS.railCollapsed) === '1',
   windowFullScreen: false,
   paneLayout: (readStorage(STORAGE_KEYS.paneLayout) as PaneLayoutMode) || 'autopilot',
@@ -1506,14 +1526,24 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setActiveView: (activeView) => {
+    const state = get();
+    if (
+      activeView !== state.activeView &&
+      state.activeView === 'settings' &&
+      state.settingsTab === 'policy' &&
+      state.settingsGuardrailsDirty
+    ) {
+      set({ pendingSettingsNavigation: () => get().setActiveView(activeView) });
+      return;
+    }
     ++navigationSeq;
-    set((state) => ({
+    set((curr) => ({
       activeView,
       ...(activeView === 'panes'
         ? {
-            unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [
-              state.focusedPaneId,
-              state.splitComparePaneId,
+            unseenCompletedPaneIds: withoutPaneIds(curr.unseenCompletedPaneIds, [
+              curr.focusedPaneId,
+              curr.splitComparePaneId,
             ]),
           }
         : {}),
@@ -1521,8 +1551,89 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setSettingsTab: (settingsTab) => {
+    const state = get();
+    if (
+      settingsTab !== state.settingsTab &&
+      state.activeView === 'settings' &&
+      state.settingsTab === 'policy' &&
+      state.settingsGuardrailsDirty
+    ) {
+      set({ pendingSettingsNavigation: () => get().setSettingsTab(settingsTab) });
+      return;
+    }
     ++navigationSeq;
     set({ settingsTab });
+  },
+
+  setSettingsGuardrailsDirty: (dirty) =>
+    set((state) => {
+      if (state.settingsGuardrailsDirty === dirty && (!dirty || state.pendingSettingsNavigation === null)) {
+        return state;
+      }
+      return dirty
+        ? { settingsGuardrailsDirty: true }
+        : { settingsGuardrailsDirty: false, pendingSettingsNavigation: null };
+    }),
+
+  requestSettingsNavigation: (action) => {
+    const state = get();
+    if (
+      state.activeView === 'settings' &&
+      state.settingsTab === 'policy' &&
+      state.settingsGuardrailsDirty
+    ) {
+      set({ pendingSettingsNavigation: action });
+      return false;
+    }
+    action();
+    return true;
+  },
+
+  confirmPendingSettingsNavigation: () => {
+    const pending = get().pendingSettingsNavigation;
+    set((state) => ({
+      settingsGuardrailsDirty: false,
+      guardrailsDiscardSeq: state.guardrailsDiscardSeq + 1,
+      pendingSettingsNavigation: null,
+    }));
+    pending?.();
+  },
+
+  cancelPendingSettingsNavigation: () => {
+    if (get().pendingSettingsNavigation !== null) {
+      set({ pendingSettingsNavigation: null });
+    }
+  },
+
+  openSettingsTab: (tab) => {
+    const state = get();
+    if (state.activeView === 'settings' && state.settingsTab === tab) return;
+    get().requestSettingsNavigation(() => {
+      ++navigationSeq;
+      set({ settingsTab: tab, activeView: 'settings' });
+    });
+  },
+
+  openAddPaneInSettings: () => {
+    const state = get();
+    if (state.activeView === 'settings' && state.settingsTab === 'squad') {
+      set({ pendingSquadNewPane: true });
+      return;
+    }
+    get().requestSettingsNavigation(() => {
+      ++navigationSeq;
+      set({
+        settingsTab: 'squad',
+        activeView: 'settings',
+        pendingSquadNewPane: true,
+      });
+    });
+  },
+
+  consumePendingSquadNewPane: () => {
+    if (get().pendingSquadNewPane) {
+      set({ pendingSquadNewPane: false });
+    }
   },
 
   toggleRailCollapsed: () => {
@@ -1541,40 +1652,42 @@ export const useAppStore = create<AppState>((set, get) => ({
   setActivePaneTab: (activePaneTab) => set({ activePaneTab }),
 
   selectWorkspaceTab: (tabId) => {
-    ++navigationSeq;
-    set((state) => {
-      const ws = state.activeWorkspace;
-      if (!ws) return { activeView: 'panes', activeWorkspaceTabId: tabId };
-      const tabOrder = state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
-      const tabs = buildWorkspaceTabs(ws.panes, tabOrder);
-      const targetTab = resolveActiveWorkspaceTab(tabs, tabId, state.focusedPaneId);
-      if (!targetTab) return { activeView: 'panes', activeWorkspaceTabId: null };
+    get().requestSettingsNavigation(() => {
+      ++navigationSeq;
+      set((state) => {
+        const ws = state.activeWorkspace;
+        if (!ws) return { activeView: 'panes', activeWorkspaceTabId: tabId };
+        const tabOrder = state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
+        const tabs = buildWorkspaceTabs(ws.panes, tabOrder);
+        const targetTab = resolveActiveWorkspaceTab(tabs, tabId, state.focusedPaneId);
+        if (!targetTab) return { activeView: 'panes', activeWorkspaceTabId: null };
 
-      const keepFocus =
-        state.focusedPaneId && targetTab.paneIds.includes(state.focusedPaneId)
-          ? state.focusedPaneId
-          : (targetTab.paneIds[0] ?? null);
+        const keepFocus =
+          state.focusedPaneId && targetTab.paneIds.includes(state.focusedPaneId)
+            ? state.focusedPaneId
+            : (targetTab.paneIds[0] ?? null);
 
-      const nextCompare =
-        targetTab.paneIds.length === 1 &&
-        state.splitComparePaneId &&
-        state.splitComparePaneId !== targetTab.paneIds[0]
-          ? state.splitComparePaneId
-          : null;
+        const nextCompare =
+          targetTab.paneIds.length === 1 &&
+          state.splitComparePaneId &&
+          state.splitComparePaneId !== targetTab.paneIds[0]
+            ? state.splitComparePaneId
+            : null;
 
-      return {
-        activeView: 'panes',
-        activeWorkspaceTabId: targetTab.id,
-        activePaneTab: targetTab.kind === 'group' ? (targetTab.groupName ?? null) : null,
-        focusedPaneId: keepFocus,
-        maximizedPaneId: null,
-        splitComparePaneId: nextCompare,
-        unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [
-          keepFocus,
-          nextCompare,
-          ...targetTab.paneIds,
-        ]),
-      };
+        return {
+          activeView: 'panes',
+          activeWorkspaceTabId: targetTab.id,
+          activePaneTab: targetTab.kind === 'group' ? (targetTab.groupName ?? null) : null,
+          focusedPaneId: keepFocus,
+          maximizedPaneId: null,
+          splitComparePaneId: nextCompare,
+          unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [
+            keepFocus,
+            nextCompare,
+            ...targetTab.paneIds,
+          ]),
+        };
+      });
     });
   },
 
@@ -1645,10 +1758,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   openCompanionDrawer: (companionDrawerTab) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
-    ++navigationSeq;
-    writeStorage(`${STORAGE_KEYS.changesDrawerOpen}:${wid}`, '1');
-    writeStorage(`${STORAGE_KEYS.companionDrawerTab}:${wid}`, companionDrawerTab);
-    set({ activeView: 'panes', changesDrawerOpen: true, companionDrawerTab });
+    get().requestSettingsNavigation(() => {
+      const currentWid = displayedWorkspaceId(get());
+      if (!currentWid) return;
+      ++navigationSeq;
+      writeStorage(`${STORAGE_KEYS.changesDrawerOpen}:${currentWid}`, '1');
+      writeStorage(`${STORAGE_KEYS.companionDrawerTab}:${currentWid}`, companionDrawerTab);
+      set({ activeView: 'panes', changesDrawerOpen: true, companionDrawerTab });
+    });
   },
 
   toggleCompanionDrawer: (tab) => {
@@ -1699,42 +1816,56 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   jumpToPane: (paneId) => {
-    ++navigationSeq;
-    set((state) => {
-      const ws = state.activeWorkspace;
-      const tabOrder = ws ? (state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id)) : [];
-      const tabs = ws ? buildWorkspaceTabs(ws.panes, tabOrder) : [];
-      const targetTab = findWorkspaceTabForPane(tabs, paneId);
-      const nextCompare =
-        targetTab && targetTab.paneIds.includes(state.splitComparePaneId ?? '')
-          ? null
-          : targetTab && targetTab.paneIds.length > 1
+    get().requestSettingsNavigation(() => {
+      ++navigationSeq;
+      set((state) => {
+        const ws = state.activeWorkspace;
+        const tabOrder = ws ? (state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id)) : [];
+        const tabs = ws ? buildWorkspaceTabs(ws.panes, tabOrder) : [];
+        const targetTab = findWorkspaceTabForPane(tabs, paneId);
+        const nextCompare =
+          targetTab && targetTab.paneIds.includes(state.splitComparePaneId ?? '')
             ? null
-            : state.splitComparePaneId;
+            : targetTab && targetTab.paneIds.length > 1
+              ? null
+              : state.splitComparePaneId;
 
-      return {
-        activeView: 'panes',
-        focusedPaneId: paneId,
-        activeWorkspaceTabId: targetTab?.id ?? state.activeWorkspaceTabId,
-        activePaneTab: resolveTabForPaneJump(
-          state.activeWorkspace,
-          paneId,
-          state.activePaneTab,
-        ),
-        maximizedPaneId:
-          state.maximizedPaneId && state.maximizedPaneId !== paneId
-            ? null
-            : state.maximizedPaneId,
-        splitComparePaneId: nextCompare,
-        unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
-      };
+        return {
+          activeView: 'panes',
+          focusedPaneId: paneId,
+          activeWorkspaceTabId: targetTab?.id ?? state.activeWorkspaceTabId,
+          activePaneTab: resolveTabForPaneJump(
+            state.activeWorkspace,
+            paneId,
+            state.activePaneTab,
+          ),
+          maximizedPaneId:
+            state.maximizedPaneId && state.maximizedPaneId !== paneId
+              ? null
+              : state.maximizedPaneId,
+          splitComparePaneId: nextCompare,
+          unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
+        };
+      });
     });
   },
 
   navigateToWorkspace: async (workspaceId, navigate) => {
     const state = get();
+    if (
+      state.activeView === 'settings' &&
+      state.settingsTab === 'policy' &&
+      state.settingsGuardrailsDirty
+    ) {
+      set({
+        pendingSettingsNavigation: () => {
+          void get().navigateToWorkspace(workspaceId, navigate);
+        },
+      });
+      return;
+    }
     const selection = workspaceId && (state.activeWorkspaceId !== workspaceId || state.activeWorkspace?.id !== workspaceId)
-      ? state.selectWorkspace(workspaceId) : null;
+      ? state.selectWorkspace(workspaceId, { skipDraftGuard: true }) : null;
     const expectedSel = selectionSeq;
     const expectedNav = ++navigationSeq;
     if (selection) {
@@ -1803,8 +1934,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       return null;
     }
     if ('taskId' in target) {
-      state.setSelectedTaskId(target.taskId);
-      state.setActiveView('board');
+      const targetTaskId = target.taskId;
+      state.requestSettingsNavigation(() => {
+        const curr = get();
+        curr.setSelectedTaskId(targetTaskId);
+        curr.setActiveView('board');
+      });
     } else {
       state.jumpToPane(target.paneId);
     }
@@ -2022,7 +2157,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshWorkspaceSummaries: () => loadWorkspaceList(),
 
-  selectWorkspace: async (workspaceId) => {
+  selectWorkspace: async (workspaceId, options) => {
+    const current = get();
+    if (
+      !options?.skipDraftGuard &&
+      workspaceId !== current.activeWorkspaceId &&
+      current.activeView === 'settings' &&
+      current.settingsTab === 'policy' &&
+      current.settingsGuardrailsDirty
+    ) {
+      set({
+        pendingSettingsNavigation: () => {
+          void get().selectWorkspace(workspaceId, { skipDraftGuard: true });
+        },
+      });
+      return;
+    }
     const sel = beginWorkspaceSelection();
     const reqSeq = ++snapshotRequestSeq;
     setWorkspaceTarget(workspaceId);
@@ -2063,7 +2213,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (settledSel !== selectionSeq) return;
       if (rolledBack && fallbackId) {
         void get().refreshActiveWorkspace().then(() => {
-          if (!displayed && settledSel === selectionSeq && get().loadingSnapshot) void get().selectWorkspace(null);
+          if (!displayed && settledSel === selectionSeq && get().loadingSnapshot) void get().selectWorkspace(null, { skipDraftGuard: true });
         });
       }
       get().pushToast({

@@ -132,6 +132,11 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const { pane: target, status: initialStatus, hint: routeHint } = routes[effectiveDispatchTarget];
   const hasContent = Boolean(title.trim() || description.trim());
   const missingContent = error === 'empty' && !hasContent;
+  const submitLabel = submitting
+    ? t('board.newTaskModal.creating')
+    : target
+      ? t('board.newTaskModal.createAndDispatch', { name: target.name })
+      : t('board.newTaskModal.saveToColumn', { column: getTaskStatusLabel(initialStatus, locale) });
 
   const submitTask = async () => {
     const submitSession = modalSessionRef.current;
@@ -501,7 +506,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 }`}
               >
                 <span>
-                  {submitting ? t('board.newTaskModal.creating') : t('board.newTaskModal.create')}
+                  {submitLabel}
                 </span>
                 {!submitting && selectedWorkspace && (
                   <kbd aria-hidden="true" className="font-mono-code hidden rounded border border-white/40 bg-white/8 px-1 py-0.5 text-[0.625rem] font-normal leading-none text-white group-hover/task-submit:bg-transparent @[21rem]:inline forced-colors:border-[ButtonText] forced-colors:text-[ButtonText]">

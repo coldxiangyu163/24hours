@@ -229,6 +229,11 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.deleteDialogDesc':
     '确定要从 24hours 移除“{name}”吗？该工作区下运行中的终端窗格、任务记录与巡检计划将被停止并从服务数据库中移除，磁盘上的 Git 仓库不会被删除。',
   'settings.policy.cancel': '取消',
+  'settings.policy.discardDialogTitle': '放弃未保存的策略更改？',
+  'settings.policy.discardDialogDesc':
+    '当前工作区策略配置有未保存的编辑内容，切换页面或工作区将丢失这些更改。',
+  'settings.policy.discardDialogConfirm': '放弃并离开',
+  'settings.policy.discardDialogCancel': '继续编辑',
 
   // Daemon & Remote section
   'settings.daemon.subtitle': '将本桌面工作台连接到本机嵌入式服务，或通过局域网 / Tailscale 连接远程 24/7 主机服务。',
@@ -276,6 +281,21 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.adapters.copied': '已复制',
   'settings.adapters.clickToCopy': '点击复制：{path}',
   'settings.adapters.empty': '暂未注册任何 CLI 适配器，请点击“重新扫描”检测本地环境。',
+  'settings.adapters.desc.claude':
+    'Anthropic Claude Code 交互式终端 Agent，支持会话级 --settings 钩子隔离。',
+  'settings.adapters.desc.codex':
+    'OpenAI Codex 交互式 CLI，支持沙箱模式与 TOML 配置覆盖。',
+  'settings.adapters.desc.opencode': 'OpenCode 多模型提供商交互式 TUI 编程 Agent。',
+  'settings.adapters.desc.agy':
+    'Antigravity 交互式 Agent CLI，支持自主工具审批与 OSC 状态上报。',
+  'settings.adapters.desc.omp':
+    'Oh My Pi 交互式 Agent CLI — 高速自主开发与独立代码评审。',
+  'settings.adapters.desc.pi':
+    '轻量级 Pi 交互式 CLI Agent，支持按窗格隔离会话。',
+  'settings.adapters.desc.gemini':
+    'Google Gemini CLI 交互式 Agent，支持只读计划审批模式与会话恢复。',
+  'settings.adapters.desc.shell':
+    '跨平台交互式终端 Shell（POSIX 为 bash/zsh，Windows 为 PowerShell/cmd）。',
 
   // CLI & Agent Skills installer card
   'settings.cliInstall.title': '24h CLI 与 Agent Skills',

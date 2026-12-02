@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { Cpu, FolderGit2, Globe, Shield, SlidersHorizontal, Users } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore, type SettingsTabId } from '../../store/appStore';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { AdaptersSection } from './AdaptersSection';
 import { DaemonConnectionSection } from './DaemonConnectionSection';
 import { GeneralSection } from './GeneralSection';
@@ -39,6 +40,9 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const wsStatus = useAppStore((s) => s.wsStatus);
   const storeSettingsTab = useAppStore((s) => s.settingsTab);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
+  const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
+  const confirmPendingSettingsNavigation = useAppStore((s) => s.confirmPendingSettingsNavigation);
+  const cancelPendingSettingsNavigation = useAppStore((s) => s.cancelPendingSettingsNavigation);
 
   const contentScrollRef = useRef<HTMLDivElement>(null);
 
@@ -129,8 +133,14 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
 
   const handleSelectTab = (tab: SettingsTabId) => {
     setSettingsTab(tab);
-    contentScrollRef.current?.scrollTo({ top: 0 });
+    if (tab === activeTab) {
+      contentScrollRef.current?.scrollTo?.({ top: 0 });
+    }
   };
+
+  useEffect(() => {
+    contentScrollRef.current?.scrollTo?.({ top: 0 });
+  }, [activeTab]);
 
   const renderBadge = (id: SettingsTabId) => {
     if (id === 'workspaces') {
@@ -194,7 +204,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         data-testid={`settings-tab-${item.id}`}
         onClick={() => handleSelectTab(item.id)}
         aria-current={active ? 'page' : undefined}
-        className={`group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
+        className={`focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
           active
             ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)]'
             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
@@ -240,7 +250,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
                 data-testid={`settings-tab-mobile-${item.id}`}
                 onClick={() => handleSelectTab(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
+                className={`focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
                   active
                     ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
                     : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
@@ -301,6 +311,17 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
           {activeTab === 'policy' && <GuardrailsSection />}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingSettingsNavigation !== null}
+        title={t('settings.policy.discardDialogTitle')}
+        description={t('settings.policy.discardDialogDesc')}
+        confirmLabel={t('settings.policy.discardDialogConfirm')}
+        cancelLabel={t('settings.policy.discardDialogCancel')}
+        destructive
+        onConfirm={confirmPendingSettingsNavigation}
+        onCancel={cancelPendingSettingsNavigation}
+      />
     </div>
   );
 }

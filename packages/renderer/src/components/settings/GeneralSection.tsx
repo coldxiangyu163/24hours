@@ -257,7 +257,7 @@ export function GeneralSection() {
     }`;
 
   return (
-    <section id="settings-general" data-testid="general-section" className="space-y-6">
+    <section id="settings-general" data-testid="general-section" className="max-w-4xl space-y-6">
       <div>
         <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.general')}

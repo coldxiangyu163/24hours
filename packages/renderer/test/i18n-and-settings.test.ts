@@ -240,11 +240,11 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       createElement(SettingsView, { activeTabOverride: 'general' }),
     );
     expect(generalHtml).toContain('data-testid="settings-view"');
-    // Full-width desktop workbench canvas across all 5 tabs (no centered max-w island)
+    // Full-width outer desktop workbench canvas (no centered mx-auto island), with max-w-4xl form section
     expect(generalHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
     expect(generalHtml).not.toContain('mx-auto');
     expect(generalHtml).not.toContain('max-w-3xl');
-    expect(generalHtml).not.toContain('max-w-4xl');
+    expect(generalHtml).toContain('max-w-4xl');
     expect(generalHtml).toContain('data-testid="settings-tab-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-workspaces"');
     expect(generalHtml).toContain('data-testid="settings-tab-adapters"');
@@ -254,7 +254,6 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-workspaces"');
     expect(generalHtml).toContain('PulseLedger Demo');
-    // Active general tab renders ONLY GeneralSection
     expect(generalHtml).toContain('data-testid="general-section"');
     expect(generalHtml).not.toContain('data-testid="workspaces-section"');
     expect(generalHtml).not.toContain('data-testid="adapters-section"');
@@ -262,46 +261,49 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).not.toContain('data-testid="squad-section"');
     expect(generalHtml).not.toContain('data-testid="guardrails-section"');
 
-    // Workspaces tab renders ONLY WorkspacesSection inside identical full-width canvas
+    // Workspaces tab renders ONLY WorkspacesSection inside full-width canvas (no max-w-4xl on table views)
     const workspacesHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'workspaces' }),
     );
     expect(workspacesHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
     expect(workspacesHtml).not.toContain('mx-auto');
+    expect(workspacesHtml).not.toContain('max-w-4xl');
     expect(workspacesHtml).toContain('data-testid="workspaces-section"');
     expect(workspacesHtml).not.toContain('data-testid="general-section"');
     expect(workspacesHtml).not.toContain('data-testid="guardrails-section"');
 
-    // Policy tab renders ONLY GuardrailsSection with identical full-width canvas
+    // Policy tab renders ONLY GuardrailsSection with max-w-4xl form constraint inside full-width canvas
     const policyHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'policy' }),
     );
     expect(policyHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
     expect(policyHtml).not.toContain('mx-auto');
     expect(policyHtml).not.toContain('max-w-3xl');
-    expect(policyHtml).not.toContain('max-w-4xl');
+    expect(policyHtml).toContain('max-w-4xl');
     expect(policyHtml).toContain('data-testid="guardrails-section"');
     expect(policyHtml).not.toContain('data-testid="general-section"');
     expect(policyHtml).not.toContain('data-testid="adapters-section"');
     expect(policyHtml).not.toContain('data-testid="daemon-connection-section"');
     expect(policyHtml).not.toContain('data-testid="squad-section"');
 
-    // Adapters tab renders ONLY AdaptersSection
+    // Adapters tab renders ONLY AdaptersSection (table layout stays full width)
     const adaptersHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'adapters' }),
     );
     expect(adaptersHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
     expect(adaptersHtml).not.toContain('mx-auto');
+    expect(adaptersHtml).not.toContain('max-w-4xl');
     expect(adaptersHtml).toContain('data-testid="adapters-section"');
     expect(adaptersHtml).not.toContain('data-testid="general-section"');
     expect(adaptersHtml).not.toContain('data-testid="guardrails-section"');
 
-    // Daemon tab renders ONLY DaemonConnectionSection (without moved tray/shortcuts controls)
+    // Daemon tab renders ONLY DaemonConnectionSection with max-w-4xl form constraint
     const daemonHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'daemon' }),
     );
     expect(daemonHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
     expect(daemonHtml).not.toContain('mx-auto');
+    expect(daemonHtml).toContain('max-w-4xl');
     expect(daemonHtml).toContain('data-testid="daemon-connection-section"');
     expect(daemonHtml).toContain('data-testid="daemon-url-input"');
     expect(daemonHtml).toContain('data-testid="daemon-connect-button"');
@@ -309,12 +311,13 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(daemonHtml).not.toContain('data-testid="open-shortcuts-button"');
     expect(daemonHtml).not.toContain('data-testid="tray-close-toggle"');
 
-    // Squad tab renders ONLY SquadSection
+    // Squad tab renders ONLY SquadSection (table layout stays full width)
     const squadHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'squad' }),
     );
     expect(squadHtml).toContain('w-full px-6 py-6 sm:px-8 sm:py-7');
     expect(squadHtml).not.toContain('mx-auto');
+    expect(squadHtml).not.toContain('max-w-4xl');
     expect(squadHtml).toContain('data-testid="squad-section"');
     expect(squadHtml).not.toContain('data-testid="general-section"');
     expect(squadHtml).not.toContain('data-testid="guardrails-section"');

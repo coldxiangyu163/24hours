@@ -90,7 +90,7 @@ export function DaemonConnectionSection() {
     <section
       id="settings-daemon"
       data-testid="daemon-connection-section"
-      className="@container space-y-6"
+      className="@container max-w-4xl space-y-6"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-[1_1_12rem]">

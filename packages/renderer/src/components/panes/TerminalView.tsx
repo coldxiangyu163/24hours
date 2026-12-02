@@ -162,6 +162,7 @@ export interface TerminalViewProps {
   isLayoutDragging?: boolean;
   searchRequestSeq?: number;
   onFocus: () => void;
+  onOutputPresenceChange?: (hasOutput: boolean) => void;
 }
 
 export function TerminalView({
@@ -172,6 +173,7 @@ export function TerminalView({
   isLayoutDragging = false,
   searchRequestSeq = 0,
   onFocus,
+  onOutputPresenceChange,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -191,6 +193,10 @@ export function TerminalView({
   const outerPinnedToBottomRef = useRef<boolean>(true);
   const dragDepthRef = useRef<number>(0);
   const mountedPaneIdRef = useRef<string | null>(paneId);
+  const hasOutputRef = useRef<boolean>(wsClient.getCachedPaneChars(paneId) > 0);
+  const notifyOutputPresence = useEffectEvent((hasOutput: boolean) => {
+    onOutputPresenceChange?.(hasOutput);
+  });
 
   const [isFileDragOver, setIsFileDragOver] = useState<boolean>(false);
 
@@ -410,10 +416,20 @@ export function TerminalView({
       }
     };
 
+    const cancelledRef = { current: false };
     let cancelled = false;
     let refreshMetrics = false;
     let resizePending = false;
     let replayParsing = false;
+    const reportOutputPresence = (hasOutput: boolean) => {
+      if (cancelled || cancelledRef.current) return;
+      if (hasOutputRef.current === hasOutput) return;
+      hasOutputRef.current = hasOutput;
+      notifyOutputPresence(hasOutput);
+    };
+    const initialHasOutput = wsClient.getCachedPaneChars(paneId) > 0;
+    hasOutputRef.current = initialHasOutput;
+    notifyOutputPresence(initialHasOutput);
 
     const syncGridOverflow = () => {
       if (cancelled) return;
@@ -506,6 +522,7 @@ export function TerminalView({
 
     const enqueueWrite = (chunk: string) => {
       if (cancelled || !chunk) return;
+      reportOutputPresence(true);
       if (pendingOpsHead === pendingOps.length) {
         dispatchWrite(chunk);
         return;
@@ -613,8 +630,15 @@ export function TerminalView({
           }
           scheduleFit();
         };
-        if (current.chunk) term.write(current.chunk, finishReplay);
-        else finishReplay();
+        if (current.chunk) {
+          reportOutputPresence(true);
+          term.write(current.chunk, finishReplay);
+        } else {
+          if (!current.tail.some((c) => c.length > 0)) {
+            reportOutputPresence(false);
+          }
+          finishReplay();
+        }
       });
     };
 
@@ -691,6 +715,7 @@ export function TerminalView({
           replay = { chunk, size: replaySize, tail: [] };
           writeReplay();
         } else if (chunk) {
+          reportOutputPresence(true);
           if (replay) replay.tail.push(chunk);
           else enqueueWrite(chunk);
         }
@@ -888,6 +913,7 @@ export function TerminalView({
 
     return () => {
       cancelled = true;
+      cancelledRef.current = true;
       unsubscribeStore();
       stopStreaming();
       lastContainerSizeRef.current = null;

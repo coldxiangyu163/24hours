@@ -233,15 +233,17 @@ describe('terminal companion drawer', () => {
     expect(await press(item(filesTab), 'ArrowRight')).toBe(true);
     expect(document.activeElement).toBe(item(commitsTab));
     expect(item(commitsTab).getAttribute('aria-selected')).toBe('true');
-    expectPressed(true, false);
+    expectPressed(false, false);
     expect(await press(item(commitsTab), 'ArrowRight')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
     expect(item(gateTab).getAttribute('aria-selected')).toBe('true');
-    expectPressed(true, false);
+    expectPressed(false, false);
     expect(await press(item(gateTab), 'Home')).toBe(true);
     expect(document.activeElement).toBe(item(changesTab));
+    expectPressed(true, false);
     expect(await press(item(changesTab), 'ArrowLeft')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
+    expectPressed(false, false);
     expect(await press(item(gateTab), 'End')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
     expect(item(drawer)).toBe(panel);
@@ -387,7 +389,7 @@ describe('terminal companion drawer', () => {
     });
     expect(item(commitsTab).getAttribute('aria-selected')).toBe('true');
     expect(item(commitsTab).textContent).toBe(copy.tabLabel);
-    expectPressed(true, false);
+    expectPressed(false, false);
   });
 
   it('persists clamped drawer width via left-edge drag resize, switches to overlay below 1280px, and removes max-h-72 from diff hunks', async () => {
