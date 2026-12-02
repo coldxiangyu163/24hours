@@ -94,6 +94,7 @@ function createMockPtyFixture(options?: {
   automatedWriteChunkBytes?: number;
   automatedWriteChunkDelayMs?: number;
   deliveryVerifyMs?: number;
+  resizeRedrawGraceMs?: number;
   onDeliveryFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
   onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
 }) {
@@ -108,6 +109,7 @@ function createMockPtyFixture(options?: {
     automatedWriteChunkBytes: options?.automatedWriteChunkBytes,
     automatedWriteChunkDelayMs: options?.automatedWriteChunkDelayMs,
     deliveryVerifyMs: options?.deliveryVerifyMs,
+    resizeRedrawGraceMs: options?.resizeRedrawGraceMs,
     callbacks: {
       onDeliveryFallbackRetry: options?.onDeliveryFallbackRetry,
       onDeliveryUnacknowledged: options?.onDeliveryUnacknowledged,
@@ -138,10 +140,11 @@ function createMockPtyFixture(options?: {
   const write = vi.fn<(input: string) => void>((input) => {
     writes.push(input);
   });
-  const proc: Pick<NonNullable<typeof session.ptyProcess>, 'pid' | 'write' | 'kill'> = {
+  const proc: Pick<NonNullable<typeof session.ptyProcess>, 'pid' | 'write' | 'kill' | 'resize'> = {
     pid: process.pid,
     write,
     kill: vi.fn(),
+    resize: vi.fn(),
   };
   session.ptyProcess = proc as NonNullable<typeof session.ptyProcess>;
   session.state.pid = proc.pid;
@@ -660,8 +663,9 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       fxC.close();
     }
 
-    // D. cancelDeliveriesForTask aborts matching in-flight activeWrite (closing ESC[201~) and submitTimer,
-    // prevents fallback file creation, and still drains unrelated queued sends in FIFO order
+    // D. cancelDeliveriesForTask aborts matching in-flight activeWrite (closing ESC[201~),
+    // serializes a single Ctrl+C draft-clear + settle window (suppressing ^C redraws),
+    // prevents fallback file creation, and then drains unrelated queued sends cleanly without concatenation
     const retriesD: DeliveryFallbackRetryInfo[] = [];
     const fxD = createMockPtyFixture({
       adapterId: 'agy',
@@ -671,6 +675,10 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       onDeliveryFallbackRetry: (info) => retriesD.push(info),
     });
     try {
+      // Put pane in pty_activity idle (past explicit grace) to prove ^C redraw does not flip status to working
+      fxD.ptyManager.reportStatus(fxD.workspace.id, fxD.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
       const deletedUpdates: AutomatedSendUpdate[] = [];
       const keptUpdates: AutomatedSendUpdate[] = [];
       fxD.ptyManager.sendAutomatedMessage({
@@ -690,6 +698,7 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
         taskId: 'task_unrelated',
         text: 'UNRELATED_PROMPT',
         submit: true,
+        waitForIdle: true,
         respectDraftShield: false,
         onUpdate: (u) => keptUpdates.push(u),
       });
@@ -698,15 +707,36 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       fxD.ptyManager.cancelDeliveriesForTask(fxD.workspace.id, 'task_to_delete', 'Task deleted');
 
       expect(deletedUpdates[deletedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
-      // Unfinished Bracketed Paste was closed with ESC[201~ before UNRELATED_PROMPT drained!
+      // Unfinished Bracketed Paste closed immediately with ESC[201~; cleanup window holds UNRELATED_PROMPT back
       const closeIdx = fxD.writes.indexOf(BRACKETED_PASTE.END);
-      const unrelatedIdx = fxD.writes.indexOf('UNRELATED_PROMPT');
       expect(closeIdx).toBeGreaterThan(0);
-      expect(unrelatedIdx).toBe(closeIdx + 1);
-      expect(fxD.writes.slice(0, unrelatedIdx)).not.toContain('\r');
+      expect(fxD.ptyManager.hasPendingAutomatedDeliveries(fxD.pane.id)).toBe(true);
+      expect(fxD.writes).not.toContain('\x03');
+      expect(fxD.writes).not.toContain('UNRELATED_PROMPT');
 
+      // Pre-delay elapses -> single Ctrl+C sent; still settling before draining UNRELATED_PROMPT
+      vi.advanceTimersByTime(40);
+      const ctrlCIdx = fxD.writes.indexOf('\x03');
+      expect(ctrlCIdx).toBe(closeIdx + 1);
+      expect(fxD.writes).not.toContain('UNRELATED_PROMPT');
+      expect(fxD.ptyManager.hasPendingAutomatedDeliveries(fxD.pane.id)).toBe(true);
+
+      // ^C / prompt clear redraw during settle window must NOT flip pty_activity idle -> working
+      fxD.emitOutput('^C\nPrompt cleared\n❯ \n');
+      expect(fxD.session.state.status).toBe('idle');
+
+      // Settle delay elapses -> UNRELATED_PROMPT drains cleanly right after single \x03
+      vi.advanceTimersByTime(60);
+      const unrelatedIdx = fxD.writes.indexOf('UNRELATED_PROMPT');
+      expect(unrelatedIdx).toBe(ctrlCIdx + 1);
+      expect(fxD.writes.slice(0, unrelatedIdx)).not.toContain('\r');
+      expect(fxD.writes.filter((w) => w === '\x03')).toHaveLength(1);
+
+      // UNRELATED_PROMPT submits independently with its own Enter
       vi.advanceTimersByTime(80);
+      expect(fxD.writes.slice(unrelatedIdx)).toEqual(['UNRELATED_PROMPT', '\r']);
       expect(keptUpdates[keptUpdates.length - 1]?.deliveryStatus).toBe('delivered');
+
       // Wake pane for UNRELATED_PROMPT, then advance well past verify window to ensure deleted task never retries
       fxD.ptyManager.reportStatus(fxD.workspace.id, fxD.pane.id, 'working', 'osc');
       vi.advanceTimersByTime(1_000);
@@ -716,7 +746,8 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       fxD.close();
     }
 
-    // E. cancelDeliveriesForTask during submitTimer aborts Enter & cancels in-flight submit
+    // E. cancelDeliveriesForTask during submitTimer aborts Enter, clears residual draft with single Ctrl+C,
+    // and delivers a queued unrelated task independently after settle
     const retriesE: DeliveryFallbackRetryInfo[] = [];
     const fxE = createMockPtyFixture({
       adapterId: 'agy',
@@ -725,6 +756,7 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
     });
     try {
       const deletedUpdates: AutomatedSendUpdate[] = [];
+      const nextUpdates: AutomatedSendUpdate[] = [];
       fxE.ptyManager.sendAutomatedMessage({
         workspaceId: fxE.workspace.id,
         paneId: fxE.pane.id,
@@ -735,15 +767,311 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
         respectDraftShield: false,
         onUpdate: (u) => deletedUpdates.push(u),
       });
+      fxE.ptyManager.sendAutomatedMessage({
+        workspaceId: fxE.workspace.id,
+        paneId: fxE.pane.id,
+        handoffId: 'hof_next_after_submit_cancel',
+        taskId: 'task_keep_submit',
+        text: 'INDEPENDENT_TASK_B',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => nextUpdates.push(u),
+      });
       // Immediately cancel before 60ms submitTimer fires
       fxE.ptyManager.cancelDeliveriesForTask(fxE.workspace.id, 'task_delete_submit', 'Task deleted');
       expect(deletedUpdates[deletedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
-      vi.advanceTimersByTime(1_000);
       expect(fxE.writes).toEqual(['Short prompt waiting submit']);
-      expect(fxE.writes).not.toContain('\r');
+      expect(fxE.ptyManager.hasPendingAutomatedDeliveries(fxE.pane.id)).toBe(true);
+
+      // Pre-delay writes single \x03; settle delay then writes INDEPENDENT_TASK_B; submitTimer writes \r
+      vi.advanceTimersByTime(40);
+      expect(fxE.writes).toEqual(['Short prompt waiting submit', '\x03']);
+      vi.advanceTimersByTime(60);
+      expect(fxE.writes).toEqual(['Short prompt waiting submit', '\x03', 'INDEPENDENT_TASK_B']);
+      vi.advanceTimersByTime(80);
+      expect(fxE.writes).toEqual(['Short prompt waiting submit', '\x03', 'INDEPENDENT_TASK_B', '\r']);
+      expect(nextUpdates[nextUpdates.length - 1]?.deliveryStatus).toBe('delivered');
+
+      fxE.ptyManager.reportStatus(fxE.workspace.id, fxE.pane.id, 'working', 'osc');
+      vi.advanceTimersByTime(1_000);
       expect(retriesE).toHaveLength(0);
     } finally {
       fxE.close();
+    }
+  });
+
+  it('cancels aborted-input Ctrl+C cleanup without disturbing human drafts, working turns, blocked prompts, or stopped panes', () => {
+    vi.useFakeTimers();
+
+    // 1. Human typing activates Draft Shield during pre-Ctrl+C cleanup window -> zero \x03, queued B waits for Draft Shield
+    const fxHuman = createMockPtyFixture({
+      adapterId: 'agy',
+      draftWaitMs: 5_000,
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10,
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const queuedUpdates: AutomatedSendUpdate[] = [];
+      fxHuman.ptyManager.sendAutomatedMessage({
+        workspaceId: fxHuman.workspace.id,
+        paneId: fxHuman.pane.id,
+        handoffId: 'hof_cleanup_human_a',
+        taskId: 'task_a',
+        text: `ABORT_ME\n${'A'.repeat(900)}\nEND`,
+        submit: true,
+        respectDraftShield: true,
+        onUpdate: vi.fn(),
+      });
+      fxHuman.ptyManager.sendAutomatedMessage({
+        workspaceId: fxHuman.workspace.id,
+        paneId: fxHuman.pane.id,
+        handoffId: 'hof_cleanup_human_b',
+        taskId: 'task_b',
+        text: 'QUEUED_B',
+        submit: true,
+        respectDraftShield: true,
+        onUpdate: (u) => queuedUpdates.push(u),
+      });
+      vi.advanceTimersByTime(10);
+      fxHuman.ptyManager.cancelDeliveriesForTask(fxHuman.workspace.id, 'task_a', 'Task deleted');
+      expect(fxHuman.writes[fxHuman.writes.length - 1]).toBe(BRACKETED_PASTE.END);
+
+      // Human types before 40ms pre-delay elapses -> cancels cleanup before \x03
+      vi.advanceTimersByTime(15);
+      fxHuman.ptyManager.writeInput(fxHuman.pane.id, 'my manual draft', true);
+      vi.advanceTimersByTime(500);
+      expect(fxHuman.writes).not.toContain('\x03');
+      expect(fxHuman.writes[fxHuman.writes.length - 1]).toBe('my manual draft');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('waiting_draft_shield');
+    } finally {
+      fxHuman.close();
+    }
+
+    // 2. Pane transitions to working during cleanup window (or was already working) -> zero \x03
+    const fxWorking = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      fxWorking.ptyManager.sendAutomatedMessage({
+        workspaceId: fxWorking.workspace.id,
+        paneId: fxWorking.pane.id,
+        handoffId: 'hof_cleanup_work_a',
+        taskId: 'task_work',
+        text: 'Cancel while waking',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      fxWorking.ptyManager.cancelDeliveriesForTask(fxWorking.workspace.id, 'task_work', 'Task deleted');
+      vi.advanceTimersByTime(15);
+      fxWorking.ptyManager.reportStatus(fxWorking.workspace.id, fxWorking.pane.id, 'working', 'osc');
+      vi.advanceTimersByTime(300);
+      expect(fxWorking.writes).toEqual(['Cancel while waking']);
+      expect(fxWorking.writes).not.toContain('\x03');
+    } finally {
+      fxWorking.close();
+    }
+
+    // 3. Pane enters waiting_input during cleanup window -> zero \x03, queued B fails with waiting_input error
+    const fxBlocked = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const queuedUpdates: AutomatedSendUpdate[] = [];
+      fxBlocked.ptyManager.sendAutomatedMessage({
+        workspaceId: fxBlocked.workspace.id,
+        paneId: fxBlocked.pane.id,
+        handoffId: 'hof_cleanup_blk_a',
+        taskId: 'task_blk',
+        text: 'Cancel before prompt',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      fxBlocked.ptyManager.sendAutomatedMessage({
+        workspaceId: fxBlocked.workspace.id,
+        paneId: fxBlocked.pane.id,
+        handoffId: 'hof_cleanup_blk_b',
+        taskId: 'task_blk_next',
+        text: 'BLOCKED_NEXT',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => queuedUpdates.push(u),
+      });
+      fxBlocked.ptyManager.cancelDeliveriesForTask(fxBlocked.workspace.id, 'task_blk', 'Task deleted');
+      vi.advanceTimersByTime(15);
+      fxBlocked.ptyManager.reportStatus(fxBlocked.workspace.id, fxBlocked.pane.id, 'waiting_input', 'hook', 'Approve tool?');
+      vi.advanceTimersByTime(300);
+      expect(fxBlocked.writes).toEqual(['Cancel before prompt']);
+      expect(fxBlocked.writes).not.toContain('\x03');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('failed');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    } finally {
+      fxBlocked.close();
+    }
+
+    // 4. Pane stops during cleanup window -> zero \x03, queued B is cancelled cleanly
+    const fxStopped = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 0,
+    });
+    try {
+      const queuedUpdates: AutomatedSendUpdate[] = [];
+      fxStopped.ptyManager.sendAutomatedMessage({
+        workspaceId: fxStopped.workspace.id,
+        paneId: fxStopped.pane.id,
+        handoffId: 'hof_cleanup_stop_a',
+        taskId: 'task_stop',
+        text: 'Cancel before stop',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      fxStopped.ptyManager.sendAutomatedMessage({
+        workspaceId: fxStopped.workspace.id,
+        paneId: fxStopped.pane.id,
+        handoffId: 'hof_cleanup_stop_b',
+        taskId: 'task_stop_next',
+        text: 'STOPPED_NEXT',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => queuedUpdates.push(u),
+      });
+      fxStopped.ptyManager.cancelDeliveriesForTask(fxStopped.workspace.id, 'task_stop', 'Task deleted');
+      vi.advanceTimersByTime(15);
+      fxStopped.ptyManager.stopPane(fxStopped.workspace.id, fxStopped.pane.id);
+      vi.advanceTimersByTime(300);
+      expect(fxStopped.writes).toEqual(['Cancel before stop']);
+      expect(fxStopped.writes).not.toContain('\x03');
+      expect(queuedUpdates[queuedUpdates.length - 1]?.deliveryStatus).toBe('cancelled');
+    } finally {
+      fxStopped.close();
+    }
+  });
+
+  it('does not let post-Enter SIGWINCH resize redraws cancel delivery verification, while explicit OSC/hook and post-grace output still cancel it', () => {
+    vi.useFakeTimers();
+
+    // A. Post-Enter resize triggers non-echo TUI footer/prompt redraw (and OSC idle + redraw) inside grace ->
+    // verification stays armed and silent drop still triggers 1x degraded fallback
+    const retriesA: DeliveryFallbackRetryInfo[] = [];
+    const fxA = createMockPtyFixture({
+      adapterId: 'codex',
+      deliveryVerifyMs: 400,
+      resizeRedrawGraceMs: 600,
+      onDeliveryFallbackRetry: (info) => retriesA.push(info),
+    });
+    try {
+      fxA.ptyManager.reportStatus(fxA.workspace.id, fxA.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      fxA.ptyManager.sendAutomatedMessage({
+        workspaceId: fxA.workspace.id,
+        paneId: fxA.pane.id,
+        handoffId: 'hof_resize_silent_drop',
+        text: 'Line 1: implement task\nLine 2: run tests',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      // Advance past codex paste settle (~84ms) so Enter fires and verification arms
+      vi.advanceTimersByTime(100);
+      expect(fxA.writes[fxA.writes.length - 1]).toBe('\r');
+      expect(fxA.session.deliveryVerification).toBeDefined();
+
+      // Resize pane shortly after Enter -> emits SIGWINCH layout/footer redraw (non-echo text)
+      vi.advanceTimersByTime(20);
+      fxA.ptyManager.resize(fxA.pane.id, 112, 34);
+      vi.advanceTimersByTime(20);
+      fxA.emitOutput('Model: gpt-5.3-codex | 112x34 | Ready for prompt\n❯ \n');
+      expect(fxA.session.state.status).toBe('idle');
+      expect(fxA.session.deliveryVerification).toBeDefined();
+
+      // OSC idle + footer redraw inside resize grace also keeps verification armed
+      fxA.emitOutput('\x1b]7501;idle\x07Workspace ready (112x34)\n');
+      expect(fxA.session.state.status).toBe('idle');
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(retriesA).toHaveLength(0);
+
+      // Once deliveryVerifyMs expires, 1x degraded fallback fires cleanly
+      vi.advanceTimersByTime(420);
+      expect(retriesA).toHaveLength(1);
+      expect(retriesA[0]!.handoffId).toBe('hof_resize_silent_drop');
+    } finally {
+      fxA.close();
+    }
+
+    // B. Explicit OSC working or hook during post-Enter resize grace STILL clears verification immediately
+    const retriesB: DeliveryFallbackRetryInfo[] = [];
+    const fxB = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 400,
+      resizeRedrawGraceMs: 600,
+      onDeliveryFallbackRetry: (info) => retriesB.push(info),
+    });
+    try {
+      fxB.ptyManager.sendAutomatedMessage({
+        workspaceId: fxB.workspace.id,
+        paneId: fxB.pane.id,
+        handoffId: 'hof_resize_explicit_osc',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(240);
+      expect(fxB.writes[fxB.writes.length - 1]).toBe('\r');
+      fxB.ptyManager.resize(fxB.pane.id, 108, 32);
+      vi.advanceTimersByTime(20);
+      // Explicit OSC working inside resize grace cancels verification immediately
+      fxB.emitOutput('\x1b]7501;working\x07Thinking...\n');
+      expect(fxB.session.state.status).toBe('working');
+      expect(fxB.session.deliveryVerification).toBeUndefined();
+      vi.advanceTimersByTime(1_000);
+      expect(retriesB).toHaveLength(0);
+    } finally {
+      fxB.close();
+    }
+
+    // C. Substantive non-echo output AFTER resize grace expires (still inside deliveryVerifyMs) cancels verification
+    const retriesC: DeliveryFallbackRetryInfo[] = [];
+    const fxC = createMockPtyFixture({
+      adapterId: 'codex',
+      deliveryVerifyMs: 900,
+      resizeRedrawGraceMs: 300,
+      onDeliveryFallbackRetry: (info) => retriesC.push(info),
+    });
+    try {
+      fxC.ptyManager.reportStatus(fxC.workspace.id, fxC.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+      fxC.ptyManager.sendAutomatedMessage({
+        workspaceId: fxC.workspace.id,
+        paneId: fxC.pane.id,
+        handoffId: 'hof_resize_post_grace_output',
+        text: 'Line 1\nLine 2',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(100);
+      expect(fxC.writes[fxC.writes.length - 1]).toBe('\r');
+      fxC.ptyManager.resize(fxC.pane.id, 104, 30);
+      // Inside 300ms resize grace: redraw ignored, verification remains armed
+      vi.advanceTimersByTime(50);
+      fxC.emitOutput('Status bar refreshed 104x30\n');
+      expect(fxC.session.deliveryVerification).toBeDefined();
+      // Past 300ms resize grace (still inside 900ms verify window): substantive agent output clears verification
+      vi.advanceTimersByTime(300);
+      fxC.emitOutput('● Inspecting packages/daemon/src/ptyManager.ts\n');
+      expect(fxC.session.deliveryVerification).toBeUndefined();
+      expect(fxC.session.state.status).toBe('working');
+      vi.advanceTimersByTime(1_000);
+      expect(retriesC).toHaveLength(0);
+    } finally {
+      fxC.close();
     }
   });
 
