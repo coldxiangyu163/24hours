@@ -795,4 +795,136 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
       });
     }
   });
+
+  it('injects shell-escaped local paths on terminal image paste & file drop without auto-Enter and preserves plain-text paste', async () => {
+    const readClipboardAttachments = vi.fn().mockResolvedValue([
+      {
+        id: 'att_clip',
+        path: "/tmp/my shots/bob's $(id).png",
+        name: "bob's $(id).png",
+        kind: 'image' as const,
+        mimeType: 'image/png',
+        sizeBytes: 128,
+        source: 'clipboard' as const,
+      },
+    ]);
+    const droppedPaths = ['/tmp/plain.log', '/tmp/space dir/a;b.txt'];
+    const getPathForFile = vi.fn((file: File) => (file as unknown as { __localPath?: string }).__localPath ?? '');
+    const inspectAttachmentPaths = vi.fn().mockResolvedValue(
+      droppedPaths.map((p, i) => ({
+        id: `att_drop_${i}`,
+        path: p,
+        name: p.split('/').at(-1)!,
+        kind: 'file' as const,
+        sizeBytes: 64,
+        source: 'local' as const,
+      })),
+    );
+    const sendInput = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
+
+    const originalBridge = window.twentyFourHours;
+    Object.defineProperty(window, 'twentyFourHours', {
+      configurable: true,
+      value: {
+        isElectron: true,
+        platform: 'linux',
+        readClipboardAttachments,
+        getPathForFile,
+        inspectAttachmentPaths,
+      },
+    });
+
+    try {
+      await act(async () => {
+        root.render(createElement(App));
+      });
+
+      const terminalPane = item(`terminal-pane-${paneDev.id}`);
+      const wrapper = terminalPane.parentElement!;
+      const textarea = terminalPane.querySelector<HTMLTextAreaElement>('textarea')!;
+      expect(textarea).not.toBeNull();
+
+      // 1. Plain-text paste passes untouched straight through to xterm (never calls Electron clipboard IPC)
+      const textPaste = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(textPaste, 'clipboardData', {
+        value: {
+          items: [{ kind: 'string', type: 'text/plain' }],
+          files: [],
+          getData: (type: string) => (type === 'text/plain' ? 'echo hello' : ''),
+        },
+      });
+      await act(async () => {
+        textarea.dispatchEvent(textPaste);
+      });
+      expect(readClipboardAttachments).not.toHaveBeenCalled();
+      expect(sendInput).toHaveBeenLastCalledWith(paneDev.id, 'echo hello', true);
+
+      // 2. Image paste intercepts before xterm and injects POSIX-escaped local path without \r
+      const imgPaste = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(imgPaste, 'clipboardData', {
+        value: {
+          items: [{ kind: 'file', type: 'image/png' }],
+          files: [],
+          getData: () => '',
+        },
+      });
+      await act(async () => {
+        textarea.dispatchEvent(imgPaste);
+        await Promise.resolve();
+      });
+      expect(imgPaste.defaultPrevented).toBe(true);
+      expect(readClipboardAttachments).toHaveBeenCalledTimes(1);
+      expect(sendInput).toHaveBeenLastCalledWith(
+        paneDev.id,
+        "'/tmp/my shots/bob'\\''s $(id).png'",
+        true,
+      );
+      expect(sendInput.mock.lastCall?.[1]).not.toMatch(/[\r\n]/);
+
+      // 3. Non-file drag does not trigger overlay or intercept
+      const textDrag = new Event('dragenter', { bubbles: true, cancelable: true });
+      Object.defineProperty(textDrag, 'dataTransfer', {
+        value: { types: ['text/plain'], files: [] },
+      });
+      await act(async () => {
+        wrapper.dispatchEvent(textDrag);
+      });
+      expect(host.querySelector('[data-testid="terminal-drop-overlay"]')).toBeNull();
+
+      // 4. File drag shows overlay and drop injects space-separated escaped local paths (no \r)
+      const fileA = Object.assign(new File(['a'], 'plain.log'), { __localPath: droppedPaths[0] });
+      const fileB = Object.assign(new File(['b'], 'a;b.txt'), { __localPath: droppedPaths[1] });
+      const dragEnter = new Event('dragenter', { bubbles: true, cancelable: true });
+      Object.defineProperty(dragEnter, 'dataTransfer', {
+        value: { types: ['Files'], files: [fileA, fileB] },
+      });
+      await act(async () => {
+        wrapper.dispatchEvent(dragEnter);
+      });
+      expect(host.querySelector('[data-testid="terminal-drop-overlay"]')).not.toBeNull();
+
+      const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(dropEvent, 'dataTransfer', {
+        value: { types: ['Files'], files: [fileA, fileB] },
+      });
+      await act(async () => {
+        wrapper.dispatchEvent(dropEvent);
+        await Promise.resolve();
+      });
+      expect(dropEvent.defaultPrevented).toBe(true);
+      expect(host.querySelector('[data-testid="terminal-drop-overlay"]')).toBeNull();
+      expect(inspectAttachmentPaths).toHaveBeenCalledWith(droppedPaths);
+      expect(sendInput).toHaveBeenLastCalledWith(
+        paneDev.id,
+        "/tmp/plain.log '/tmp/space dir/a;b.txt'",
+        true,
+      );
+      expect(sendInput.mock.lastCall?.[1]).not.toMatch(/[\r\n]/);
+    } finally {
+      Object.defineProperty(window, 'twentyFourHours', {
+        configurable: true,
+        value: originalBridge,
+      });
+    }
+  });
 });

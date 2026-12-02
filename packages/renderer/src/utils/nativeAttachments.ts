@@ -1,7 +1,86 @@
 import type { TaskAttachment } from '@24hours/shared';
 import type { AttachmentThumbnailResult } from '../vite-env';
+import { detectRendererPlatform, type RendererPlatform } from './platform';
 
 export const MAX_CLIENT_ATTACHMENTS = 32;
+
+const SAFE_POSIX_BARE_PATH_RE = /^[A-Za-z0-9_./:@%+=,-]+$/;
+const SAFE_WINDOWS_BARE_PATH_RE = /^[A-Za-z0-9_.:\\/@+,-]+$/;
+
+/**
+ * Escapes a single local filesystem path for safe injection into an interactive
+ * terminal PTY without executing shell metacharacters or submitting newlines.
+ *
+ * - Strips `\r`, `\n`, and `\0` so dropped/pasted paths can never inject commands or Enter.
+ * - POSIX (`linux`/`darwin`): leaves strictly safe bare paths unquoted; wraps all other
+ *   paths in POSIX single quotes (`'...'` with `'` -> `'\''`), neutralizing spaces, quotes,
+ *   `$()`, backticks, globs, pipes, semicolons, and variable expansion.
+ * - Windows (`win32`): leaves strictly safe bare paths unquoted; wraps all other paths in
+ *   PowerShell literal single quotes (`'...'` with `'` -> `''`), neutralizing spaces, `$()`,
+ *   backticks, `;`, `|`, `&`, `%`, quotes, and subexpressions.
+ */
+export function escapePathForTerminalShell(
+  rawPath: string,
+  platform?: RendererPlatform,
+): string {
+  const sanitized = rawPath.replace(/[\r\n\0]+/g, '');
+  if (!sanitized) return '';
+
+  const targetPlatform = platform ?? detectRendererPlatform();
+  if (targetPlatform === 'win32') {
+    if (!sanitized.startsWith('-') && SAFE_WINDOWS_BARE_PATH_RE.test(sanitized)) {
+      return sanitized;
+    }
+    return `'${sanitized.replace(/'/g, "''")}'`;
+  }
+
+  if (!sanitized.startsWith('-') && SAFE_POSIX_BARE_PATH_RE.test(sanitized)) {
+    return sanitized;
+  }
+  return `'${sanitized.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Formats one or more local paths into a single space-separated terminal input payload.
+ * Strictly preserves local paths only and NEVER appends `\r` or `\n`.
+ */
+export function formatTerminalPathPayload(
+  paths: readonly string[],
+  platform?: RendererPlatform,
+): string {
+  return paths
+    .map((p) => escapePathForTerminalShell(p, platform))
+    .filter((p) => p.length > 0)
+    .join(' ');
+}
+
+/**
+ * Checks whether a paste event carries file or image items (as opposed to plain text).
+ */
+export function hasClipboardFileOrImage(data: ClipboardEventLike['clipboardData']): boolean {
+  if (!data) return false;
+  const items = data.items ? Array.from(data.items) : [];
+  const files = data.files ? Array.from(data.files) : [];
+  return (
+    files.length > 0 ||
+    items.some((item) => item.kind === 'file' || item.type.startsWith('image/'))
+  );
+}
+
+/**
+ * Reads clipboard image/file attachments directly via Electron native IPC
+ * (used by non-macOS `Ctrl+Shift+V` terminal paste when clipboard holds screenshots or files).
+ * Returns `[]` for plain text or when Electron bridge is unavailable.
+ */
+export async function readNativeClipboardAttachmentsDirect(): Promise<TaskAttachment[]> {
+  const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+  if (!bridge?.readClipboardAttachments) return [];
+  try {
+    return await bridge.readClipboardAttachments();
+  } catch {
+    return [];
+  }
+}
 
 const THUMBNAIL_CACHE_LIMIT = 200;
 const thumbnailCache = new Map<string, AttachmentThumbnailResult>();

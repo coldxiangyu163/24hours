@@ -10,6 +10,7 @@ import {
   type ListPanesResponse,
   type PaneRuntimeResponse,
   type WorkspaceFileContentResponse,
+  type WorkspaceFileSearchResponse,
   type WorkspaceFilesResponse,
 } from '@24hours/shared';
 import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
@@ -547,5 +548,120 @@ describe('workspace file HTTP routes', () => {
       'NOT_A_REGULAR_FILE',
     );
     if (canListDirectories) expect((await list(daemon, workspace.id)).entries).toEqual([]);
+  });
+
+  it('searches repo-wide via git ls-files with worktree scoping, cap, and traversal/symlink escape protection', async () => {
+    const { daemon, fixture, workspace, repoPath } = await setup();
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoPath });
+    mkdirSync(join(repoPath, 'packages', 'core', 'deep'), { recursive: true });
+    mkdirSync(join(repoPath, 'ignored-dir'), { recursive: true });
+    writeFileSync(join(repoPath, '.gitignore'), 'ignored-dir/\n*.secret\n');
+    writeFileSync(join(repoPath, 'packages', 'core', 'deep', 'target.ts'), 'export const a = 1;\n');
+    writeFileSync(join(repoPath, 'packages', 'core', 'target-helper.ts'), 'export const b = 2;\n');
+    writeFileSync(join(repoPath, 'ignored-dir', 'target-ignored.ts'), 'ignored\n');
+    writeFileSync(join(repoPath, 'target.secret'), 'secret\n');
+    execFileSync('git', ['add', '.gitignore', 'packages/core/deep/target.ts'], { cwd: repoPath });
+    execFileSync(
+      'git',
+      ['-c', 'user.email=test@24hours.local', '-c', 'user.name=24hours Test', 'commit', '-m', 'Initial'],
+      { cwd: repoPath },
+    );
+
+    // Untracked non-ignored file must also appear via --others --exclude-standard
+    writeFileSync(join(repoPath, 'packages', 'core', 'deep', 'target-untracked.ts'), 'untracked\n');
+
+    // Symlink escaping outside workspace root must never be returned or traversable
+    const outsideDir = join(fixture, 'outside-search');
+    mkdirSync(outsideDir);
+    writeFileSync(join(outsideDir, 'target-outside.ts'), 'outside\n');
+    if (process.platform !== 'win32') {
+      symlinkSync(join(outsideDir, 'target-outside.ts'), join(repoPath, 'target-escape-link.ts'));
+      symlinkSync(outsideDir, join(repoPath, 'escape-dir'));
+    }
+
+    const res = await get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'target' });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    const body = (await res.json()) as WorkspaceFileSearchResponse;
+    expect(body.source).toBe('git');
+    expect(body.truncated).toBe(false);
+    expect(body.matches.map((m) => m.path)).toEqual([
+      'packages/core/deep/target.ts',
+      'packages/core/target-helper.ts',
+      'packages/core/deep/target-untracked.ts',
+    ]);
+    expect(body.matches[0]).toEqual({
+      path: 'packages/core/deep/target.ts',
+      name: 'target.ts',
+      dir: 'packages/core/deep',
+    });
+
+    // Limit enforcement + truncated flag
+    const limitedRes = await get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), {
+      q: 'target',
+      limit: '2',
+    });
+    expect(limitedRes.status).toBe(200);
+    const limited = (await limitedRes.json()) as WorkspaceFileSearchResponse;
+    expect(limited.matches).toHaveLength(2);
+    expect(limited.truncated).toBe(true);
+
+    // Path traversal & invalid query rejection
+    await expectError(
+      get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'target', path: '../outside-search' }),
+      400,
+      'INVALID_PATH',
+    );
+    await expectError(
+      get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'bad\u0000query' }),
+      400,
+      'INVALID_QUERY',
+    );
+    if (process.platform !== 'win32') {
+      await expectError(
+        get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'target', path: 'escape-dir' }),
+        403,
+        'PATH_OUTSIDE_WORKSPACE',
+      );
+    }
+
+    // Pane worktree scoping
+    const pane = daemon.store.createPane(workspace.id, shellPane)!;
+    const task = daemon.store.createTask(workspace.id, { title: 'Worktree search' })!;
+    const { worktreePath, branchName } = await daemon.gitManager.ensureTaskWorktree(workspace, task);
+    daemon.ptyManager.setActiveTask(pane.id, task.id, { worktreePath, branchName });
+    writeFileSync(join(worktreePath, 'only-in-worktree.ts'), 'wt\n');
+
+    const wtRes = await get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), {
+      q: 'only-in-worktree',
+      paneId: pane.id,
+    });
+    expect(wtRes.status).toBe(200);
+    const wtBody = (await wtRes.json()) as WorkspaceFileSearchResponse;
+    expect(wtBody.paneId).toBe(pane.id);
+    expect(wtBody.rootPath).toBe(realpathSync.native(worktreePath));
+    expect(wtBody.matches.map((m) => m.path)).toEqual(['only-in-worktree.ts']);
+  });
+
+  it('falls back safely to bounded directory walk for non-git workspaces', async () => {
+    const { daemon, fixture, workspace, repoPath } = await setup();
+    mkdirSync(join(repoPath, 'nested', 'sub'), { recursive: true });
+    mkdirSync(join(repoPath, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(repoPath, 'nested', 'sub', 'walk-hit.md'), '# hi\n');
+    writeFileSync(join(repoPath, 'node_modules', 'pkg', 'walk-hit.md'), 'skip\n');
+
+    const outside = join(fixture, 'outside-walk.md');
+    writeFileSync(outside, 'outside\n');
+    if (process.platform !== 'win32') {
+      symlinkSync(outside, join(repoPath, 'walk-hit-escape.md'));
+    }
+
+    const res = await get(daemon, API_ROUTES.workspaceFilesSearch(workspace.id), { q: 'walk-hit' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as WorkspaceFileSearchResponse;
+    expect(body.source).toBe('walk');
+    expect(body.matches).toEqual([
+      { path: 'nested/sub/walk-hit.md', name: 'walk-hit.md', dir: 'nested/sub' },
+    ]);
   });
 });

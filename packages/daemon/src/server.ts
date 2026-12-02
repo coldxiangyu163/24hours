@@ -76,7 +76,7 @@ import { ShortTmpDirManager } from './shortTmpDir.js';
 import { DaemonStore } from './store.js';
 import { updateTaskWithAlerts } from './taskAlerts.js';
 import type { PaneSnapshot } from './terminalMirror.js';
-import { listWorkspaceFiles, readWorkspaceFileContent } from './workspaceFiles.js';
+import { listWorkspaceFiles, readWorkspaceFileContent, searchWorkspaceFiles } from './workspaceFiles.js';
 
 export interface DaemonServerOptions {
   host?: string;
@@ -1335,8 +1335,9 @@ export async function startDaemonServer(
       }
 
       const isFileContent = parts.length === 5 && parts[4] === 'content';
-      if (section === 'files' && method === 'GET' && (parts.length === 4 || isFileContent)) {
-        if (isFileContent) res.setHeader('Cache-Control', 'no-store');
+      const isFileSearch = parts.length === 5 && parts[4] === 'search';
+      if (section === 'files' && method === 'GET' && (parts.length === 4 || isFileContent || isFileSearch)) {
+        if (isFileContent || isFileSearch) res.setHeader('Cache-Control', 'no-store');
         const paneId = url.searchParams.get('paneId') ?? undefined;
         let rootPath = workspace.repoPath;
         if (paneId !== undefined) {
@@ -1348,6 +1349,31 @@ export async function startDaemonServer(
 
         const scope = { workspaceId, paneId, rootPath };
         const path = url.searchParams.get('path') ?? undefined;
+        if (isFileSearch) {
+          const controller = new AbortController();
+          const onClose = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.once('close', onClose);
+          try {
+            const rawLimit = url.searchParams.get('limit');
+            const parsedLimit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : undefined;
+            const response = await searchWorkspaceFiles(scope, url.searchParams.get('q') ?? undefined, {
+              path,
+              limit: parsedLimit,
+              signal: controller.signal,
+            });
+            if (!res.writableEnded) {
+              sendJson(res, 200, response, corsHeaders);
+            }
+          } catch (err) {
+            if (controller.signal.aborted) return;
+            throw err;
+          } finally {
+            req.off('close', onClose);
+          }
+          return;
+        }
         const response = isFileContent
           ? await readWorkspaceFileContent(scope, path, Number(url.searchParams.get('maxBytes')))
           : await listWorkspaceFiles(scope, path, Number(url.searchParams.get('maxEntries')));

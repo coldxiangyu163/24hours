@@ -27,7 +27,9 @@ import { DaemonConnectionSection } from '../src/components/settings/DaemonConnec
 import { useAppStore } from '../src/store/appStore';
 import {
   clearAttachmentThumbnailCache,
+  escapePathForTerminalShell,
   formatAttachmentSize,
+  formatTerminalPathPayload,
   inspectDroppedNativeAttachments,
   mergeAttachments,
   readNativeAttachmentsOnPaste,
@@ -228,5 +230,37 @@ describe('Desktop-native attachments & desktop-only UI', () => {
     expect(daemonHtml).toContain('Daemon API 端点');
     expect(daemonHtml).not.toContain('data-testid="copy-auth-url"');
     expect(daemonHtml).not.toContain('Web 界面');
+  });
+
+  it('escapes local paths safely across POSIX and Windows shells against spaces, quotes, and command injection', () => {
+    // POSIX: safe bare paths remain readable; spaces/quotes/metacharacters use POSIX single quotes
+    expect(escapePathForTerminalShell('/tmp/clip-01.png', 'linux')).toBe('/tmp/clip-01.png');
+    expect(escapePathForTerminalShell('/Users/dev/My Shots/screen 1.png', 'darwin')).toBe(
+      "'/Users/dev/My Shots/screen 1.png'",
+    );
+    expect(escapePathForTerminalShell("/tmp/bob's $(rm -rf /); `id`.png", 'linux')).toBe(
+      "'/tmp/bob'\\''s $(rm -rf /); `id`.png'",
+    );
+    expect(escapePathForTerminalShell('-leading-dash.txt', 'linux')).toBe("'-leading-dash.txt'");
+    // Newlines / carriage returns / NUL bytes are stripped so payloads never submit commands
+    expect(escapePathForTerminalShell('/tmp/a\r\nrm -rf /\0.png', 'linux')).toBe(
+      "'/tmp/arm -rf /.png'",
+    );
+
+    // Windows: safe bare paths remain readable; spaces/metacharacters use PowerShell literal single quotes
+    expect(escapePathForTerminalShell('C:\\Users\\dev\\clip-01.png', 'win32')).toBe(
+      'C:\\Users\\dev\\clip-01.png',
+    );
+    expect(escapePathForTerminalShell("C:\\Users\\O'Brien\\My Shot $(calc); dir.png", 'win32')).toBe(
+      "'C:\\Users\\O''Brien\\My Shot $(calc); dir.png'",
+    );
+
+    const payload = formatTerminalPathPayload(
+      ['/tmp/a.png', '/tmp/with space/b;c.png'],
+      'linux',
+    );
+    expect(payload).toBe("/tmp/a.png '/tmp/with space/b;c.png'");
+    expect(payload).not.toContain('\r');
+    expect(payload).not.toContain('\n');
   });
 });

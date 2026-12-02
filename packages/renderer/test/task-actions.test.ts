@@ -952,4 +952,92 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Draft Title Kept');
     expect(byId<HTMLTextAreaElement>('drawer-desc-input').value).toBe('Draft Desc Kept');
   });
+
+  it('displays exact HEAD / Verify / Review SHA trust strip and runs inline Run Verify in MergeGateCard', async () => {
+    const oldSha = '1111111111111111111111111111111111111111';
+    const headSha = '2222222222222222222222222222222222222222';
+    const targetSha = '3333333333333333333333333333333333333333';
+
+    const task: Task = {
+      ...makeTask('sha-trust', source.id, 'review'),
+      branchName: '24h/sha-trust',
+      verifiedSha: oldSha,
+      reviewedSha: undefined,
+    };
+
+    const stalePreview: MergePreview = {
+      taskId: task.id,
+      workspaceId: source.id,
+      sourceBranch: task.branchName!,
+      targetBranch: 'main',
+      worktreePath: '/tmp/sha-trust',
+      headSha,
+      targetSha,
+      shaMatchesVerification: false,
+      shaMatchesReview: false,
+      verificationOptional: false,
+      canMerge: false,
+      hasWorktreeChanges: false,
+      hasMainRepoChanges: false,
+      aheadCount: 1,
+      behindCount: 0,
+      canFastForward: false,
+      conflictFiles: [],
+      mergeAuthority: 'human',
+      diffStat: '1 file changed',
+      filesChanged: ['a.ts'],
+      warnings: [],
+    };
+    const alignedPreview: MergePreview = {
+      ...stalePreview,
+      shaMatchesVerification: true,
+      canMerge: true,
+    };
+
+    const getPreview = vi.spyOn(apiClient, 'getMergePreview')
+      .mockResolvedValueOnce({ preview: stalePreview })
+      .mockResolvedValue({ preview: alignedPreview });
+
+    const updatedTask: Task = {
+      ...task,
+      verifiedSha: headSha,
+      updatedAt: '2026-01-01T00:05:00.000Z',
+    };
+    const verifyTask = vi.spyOn(apiClient, 'verifyTask').mockResolvedValue({
+      task: updatedTask,
+      result: {
+        passed: true,
+        headSha,
+        ranAt: '2026-01-01T00:05:00.000Z',
+        totalDurationMs: 120,
+        steps: [{ name: 'typecheck', command: 'pnpm typecheck', exitCode: 0, passed: true, durationMs: 120, outputTail: 'ok' }],
+      },
+    });
+
+    await act(() => useAppStore.setState({ tasks: [task] }));
+    await click(card(task));
+    await act(async () => {
+      byId('drawer-tab-changes').click();
+      await Promise.resolve();
+    });
+
+    // Verify persistent SHA trust strip shows HEAD, stale Verify, and missing Review
+    expect(byId('merge-sha-trust-strip')).toBeTruthy();
+    expect(byId('merge-trust-head').textContent).toContain(headSha.slice(0, 7));
+    expect(byId('merge-trust-verify').getAttribute('data-status')).toBe('stale');
+    expect(byId('merge-trust-verify').textContent).toContain(oldSha.slice(0, 7));
+    expect(byId('merge-trust-review').getAttribute('data-status')).toBe('missing');
+
+    // Click inline Run Verify right inside MergeGateCard -> updates store + refreshes preview
+    await act(async () => {
+      byId('merge-run-verify-btn').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(verifyTask).toHaveBeenCalledExactlyOnceWith(source.id, task.id);
+    expect(getPreview.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(byId('merge-trust-verify').getAttribute('data-status')).toBe('aligned');
+    expect(byId('merge-trust-verify').textContent).toContain(headSha.slice(0, 7));
+    expect(useAppStore.getState().tasks.find((item) => item.id === task.id)?.verifiedSha).toBe(headSha);
+  });
 });

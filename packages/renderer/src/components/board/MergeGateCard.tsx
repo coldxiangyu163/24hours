@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,6 +11,7 @@ import {
   GitMerge,
   Loader2,
   Lock,
+  Play,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -41,6 +42,62 @@ export interface MergePreviewSummary {
   canMerge: boolean;
   isMerged: boolean;
 }
+
+export type ShaBindingStatus = 'aligned' | 'stale' | 'missing' | 'optional' | 'pending';
+
+/**
+ * Computes exact SHA binding alignment for the MergeGate trust strip (`HEAD` vs `Verify`/`Review`).
+ */
+export function resolveShaBindingStatus(opts: {
+  headSha?: string | null;
+  boundSha?: string | null;
+  backendAligned?: boolean;
+  optional?: boolean;
+}): ShaBindingStatus {
+  const bound = opts.boundSha?.trim() || '';
+  const head = opts.headSha?.trim() || '';
+  if (!bound) {
+    return opts.optional ? 'optional' : 'missing';
+  }
+  if (typeof opts.backendAligned === 'boolean') {
+    return opts.backendAligned ? 'aligned' : 'stale';
+  }
+  if (head) {
+    return bound === head ? 'aligned' : 'stale';
+  }
+  return 'pending';
+}
+
+const SHA_STATUS_STYLES: Record<
+  ShaBindingStatus,
+  { labelKey: TranslationKey; badgeClass: string; shaClass: string }
+> = {
+  aligned: {
+    labelKey: 'board.merge.trustStrip.aligned',
+    badgeClass: 'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-400',
+    shaClass: 'text-emerald-700 dark:text-emerald-300',
+  },
+  stale: {
+    labelKey: 'board.merge.trustStrip.stale',
+    badgeClass: 'bg-amber-500/[0.14] text-amber-700 dark:text-amber-300',
+    shaClass: 'text-amber-700 dark:text-amber-300',
+  },
+  missing: {
+    labelKey: 'board.merge.trustStrip.missing',
+    badgeClass: 'bg-[var(--bg-elevated)] text-[var(--text-muted)]',
+    shaClass: 'text-[var(--text-faint)]',
+  },
+  optional: {
+    labelKey: 'board.merge.trustStrip.optional',
+    badgeClass: 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400',
+    shaClass: 'text-[var(--text-muted)]',
+  },
+  pending: {
+    labelKey: 'board.merge.trustStrip.pending',
+    badgeClass: 'bg-[var(--bg-elevated)] text-[var(--text-muted)]',
+    shaClass: 'text-[var(--text-secondary)]',
+  },
+};
 
 interface MergeGateCardProps {
   workspaceId: string;
@@ -376,6 +433,26 @@ export function MergeGateCard({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [merging, setMerging] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifiedTaskOverride, setVerifiedTaskOverride] = useState<Task | null>(null);
+
+  const mountedRef = useRef(true);
+  const currentTaskIdRef = useRef(task.id);
+  currentTaskIdRef.current = task.id;
+  const previewSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setVerifiedTaskOverride(null);
+  }, [task.id, task.verifiedSha, task.reviewedSha, task.updatedAt]);
+
+  const effectiveTask =
+    verifiedTaskOverride && verifiedTaskOverride.id === task.id ? verifiedTaskOverride : task;
 
   // Inline diff viewer state
   const [wrapLines, setWrapLines] = useState(false);
@@ -397,7 +474,7 @@ export function MergeGateCard({
   const { copied: copiedSha, copy: copySha } = useCopyFeedback(2000);
 
   const { isUnbranchedInbox, isAlreadyMerged, shouldLoadPreview } =
-    getMergeGateDisplayState(task);
+    getMergeGateDisplayState(effectiveTask);
 
   const resetDiffState = useCallback(() => {
     setExpandedFiles({});
@@ -413,10 +490,12 @@ export function MergeGateCard({
     setAllowUnverified(false);
     setConfirmOpen(false);
     setOptionsOpen(false);
+    setVerifying(false);
     resetDiffState();
   }, [task.id, resetDiffState]);
 
   const loadPreview = useCallback(async () => {
+    const seq = ++previewSeqRef.current;
     if (!shouldLoadPreview) {
       setPreview(null);
       setPreviewError(null);
@@ -436,6 +515,7 @@ export function MergeGateCard({
     resetDiffState();
     try {
       const { preview: data } = await apiClient.getMergePreview(workspaceId, task.id);
+      if (!mountedRef.current || previewSeqRef.current !== seq) return;
       setPreview(data);
       if (data.pendingFinalizationStrategy) setStrategy(data.pendingFinalizationStrategy);
       onPreviewSummary?.({
@@ -444,6 +524,7 @@ export function MergeGateCard({
         isMerged: false,
       });
     } catch (err) {
+      if (!mountedRef.current || previewSeqRef.current !== seq) return;
       setPreview(null);
       onPreviewSummary?.(null);
       setPreviewError(
@@ -454,7 +535,9 @@ export function MergeGateCard({
             : t('board.merge.error.previewLoad'),
       );
     } finally {
-      setLoading(false);
+      if (mountedRef.current && previewSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [workspaceId, task.id, shouldLoadPreview, isAlreadyMerged, resetDiffState, onPreviewSummary, t]);
 
@@ -607,6 +690,43 @@ export function MergeGateCard({
     }
   };
 
+  const handleRunVerify = async () => {
+    if (!shouldLoadPreview || isAlreadyMerged || verifying || merging) return;
+    const targetTaskId = task.id;
+    setVerifying(true);
+    try {
+      const res = await apiClient.verifyTask(workspaceId, targetTaskId);
+      if (!mountedRef.current) return;
+      useAppStore.setState((s) => ({
+        tasks: s.tasks.map((item) => (item.id === res.task.id ? res.task : item)),
+      }));
+      if (currentTaskIdRef.current !== targetTaskId) return;
+      setVerifiedTaskOverride(res.task);
+      pushToast({
+        title: res.result.passed
+          ? t('board.drawer.toast.verifyPassed')
+          : t('board.drawer.toast.verifyFailed'),
+        description: t('board.drawer.toast.verifyBoundDesc', {
+          sha: shortSha(res.result.headSha),
+          count: res.result.steps.length,
+        }),
+        tone: res.result.passed ? 'success' : 'error',
+      });
+      await loadPreview();
+    } catch (err) {
+      if (!mountedRef.current || currentTaskIdRef.current !== targetTaskId) return;
+      pushToast({
+        title: t('board.drawer.toast.verifyError'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error',
+      });
+    } finally {
+      if (mountedRef.current && currentTaskIdRef.current === targetTaskId) {
+        setVerifying(false);
+      }
+    }
+  };
+
   const effectiveMergeAuthority: MergeAuthority =
     preview?.mergeAuthority ?? activeWorkspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
   const authorityMeta =
@@ -650,10 +770,25 @@ export function MergeGateCard({
       preview.filesChanged.every((f) => Boolean(expandedFiles[f.path]))
     : false;
 
+  const trustHeadSha = preview?.headSha || (isAlreadyMerged ? effectiveTask.mergedSha : undefined) || '';
+  const verifyStatus = resolveShaBindingStatus({
+    headSha: trustHeadSha,
+    boundSha: effectiveTask.verifiedSha,
+    backendAligned: preview ? preview.shaMatchesVerification : undefined,
+    optional: preview?.verificationOptional,
+  });
+  const reviewStatus = resolveShaBindingStatus({
+    headSha: trustHeadSha,
+    boundSha: effectiveTask.reviewedSha,
+    backendAligned: preview ? preview.shaMatchesReview : undefined,
+  });
+  const verifyStyle = SHA_STATUS_STYLES[verifyStatus];
+  const reviewStyle = SHA_STATUS_STYLES[reviewStatus];
+
   return (
     <section data-testid="merge-gate-card" className="flex min-h-full flex-col">
-      {/* Compact Gate Summary Header */}
-      <div className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/40 px-5 py-3">
+      {/* Compact Gate Summary Header (sticky so SHA trust strip stays visible while inspecting diffs) */}
+      <div className="sticky top-0 z-10 shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3">
         {/* Row 1: Branch Arrow + Ahead/Behind + Copyable SHA + Refresh | Policy Tags */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -733,6 +868,82 @@ export function MergeGateCard({
               <span>{authorityLabel}</span>
             </span>
           </div>
+        </div>
+
+        {/* Persistent SHA Trust Strip: exact HEAD vs Verify vs Review comparison + inline Run Verify */}
+        <div
+          data-testid="merge-sha-trust-strip"
+          aria-label={t('board.merge.trustStrip.ariaLabel')}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-2.5 py-1.5 text-[0.6875rem]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <div
+              data-testid="merge-trust-head"
+              title={trustHeadSha || undefined}
+              className="inline-flex items-center gap-1.5"
+            >
+              <span className="font-medium text-[var(--text-muted)]">
+                {t('board.merge.trustStrip.head')}
+              </span>
+              <code className="font-mono-code tabular-nums font-semibold text-[var(--text-primary)]">
+                {trustHeadSha ? shortSha(trustHeadSha) : '—'}
+              </code>
+            </div>
+
+            <div
+              data-testid="merge-trust-verify"
+              data-status={verifyStatus}
+              title={effectiveTask.verifiedSha || undefined}
+              className="inline-flex items-center gap-1.5"
+            >
+              <span className="font-medium text-[var(--text-muted)]">
+                {t('board.merge.trustStrip.verify')}
+              </span>
+              <code className={`font-mono-code tabular-nums font-semibold ${verifyStyle.shaClass}`}>
+                {effectiveTask.verifiedSha ? shortSha(effectiveTask.verifiedSha) : '—'}
+              </code>
+              <span className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${verifyStyle.badgeClass}`}>
+                {t(verifyStyle.labelKey)}
+              </span>
+            </div>
+
+            <div
+              data-testid="merge-trust-review"
+              data-status={reviewStatus}
+              title={effectiveTask.reviewedSha || undefined}
+              className="inline-flex items-center gap-1.5"
+            >
+              <span className="font-medium text-[var(--text-muted)]">
+                {t('board.merge.trustStrip.review')}
+              </span>
+              <code className={`font-mono-code tabular-nums font-semibold ${reviewStyle.shaClass}`}>
+                {effectiveTask.reviewedSha ? shortSha(effectiveTask.reviewedSha) : '—'}
+              </code>
+              <span className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${reviewStyle.badgeClass}`}>
+                {t(reviewStyle.labelKey)}
+              </span>
+            </div>
+          </div>
+
+          {shouldLoadPreview && !isAlreadyMerged && (
+            <button
+              type="button"
+              data-testid="merge-run-verify-btn"
+              disabled={verifying || merging}
+              onClick={() => void handleRunVerify()}
+              title={t('board.merge.trustStrip.runVerifyTitle')}
+              className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {verifying ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-3 w-3 text-[var(--accent-fg)]" aria-hidden="true" />
+              )}
+              <span>
+                {verifying ? t('board.drawer.action.verifying') : t('board.drawer.action.runVerify')}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Row 2: Compact Check Pills (when preview is loaded) */}

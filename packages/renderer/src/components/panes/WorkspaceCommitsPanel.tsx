@@ -17,9 +17,15 @@ import {
   type WorkspaceGitCommitSummary,
 } from '@24hours/shared';
 import { ApiClientError, apiClient } from '../../api/client';
+import { wsClient } from '../../api/ws';
 import { useI18n, type Locale } from '../../i18n';
 import { formatRelativeTime, shortSha } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
+import {
+  COMPANION_AUTO_REFRESH_COALESCE_MS,
+  COMPANION_AUTO_REFRESH_THROTTLE_MS,
+  isCompanionRefreshEvent,
+} from './companionRefresh';
 import { GitDiffFileList } from './GitDiffFileList';
 
 const FOCUS =
@@ -114,9 +120,28 @@ function WorkspaceCommitsScope({
   const fileAbortsRef = useRef(new Map<string, AbortController>());
   const fileSeqRef = useRef(new Map<string, number>());
 
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const commitsRef = useRef(commits);
+  commitsRef.current = commits;
+  const selectedCommitRef = useRef(selectedCommit);
+  selectedCommitRef.current = selectedCommit;
+  const pendingAutoRefreshRef = useRef(false);
+  const autoRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastRefreshAtRef = useRef(0);
+  const scheduleAutoRefreshRef = useRef<() => void>(() => {});
+
   const backBtnRef = useRef<HTMLButtonElement>(null);
   const selectedCommitBtnRef = useRef<HTMLButtonElement>(null);
   const wasViewingDetailRef = useRef(false);
+
+  const clearAutoRefreshTimer = useCallback(() => {
+    if (autoRefreshTimerRef.current !== null) {
+      clearTimeout(autoRefreshTimerRef.current);
+      autoRefreshTimerRef.current = null;
+    }
+  }, []);
 
   const abortList = useCallback(() => {
     listAbortRef.current?.abort();
@@ -136,26 +161,46 @@ function WorkspaceCommitsScope({
     abortFiles();
   }, [abortFiles]);
 
-  useEffect(() => () => {
-    abortList();
-    abortDetail();
-  }, [abortList, abortDetail]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
+      abortList();
+      abortDetail();
+    };
+  }, [abortList, abortDetail, clearAutoRefreshTimer]);
 
   const loadCommits = useCallback(
     async (
       targetScope: WorkspaceGitCommitsScope,
-      opts: { append?: boolean; skip?: number; expectedHeadSha?: string } = {},
+      opts: { append?: boolean; skip?: number; expectedHeadSha?: string; silent?: boolean } = {},
     ) => {
       const append = Boolean(opts.append);
+      const silent = Boolean(opts.silent);
       const skip = opts.skip ?? 0;
       const expectedHeadSha = opts.expectedHeadSha ?? baselineHeadShaRef.current;
 
-      abortList();
+      if (silent && listAbortRef.current !== null) {
+        // Never abort or overwrite an active commits/pagination request.
+        pendingAutoRefreshRef.current = true;
+        return;
+      }
+
+      if (!silent) {
+        clearAutoRefreshTimer();
+        pendingAutoRefreshRef.current = false;
+        abortList();
+      }
+
       const controller = new AbortController();
       listAbortRef.current = controller;
+      lastRefreshAtRef.current = Date.now();
       const seq = ++listSeqRef.current;
 
       const isCurrent = () =>
+        mountedRef.current &&
         listSeqRef.current === seq &&
         listAbortRef.current === controller &&
         !controller.signal.aborted;
@@ -163,7 +208,7 @@ function WorkspaceCommitsScope({
       if (append) {
         setLoadingMore(true);
         setLoadMoreError(null);
-      } else {
+      } else if (!silent) {
         setListLoading(true);
         setLoadingMore(false);
         setListError(null);
@@ -181,7 +226,7 @@ function WorkspaceCommitsScope({
         if (!isCurrent()) return;
         if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.scope !== targetScope) {
           if (append) setLoadMoreError(t('panes.commits.loadMoreError'));
-          else setListError(t('panes.commits.loadError'));
+          else if (!silent || commitsRef.current.length === 0) setListError(t('panes.commits.loadError'));
           return;
         }
 
@@ -197,11 +242,28 @@ function WorkspaceCommitsScope({
         }
 
         const { commits: pageCommits, ...meta } = res;
+        const prevHeadSha = baselineHeadShaRef.current;
         if (!append) {
           baselineHeadShaRef.current = res.headSha;
         }
-        setCommitsMeta(meta);
-        setCommits((prev) => (append ? mergeUniqueCommits(prev, pageCommits) : pageCommits));
+        const keepPaginatedTail =
+          silent &&
+          !append &&
+          commitsRef.current.length > DEFAULT_GIT_COMMITS_LIMIT &&
+          Boolean(prevHeadSha) &&
+          res.headSha === prevHeadSha;
+
+        if (!keepPaginatedTail) {
+          setCommitsMeta(meta);
+        }
+        setListError(null);
+        setCommits((prev) =>
+          append
+            ? mergeUniqueCommits(prev, pageCommits)
+            : keepPaginatedTail
+              ? mergeUniqueCommits(pageCommits, prev)
+              : pageCommits,
+        );
       } catch (err) {
         if (!isCurrent() || isAbortError(err)) return;
         const msg = err instanceof ApiClientError && err.message
@@ -210,21 +272,65 @@ function WorkspaceCommitsScope({
             ? t('panes.commits.loadMoreError')
             : t('panes.commits.loadError');
         if (append) setLoadMoreError(msg);
-        else setListError(msg);
+        else if (!silent || commitsRef.current.length === 0) setListError(msg);
       } finally {
         if (isCurrent()) {
           listAbortRef.current = null;
-          setListLoading(false);
-          setLoadingMore(false);
+          if (!silent) {
+            setListLoading(false);
+            setLoadingMore(false);
+          }
+          if (pendingAutoRefreshRef.current && !selectedCommitRef.current) {
+            pendingAutoRefreshRef.current = false;
+            scheduleAutoRefreshRef.current();
+          }
         }
       }
     },
-    [abortList, paneId, t, workspaceId],
+    [abortList, clearAutoRefreshTimer, paneId, t, workspaceId],
   );
+
+  const scheduleAutoRefresh = useCallback(() => {
+    if (!mountedRef.current || !workspaceId) return;
+    if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
+      pendingAutoRefreshRef.current = true;
+      return;
+    }
+    if (autoRefreshTimerRef.current !== null) return;
+    const elapsed = Date.now() - lastRefreshAtRef.current;
+    const delay = Math.max(
+      COMPANION_AUTO_REFRESH_COALESCE_MS,
+      COMPANION_AUTO_REFRESH_THROTTLE_MS - elapsed,
+    );
+    autoRefreshTimerRef.current = setTimeout(() => {
+      autoRefreshTimerRef.current = null;
+      if (!mountedRef.current || selectedCommitRef.current !== null) return;
+      if (listAbortRef.current !== null) {
+        pendingAutoRefreshRef.current = true;
+        return;
+      }
+      void loadCommits(scopeRef.current, { append: false, skip: 0, silent: true });
+    }, delay);
+  }, [loadCommits, workspaceId]);
+  scheduleAutoRefreshRef.current = scheduleAutoRefresh;
 
   useEffect(() => {
     void loadCommits(scope, { append: false, skip: 0 });
   }, [loadCommits, scope]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    const unsubscribe = wsClient.onEvent((event) => {
+      if (isCompanionRefreshEvent(event, workspaceId)) {
+        scheduleAutoRefresh();
+      }
+    });
+    return () => {
+      unsubscribe();
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
+    };
+  }, [clearAutoRefreshTimer, scheduleAutoRefresh, workspaceId]);
 
   const loadCommitDetail = useCallback(
     async (commit: WorkspaceGitCommitSummary) => {
@@ -292,6 +398,7 @@ function WorkspaceCommitsScope({
 
   const closeDetail = useCallback(() => {
     abortDetail();
+    selectedCommitRef.current = null;
     setSelectedCommit(null);
     setDetail(null);
     setDetailError(null);
@@ -302,6 +409,10 @@ function WorkspaceCommitsScope({
     setFileErrors({});
     setFileTruncated({});
     setFileUnavailable({});
+    if (pendingAutoRefreshRef.current) {
+      pendingAutoRefreshRef.current = false;
+      scheduleAutoRefreshRef.current();
+    }
   }, [abortDetail]);
 
   const selectedSha = selectedCommit?.sha;

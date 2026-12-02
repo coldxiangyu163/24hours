@@ -8,8 +8,11 @@ import {
   type WorkspaceGitCommitDetailResponse,
   type WorkspaceGitCommitsResponse,
   type WorkspaceGitCommitSummary,
+  type WsServerEvent,
 } from '@24hours/shared';
 import { ApiClientError, apiClient, DaemonApiClient } from '../src/api/client';
+import { wsClient } from '../src/api/ws';
+import { COMPANION_AUTO_REFRESH_THROTTLE_MS } from '../src/components/panes/companionRefresh';
 import { WorkspaceCommitsPanel } from '../src/components/panes/WorkspaceCommitsPanel';
 import { useAppStore } from '../src/store/appStore';
 
@@ -665,5 +668,68 @@ describe('WorkspaceCommitsPanel', () => {
     });
     expect(get('commit-file-truncated-only').textContent).toContain('truncated');
     expect(get('commit-file-huge.json').textContent).not.toContain('No diff hunks');
+  });
+
+  it('auto-refreshes commit history on throttled WS events without clobbering in-flight requests and cleans up on unmount', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: WsServerEvent) => void>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+
+    const initialCommit = makeCommit({ sha: sha2, subject: 'Initial commit' });
+    const latestCommit = makeCommit({ sha: sha1, subject: 'Fresh landed commit' });
+    const pendingRefresh = Promise.withResolvers<WorkspaceGitCommitsResponse>();
+
+    listCommits
+      .mockResolvedValueOnce(makeCommitsPage([initialCommit]))
+      .mockReturnValueOnce(pendingRefresh.promise)
+      .mockResolvedValueOnce(makeCommitsPage([latestCommit, initialCommit]));
+
+    try {
+      await render();
+      expect(listCommits).toHaveBeenCalledTimes(1);
+      expect(get(`commit-item-${sha2}`).textContent).toContain('Initial commit');
+
+      const emit = (event: WsServerEvent) => {
+        for (const listener of listeners) listener(event);
+      };
+
+      // Burst of events coalesces to 1 throttled refresh
+      act(() => {
+        emit({ type: 'board:updated', workspaceId: panel.workspaceId, reason: 'task_merged', ts: timestamp });
+        emit({ type: 'board:updated', workspaceId: panel.workspaceId, reason: 'task_updated', ts: timestamp });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(listCommits).toHaveBeenCalledTimes(2);
+      const inFlightSignal = listCommits.mock.calls[1]?.[1]?.signal;
+      expect(inFlightSignal?.aborted).toBe(false);
+
+      // Event during in-flight fetch never aborts it; schedules trailing refresh after completion
+      act(() => {
+        emit({ type: 'board:updated', workspaceId: panel.workspaceId, reason: 'task_merged', ts: timestamp });
+      });
+      expect(inFlightSignal?.aborted).toBe(false);
+      expect(listCommits).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        pendingRefresh.resolve(makeCommitsPage([initialCommit]));
+        await Promise.resolve();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS); });
+      expect(listCommits).toHaveBeenCalledTimes(3);
+      expect(get(`commit-item-${sha1}`).textContent).toContain('Fresh landed commit');
+
+      // Queue another refresh then unmount -> timer cleared, no stale fetch fires
+      act(() => {
+        emit({ type: 'board:updated', workspaceId: panel.workspaceId, reason: 'task_merged', ts: timestamp });
+      });
+      await act(async () => { root.render(null); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_AUTO_REFRESH_THROTTLE_MS * 2); });
+      expect(listCommits).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

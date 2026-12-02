@@ -2,7 +2,12 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkspaceFileContentResponse, WorkspaceFileEntry, WorkspaceFilesResponse } from '@24hours/shared';
+import type {
+  WorkspaceFileContentResponse,
+  WorkspaceFileEntry,
+  WorkspaceFileSearchResponse,
+  WorkspaceFilesResponse,
+} from '@24hours/shared';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { WorkspaceFilesPanel } from '../src/components/panes/WorkspaceFilesPanel';
 import { useAppStore } from '../src/store/appStore';
@@ -426,5 +431,77 @@ describe('WorkspaceFilesPanel', () => {
       file.resolve(preview('file.txt', 'late'));
     });
     expect(host.childElementCount).toBe(0);
+  });
+
+  it('searches across the repository via searchWorkspaceFiles, opens deep matches directly, and aborts superseded queries', async () => {
+    vi.useFakeTimers();
+    const firstSearch = Promise.withResolvers<WorkspaceFileSearchResponse>();
+    const search = vi.spyOn(apiClient, 'searchWorkspaceFiles')
+      .mockReturnValueOnce(firstSearch.promise)
+      .mockResolvedValueOnce({
+        ...scope,
+        query: 'ptyManager',
+        matches: [{ path: 'packages/daemon/src/ptyManager.ts', name: 'ptyManager.ts', dir: 'packages/daemon/src' }],
+        truncated: false,
+        source: 'git',
+        generatedAt: timestamp,
+      });
+
+    list.mockResolvedValueOnce(listing('', [entry('packages', 'directory'), entry('README.md')]));
+    read.mockResolvedValueOnce(preview('packages/daemon/src/ptyManager.ts', 'export class PtyManager {}'));
+
+    try {
+      await render();
+      // Folder `packages` is NEVER expanded manually
+      expect(get(entryId, 'packages').getAttribute('aria-expanded')).toBe('false');
+
+      await filter('pty');
+      await act(async () => { await vi.advanceTimersByTimeAsync(160); });
+      expect(search).toHaveBeenCalledTimes(1);
+      const firstSignal = search.mock.calls[0]?.[1]?.signal;
+      expect(firstSignal?.aborted).toBe(false);
+
+      // Typing a newer query aborts the in-flight older search
+      await filter('ptyManager');
+      expect(firstSignal?.aborted).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(160); });
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(search).toHaveBeenLastCalledWith('work', {
+        q: 'ptyManager',
+        paneId: 'dev',
+        limit: 100,
+        signal: expect.any(AbortSignal),
+      });
+
+      // Stale response resolving late must be ignored
+      await act(async () => {
+        firstSearch.resolve({
+          ...scope,
+          query: 'pty',
+          matches: [{ path: 'stale/pty.ts', name: 'pty.ts', dir: 'stale' }],
+          truncated: false,
+          source: 'git',
+          generatedAt: timestamp,
+        });
+        await Promise.resolve();
+      });
+
+      expect(query('workspace-files-search-result', 'stale/pty.ts')).toBeNull();
+      const hit = get('workspace-files-search-result', 'packages/daemon/src/ptyManager.ts');
+      expect(hit.textContent).toContain('ptyManager.ts');
+      expect(hit.textContent).toContain('packages/daemon/src');
+
+      // Clicking search result previews the unexpanded file directly
+      await click('workspace-files-search-result', 'packages/daemon/src/ptyManager.ts');
+      expect(read).toHaveBeenCalledExactlyOnceWith('work', {
+        path: 'packages/daemon/src/ptyManager.ts',
+        paneId: 'dev',
+        maxBytes: 131_072,
+        signal: expect.any(AbortSignal),
+      });
+      expect(get('workspace-file-code-text').textContent).toBe('export class PtyManager {}');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
