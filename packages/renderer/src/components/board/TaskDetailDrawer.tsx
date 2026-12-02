@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type ClipboardEvent } from 'react';
+import { useState, useEffect, useCallback, useRef, type ClipboardEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -332,13 +332,27 @@ export function TaskDetailDrawer({
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId) ?? null;
   const headerTargetPane = resolveTaskTargetPane(task, panes);
 
+  // Sync each editable field independently so updating a single field (e.g. conclusion or
+  // status) never clobbers unsaved drafts in other fields.
   useEffect(() => {
     setTitle(task.title);
+  }, [task.id, task.title]);
+
+  useEffect(() => {
     setDescription(task.description);
+  }, [task.id, task.description]);
+
+  useEffect(() => {
     setConclusionInput(task.conclusion ?? '');
+  }, [task.id, task.conclusion]);
+
+  useEffect(() => {
     setPriority(task.priority);
+  }, [task.id, task.priority]);
+
+  useEffect(() => {
     setStatus(task.status);
-  }, [task.id, task.title, task.description, task.conclusion, task.priority, task.status]);
+  }, [task.id, task.status]);
 
   // Context-smart tab selection when switching tasks
   useEffect(() => {
@@ -398,6 +412,7 @@ export function TaskDetailDrawer({
   }, [loadDetail, task.updatedAt]);
 
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const suppressConclusionBlurSaveRef = useRef(false);
 
   const isDirty = title.trim() !== task.title || description !== task.description;
   const savedConclusion = task.conclusion ?? '';
@@ -406,6 +421,7 @@ export function TaskDetailDrawer({
 
   const requestClose = useCallback(() => {
     if (hasUnsavedChanges) {
+      suppressConclusionBlurSaveRef.current = true;
       setConfirmDiscardOpen(true);
     } else {
       onClose();
@@ -413,6 +429,7 @@ export function TaskDetailDrawer({
   }, [hasUnsavedChanges, onClose]);
 
   useEffect(() => {
+    suppressConclusionBlurSaveRef.current = false;
     setConfirmDiscardOpen(false);
   }, [task.id]);
 
@@ -740,8 +757,18 @@ export function TaskDetailDrawer({
           ? 'inset-x-0 bottom-0 win-drawer-overlay-offset'
           : 'inset-0'
       }`}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget && hasUnsavedChanges) {
+          suppressConclusionBlurSaveRef.current = true;
+        }
+      }}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) requestClose();
+        if (e.target === e.currentTarget) {
+          if (hasUnsavedChanges) {
+            suppressConclusionBlurSaveRef.current = true;
+          }
+          requestClose();
+        }
       }}
     >
       <aside
@@ -877,6 +904,12 @@ export function TaskDetailDrawer({
             <button
               type="button"
               data-testid="close-task-drawer"
+              onPointerDown={() => {
+                if (hasUnsavedChanges) suppressConclusionBlurSaveRef.current = true;
+              }}
+              onMouseDown={() => {
+                if (hasUnsavedChanges) suppressConclusionBlurSaveRef.current = true;
+              }}
               onClick={requestClose}
               aria-label={t('board.drawer.closeAria')}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1089,16 +1122,22 @@ export function TaskDetailDrawer({
                   rows={1}
                   maxLength={500}
                   value={conclusionInput}
-                  onFocus={() => setConclusionFocused(true)}
+                  onFocus={() => {
+                    suppressConclusionBlurSaveRef.current = false;
+                    setConclusionFocused(true);
+                  }}
                   onChange={(e) => setConclusionInput(e.target.value)}
                   onBlur={() => {
                     setConclusionFocused(false);
+                    if (suppressConclusionBlurSaveRef.current) {
+                      return;
+                    }
                     if (conclusionDirty) {
                       void handleSaveConclusion();
                     }
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    if (e.key === 'Enter' && !e.shiftKey && !isImeComposingEvent(e.nativeEvent)) {
                       e.preventDefault();
                       void handleSaveConclusion();
                     }
@@ -1773,10 +1812,14 @@ export function TaskDetailDrawer({
         confirmLabel={t('board.drawer.discardDialog.confirm')}
         cancelLabel={t('board.drawer.discardDialog.cancel')}
         onConfirm={() => {
+          suppressConclusionBlurSaveRef.current = true;
           setConfirmDiscardOpen(false);
           onClose();
         }}
-        onCancel={() => setConfirmDiscardOpen(false)}
+        onCancel={() => {
+          suppressConclusionBlurSaveRef.current = false;
+          setConfirmDiscardOpen(false);
+        }}
       />
     </div>
   );
