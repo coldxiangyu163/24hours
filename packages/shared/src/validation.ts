@@ -942,6 +942,9 @@ export function validateCreateTaskRequest(input: unknown): ValidationResult<Crea
   if (input.attachments !== undefined) {
     validateTaskAttachments(input.attachments, errors);
   }
+  if (input.assignedPaneId !== undefined && !isNonEmptyString(input.assignedPaneId)) {
+    errors.push('assignedPaneId must be a non-empty string.');
+  }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
   }

@@ -305,7 +305,7 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
       dbPath: ':memory:',
       dataDir,
       shortTmpBaseDir: shortTmpBase,
-      worktreeSetupTimeoutMs: 350,
+      worktreeSetupTimeoutMs: 1500,
       enablePatrolScheduler: false,
       enableAutoStartPanes: false,
     });

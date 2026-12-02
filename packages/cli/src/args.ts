@@ -36,6 +36,7 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--conclusion',
   '--label',
   '--attach',
+  '--assign',
   '--branch',
   '--template',
   '--max-review-rounds',

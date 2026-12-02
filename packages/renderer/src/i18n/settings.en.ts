@@ -160,7 +160,7 @@ export const SETTINGS_EN = {
   'settings.policy.advisorWatchdogSection': 'Advisor Auto-Recovery',
   'settings.policy.advisorWatchdog': 'Advisor Idle Auto-Wake Watchdog',
   'settings.policy.advisorWatchdogHint':
-    'Off by default (0 tokens when idle). Periodically checks for stalled in-flight work and wakes an idle Advisor pane with a concise status summary.',
+    'On by default (0 tokens when idle). Periodically checks for stalled in-flight work and wakes an idle Advisor pane with a concise status summary.',
   'settings.policy.advisorWatchdogBoundary':
     'Guardrails: only monitors unarchived active, review, Advisor-mergeable ready tasks, and inbox tasks explicitly assigned to Advisor (requires Advisor idle >= 60s, outside Draft Shield, no actively working dev/review pane, and no unacknowledged human-blocking alert). Never starts or touches unassigned inbox drafts.',
   'settings.policy.advisorWatchdogInterval': 'Check Interval',

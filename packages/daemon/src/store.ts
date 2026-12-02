@@ -527,6 +527,13 @@ export class DaemonStore {
         if (p.timeoutMs !== undefined) entry.timeoutMs = p.timeoutMs;
         return entry;
       });
+      const sourceRow = this.db
+        .prepare('SELECT advisor_watchdog_enabled_source FROM workspaces WHERE id = ?')
+        .get(workspace.id) as { advisor_watchdog_enabled_source?: unknown } | undefined;
+      const includeAdvisorWatchdogEnabled =
+        workspace.advisorWatchdogEnabled === false ||
+        sourceRow?.advisor_watchdog_enabled_source === 'repo_trust';
+
       const payload: RepoWorkspaceFile = {
         name: workspace.name,
         defaultBranch: workspace.defaultBranch,
@@ -543,8 +550,12 @@ export class DaemonStore {
         mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
         draftWaitMs: workspace.draftWaitMs,
         stallTimeoutMs: workspace.stallTimeoutMs,
-        advisorWatchdogEnabled:
-          workspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+        ...(includeAdvisorWatchdogEnabled
+          ? {
+              advisorWatchdogEnabled:
+                workspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+            }
+          : {}),
         advisorWatchdogIntervalSeconds:
           workspace.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
         advisorWatchdogCooldownSeconds:
@@ -901,10 +912,16 @@ export class DaemonStore {
     const stallTimeoutMs =
       req.stallTimeoutMs ?? repoCfg?.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
     // Never silently enable advisorWatchdogEnabled from an untrusted .24hours/workspace.json
+    const repoWatchdogEnabled =
+      typeof repoCfg?.advisorWatchdogEnabled === 'boolean'
+        ? repoCfg.advisorWatchdogEnabled === false
+          ? false
+          : repoConfigTrusted
+            ? true
+            : false
+        : undefined;
     const advisorWatchdogEnabled =
-      req.advisorWatchdogEnabled ??
-      (repoConfigTrusted && repoCfg?.advisorWatchdogEnabled === true ? true : undefined) ??
-      DEFAULT_ADVISOR_WATCHDOG_ENABLED;
+      req.advisorWatchdogEnabled ?? repoWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
     const advisorWatchdogEnabledSource: 'default' | 'local' | 'repo_trust' =
       req.advisorWatchdogEnabled !== undefined
         ? 'local'

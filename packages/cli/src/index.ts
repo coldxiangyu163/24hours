@@ -207,8 +207,8 @@ export function buildHelpText(baseUrl: string): string {
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
     '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha>]',
     '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
-    '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l> --attach <path>',
-    '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l> --attach <path>',
+    '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l> --attach <path> --assign <pane>',
+    '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l> --attach <path> --assign <pane>',
     '      archive:       [--unarchive] archive or restore a task',
     '      conclude:      set a concise 1-line conclusion surfaced on Kanban cards & handoffs',
     '      diff:          [--file <path>] [--max-lines <n>] inspect bounded unified diff',
@@ -286,6 +286,19 @@ function resolveCliAttachments(
 
 function isPatrolKind(value: string): value is PatrolKind {
   return (PATROL_KINDS as readonly string[]).includes(value);
+}
+
+async function resolveAssignedPaneId(
+  client: DaemonClient,
+  workspaceId: string,
+  selector: string | undefined,
+): Promise<string | undefined> {
+  if (selector === undefined) return undefined;
+  if (!selector.trim()) {
+    throw new CliUsageError('Option --assign requires a non-empty pane selector.');
+  }
+  const panes = await client.listPanes(workspaceId);
+  return resolvePaneTarget(panes, selector).paneId;
 }
 
 function resolvePatrolTarget(patrols: readonly PatrolConfig[], selector: string): PatrolConfig {
@@ -1102,7 +1115,7 @@ export async function runCli(
         const title = rest.slice(1).join(' ').trim();
         if (!title) {
           throw new CliUsageError(
-            'Usage: 24h tasks create <title> [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>] [--conclusion <text>]',
+            'Usage: 24h tasks create <title> [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>] [--conclusion <text>] [--assign <pane>]',
           );
         }
         const statusRaw = getStringOption(options, 'status');
@@ -1119,6 +1132,11 @@ export async function runCli(
         }
         const conclusionRaw = getStringOption(options, 'conclusion')?.trim();
         const attachments = resolveCliAttachments(getStringListOption(options, 'attach'), cwd);
+        const assignedPaneId = await resolveAssignedPaneId(
+          client,
+          workspaceId,
+          getStringOption(options, 'assign'),
+        );
         const body: CreateTaskRequest = {
           title,
           description:
@@ -1129,6 +1147,7 @@ export async function runCli(
           source: 'cli',
           labels: getStringListOption(options, 'label'),
           ...(attachments ? { attachments } : {}),
+          ...(assignedPaneId ? { assignedPaneId } : {}),
           branchName: getStringOption(options, 'branch'),
           maxReviewRounds: getPositiveIntOption(options, 'max-review-rounds'),
         };
@@ -1145,7 +1164,7 @@ export async function runCli(
         const taskRef = rest[1];
         if (!taskRef) {
           throw new CliUsageError(
-            'Usage: 24h tasks update <id|#N> [--title <text>] [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>] [--conclusion <text>]',
+            'Usage: 24h tasks update <id|#N> [--title <text>] [--desc <text>] [--priority <low|medium|high|urgent>] [--status <col>] [--conclusion <text>] [--assign <pane>]',
           );
         }
 
@@ -1173,6 +1192,11 @@ export async function runCli(
         const conclusionRaw = getStringOption(options, 'conclusion');
         const labels = getStringListOption(options, 'label');
         const attachments = resolveCliAttachments(getStringListOption(options, 'attach'), cwd);
+        const assignedPaneId = await resolveAssignedPaneId(
+          client,
+          workspaceId,
+          getStringOption(options, 'assign'),
+        );
 
         const body: UpdateTaskRequest = {};
         if (titleRaw !== undefined) body.title = titleRaw.trim();
@@ -1184,10 +1208,11 @@ export async function runCli(
         }
         if (labels !== undefined) body.labels = labels;
         if (attachments !== undefined) body.attachments = attachments;
+        if (assignedPaneId !== undefined) body.assignedPaneId = assignedPaneId;
 
         if (Object.keys(body).length === 0) {
           throw new CliUsageError(
-            'Specify at least one field to update: --title, --desc, --priority, --status, --conclusion, --label, or --attach.',
+            'Specify at least one field to update: --title, --desc, --priority, --status, --conclusion, --label, --attach, or --assign.',
           );
         }
 
