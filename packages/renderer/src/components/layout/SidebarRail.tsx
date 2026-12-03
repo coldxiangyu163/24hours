@@ -842,25 +842,17 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
               return (
                 <div key={ws.id}>
-                  <div className="group/ws flex items-stretch gap-0.5">
-                    {!effectiveCollapsed && (
-                      <button
-                        type="button"
-                        data-testid={`workspace-toggle-${ws.id}`}
-                        aria-expanded={isExpanded}
-                        aria-controls={agentsId}
-                        aria-label={toggleLabel}
-                        title={toggleLabel}
-                        onClick={() => toggleWorkspaceExpanded(ws.id)}
-                        className="flex w-11 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-5 pointer-coarse:min-w-11"
-                      >
-                        <ChevronRight
-                          aria-hidden="true"
-                          className={`size-3.5 transition-transform ${isExpanded ? 'rotate-90' : ''}`}
-                        />
-                      </button>
-                    )}
-
+                  <div
+                    className={`group/ws flex items-center transition-colors ${
+                      !effectiveCollapsed && !isRenaming
+                        ? `rounded-md px-1.5 ${
+                            isSelected
+                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
+                          }`
+                        : 'items-stretch gap-0.5'
+                    }`}
+                  >
                     {isRenaming ? (
                       <form
                         onSubmit={(e) => {
@@ -909,6 +901,32 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       </form>
                     ) : (
                       <>
+                        {!effectiveCollapsed && (
+                          <button
+                            type="button"
+                            data-testid={`workspace-toggle-${ws.id}`}
+                            aria-expanded={isExpanded}
+                            aria-controls={agentsId}
+                            aria-label={toggleLabel}
+                            title={toggleLabel}
+                            onClick={() => toggleWorkspaceExpanded(ws.id)}
+                            className="group/toggle relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)] pointer-coarse:w-auto pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:gap-1 pointer-coarse:px-1"
+                          >
+                            <ChevronRight
+                              aria-hidden="true"
+                              className={`pointer-events-none absolute inset-0 m-auto size-3.5 opacity-0 transition-[opacity,transform] duration-150 group-hover/ws:opacity-100 group-focus-visible/toggle:opacity-100 pointer-coarse:static pointer-coarse:inset-auto pointer-coarse:m-0 pointer-coarse:size-3 pointer-coarse:opacity-100 ${
+                                isExpanded ? 'rotate-90' : ''
+                              }`}
+                            />
+                            <span
+                              aria-hidden="true"
+                              className={`flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border text-[0.625rem] font-semibold leading-none transition-opacity duration-150 ${getWorkspaceAvatarTone(ws.id)} group-hover/ws:opacity-0 group-focus-visible/toggle:opacity-0 pointer-coarse:group-hover/ws:opacity-100 pointer-coarse:group-focus-visible/toggle:opacity-100`}
+                            >
+                              {getWorkspaceInitial(ws.name)}
+                            </span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           data-testid={`workspace-option-${ws.id}`}
@@ -927,24 +945,24 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           }}
                           className={`relative flex min-w-0 flex-1 items-center rounded-md text-left transition-colors ${
                             effectiveCollapsed
-                              ? 'justify-center p-1'
-                              : 'min-h-11 justify-between gap-1.5 px-2 py-1.5 md:min-h-8 md:pointer-coarse:min-h-11'
-                          } ${
-                            isSelected
-                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
-                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
+                              ? `justify-center p-1 ${
+                                  isSelected
+                                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
+                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
+                                }`
+                              : 'min-h-11 justify-between gap-1.5 py-1.5 pl-1.5 pr-1 md:min-h-8 md:pointer-coarse:min-h-11'
                           }`}
                         >
-                          <span className="flex min-w-0 items-center gap-2">
+                          {effectiveCollapsed ? (
                             <span
                               className={`relative flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border text-[0.625rem] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
-                                isSelected && effectiveCollapsed
+                                isSelected
                                   ? 'ring-1 ring-[var(--accent-fg)] ring-offset-1 ring-offset-[var(--bg-rail)]'
                                   : ''
                               }`}
                             >
                               {getWorkspaceInitial(ws.name)}
-                              {effectiveCollapsed && (aggregate || readyCount > 0) && (
+                              {(aggregate || readyCount > 0) && (
                                 <WorkspaceStatusIndicator
                                   status={aggregate?.status ?? 'ready'}
                                   label={aggregate?.label ?? readyLabel}
@@ -952,11 +970,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                                 />
                               )}
                             </span>
-
-                            {!effectiveCollapsed && (
-                              <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
-                            )}
-                          </span>
+                          ) : (
+                            <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
+                          )}
 
                           {!effectiveCollapsed && (
                             <span className="flex shrink-0 items-center gap-1.5">
@@ -1004,9 +1020,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                                 openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
                               }
                             }}
-                            className={`focus-ring flex w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-6 pointer-coarse:min-w-11 pointer-coarse:opacity-100 ${
+                            className={`focus-ring flex min-h-11 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)] md:min-h-6 md:w-6 pointer-coarse:min-h-11 md:pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 ${
                               isMenuOpen
-                                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] opacity-100'
+                                ? 'bg-[var(--bg-hover)]/80 text-[var(--text-primary)] opacity-100'
                                 : 'opacity-0 group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 focus-visible:opacity-100'
                             }`}
                           >
@@ -1023,7 +1039,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       role="group"
                       aria-label={t('shell.workspaceAgents', workspaceParams)}
                       hidden={!isExpanded}
-                      className="ml-[1.1875rem] mt-0.5 mb-1.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-2.5"
+                      className="ml-[1.125rem] mt-0.5 mb-1.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-3"
                     >
                       {isExpanded && (agents.length > 0 ? agents.map((agent) => {
                         const statusMeta = PANE_STATUS_META[agent.status];
