@@ -401,7 +401,8 @@ function WorkspacePatrols({
   return (
     <div
       data-testid="patrols-view"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-5 sm:py-5"
+      tabIndex={-1}
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4 focus:outline-none sm:px-5 sm:py-5"
     >
       <div className="@container w-full min-w-0 space-y-4">
         {/* Header */}

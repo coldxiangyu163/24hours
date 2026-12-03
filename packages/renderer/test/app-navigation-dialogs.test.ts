@@ -103,7 +103,20 @@ describe('app navigation dialogs on mobile', () => {
 
     press(input, 'Tab', { shiftKey: true });
     expect(palette.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(input);
+    press(input, 'Tab');
+    expect(document.activeElement).toBe(input);
+
+    // With a query entered, Shift+Tab/Tab wraps between the combobox input and clear button (never focusing listbox options)
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, 'settings');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    press(input, 'Tab', { shiftKey: true });
+    expect(palette.contains(document.activeElement)).toBe(true);
     expect(document.activeElement).not.toBe(input);
+    expect((document.activeElement as HTMLElement).getAttribute('role')).not.toBe('option');
     press(document.activeElement!, 'Tab');
     expect(document.activeElement).toBe(input);
 

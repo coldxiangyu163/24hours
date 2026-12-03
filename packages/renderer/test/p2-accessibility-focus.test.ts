@@ -346,6 +346,118 @@ describe('P2 keyboard focus & accessibility flows', () => {
     expect(byTestId(`pane-slot-${dev.id}`).contains(document.activeElement)).toBe(true);
   });
 
+  it('1b) AlertsPopover lands focus on PatrolsView after patrol alert jump in narrow viewport and across workspaces', async () => {
+    const devA = makePane('p-dev-a', 'Dev A', 'dev', 0);
+    const wsA = makeWorkspace([devA]);
+    const devB: PaneConfig = { ...devA, id: 'p-dev-b', workspaceId: 'ws-remote', name: 'Dev B' };
+    const wsB: WorkspaceConfig = {
+      ...wsA,
+      id: 'ws-remote',
+      name: 'Remote Workspace',
+      repoPath: '/repo/remote',
+      panes: [devB],
+    };
+
+    const localPatrolAlert = makeAlert('alert-patrol-local', {
+      workspaceId: wsA.id,
+      kind: 'patrol_error',
+      title: 'Local patrol error',
+    });
+    const remotePatrolAlert = makeAlert('alert-patrol-remote', {
+      workspaceId: wsB.id,
+      kind: 'patrol_triggered',
+      title: 'Remote patrol triggered',
+    });
+
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockImplementation(async (workspaceId) => {
+      const target = workspaceId === wsB.id ? wsB : wsA;
+      return {
+        workspace: target,
+        panes: target.panes.map(makeRuntime),
+        tasks: [],
+        handoffs: [],
+        patrols: [],
+        recentPatrolRuns: [],
+        alerts: target.id === wsB.id ? [remotePatrolAlert] : [localPatrolAlert],
+      };
+    });
+
+    useAppStore.setState(
+      {
+        ...useAppStore.getInitialState(),
+        locale: 'en',
+        activeView: 'panes',
+        activeWorkspaceId: wsA.id,
+        activeWorkspace: wsA,
+        workspaces: [wsA, wsB],
+        workspaceSummaries: {
+          [wsB.id]: {
+            workspaceId: wsB.id,
+            panes: [makeRuntime(devB)],
+            tasks: [],
+            alerts: [remotePatrolAlert],
+            unackedAlertCount: 1,
+          },
+        },
+        panes: [makeRuntime(devA)],
+        tasks: [],
+        alerts: [localPatrolAlert],
+        focusedPaneId: devA.id,
+        fetchHealth: vi.fn().mockResolvedValue(undefined),
+        fetchAdapters: vi.fn().mockResolvedValue(undefined),
+        fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
+      },
+      true,
+    );
+
+    stubMatchMedia((q) => q === '(max-width: 639px)' || q === '(width < 80rem)');
+    await act(async () => {
+      root.render(createElement(App));
+    });
+
+    const mobileNavToggle = byTestId('mobile-nav-toggle');
+
+    // Same-workspace patrol jump on 390px narrow viewport lands focus directly on [data-testid="patrols-view"]
+    act(() => {
+      mobileNavToggle.focus();
+      mobileNavToggle.click();
+    });
+    act(() => {
+      byTestId('alerts-button').click();
+    });
+    await act(async () => {
+      byTestId(`alert-open-patrols-${localPatrolAlert.id}`).click();
+    });
+    await vi.waitFor(() => {
+      const patrolsView = byTestId('patrols-view');
+      expect(patrolsView.tabIndex).toBe(-1);
+      expect(document.activeElement).toBe(patrolsView);
+    });
+    expect(useAppStore.getState().activeView).toBe('patrols');
+    expect(getFocusableElements(byTestId('patrols-view')).length).toBeGreaterThan(0);
+
+    // Cross-workspace patrol jump switches workspace asynchronously and still lands focus on [data-testid="patrols-view"]
+    act(() => {
+      useAppStore.setState({ activeView: 'panes' });
+    });
+    act(() => {
+      mobileNavToggle.click();
+    });
+    act(() => {
+      byTestId('alerts-button').click();
+    });
+    await act(async () => {
+      byTestId(`alert-open-patrols-${remotePatrolAlert.id}`).click();
+    });
+    await vi.waitFor(() => {
+      expect(useAppStore.getState()).toMatchObject({
+        activeWorkspaceId: wsB.id,
+        activeView: 'patrols',
+      });
+      expect(document.activeElement).toBe(byTestId('patrols-view'));
+    });
+  });
+
   it('2) CommandPalette implements ARIA combobox/listbox/option, polite zero-match live announcements, and IME Enter guard', async () => {
     const dev = makePane('p-dev', 'Dev', 'dev', 0);
     const ws = makeWorkspace([dev]);
@@ -392,11 +504,29 @@ describe('P2 keyboard focus & accessibility flows', () => {
     const options = Array.from(listbox!.querySelectorAll<HTMLElement>('[role="option"]'));
     expect(options.length).toBeGreaterThan(2);
     expect(new Set(options.map((opt) => opt.id)).size).toBe(options.length);
+    for (const opt of options) {
+      expect(opt.tabIndex).toBe(-1);
+    }
     expect(input.getAttribute('aria-activedescendant')).toBe(options[0]!.id);
     expect(options[0]!.getAttribute('aria-selected')).toBe('true');
     expect(options[1]!.getAttribute('aria-selected')).toBe('false');
 
-    // Filter to a deterministic command ("New Task") and verify IME Enter never executes it
+    // Tab / Shift+Tab keep DOM focus on the combobox input (options are never tab-focusable)
+    expect(document.activeElement).toBe(input);
+    pressKey(input, 'Tab');
+    expect(document.activeElement).toBe(input);
+    pressKey(input, 'Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(input);
+
+    // MouseDown on an option prevents focus theft away from the combobox input
+    const mousedownEv = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    act(() => {
+      options[1]!.dispatchEvent(mousedownEv);
+    });
+    expect(mousedownEv.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+
+    // Filter to deterministic commands ("New Task" / "New Patrol") and verify hover + Arrow + IME + Enter consistency
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     act(() => {
       setter.call(input, 'New');
@@ -408,9 +538,34 @@ describe('P2 keyboard focus & accessibility flows', () => {
     const newTaskIdx = filteredOptions.findIndex(
       (opt) => opt.dataset.testid === 'command-item-action-new-task',
     );
+    const newPatrolIdx = filteredOptions.findIndex(
+      (opt) => opt.dataset.testid === 'command-item-action-new-patrol',
+    );
     expect(newTaskIdx).toBeGreaterThanOrEqual(0);
+    expect(newPatrolIdx).toBeGreaterThanOrEqual(0);
+
+    // Hovering "New Patrol" updates aria-activedescendant while focus remains on combobox input
+    act(() => {
+      filteredOptions[newPatrolIdx]!.dispatchEvent(
+        new MouseEvent('mouseover', { bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute('aria-activedescendant')).toBe(filteredOptions[newPatrolIdx]!.id);
+    expect(filteredOptions[newPatrolIdx]!.getAttribute('aria-selected')).toBe('true');
+
+    // Arrow navigation continues smoothly from hovered index and Enter executes exact highlighted item
+    pressKey(input, 'Enter');
+    expect(onNewPatrol).toHaveBeenCalledTimes(1);
+    expect(onNewTask).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onNewPatrol.mockClear();
+    onClose.mockClear();
 
     // Move selection with ArrowDown / ArrowUp onto "New Task"
+    act(() => {
+      filteredOptions[0]!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
     for (let i = 0; i < newTaskIdx + 1; i += 1) {
       pressKey(input, 'ArrowDown');
     }

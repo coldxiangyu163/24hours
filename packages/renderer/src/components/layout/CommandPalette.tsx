@@ -916,6 +916,7 @@ export function CommandPalette({
         {query && (
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setQuery('');
               inputRef.current?.focus();
@@ -966,10 +967,11 @@ export function CommandPalette({
                     id={`${listboxId}-option-${idx}`}
                     role="option"
                     aria-selected={isSelected}
+                    tabIndex={-1}
                     data-palette-index={idx}
                     data-testid={`command-item-${item.id}`}
+                    onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedIndex(idx)}
-                    onFocus={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
                     className={`focus-ring-inset relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
                       isSelected
