@@ -209,6 +209,7 @@ export function TopBar({
     const el = tabStripRef.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
       if (el.scrollWidth <= el.clientWidth) return;
       if (event.deltaY === 0 || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       const deltaPx =

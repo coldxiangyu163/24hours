@@ -655,13 +655,26 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(wheelLines.defaultPrevented).toBe(true);
     expect(strip.scrollLeft).toBe(168);
 
-    // 3. Pure horizontal trackpad/wheel gesture is NOT intercepted
+    // 3. Ctrl/Meta + wheel (browser zoom & trackpad pinch-to-zoom) is NOT intercepted
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }] as const) {
+      const wheelZoom = new WheelEvent('wheel', {
+        deltaY: 120,
+        deltaX: 0,
+        cancelable: true,
+        ...modifier,
+      });
+      strip.dispatchEvent(wheelZoom);
+      expect(wheelZoom.defaultPrevented).toBe(false);
+      expect(strip.scrollLeft).toBe(168);
+    }
+
+    // 4. Pure horizontal trackpad/wheel gesture is NOT intercepted
     const wheelHorizontal = new WheelEvent('wheel', { deltaY: 0, deltaX: 60, cancelable: true });
     strip.dispatchEvent(wheelHorizontal);
     expect(wheelHorizontal.defaultPrevented).toBe(false);
     expect(strip.scrollLeft).toBe(168);
 
-    // 4. Non-overflowing tab strip does NOT intercept vertical wheel
+    // 5. Non-overflowing tab strip does NOT intercept vertical wheel
     scrollWidthValue = 240;
     clientWidthValue = 280;
     const wheelNoOverflow = new WheelEvent('wheel', { deltaY: 80, deltaX: 0, cancelable: true });
