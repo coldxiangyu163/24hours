@@ -54,6 +54,7 @@ import { isImeComposingEvent } from '../../utils/shortcuts';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { BatchTaskChecklistModal, parseBatchTaskLines } from './BatchTaskChecklist';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import type { TaskActions } from './TaskActionsMenu';
 import { TaskCard } from './TaskCard';
@@ -250,6 +251,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
   const [quickDragOver, setQuickDragOver] = useState(false);
   const [quickCreateMode, setQuickCreateMode] = useState<'queue' | 'dispatch' | null>(null);
+  const [batchSeedLines, setBatchSeedLines] = useState<string[] | null>(null);
   const quickWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
   const visibleTaskActionDialog = taskActionDialog?.task.workspaceId === quickWorkspaceId
     ? taskActionDialog
@@ -266,6 +268,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setQuickAttachments([]);
     setQuickDragOver(false);
     setQuickCreateMode(null);
+    setBatchSeedLines(null);
     setTaskActionDialog(null);
     setAckingPatrols(false);
     return () => {
@@ -341,7 +344,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   // Focus search input when pressing '/' outside editable fields (opening Filter popover)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (newTaskModalOpen || selectedTaskId || visibleTaskActionDialog) return;
+      if (newTaskModalOpen || selectedTaskId || visibleTaskActionDialog || batchSeedLines) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key !== '/') return;
       if (e.defaultPrevented || isImeComposingEvent(e) || hasExternalBlockingModal(null)) return;
@@ -356,7 +359,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog]);
+  }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog, batchSeedLines]);
 
   // Leave the selected filters applied when focus moves back to the board.
   useEffect(() => {
@@ -569,6 +572,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const handleQuickPaste = async (e: ClipboardEvent<HTMLInputElement>) => {
     if (quickCreateDisabled) return;
+    const hasFiles = Boolean(e.clipboardData?.files?.length);
+    const pastedText = e.clipboardData?.getData('text/plain') ?? '';
+    const pastedLines = !hasFiles ? parseBatchTaskLines(pastedText) : [];
+    if (pastedLines.length >= 2) {
+      e.preventDefault();
+      setBatchSeedLines(pastedLines);
+      return;
+    }
     const pasted = await readNativeAttachmentsOnPaste(e);
     if (pasted.length > 0 && ownsQuickDraft()) {
       setQuickAttachments((prev) => mergeAttachments(prev, pasted));
@@ -714,9 +725,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     : t('board.quickCreate.inlineQueueOnlyHint');
 
   return (
+    <>
     <div
       data-testid="board-view"
-      inert={Boolean(visibleTaskActionDialog)}
+      inert={Boolean(visibleTaskActionDialog || batchSeedLines)}
       className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg-app)]"
     >
       <div
@@ -1753,5 +1765,21 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         document.body,
       )}
     </div>
+    <BatchTaskChecklistModal
+      open={batchSeedLines !== null}
+      initialLines={batchSeedLines ?? []}
+      initialAttachments={quickAttachments}
+      onClose={() => {
+        setBatchSeedLines(null);
+        quickInputRef.current?.focus();
+      }}
+      onCompleted={() => {
+        setBatchSeedLines(null);
+        setQuickTitle('');
+        setQuickAttachments([]);
+        quickInputRef.current?.focus();
+      }}
+    />
+    </>
   );
 }

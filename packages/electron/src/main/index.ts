@@ -867,6 +867,7 @@ if (gotSingleInstanceLock) {
     if (shouldUseNativeApplicationMenu()) {
       const menu = buildApplicationMenu({
         ensureMainWindow,
+        getLocale: getActiveLocale,
       });
       Menu.setApplicationMenu(menu);
     } else {

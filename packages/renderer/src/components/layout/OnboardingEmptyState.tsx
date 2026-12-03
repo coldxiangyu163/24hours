@@ -63,9 +63,6 @@ export function OnboardingEmptyState() {
             <p className="mt-1 max-w-lg text-[0.8125rem] leading-relaxed text-[var(--text-secondary)]">
               {t('onboarding.subtitle')}
             </p>
-            <p className="mt-1.5 text-[0.71875rem] text-[var(--text-muted)]">
-              {t('onboarding.highlights')}
-            </p>
           </div>
 
           {/* Inline Creator */}

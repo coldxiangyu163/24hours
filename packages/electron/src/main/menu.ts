@@ -6,9 +6,15 @@ import {
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
-import { APP_NAME, APP_VERSION } from '@24hours/shared';
+import {
+  APP_NAME,
+  APP_VERSION,
+  formatNativeShortcutsDialog,
+  resolveShortcutPlatform,
+} from '@24hours/shared';
 import { IPC_CHANNELS, type DesktopLocale, type NavigateView } from '../shared/ipc.js';
 import { isHeadlessSession } from './headless.js';
+import { normalizeDesktopLocale } from './tray.js';
 
 export interface QuitDialogParams {
   activePaneCount: number;
@@ -56,6 +62,7 @@ export function getQuitDialogStrings(
 export interface AppMenuCallbacks {
   ensureMainWindow: () => BrowserWindow;
   onNavigate?: (view: NavigateView) => void;
+  getLocale?: () => DesktopLocale;
 }
 
 export type DesktopShortcutAction =
@@ -130,33 +137,42 @@ function withFocusedWebContents(action: (wc: WebContents) => void): void {
   }
 }
 
-export function showAboutAndShortcutsDialog(parent?: BrowserWindow): void {
+export interface AboutAndShortcutsDialogOptions {
+  platform?: NodeJS.Platform;
+  locale?: DesktopLocale;
+  topBarTabs?: readonly string[];
+}
+
+export function showAboutAndShortcutsDialog(
+  parent?: BrowserWindow,
+  dialogOptions: AboutAndShortcutsDialogOptions = {},
+): void {
   if (isHeadlessSession({ commandLine: app.commandLine })) return;
 
-  const detail = [
-    `${APP_NAME} v${APP_VERSION} — Cross-platform multi-agent persistent pane workbench`,
-    '',
-    'Keyboard Shortcuts:',
-    '  Cmd/Ctrl + K         Command Palette (quick jump, tasks, panes)',
-    '  Cmd/Ctrl + 1         Live Panes',
-    '  Cmd/Ctrl + 2         Kanban Board',
-    '  Cmd/Ctrl + 3         24h Patrols',
-    '  Cmd/Ctrl + 4         Runtimes & Settings',
-    '  Cmd/Ctrl + ,         Settings',
-    '  Cmd/Ctrl + Q         Quit 24hours (confirms when agent panes are active)',
-    '',
-    '24/7 Background & Terminal Notes:',
-    '  • Closing the window minimizes to system tray to keep agents running.',
-    '  • On Linux/Windows, Ctrl+C sends SIGINT to the focused terminal pane;',
-    '    use Ctrl+Shift+C / Ctrl+Shift+V (Cmd+C / Cmd+V on macOS) for clipboard.',
-  ].join('\n');
+  const platform = resolveShortcutPlatform(dialogOptions.platform ?? process.platform);
+  const locale =
+    dialogOptions.locale ??
+    (() => {
+      try {
+        return normalizeDesktopLocale(app.getLocale());
+      } catch {
+        return 'en' as const;
+      }
+    })();
+
+  const copy = formatNativeShortcutsDialog({
+    platform,
+    locale,
+    appVersion: APP_VERSION,
+    topBarTabs: dialogOptions.topBarTabs,
+  });
 
   const options: Electron.MessageBoxOptions = {
     type: 'info',
-    buttons: ['OK'],
-    title: `About ${APP_NAME}`,
-    message: `${APP_NAME} v${APP_VERSION}`,
-    detail,
+    buttons: [copy.okLabel],
+    title: copy.title,
+    message: copy.message,
+    detail: copy.detail,
   };
   if (parent && !parent.isDestroyed()) {
     void dialog.showMessageBox(parent, options);
@@ -299,7 +315,10 @@ export function buildApplicationMenuTemplate(
           label: 'About & Keyboard Shortcuts',
           click: () => {
             const parent = BrowserWindow.getFocusedWindow() ?? callbacks.ensureMainWindow();
-            showAboutAndShortcutsDialog(parent);
+            showAboutAndShortcutsDialog(parent, {
+              platform,
+              locale: callbacks.getLocale?.(),
+            });
           },
         },
       ],

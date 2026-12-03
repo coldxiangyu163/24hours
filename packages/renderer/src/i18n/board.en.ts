@@ -152,6 +152,33 @@ export const BOARD_EN = {
   'board.newTaskModal.queueOnlyTitle': 'Save to Inbox without dispatching to an agent',
   'board.newTaskModal.saveToInbox': 'Save to Inbox',
 
+  // Batch multi-line task creation checklist & partial retry
+  'board.batchCreate.modalTitle': 'Batch Create Tasks',
+  'board.batchCreate.closeAria': 'Close batch task preview',
+  'board.batchCreate.detectedLines': 'Detected {count} lines in your draft.',
+  'board.batchCreate.previewAsBatch': 'Preview as {count} tasks',
+  'board.batchCreate.backToSingle': 'Edit as single task',
+  'board.batchCreate.countLabel': '{count} tasks to create',
+  'board.batchCreate.workspaceLabel': 'Target workspace',
+  'board.batchCreate.dispatchLabel': 'Dispatch mode',
+  'board.batchCreate.rowAria': 'Task #{index} title',
+  'board.batchCreate.removeRowAria': 'Remove task #{index}',
+  'board.batchCreate.status.pending': 'Ready',
+  'board.batchCreate.status.creating': 'Creating…',
+  'board.batchCreate.status.created': 'Created',
+  'board.batchCreate.status.createdSeq': 'Created #{seq}',
+  'board.batchCreate.status.failed': 'Failed',
+  'board.batchCreate.rowFailedFallback': 'Couldn’t create this task.',
+  'board.batchCreate.handoffWarning': 'Card saved, but handoff failed — no need to recreate.',
+  'board.batchCreate.partialSummary':
+    'Created {created} of {total} tasks; {failed} failed. Retry only the failed rows — created tasks will not be duplicated.',
+  'board.batchCreate.createCount': 'Create {count} tasks',
+  'board.batchCreate.createAndSendCount': 'Create & Send {count} to {name}',
+  'board.batchCreate.queueOnlyCount': 'Queue {count} only',
+  'board.batchCreate.retryFailed': 'Retry failed ({count})',
+  'board.batchCreate.retrying': 'Retrying…',
+  'board.batchCreate.doneClose': 'Done',
+
   // TransferTaskModal
   'board.transferTask.action': 'Transfer to workspace…',
   'board.transferTask.title': 'Transfer task',

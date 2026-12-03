@@ -674,6 +674,7 @@ export interface CreateTaskRequest {
   branchName?: string;
   maxReviewRounds?: number;
   fingerprint?: string;
+  clientRequestId?: string;
   metadata?: Record<string, unknown>;
 }
 

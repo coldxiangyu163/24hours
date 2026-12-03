@@ -450,6 +450,12 @@ export const SETTINGS_EN = {
   'settings.squad.fieldCwd': 'Working Directory Override (cwd)',
   'settings.squad.fieldCwdPlaceholder': 'Defaults to workspace repo or isolated task worktree',
   'settings.squad.fieldEnv': 'Pane Environment Variables (KEY=VALUE, one per line)',
+  'settings.squad.envError.missingEquals':
+    'Line {line}: missing “=”. Enter one KEY=VALUE pair per line (e.g. NODE_ENV=development).',
+  'settings.squad.envError.emptyName':
+    'Line {line}: variable name is empty before “=”. Enter a valid name before “=” (e.g. DEBUG=app:*).',
+  'settings.squad.envError.invalidName':
+    'Line {line}: invalid environment variable name “{name}”. Variable names cannot contain spaces or control characters.',
   'settings.squad.fieldPrompt': 'Natural-Language Role Prompt',
   'settings.squad.fieldPromptPlaceholder':
     'Leave blank to dynamically inherit the built-in default role prompt; enter text to override...',

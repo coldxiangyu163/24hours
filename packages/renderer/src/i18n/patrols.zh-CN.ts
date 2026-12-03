@@ -86,7 +86,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.runs.dedupTooltip': '与上次检查输出一致 — 已自动去重，零 Token 消耗。',
   'patrols.runs.noOutputDiff': '无输出变化',
   'patrols.runs.inspectAria': '查看 {name} 的运行输出',
-  'patrols.runs.inspectRowAria': '查看 {name} 的运行详情（{outcome}，{time}）',
+  'patrols.runs.inspectRowAria': '第 {index} 条运行：查看 {name} 详情（{outcome}，{exact}，{relative}）',
   'patrols.runs.inspectOutputTitle': '查看运行输出',
   'patrols.runs.inspectDetailsTitle': '查看运行详情（无输出变化）',
   'patrols.runs.openTask': '任务 #{seq}',

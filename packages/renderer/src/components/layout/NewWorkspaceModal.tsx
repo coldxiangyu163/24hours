@@ -15,6 +15,7 @@ import {
   DEFAULT_AGENT_LANGUAGE,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  getAdapterPreset,
   SQUAD_TEMPLATES,
   type InspectRepoResponse,
   type PaneConfig,
@@ -457,6 +458,24 @@ export function WorkspaceCreatorForm({
     }
   };
 
+  const adapterNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const adapter of adapters) {
+      map.set(adapter.id, adapter.name);
+    }
+    return map;
+  }, [adapters]);
+
+  const resolvePaneRuntimeName = useCallback(
+    (adapterId: string): string => {
+      if (adapterId === 'shell') {
+        return adapterNameById.get('shell') ?? t('newWorkspace.interactiveShell');
+      }
+      return adapterNameById.get(adapterId) ?? getAdapterPreset(adapterId)?.name ?? adapterId;
+    },
+    [adapterNameById, t],
+  );
+
   const worktreeSummary = worktreeEnabled
     ? t('newWorkspace.summaryWorktreeOn')
     : t('newWorkspace.summaryWorktreeOff');
@@ -736,9 +755,48 @@ export function WorkspaceCreatorForm({
                     </span>
                   )}
                 </div>
+                <div className="mt-1.5 text-[0.65625rem] font-medium text-[var(--text-secondary)]">
+                  {t('newWorkspace.templateTerminals', {
+                    panes: tmpl.panes.map((pane) => pane.name).join(' · '),
+                  })}
+                </div>
               </button>
             );
           })}
+        </div>
+
+        {/* Always-visible terminal launch preview in default collapsed state */}
+        <div
+          data-testid="workspace-launch-preview"
+          className="mt-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2 text-[0.6875rem] text-[var(--text-secondary)]"
+        >
+          {useTrustedRepoPanes ? (
+            <span>
+              {autoStartPanes
+                ? t('newWorkspace.launchPreviewRepoPanes')
+                : t('newWorkspace.launchPreviewRepoPanesStopped')}
+            </span>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-[var(--text-primary)]">
+                {autoStartPanes
+                  ? t('newWorkspace.launchPreviewStarting', { count: paneDrafts.length })
+                  : t('newWorkspace.launchPreviewStopped', { count: paneDrafts.length })}
+              </span>
+              {paneDrafts.map((pane, idx) => (
+                <span
+                  key={`${pane.role}-${pane.name}-${idx}`}
+                  data-testid="workspace-launch-preview-pane"
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-primary)]"
+                >
+                  <span className="font-semibold">{pane.name}</span>
+                  <span className="text-[var(--text-muted)]">
+                    ({resolvePaneRuntimeName(pane.adapterId)})
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

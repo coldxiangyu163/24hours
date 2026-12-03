@@ -433,6 +433,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.fieldCwd': '工作目录覆盖（cwd）',
   'settings.squad.fieldCwdPlaceholder': '默认使用工作区仓库目录或独立任务 Worktree',
   'settings.squad.fieldEnv': '窗格环境变量（每行一个 KEY=VALUE）',
+  'settings.squad.envError.missingEquals':
+    '第 {line} 行缺少“=”：请按“变量名=值”格式每行填写一项（例如 NODE_ENV=development）。',
+  'settings.squad.envError.emptyName':
+    '第 {line} 行“=”前缺少变量名：请在等号前填写有效的环境变量名（例如 DEBUG=app:*）。',
+  'settings.squad.envError.invalidName':
+    '第 {line} 行环境变量名“{name}”无效：变量名不能包含空格或控制字符。',
   'settings.squad.fieldPrompt': '角色提示词',
   'settings.squad.fieldPromptPlaceholder':
     '留空将动态继承内置默认角色提示词；填写自定义内容则覆盖默认提示词...',

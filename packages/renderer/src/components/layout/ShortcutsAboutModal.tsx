@@ -1,101 +1,116 @@
 import { useRef } from 'react';
 import { X } from 'lucide-react';
-import { APP_NAME, APP_VERSION } from '@24hours/shared';
-import { translate, useI18n, type Locale } from '../../i18n';
+import {
+  APP_NAME,
+  APP_VERSION,
+  formatTopBarNumberShortcutHint,
+  getSharedShortcutDefinitions,
+  resolveShortcutPlatform,
+  type ShortcutActionId,
+  type ShortcutPlatform,
+  type ShortcutSectionId,
+} from '@24hours/shared';
+import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { detectRendererPlatform } from '../../utils/platform';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { BrandIcon } from '../common/BrandIcon';
 import { ModalShell } from '../common/ModalShell';
+import { buildWorkspaceTabs, loadWorkspaceTabOrder } from '../panes/splitLayout';
 
 export interface ShortcutRow {
+  id: ShortcutActionId;
   label: string;
+  description?: string;
   keys: string[];
 }
 
 export interface ShortcutSection {
-  id: 'navigation' | 'terminal' | 'desktop';
+  id: ShortcutSectionId;
   title: string;
   rows: ShortcutRow[];
 }
 
+const SECTION_TITLE_KEYS: Record<ShortcutSectionId, TranslationKey> = {
+  navigation: 'shortcuts.sectionNavigation',
+  terminal: 'shortcuts.sectionTerminal',
+  desktop: 'shortcuts.sectionDesktop',
+};
+
+const ACTION_LABEL_KEYS: Record<ShortcutActionId, TranslationKey> = {
+  command_palette: 'palette.title',
+  kanban_board: 'shortcuts.kanbanBoard',
+  jump_next_attention: 'shortcuts.jumpNextAttention',
+  switch_top_tab: 'shortcuts.switchTopTab',
+  prev_next_tab: 'shortcuts.prevNextTab',
+  switch_workspace: 'shortcuts.switchWorkspace',
+  toggle_sidebar: 'shortcuts.toggleSidebar',
+  settings: 'nav.settings',
+  toggle_pane_zoom: 'shortcuts.togglePaneZoom',
+  toggle_changes_drawer: 'shortcuts.toggleChangesDrawer',
+  toggle_files_drawer: 'shortcuts.toggleFilesDrawer',
+  search_scrollback: 'shortcuts.searchScrollback',
+  terminal_font_size: 'shortcuts.terminalFontSize',
+  copy_paste: 'shortcuts.copyPaste',
+  send_sigint: 'shortcuts.sendSigint',
+  quit_app: 'shortcuts.quitApp',
+  toggle_fullscreen: 'shortcuts.toggleFullscreen',
+  toggle_devtools: 'shortcuts.toggleDevTools',
+};
+
+export function detectBrowserEnvironmentDetails(options: {
+  userAgent?: string;
+  platform: ShortcutPlatform;
+}): string {
+  const ua = options.userAgent ?? '';
+  let browser = '';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Chrome\//i.test(ua) && !/Chromium\//i.test(ua)) browser = 'Chrome';
+  else if (/Chromium\//i.test(ua)) browser = 'Chromium';
+  else if (/Safari\//i.test(ua) && !/Chrome|Chromium|Edg/i.test(ua)) browser = 'Safari';
+
+  const os =
+    options.platform === 'darwin'
+      ? 'macOS'
+      : options.platform === 'win32'
+        ? 'Windows'
+        : 'Linux';
+
+  return browser ? `${browser} · ${os}` : os;
+}
+
 export function buildShortcutSections(options: {
-  isMac: boolean;
+  isMac?: boolean;
+  platform?: ShortcutPlatform;
   isElectron?: boolean;
   locale?: Locale;
+  topBarTabs?: readonly string[];
 }): ShortcutSection[] {
-  const { isMac, locale = 'en' } = options;
-  const mod = isMac ? '⌘' : 'Ctrl+';
+  const { locale = 'en', isElectron = true, topBarTabs } = options;
+  const platform: ShortcutPlatform =
+    options.platform ?? (options.isMac ? 'darwin' : 'linux');
+  const runtime = isElectron ? 'electron' : 'browser';
+  const definitions = getSharedShortcutDefinitions({ platform, runtime });
 
-  const sections: ShortcutSection[] = [
-    {
-      id: 'navigation',
-      title: translate(locale, 'shortcuts.sectionNavigation'),
-      rows: [
-        { label: translate(locale, 'palette.title'), keys: [`${mod}K`] },
-        {
-          label: translate(locale, 'shortcuts.kanbanBoard'),
-          keys: [isMac ? '⇧⌘K' : 'Ctrl+Shift+K'],
-        },
-        {
-          label: translate(locale, 'shortcuts.jumpNextAttention'),
-          keys: [isMac ? '⇧⌘A' : 'Ctrl+Shift+A'],
-        },
-        { label: translate(locale, 'shortcuts.switchTopTab'), keys: [`${mod}1–9`] },
-        { label: translate(locale, 'shortcuts.prevNextTab'), keys: ['Alt+[', 'Alt+]'] },
-        { label: translate(locale, 'shortcuts.switchWorkspace'), keys: ['Alt+1–9'] },
-        {
-          label: translate(locale, 'shortcuts.toggleSidebar'),
-          keys: [isMac ? '⇧⌘B' : 'Ctrl+Shift+B'],
-        },
-        { label: translate(locale, 'nav.settings'), keys: [`${mod},`] },
-      ],
-    },
-    {
-      id: 'terminal',
-      title: translate(locale, 'shortcuts.sectionTerminal'),
-      rows: [
-        {
-          label: translate(locale, 'shortcuts.togglePaneZoom'),
-          keys: [isMac ? '⇧⌘Z' : 'Ctrl+Shift+Z'],
-        },
-        {
-          label: translate(locale, 'shortcuts.toggleChangesDrawer'),
-          keys: [isMac ? '⇧⌘D' : 'Ctrl+Shift+D'],
-        },
-        {
-          label: translate(locale, 'shortcuts.toggleFilesDrawer'),
-          keys: [isMac ? '⇧⌘E' : 'Ctrl+Shift+E'],
-        },
-        { label: translate(locale, 'shortcuts.searchScrollback'), keys: [`${mod}F`] },
-        {
-          label: translate(locale, 'shortcuts.terminalFontSize'),
-          keys: [`${mod}=`, `${mod}-`, `${mod}0`],
-        },
-        {
-          label: translate(locale, 'shortcuts.copyPaste'),
-          keys: isMac ? ['⌘C', '⌘V'] : ['Ctrl+Shift+C', 'Ctrl+Shift+V'],
-        },
-        { label: translate(locale, 'shortcuts.sendSigint'), keys: ['Ctrl+C'] },
-      ],
-    },
-    {
-      id: 'desktop',
-      title: translate(locale, 'shortcuts.sectionDesktop'),
-      rows: [
-        { label: translate(locale, 'shortcuts.quitApp'), keys: [`${mod}Q`] },
-        {
-          label: translate(locale, 'shortcuts.toggleFullscreen'),
-          keys: [isMac ? '⌃⌘F' : 'F11'],
-        },
-        {
-          label: translate(locale, 'shortcuts.toggleDevTools'),
-          keys: isMac ? ['⌥⌘I'] : ['F12', 'Ctrl+Shift+I'],
-        },
-      ],
-    },
-  ];
-
-  return sections;
+  return definitions.map((section) => ({
+    id: section.id,
+    title: translate(locale, SECTION_TITLE_KEYS[section.id]),
+    rows: section.items.map((item) => ({
+      id: item.id,
+      label: translate(locale, ACTION_LABEL_KEYS[item.id]),
+      ...(item.id === 'switch_top_tab'
+        ? {
+            description: formatTopBarNumberShortcutHint({
+              platform,
+              locale,
+              topBarTabs,
+            }),
+          }
+        : {}),
+      keys: item.keys,
+    })),
+  }));
 }
 
 export function handleShortcutsModalKeyDown(
@@ -121,9 +136,9 @@ export function resolveIsMacPlatform(
   navigatorPlatform?: string,
 ): boolean {
   if (typeof bridgePlatform === 'string' && bridgePlatform.trim().length > 0) {
-    return bridgePlatform.trim() === 'darwin';
+    return resolveShortcutPlatform(bridgePlatform) === 'darwin';
   }
-  return typeof navigatorPlatform === 'string' && /Mac|iPhone|iPad/i.test(navigatorPlatform);
+  return resolveShortcutPlatform(navigatorPlatform) === 'darwin';
 }
 
 export function ShortcutsAboutModal({
@@ -133,6 +148,8 @@ export function ShortcutsAboutModal({
   const { locale, t } = useI18n();
   const storeOpen = useAppStore((s) => s.shortcutsModalOpen);
   const setStoreOpen = useAppStore((s) => s.setShortcutsModalOpen);
+  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const open = openProp ?? storeOpen;
   const close = onClose ?? (() => setStoreOpen(false));
   const closeBtnRef = useRef<HTMLButtonElement>(null);
@@ -140,21 +157,52 @@ export function ShortcutsAboutModal({
   if (!open) return null;
 
   const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
-  const isMac = resolveIsMacPlatform(
-    bridge?.platform,
-    typeof navigator !== 'undefined' ? navigator.platform : undefined,
-  );
+  const isElectron = Boolean(bridge?.isElectron);
+  const navigatorPlatform = typeof navigator !== 'undefined' ? navigator.platform : undefined;
+  const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : undefined;
+  const platform = detectRendererPlatform({
+    bridge,
+    navigatorPlatform,
+    userAgent,
+  });
   const versionLabel = bridge?.version || APP_VERSION;
 
-  const runtimeVersions = [
-    bridge?.versions?.electron ? `Electron ${bridge.versions.electron}` : null,
-    bridge?.versions?.chrome ? `Chrome ${bridge.versions.chrome}` : null,
-    bridge?.versions?.node ? `Node ${bridge.versions.node}` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const runtimeVersions = isElectron
+    ? [
+        bridge?.versions?.electron ? `Electron ${bridge.versions.electron}` : null,
+        bridge?.versions?.chrome ? `Chrome ${bridge.versions.chrome}` : null,
+        bridge?.versions?.node ? `Node ${bridge.versions.node}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const browserDetails = !isElectron
+    ? detectBrowserEnvironmentDetails({ userAgent, platform })
+    : '';
+  const runtimeSubtitle = isElectron
+    ? runtimeVersions
+      ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
+      : t('shortcuts.electronDesktop')
+    : browserDetails
+      ? t('shortcuts.webBrowserWithDetails', { details: browserDetails })
+      : t('shortcuts.webBrowser');
 
-  const sections = buildShortcutSections({ isMac, locale });
+  const topBarTabs = activeWorkspace
+    ? [
+        ...buildWorkspaceTabs(
+          activeWorkspace.panes,
+          workspaceTabOrder[activeWorkspace.id] ?? loadWorkspaceTabOrder(activeWorkspace.id),
+        ).map((tab) => tab.label),
+        t('nav.board'),
+      ]
+    : undefined;
+
+  const sections = buildShortcutSections({
+    platform,
+    isElectron,
+    locale,
+    topBarTabs,
+  });
 
   return (
     <ModalShell
@@ -179,10 +227,11 @@ export function ShortcutsAboutModal({
                 v{versionLabel}
               </span>
             </div>
-            <p className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
-              {runtimeVersions
-                ? t('shortcuts.electronDesktopWithVersions', { versions: runtimeVersions })
-                : t('shortcuts.electronDesktop')}
+            <p
+              data-testid="shortcuts-runtime-env"
+              className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]"
+            >
+              {runtimeSubtitle}
             </p>
           </div>
         </div>
@@ -199,51 +248,61 @@ export function ShortcutsAboutModal({
         </button>
       </div>
 
-        {/* Grouped Shortcut Reference */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
-          {sections.map((section) => (
-            <section key={section.id} className="space-y-1.5">
-              <h3 className="text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {section.title}
-              </h3>
-              <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35">
-                {section.rows.map((row) => (
-                  <div
-                    key={row.label}
-                    className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs"
-                  >
-                    <span className="min-w-0 wrap-anywhere text-[var(--text-secondary)]">{row.label}</span>
-                    <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
-                      {row.keys.map((combo, idx) => (
-                        <span key={combo} className="inline-flex items-center gap-1">
-                          {idx > 0 && (
-                            <span className="text-[0.625rem] text-[var(--text-faint)]">/</span>
-                          )}
-                          <kbd className="font-mono-code rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-primary)]">
-                            {combo}
-                          </kbd>
-                        </span>
-                      ))}
-                    </div>
+      {/* Grouped Shortcut Reference */}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+        {sections.map((section) => (
+          <section key={section.id} data-testid={`shortcuts-section-${section.id}`} className="space-y-1.5">
+            <h3 className="text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              {section.title}
+            </h3>
+            <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35">
+              {section.rows.map((row) => (
+                <div
+                  key={row.id}
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="block wrap-anywhere text-[var(--text-secondary)]">{row.label}</span>
+                    {row.description && (
+                      <p
+                        data-testid={row.id === 'switch_top_tab' ? 'shortcut-top-tab-hint' : undefined}
+                        className="mt-0.5 text-[0.6875rem] leading-snug wrap-anywhere text-[var(--text-muted)]"
+                      >
+                        {row.description}
+                      </p>
+                    )}
                   </div>
-                ))}
-              </div>
-            </section>
-          ))}
-        </div>
+                  <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
+                    {row.keys.map((combo, idx) => (
+                      <span key={combo} className="inline-flex items-center gap-1">
+                        {idx > 0 && (
+                          <span className="text-[0.625rem] text-[var(--text-faint)]">/</span>
+                        )}
+                        <kbd className="font-mono-code rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-primary)]">
+                          {combo}
+                        </kbd>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
 
-        {/* Footer */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-          <span className="min-w-0 wrap-anywhere">
-            {t('shortcuts.footerElectron')}
-          </span>
-          <span className="inline-flex shrink-0 items-center gap-1">
-            <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
-              Esc
-            </kbd>
-            <span>{t('common.close')}</span>
-          </span>
-        </div>
+      {/* Footer */}
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
+        <span data-testid="shortcuts-footer-note" className="min-w-0 wrap-anywhere">
+          {isElectron ? t('shortcuts.footerElectron') : t('shortcuts.footerBrowser')}
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1">
+          <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
+            Esc
+          </kbd>
+          <span>{t('common.close')}</span>
+        </span>
+      </div>
     </ModalShell>
   );
 }

@@ -266,7 +266,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).toContain('终端窗格');
     expect(zhElectronHtml).toContain('桌面窗口');
     expect(zhElectronHtml).toContain('命令面板');
-    expect(zhElectronHtml).toContain('切换顶栏标签页（终端与看板）');
+    expect(zhElectronHtml).toContain('按顶栏顺序切换标签页（终端标签与看板）');
     expect(zhElectronHtml).toContain('切换工作区');
     expect(zhElectronHtml).toContain('设置与环境');
     expect(zhElectronHtml).toContain('向当前终端发送 SIGINT');
@@ -351,7 +351,8 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(macElectronHtml).not.toContain('Ctrl+Shift+C');
     expect(macElectronHtml).not.toContain('F11');
 
-    // Desktop-only mode without bridge falls back to host navigator.platform accurately
+    // Web browser mode without Electron bridge displays actual Web Browser runtime,
+    // omits desktop-only shortcuts/tray footer, and falls back to host navigator.platform accurately.
     Object.defineProperty(globalThis, 'window', {
       value: {},
       configurable: true,
@@ -360,14 +361,22 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     const hostIsMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
     useAppStore.setState({ locale: 'zh-CN' });
     const zhFallbackHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
-    expect(zhFallbackHtml).toContain('Electron 桌面端');
-    expect(zhFallbackHtml).toContain('桌面窗口');
-    expect(zhFallbackHtml).toContain('系统托盘');
+    expect(zhFallbackHtml).toContain('Web 浏览器');
+    expect(zhFallbackHtml).not.toContain('Electron 桌面端');
+    expect(zhFallbackHtml).not.toContain('data-testid="shortcuts-section-desktop"');
+    expect(zhFallbackHtml).not.toContain('退出应用');
+    expect(zhFallbackHtml).not.toContain('切换全屏');
+    expect(zhFallbackHtml).not.toContain('切换开发者工具');
+    expect(zhFallbackHtml).toContain('仅在桌面端生效');
 
     useAppStore.setState({ locale: 'en' });
     const enFallbackHtml = renderToStaticMarkup(createElement(ShortcutsAboutModal, { open: true }));
-    expect(enFallbackHtml).toContain('Electron Desktop');
-    expect(enFallbackHtml).toContain('Desktop Window');
+    expect(enFallbackHtml).toContain('Web Browser');
+    expect(enFallbackHtml).not.toContain('Electron Desktop');
+    expect(enFallbackHtml).not.toContain('Desktop Window');
+    expect(enFallbackHtml).not.toContain('Toggle Fullscreen');
+    expect(enFallbackHtml).not.toContain('Toggle DevTools');
+    expect(enFallbackHtml).toContain('Running in a web browser');
     if (hostIsMac) {
       expect(enFallbackHtml).toContain('⌘K');
       expect(enFallbackHtml).toContain('⌘,');
@@ -383,12 +392,15 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(macSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
     expect(macSections[0].rows.find((r) => r.label === 'Runtimes & Config')?.keys).toEqual(['⌘,']);
     expect(
-      macSections[0].rows.find((r) => r.label === 'Switch top tab (Panes & Board)')?.keys,
+      macSections[0].rows.find((r) => r.id === 'switch_top_tab')?.keys,
     ).toEqual(['⌘1–9']);
     expect(macSections[1].rows.find((r) => r.label === 'Copy / Paste')?.keys).toEqual(['⌘C', '⌘V']);
     expect(macSections[1].rows.flatMap((row) => row.keys)).not.toContain('⇧⌘J');
     expect(macSections[2].rows.find((r) => r.label === 'Toggle Fullscreen')?.keys).toEqual(['⌃⌘F']);
     expect(macSections[2].rows.find((r) => r.label === 'Toggle DevTools')?.keys).toEqual(['⌥⌘I']);
+
+    const browserSections = buildShortcutSections({ isMac: false, isElectron: false, locale: 'en' });
+    expect(browserSections.map((s) => s.id)).toEqual(['navigation', 'terminal']);
 
     const zhMacSections = buildShortcutSections({
       isMac: true,
@@ -539,10 +551,13 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(onboardingHtml).toContain('./brand/night-watch.svg');
     expect(onboardingHtml).not.toContain('src="./favicon.svg"');
     expect(onboardingHtml).not.toContain('src="/favicon.svg"');
-    expect(onboardingHtml).toContain('启动你的第一个自治工作区');
+    expect(onboardingHtml).toContain('创建你的第一个工作区');
+    expect(onboardingHtml).not.toContain('PTY');
+    expect(onboardingHtml).not.toContain('0-Token');
+    expect(onboardingHtml).not.toContain('SHA');
 
     const newWsHtml = renderToStaticMarkup(createElement(NewWorkspaceModal));
-    expect(newWsHtml).toContain('创建工程工作区');
+    expect(newWsHtml).toContain('创建工作区');
     expect(newWsHtml).toContain('Worktree 隔离');
 
     const insecureHtml = renderToStaticMarkup(createElement(InsecureNetworkBanner));

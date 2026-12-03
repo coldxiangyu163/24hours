@@ -2926,4 +2926,134 @@ describe('P2 files/handoffs pagination and untracked preview metadata (task #71)
       expect(JSON.stringify(escaped)).not.toContain('TOP_SECRET_OUTSIDE_REPO');
     }
   });
+
+  it('deduplicates retried POST /tasks via Idempotency-Key / clientRequestId without creating duplicate cards', async () => {
+    const repoDir = makeTempDir('24h-idem-repo-');
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      dataDir: makeTempDir('24h-idem-data-'),
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws1 = daemon.store.createWorkspace({
+      name: 'Idempotent WS 1',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+    });
+    const ws2 = daemon.store.createWorkspace({
+      name: 'Idempotent WS 2',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+    });
+
+    const key = 'batch_test_key_row_2';
+
+    // 1. Initial create returns 201 and persists card
+    const res1 = await fetch(`${daemon.url}${API_ROUTES.tasks(ws1.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({
+        title: 'Retry-safe task',
+        status: 'inbox',
+        clientRequestId: key,
+      }),
+    });
+    expect(res1.status).toBe(201);
+    const body1 = (await res1.json()) as { task: { id: string; seq?: number; title: string } };
+    expect(body1.task.title).toBe('Retry-safe task');
+    expect(daemon.store.listTasks(ws1.id)).toHaveLength(1);
+
+    // 2. Simulated retry after dropped response (same header + body key) returns 200 with exact same task
+    const res2 = await fetch(`${daemon.url}${API_ROUTES.tasks(ws1.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({
+        title: 'Retry-safe task',
+        status: 'inbox',
+        clientRequestId: key,
+      }),
+    });
+    expect(res2.status).toBe(200);
+    const body2 = (await res2.json()) as { task: { id: string; seq?: number } };
+    expect(body2.task.id).toBe(body1.task.id);
+    expect(body2.task.seq).toBe(body1.task.seq);
+    expect(daemon.store.listTasks(ws1.id)).toHaveLength(1);
+
+    // 3. Retry with clientRequestId in body only (no header) also hits cache
+    const res3 = await fetch(`${daemon.url}${API_ROUTES.tasks(ws1.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Retry-safe task',
+        status: 'inbox',
+        clientRequestId: key,
+      }),
+    });
+    expect(res3.status).toBe(200);
+    const body3 = (await res3.json()) as { task: { id: string } };
+    expect(body3.task.id).toBe(body1.task.id);
+    expect(daemon.store.listTasks(ws1.id)).toHaveLength(1);
+
+    // 4. Same key in a different workspace is isolated by workspaceId
+    const resOtherWs = await fetch(`${daemon.url}${API_ROUTES.tasks(ws2.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({ title: 'Other workspace task', clientRequestId: key }),
+    });
+    expect(resOtherWs.status).toBe(201);
+    const bodyOtherWs = (await resOtherWs.json()) as { task: { id: string } };
+    expect(bodyOtherWs.task.id).not.toBe(body1.task.id);
+    expect(daemon.store.listTasks(ws2.id)).toHaveLength(1);
+
+    // 5. If original task was deleted, reusing key creates a fresh task cleanly
+    daemon.store.deleteTask(ws1.id, body1.task.id);
+    const resAfterDelete = await fetch(`${daemon.url}${API_ROUTES.tasks(ws1.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({ title: 'Recreated after delete', clientRequestId: key }),
+    });
+    expect(resAfterDelete.status).toBe(201);
+    const bodyAfterDelete = (await resAfterDelete.json()) as { task: { id: string } };
+    expect(bodyAfterDelete.task.id).not.toBe(body1.task.id);
+
+    // 6. Malformed header or mismatched header/body returns 400 VALIDATION_ERROR
+    const resInvalidHeader = await fetch(`${daemon.url}${API_ROUTES.tasks(ws1.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'bad key with spaces',
+      },
+      body: JSON.stringify({ title: 'Invalid header test' }),
+    });
+    expect(resInvalidHeader.status).toBe(400);
+
+    const resMismatch = await fetch(`${daemon.url}${API_ROUTES.tasks(ws1.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'key-a',
+      },
+      body: JSON.stringify({ title: 'Mismatch test', clientRequestId: 'key-b' }),
+    });
+    expect(resMismatch.status).toBe(400);
+  });
 });

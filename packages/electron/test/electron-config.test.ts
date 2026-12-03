@@ -844,6 +844,38 @@ describe('Electron app icon & application menu template', () => {
     showAboutAndShortcutsDialog();
     expect(showMessageBoxMock).not.toHaveBeenCalled();
   });
+
+  it('builds the native About & Shortcuts dialog from shared definitions with top-bar number ordering across darwin/linux/win32 and en/zh-CN', () => {
+    commandLineSwitches.clear();
+    vi.stubEnv('DISPLAY', ':0');
+    showMessageBoxMock.mockClear();
+
+    showAboutAndShortcutsDialog(undefined, {
+      platform: 'darwin',
+      locale: 'en',
+      topBarTabs: ['Main', 'Review', 'Kanban'],
+    });
+    expect(showMessageBoxMock).toHaveBeenCalledTimes(1);
+    const macArgs = showMessageBoxMock.mock.calls[0]?.[0] as Electron.MessageBoxOptions;
+    expect(macArgs.detail).toContain('⌘1–9');
+    expect(macArgs.detail).toContain('Current top bar order: ⌘1 Main · ⌘2 Review · ⌘3 Kanban');
+    expect(macArgs.detail).toContain('⌘C / ⌘V');
+    expect(macArgs.detail).not.toContain('Cmd/Ctrl + 3         24h Patrols');
+
+    showMessageBoxMock.mockClear();
+    showAboutAndShortcutsDialog(undefined, {
+      platform: 'win32',
+      locale: 'zh-CN',
+    });
+    expect(showMessageBoxMock).toHaveBeenCalledTimes(1);
+    const winZhArgs = showMessageBoxMock.mock.calls[0]?.[0] as Electron.MessageBoxOptions;
+    expect(winZhArgs.title).toContain('快捷键');
+    expect(winZhArgs.detail).toContain('Ctrl+1–9');
+    expect(winZhArgs.detail).toContain('有工作区时按顶栏顺序切换');
+    expect(winZhArgs.detail).toContain('2 个终端标签 + 1 个看板');
+    expect(winZhArgs.detail).toContain('Ctrl+Shift+C / Ctrl+Shift+V');
+    expect(winZhArgs.detail).toContain('F11');
+  });
 });
 
 describe('Electron locale normalization, localized tray menu, and quit dialog', () => {

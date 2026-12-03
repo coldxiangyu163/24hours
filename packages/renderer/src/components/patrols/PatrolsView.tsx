@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PatrolConfig, PatrolOutcome, PatrolRun, WorkspaceConfig } from '@24hours/shared';
-import { useI18n, type TranslationKey, type TranslationParams } from '../../i18n';
+import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
   formatDurationMs,
@@ -154,6 +154,34 @@ function formatCompactHash(hash: string): string {
 
 function formatPercent(value: number): string {
   return Number.isInteger(value) ? `${value}%` : `${value.toFixed(1)}%`;
+}
+
+/**
+ * Formats a patrol run timestamp with explicit seconds and timezone abbreviation
+ * so runs occurring within the same minute are unambiguously distinguishable.
+ */
+export function formatExactPatrolTimestamp(
+  iso: string,
+  locale: Locale,
+  timeZone?: string,
+): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZoneName: 'short',
+      ...(timeZone ? { timeZone } : {}),
+    }).format(new Date(ms));
+  } catch {
+    return iso;
+  }
 }
 
 let lastFocusedPatrolsSeq = 0;
@@ -961,7 +989,7 @@ function WorkspacePatrols({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
-                    {filteredRuns.map((run) => {
+                    {filteredRuns.map((run, rowIndex) => {
                       const outcome = resolveRunOutcome(run);
                       const hasErrorDetail = Boolean(run.error);
                       const pill = getRunPillStyle(outcome, t);
@@ -970,7 +998,9 @@ function WorkspacePatrols({
                       const hasOutput = Boolean(run.error || run.outputSnippet);
                       const patrolConfig = patrolById.get(run.patrolId);
                       const patrolName = patrolConfig?.name ?? t('patrols.filter.deletedPatrol', { id: run.patrolId.slice(0, 8) });
-                      const relativeRunTime = formatRelativeTime(run.finishedAt || run.startedAt, locale);
+                      const runTimestamp = run.finishedAt || run.startedAt;
+                      const relativeRunTime = formatRelativeTime(runTimestamp, locale);
+                      const exactRunTime = formatExactPatrolTimestamp(runTimestamp, locale);
                       const runHandoff = run.triggeredHandoffId
                         ? handoffById.get(run.triggeredHandoffId)
                         : undefined;
@@ -992,12 +1022,16 @@ function WorkspacePatrols({
                           className="group cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/50"
                         >
                           <td className="hidden tabular-nums whitespace-nowrap px-3.5 py-2 text-[0.6875rem] text-[var(--text-muted)] @[34rem]:table-cell">
-                            {relativeRunTime}
+                            <time dateTime={runTimestamp} title={exactRunTime}>
+                              {relativeRunTime}
+                            </time>
                           </td>
                           <td className="min-w-0 px-3 py-2.5 font-medium text-[var(--text-primary)] @[34rem]:whitespace-nowrap @[34rem]:px-3.5 @[34rem]:py-2">
                             <div className="truncate">{patrolName}</div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-[0.625rem] font-normal text-[var(--text-muted)] @[34rem]:hidden">
-                              <span className="tabular-nums truncate">{relativeRunTime}</span>
+                              <time dateTime={runTimestamp} title={exactRunTime} className="tabular-nums truncate">
+                                {relativeRunTime}
+                              </time>
                               {triggeredTask && typeof triggeredTask.seq === 'number' && (
                                 <span className="font-mono-code tabular-nums shrink-0 text-[var(--accent-fg)]">
                                   #{triggeredTask.seq}
@@ -1149,9 +1183,11 @@ function WorkspacePatrols({
                                 setSelectedRun(run);
                               }}
                               aria-label={t('patrols.runs.inspectRowAria', {
+                                index: rowIndex + 1,
                                 name: patrolName,
                                 outcome: pill.label,
-                                time: relativeRunTime,
+                                exact: exactRunTime,
+                                relative: relativeRunTime,
                               })}
                               title={
                                 hasOutput
@@ -1242,14 +1278,27 @@ function WorkspacePatrols({
                         )}
                       </span>
                     </div>
-                    <div className="tabular-nums mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                      {t('patrols.inspector.finishedAt', {
-                        time: formatRelativeTime(
-                          selectedRun.finishedAt || selectedRun.startedAt,
-                          locale,
-                        ),
-                      })}
-                    </div>
+                    {(() => {
+                      const finishedIso = selectedRun.finishedAt || selectedRun.startedAt;
+                      const exactFinishedAt = formatExactPatrolTimestamp(finishedIso, locale);
+                      const relativeFinishedAt = formatRelativeTime(finishedIso, locale);
+                      return (
+                        <div
+                          data-testid="patrol-output-finished-at"
+                          className="tabular-nums mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[0.6875rem] text-[var(--text-muted)]"
+                        >
+                          <time
+                            data-testid="patrol-output-exact-time"
+                            dateTime={finishedIso}
+                            title={finishedIso}
+                          >
+                            {t('patrols.inspector.finishedAt', { time: exactFinishedAt })}
+                          </time>
+                          <span aria-hidden="true">·</span>
+                          <span>{relativeFinishedAt}</span>
+                        </div>
+                      );
+                    })()}
                   </div>
                   <button
                     type="button"

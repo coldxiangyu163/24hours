@@ -9,7 +9,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ChevronRight, GitBranch, Send, Tag, X } from 'lucide-react';
+import { ChevronRight, GitBranch, ListChecks, Send, Tag, X } from 'lucide-react';
 import {
   type Task,
   type TaskAttachment,
@@ -26,6 +26,12 @@ import {
 } from '../../utils/nativeAttachments';
 import { ModalShell } from '../common/ModalShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import {
+  BatchTaskChecklistView,
+  createBatchTaskRows,
+  parseBatchTaskLines,
+  type BatchTaskRow,
+} from './BatchTaskChecklist';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
 const dispatchTargets = ['advisor', 'dev', 'none'] as const;
@@ -76,6 +82,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [dragOver, setDragOver] = useState(false);
   const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget | null>(null);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
+  const [batchRows, setBatchRows] = useState<BatchTaskRow[] | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<'empty' | 'create' | null>(null);
   const descriptionInput = useRef<HTMLTextAreaElement>(null);
@@ -94,6 +101,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   useLayoutEffect(() => {
     setSelectedWorkspaceId(null);
     setDispatchTarget(null);
+    setBatchRows(null);
   }, [openingWorkspaceId]);
 
   useEffect(() => {
@@ -135,11 +143,25 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     },
   } as const;
   const { pane: target, hint: routeHint } = routes[effectiveDispatchTarget];
-  const hasContent = Boolean(title.trim() || description.trim());
+  const parsedMultiLines = !title.trim() ? parseBatchTaskLines(description) : [];
+  const hasContent = Boolean(title.trim() || description.trim() || (batchRows && batchRows.length > 0));
   const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
+  const resetDraft = () => {
+    setTitle('');
+    setDescription('');
+    setPriority('medium');
+    setLabelsInput('');
+    setBranchName('');
+    setAttachments([]);
+    setSelectedWorkspaceId(null);
+    setDispatchTarget(null);
+    setBatchRows(null);
+  };
   const closeModal = () => {
-    if (session.submitting) return;
-    if (!hasContent && !labelsInput.trim() && !branchName.trim() && !attachments.length && priority === 'medium') {
+    if (session.submitting || submitting) return;
+    if (batchRows && batchRows.some((row) => row.status === 'created')) {
+      resetDraft();
+    } else if (!hasContent && !labelsInput.trim() && !branchName.trim() && !attachments.length && priority === 'medium') {
       setSelectedWorkspaceId(null);
       setDispatchTarget(null);
     }
@@ -271,6 +293,23 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     }
   };
 
+  const handleTitlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    if (submitting || description.trim().length > 0) return;
+    const hasFiles = Boolean(e.clipboardData?.files?.length);
+    const plainText = e.clipboardData?.getData('text/plain') ?? '';
+    const pastedLines = !hasFiles ? parseBatchTaskLines(plainText) : [];
+    if (pastedLines.length >= 2) {
+      e.preventDefault();
+      setBatchRows(createBatchTaskRows(pastedLines));
+      setError(null);
+    }
+  };
+
+  const parsedLabels = labelsInput
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   return (
     <ModalShell
       open={open}
@@ -332,6 +371,38 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
           </button>
         </header>
 
+        {batchRows ? (
+          <BatchTaskChecklistView
+            rows={batchRows}
+            onChangeRows={(updater) => setBatchRows((prev) => (prev ? updater(prev) : prev))}
+            workspaces={workspaces}
+            activeWorkspace={activeWorkspace}
+            selectedWorkspaceId={selectedWorkspaceId}
+            onSelectWorkspaceId={setSelectedWorkspaceId}
+            dispatchTarget={dispatchTarget}
+            onSelectDispatchTarget={setDispatchTarget}
+            priority={priority}
+            labels={parsedLabels}
+            attachments={attachments}
+            submitting={submitting}
+            onSubmittingChange={(next) => {
+              session.submitting = next;
+              setSubmitting(next);
+            }}
+            onCancel={closeModal}
+            onAllCreated={() => {
+              resetDraft();
+              onClose();
+            }}
+            onSwitchToSingle={() => {
+              if (!description.trim() && batchRows.length > 0) {
+                setDescription(batchRows.map((row) => row.title).join('\n'));
+              }
+              setBatchRows(null);
+            }}
+            isSessionActive={ownsDraft}
+          />
+        ) : (
         <form
           noValidate
           aria-busy={submitting}
@@ -368,6 +439,30 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   {t('board.newTaskModal.descHint')}
                 </p>
               )}
+              {parsedMultiLines.length >= 2 && (
+                <div
+                  data-testid="new-task-batch-hint"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--accent-border)]/60 bg-[var(--accent-soft)]/50 px-2.5 py-1.5 text-xs"
+                >
+                  <span className="text-[var(--text-secondary)]">
+                    {t('board.batchCreate.detectedLines', { count: parsedMultiLines.length })}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="new-task-batch-preview-toggle"
+                    onClick={() => {
+                      setBatchRows(createBatchTaskRows(parsedMultiLines));
+                      setError(null);
+                    }}
+                    className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--bg-surface)] px-2 py-1 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]"
+                  >
+                    <ListChecks className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {t('board.batchCreate.previewAsBatch', { count: parsedMultiLines.length })}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="border-b border-[var(--border-subtle)] pb-3">
@@ -382,6 +477,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 data-testid="task-title-input"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
+                onPaste={handleTitlePaste}
                 placeholder={t('board.newTaskModal.titlePlaceholder')}
                 aria-describedby="new-task-title-hint"
                 className="focus-ring mt-1 block h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition placeholder:font-normal placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
@@ -601,6 +697,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             </div>
           </footer>
         </form>
+        )}
       </div>
     </ModalShell>
   );

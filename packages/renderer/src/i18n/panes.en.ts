@@ -212,6 +212,8 @@ export const PANES_EN = {
   'panes.commits.scopeDefaultTitle': 'Show commits on default branch ({branch})',
   'panes.commits.refreshTitle': 'Refresh commit history',
   'panes.commits.loading': 'Loading commits…',
+  'panes.commits.loadingBranch': 'Loading branch…',
+  'panes.commits.branchUnavailable': 'Branch unavailable',
   'panes.commits.loadError': 'Unable to load commit history.',
   'panes.commits.retry': 'Retry',
   'panes.commits.emptyTitle': 'No commits yet',

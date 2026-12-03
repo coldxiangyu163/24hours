@@ -212,6 +212,8 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.commits.scopeDefaultTitle': '查看默认主分支（{branch}）的提交记录',
   'panes.commits.refreshTitle': '刷新提交记录',
   'panes.commits.loading': '正在加载提交记录…',
+  'panes.commits.loadingBranch': '正在读取分支…',
+  'panes.commits.branchUnavailable': '暂未获取分支',
   'panes.commits.loadError': '无法加载 Git 提交记录。',
   'panes.commits.retry': '重试',
   'panes.commits.emptyTitle': '暂无提交记录',

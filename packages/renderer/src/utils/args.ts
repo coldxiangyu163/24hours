@@ -98,40 +98,90 @@ export function formatShellArgs(args: readonly string[]): string {
     .join(' ');
 }
 
+export type EnvParseIssueKind = 'missing_equals' | 'empty_name' | 'invalid_name';
+
+export interface EnvParseIssue {
+  line: number;
+  kind: EnvParseIssueKind;
+  key?: string;
+  rawLine: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+const INVALID_ENV_KEY_CHAR_PATTERN = /[\s\p{Cc}]/u;
+
 /**
  * Parses multiline `KEY=VALUE` environment variable input.
- * Ignores blank lines and `#` comments.
+ * Ignores blank lines and `#` comments, and reports structured line-numbered issues
+ * with exact character offsets so UI forms can localize errors and focus the offending line.
  */
 export function parseEnvText(input: string): {
   env: Record<string, string>;
   errors: string[];
+  issues: EnvParseIssue[];
 } {
   const env: Record<string, string> = {};
   const errors: string[] = [];
-  const lines = input.split(/\r?\n/);
+  const issues: EnvParseIssue[] = [];
 
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const rawLine = lines[idx];
+  let cursor = 0;
+  let lineNum = 0;
+  while (cursor <= input.length) {
+    lineNum += 1;
+    const lfIdx = input.indexOf('\n', cursor);
+    const hasLf = lfIdx !== -1;
+    const rawSegment = hasLf ? input.slice(cursor, lfIdx) : input.slice(cursor);
+    const rawLine = rawSegment.endsWith('\r') ? rawSegment.slice(0, -1) : rawSegment;
+    const startOffset = cursor;
+    const endOffset = cursor + rawLine.length;
+
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-
-    const eqIdx = rawLine.indexOf('=');
-    if (eqIdx === -1) {
-      errors.push(`Line ${idx + 1}: expected KEY=VALUE format.`);
-      continue;
+    if (trimmed && !trimmed.startsWith('#')) {
+      const eqIdx = rawLine.indexOf('=');
+      if (eqIdx === -1) {
+        errors.push(`Line ${lineNum}: expected KEY=VALUE format.`);
+        issues.push({
+          line: lineNum,
+          kind: 'missing_equals',
+          rawLine,
+          startOffset,
+          endOffset,
+        });
+      } else {
+        const key = rawLine.slice(0, eqIdx).trim();
+        const value = rawLine.slice(eqIdx + 1);
+        if (!key) {
+          errors.push(`Line ${lineNum}: invalid environment variable name "".`);
+          issues.push({
+            line: lineNum,
+            kind: 'empty_name',
+            key: '',
+            rawLine,
+            startOffset,
+            endOffset,
+          });
+        } else if (INVALID_ENV_KEY_CHAR_PATTERN.test(key)) {
+          errors.push(`Line ${lineNum}: invalid environment variable name "${key}".`);
+          issues.push({
+            line: lineNum,
+            kind: 'invalid_name',
+            key,
+            rawLine,
+            startOffset,
+            endOffset,
+          });
+        } else {
+          env[key] = value;
+        }
+      }
     }
 
-    const key = rawLine.slice(0, eqIdx).trim();
-    const value = rawLine.slice(eqIdx + 1);
-    if (!key || /\s/.test(key)) {
-      errors.push(`Line ${idx + 1}: invalid environment variable name "${key}".`);
-      continue;
-    }
-
-    env[key] = value;
+    if (!hasLf) break;
+    cursor = lfIdx + 1;
   }
 
-  return { env, errors };
+  return { env, errors, issues };
 }
 
 /**
