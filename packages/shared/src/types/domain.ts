@@ -76,7 +76,7 @@ export type KnownAdapterId =
 export type AdapterId = KnownAdapterId | (string & {});
 
 export type CliResumePlacement = 'args' | 'subcommand';
-export type CliSystemPromptMode = 'flag' | 'codex_config';
+export type CliSystemPromptMode = 'flag' | 'codex_config' | 'rule_dir';
 export type CliScopedHooksFormat = 'claude' | 'agy';
 export type CliSessionIsolationMode =
   | 'session_dir'
@@ -122,12 +122,13 @@ export interface CliAdapterPreset {
   resumeByIdFlag?: string;
   /** Flag for writing a per-pane log file used to capture session/conversation IDs (e.g. `--log-file`). */
   logFileFlag?: string;
-  /** Optional CLI flag for passing an initial role/system prompt (when `systemPromptMode === 'flag'`). */
+  /** Optional CLI flag for passing an initial role/system prompt (`'flag'`) or rule directory (`'rule_dir'`). */
   systemPromptFlag?: string;
   /**
    * How `pane.systemPrompt` is injected into the CLI:
    * - `'flag'`: `[systemPromptFlag, prompt]` (e.g. `--append-system-prompt`).
    * - `'codex_config'`: `['-c', `${systemPromptConfigKey}=${JSON.stringify(prompt)}`]`.
+   * - `'rule_dir'`: materializes per-pane `AGENTS.md` inside an ephemeral rule directory and passes `[systemPromptFlag, ruleDir]` (e.g. `--add-dir <dir>`).
    */
   systemPromptMode?: CliSystemPromptMode;
   /** Config key used when `systemPromptMode === 'codex_config'` (e.g. `'developer_instructions'`). */

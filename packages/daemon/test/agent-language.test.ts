@@ -1,9 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
   BUILTIN_ROLE_DEFAULT_PROMPTS,
@@ -22,6 +30,7 @@ import {
   PtyManager,
   listSchemaMigrations,
   openDaemonDatabase,
+  resolvePanePromptRuleDir,
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
@@ -530,5 +539,197 @@ describe('Task #67: agentLanguage persistence, dynamic built-in prompt inheritan
     });
     expect(escHandoff.handoff.message).toContain('[Advisor Escalation]');
     expect(escHandoff.handoff.message).toContain(buildHandoffLanguageReminder('en'));
+  });
+
+  it('launches real agy Advisor and Review B panes via --add-dir rule_dir, rewrites AGENTS.md on restart, and cleans up on delete', async () => {
+    const repoDir = initTempGitRepo();
+    const dataDir = makeTempDir('24h-agy-rule-dir-');
+    const shimDir = makeTempDir('24h-agy-shim-');
+    const probeScript = join(shimDir, 'agy-probe.mjs');
+
+    // Probe script records received argv and reads <addDir>/AGENTS.md from disk into capture file
+    writeFileSync(
+      probeScript,
+      `import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const capturePath = process.env.CAPTURE_FILE;
+const argv = process.argv.slice(2);
+const addDirIdx = argv.indexOf('--add-dir');
+const addDir = addDirIdx >= 0 ? argv[addDirIdx + 1] : null;
+const agentsMdPath = addDir ? join(addDir, 'AGENTS.md') : null;
+const agentsMd = agentsMdPath && existsSync(agentsMdPath) ? readFileSync(agentsMdPath, 'utf8') : null;
+writeFileSync(capturePath, JSON.stringify({ argv, addDir, agentsMd }), 'utf8');
+setTimeout(() => process.exit(0), 200);
+`,
+      'utf8',
+    );
+
+    const isWin = process.platform === 'win32';
+    const shimPath = join(shimDir, isWin ? 'fake-agy.cmd' : 'fake-agy.sh');
+    if (isWin) {
+      writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${probeScript}" %*\r\n`, 'utf8');
+    } else {
+      writeFileSync(
+        shimPath,
+        `#!/bin/sh\nexec "${process.execPath}" "${probeScript}" "$@"\n`,
+        'utf8',
+      );
+      chmodSync(shimPath, 0o755);
+    }
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    // 1. Create 4-pane dual-review workspace (Advisor + Review B both use adapterId: 'agy')
+    const createRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Dual AGY Rule Dir WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+        squadTemplateId: SQUAD_DUAL_REVIEW_TEMPLATE.id,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { workspace: ws } = (await createRes.json()) as { workspace: WorkspaceConfig };
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const reviewBPane = ws.panes.find((p) => p.name === 'Review B')!;
+    expect(advisorPane.adapterId).toBe('agy');
+    expect(reviewBPane.adapterId).toBe('agy');
+
+    // Save agentLanguage: 'zh-CN' via PATCH API
+    const patchLangRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentLanguage: 'zh-CN' }),
+    });
+    expect(patchLangRes.status).toBe(200);
+
+    const advisorCapture = join(shimDir, 'advisor-capture.json');
+    const reviewBCapture = join(shimDir, 'review-b-capture.json');
+
+    // Point Advisor & Review B to the lightweight agy shim (keeping adapterId === 'agy', autoRestart: false)
+    for (const [pane, captureFile] of [
+      [advisorPane, advisorCapture],
+      [reviewBPane, reviewBCapture],
+    ] as const) {
+      const patchPaneRes = await fetch(`${daemon.url}${API_ROUTES.pane(ws.id, pane.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          command: shimPath,
+          autoRestart: false,
+          env: { CAPTURE_FILE: captureFile },
+        }),
+      });
+      expect(patchPaneRes.status).toBe(200);
+    }
+
+    // 2. Start both Advisor & Review B through real daemon POST /start
+    const startAdvisorRes = await fetch(
+      `${daemon.url}${API_ROUTES.paneStart(ws.id, advisorPane.id)}`,
+      { method: 'POST' },
+    );
+    expect(startAdvisorRes.status).toBe(200);
+    const startReviewBRes = await fetch(
+      `${daemon.url}${API_ROUTES.paneStart(ws.id, reviewBPane.id)}`,
+      { method: 'POST' },
+    );
+    expect(startReviewBRes.status).toBe(200);
+
+    type ProbeCapture = { argv: string[]; addDir: string | null; agentsMd: string | null };
+    const readCapture = (path: string): ProbeCapture =>
+      JSON.parse(readFileSync(path, 'utf8')) as ProbeCapture;
+
+    await vi.waitFor(
+      () => {
+        expect(existsSync(advisorCapture)).toBe(true);
+        expect(existsSync(reviewBCapture)).toBe(true);
+      },
+      { timeout: 5_000 },
+    );
+
+    const advisorRuleDir = resolvePanePromptRuleDir(dataDir, advisorPane.id);
+    const reviewBRuleDir = resolvePanePromptRuleDir(dataDir, reviewBPane.id);
+
+    const advCap1 = readCapture(advisorCapture);
+    expect(advCap1.argv).toContain('--add-dir');
+    expect(advCap1.addDir).toBe(advisorRuleDir);
+    expect(advCap1.agentsMd).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.advisor_dual);
+    expect(advCap1.agentsMd).toContain(buildAgentLanguageDirective('zh-CN'));
+
+    const revBCap1 = readCapture(reviewBCapture);
+    expect(revBCap1.argv).toContain('--add-dir');
+    expect(revBCap1.addDir).toBe(reviewBRuleDir);
+    expect(revBCap1.agentsMd).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.review_b);
+    expect(revBCap1.agentsMd).toContain(buildAgentLanguageDirective('zh-CN'));
+
+    // 3. Switch agentLanguage to 'en', set custom prompt on Review B, restart both via real POST /restart
+    rmSync(advisorCapture, { force: true });
+    rmSync(reviewBCapture, { force: true });
+
+    const patchEnRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentLanguage: 'en' }),
+    });
+    expect(patchEnRes.status).toBe(200);
+
+    const patchCustomRes = await fetch(`${daemon.url}${API_ROUTES.pane(ws.id, reviewBPane.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ systemPrompt: 'Custom Review B audit focus.' }),
+    });
+    expect(patchCustomRes.status).toBe(200);
+
+    expect(
+      (
+        await fetch(`${daemon.url}${API_ROUTES.paneRestart(ws.id, advisorPane.id)}`, {
+          method: 'POST',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${daemon.url}${API_ROUTES.paneRestart(ws.id, reviewBPane.id)}`, {
+          method: 'POST',
+        })
+      ).status,
+    ).toBe(200);
+
+    await vi.waitFor(
+      () => {
+        expect(existsSync(advisorCapture)).toBe(true);
+        expect(existsSync(reviewBCapture)).toBe(true);
+      },
+      { timeout: 5_000 },
+    );
+
+    const advCap2 = readCapture(advisorCapture);
+    expect(advCap2.agentsMd).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.advisor_dual);
+    expect(advCap2.agentsMd).toContain(buildAgentLanguageDirective('en'));
+    // Inherited Advisor DB row was NEVER mutated
+    expect(daemon.store.getPane(advisorPane.id)?.systemPrompt).toBeUndefined();
+
+    const revBCap2 = readCapture(reviewBCapture);
+    expect(revBCap2.agentsMd).toBe(
+      `Custom Review B audit focus.\n\n${buildAgentLanguageDirective('en')}\n`,
+    );
+    expect(revBCap2.agentsMd).not.toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.review_b);
+
+    // 4. Deleting Advisor pane cleans up its ephemeral prompt rule directory on disk
+    expect(existsSync(advisorRuleDir)).toBe(true);
+    const deleteRes = await fetch(`${daemon.url}${API_ROUTES.pane(ws.id, advisorPane.id)}`, {
+      method: 'DELETE',
+    });
+    expect(deleteRes.status).toBe(200);
+    expect(existsSync(advisorRuleDir)).toBe(false);
   });
 });

@@ -687,8 +687,9 @@ export function SquadSection() {
           const shortStatusLabel = statusLabels[status] ?? statusMeta.label;
           const isEditing = editingPaneId === pane.id;
           const envCount = pane.env ? Object.keys(pane.env).length : 0;
+          const customPrompt = pane.systemPrompt?.trim() ?? '';
           const inheritedDefaultPrompt =
-            !pane.systemPrompt && pane.adapterId !== 'shell'
+            !customPrompt && pane.adapterId !== 'shell'
               ? resolveDefaultRoleSystemPrompt({
                   role: pane.role,
                   paneId: pane.id,
@@ -724,12 +725,12 @@ export function SquadSection() {
                     <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
                       {pane.name}
                     </div>
-                    {pane.systemPrompt ? (
+                    {customPrompt ? (
                       <p
                         className="truncate text-[0.6875rem] text-[var(--text-muted)]"
-                        title={pane.systemPrompt}
+                        title={customPrompt}
                       >
-                        {pane.systemPrompt}
+                        {customPrompt}
                       </p>
                     ) : inheritedDefaultPrompt ? (
                       <p

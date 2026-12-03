@@ -102,6 +102,11 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     sessionIsolationMode: 'log_capture',
     logFileFlag: '--log-file',
     resumeByIdFlag: '--conversation',
+    // Empirically verified on agy 1.5.23: repeatable `--add-dir <dir>` cumulatively loads
+    // `<dir>/AGENTS.md` alongside the repository's own `AGENTS.md` with zero repo/global
+    // config pollution and no workspace trust prompt.
+    systemPromptFlag: '--add-dir',
+    systemPromptMode: 'rule_dir',
     // Empirically verified on agy 1.5.14: `--settings` accepts ONLY settings.json keys (e.g.
     // `agentMode`, `model`, `verbosity`) and FAILS with `unknown setting "hooks"` if passed a
     // `hooks` object. Antigravity hooks live in `hooks.json`, NOT `--settings`.

@@ -352,9 +352,11 @@ describe('@24hours/shared contracts', () => {
     expect(DEFAULT_CLI_ADAPTERS.codex.readOnlyArgs).toEqual(['-s', 'read-only']);
 
     // agy: autonomous --dangerously-skip-permissions default (no loopback-blocking --sandbox);
-    // --settings does NOT accept hooks
+    // --add-dir rule_dir prompt injection; --settings does NOT accept hooks
     expect(DEFAULT_CLI_ADAPTERS.agy.defaultArgs).toEqual(['--dangerously-skip-permissions']);
     expect(DEFAULT_CLI_ADAPTERS.agy.resumeArgs).toEqual(['--continue']);
+    expect(DEFAULT_CLI_ADAPTERS.agy.systemPromptFlag).toBe('--add-dir');
+    expect(DEFAULT_CLI_ADAPTERS.agy.systemPromptMode).toBe('rule_dir');
     expect(DEFAULT_CLI_ADAPTERS.agy.readOnlyArgs).toBeUndefined();
     expect(DEFAULT_CLI_ADAPTERS.agy.settingsFlag).toBe('--settings');
     expect(DEFAULT_CLI_ADAPTERS.agy.supportsScopedSettingsHooks).toBe(false);

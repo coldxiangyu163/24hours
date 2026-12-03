@@ -35,6 +35,7 @@ import {
   openDaemonDatabase,
   resolveDarwinLsofExecutable,
   resolvePaneLogFilePath,
+  resolvePanePromptRuleDir,
   resolvePaneSessionDir,
   startDaemonServer,
   type DaemonServerHandle,
@@ -990,7 +991,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--no-alt-screen',
       ]);
 
-      // 3. agy: `--dangerously-skip-permissions`, `--continue` (solo fallback when no sessionId), `--log-file`, `--model`, and MUST NOT inject `--settings` hooks or loopback-blocking `--sandbox`!
+      // 3. agy: `--dangerously-skip-permissions`, `--continue` (solo fallback when no sessionId), `--log-file`, `--model`, `--add-dir <ruleDir>` (rule_dir AGENTS.md), and MUST NOT inject `--settings` hooks or loopback-blocking `--sandbox`!
       const agySpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_agy',
@@ -1000,7 +1001,9 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         { resume: true },
       );
       const expectedAgyLog = resolvePaneLogFilePath(dataDir, 'agy', 'pane_agy');
+      const expectedAgyRuleDir = resolvePanePromptRuleDir(dataDir, 'pane_agy');
       expect(agySpec.logFilePath).toBe(expectedAgyLog);
+      expect(agySpec.promptRuleDir).toBe(expectedAgyRuleDir);
       expect(agySpec.args).toEqual([
         '--dangerously-skip-permissions',
         '--continue',
@@ -1008,7 +1011,13 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         expectedAgyLog,
         '--model',
         'gemini-3-pro',
+        '--add-dir',
+        expectedAgyRuleDir,
       ]);
+      expect(existsSync(join(expectedAgyRuleDir, 'AGENTS.md'))).toBe(true);
+      expect(readFileSync(join(expectedAgyRuleDir, 'AGENTS.md'), 'utf8')).toBe(
+        `${composePaneSystemPrompt({ role: 'review', paneId: 'pane_agy', paneName: 'Agent' })}\n`,
+      );
       expect(agySpec.args).not.toContain('--settings');
       expect(agySpec.args).not.toContain('--sandbox');
       expect(agySpec.settingsPath).toBeUndefined();

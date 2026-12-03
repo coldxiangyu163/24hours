@@ -148,6 +148,7 @@ describe('Task #67 UI: Guardrails agentLanguage selector & Squad inherited promp
         autoRestart: true,
         persistent: true,
         order: 1,
+        systemPrompt: '   \n\t  ',
       },
       {
         id: 'pane-rev-b',
