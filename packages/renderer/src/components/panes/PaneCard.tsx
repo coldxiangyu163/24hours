@@ -244,6 +244,11 @@ export function PaneCard({
     ? 'opacity-75 group-hover:opacity-100'
     : 'max-w-0 opacity-0 group-hover:max-w-[11rem] group-hover:opacity-100 group-focus-within:max-w-[11rem] group-focus-within:opacity-100';
 
+  const stripTintClass =
+    status === 'blocked'
+      ? 'border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+      : 'border-l-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300';
+
   return (
     <section
       ref={cardRef}
@@ -495,115 +500,126 @@ export function PaneCard({
         </div>
       </div>
 
-      {/* Exception-only status detail for waiting or blocked panes */}
-      {showStatusDetailStrip && (
-        <div
-          data-testid={`pane-status-detail-${config.id}`}
-          data-expanded={detailExpanded ? 'true' : 'false'}
-          style={
-            detailExpanded
-              ? undefined
-              : ({
-                  '--pane-status-detail-h': `${PANE_STATUS_DETAIL_HEIGHT_REM}rem`,
-                } as CSSProperties)
-          }
-          onClick={() => setDetailExpanded((prev) => !prev)}
-          className={`flex shrink-0 cursor-pointer flex-col items-stretch border-b border-b-[var(--border-subtle)] border-l-2 px-1.5 text-[0.6875rem] @[22rem]:px-2.5 ${
-            detailExpanded
-              ? 'gap-1.5 py-1.5'
-              : 'min-h-[var(--pane-status-detail-h)] gap-1 py-1 @[22rem]:h-[var(--pane-status-detail-h)] @[22rem]:flex-row @[22rem]:items-center @[22rem]:justify-between @[22rem]:gap-2 @[22rem]:py-0'
-          } ${
-            status === 'blocked'
-              ? 'border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-              : 'border-l-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-          }`}
-        >
-          <button
-            type="button"
-            data-testid={`pane-status-detail-toggle-${config.id}`}
-            aria-expanded={detailExpanded}
-            aria-label={
+      {/* Exception-only status detail + Terminal Body */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {showStatusDetailStrip && detailExpanded && (
+          <div
+            data-testid={`pane-status-detail-spacer-${config.id}`}
+            aria-hidden="true"
+            style={{ height: `${PANE_STATUS_DETAIL_HEIGHT_REM}rem` }}
+            className="shrink-0"
+          />
+        )}
+        {showStatusDetailStrip && (
+          <div
+            data-testid={`pane-status-detail-${config.id}`}
+            data-expanded={detailExpanded ? 'true' : 'false'}
+            style={
               detailExpanded
-                ? t('panes.card.collapseStatusDetail')
-                : t('panes.card.expandStatusDetail')
+                ? undefined
+                : ({
+                    '--pane-status-detail-h': `${PANE_STATUS_DETAIL_HEIGHT_REM}rem`,
+                  } as CSSProperties)
             }
-            title={displayStatusDetail}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              setDetailExpanded((prev) => !prev);
-            }}
-            className={`focus-ring flex w-full min-w-0 max-w-full gap-1.5 rounded text-left ${
+            onClick={() => setDetailExpanded((prev) => !prev)}
+            className={
               detailExpanded
-                ? 'items-start'
-                : 'items-center @[22rem]:w-auto @[22rem]:flex-1'
-            }`}
+                ? 'absolute inset-x-0 top-0 z-20 max-h-full cursor-pointer overflow-y-auto overscroll-contain border-b border-b-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.6875rem] shadow-md'
+                : `flex h-[var(--pane-status-detail-h)] shrink-0 cursor-pointer flex-row items-center justify-between gap-2 border-b border-b-[var(--border-subtle)] border-l-2 px-1.5 text-[0.6875rem] @[22rem]:px-2.5 ${stripTintClass}`
+            }
           >
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                detailExpanded ? 'mt-1' : ''
-              } ${statusMeta.dotClass}`}
-            />
-            <span
-              data-testid={`pane-status-detail-text-${config.id}`}
+            <div
               className={
                 detailExpanded
-                  ? 'min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed'
-                  : 'min-w-0 flex-1 truncate'
+                  ? `flex flex-col items-stretch gap-1.5 border-l-2 px-1.5 py-1.5 @[22rem]:px-2.5 ${stripTintClass}`
+                  : 'flex min-w-0 flex-1 items-center justify-between gap-2'
               }
             >
-              {displayStatusDetail}
-            </span>
-            {detailExpanded ? (
-              <ChevronUp className="mt-0.5 h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
-            )}
-          </button>
-
-          <div
-            data-testid={`pane-detail-actions-${config.id}`}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-            className={`flex w-full max-w-full min-w-0 flex-wrap items-center gap-1 ${
-              detailExpanded
-                ? 'justify-end'
-                : 'justify-start @[22rem]:w-auto @[22rem]:shrink-0 @[22rem]:flex-nowrap @[22rem]:justify-end'
-            }`}
-          >
-            <button
-              type="button"
-              data-testid={`pane-detail-focus-${config.id}`}
-              title={t('panes.card.focusInputTitle')}
-              onClick={(e) => {
-                e.stopPropagation();
-                focusTerminalInput();
-              }}
-              className="focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
-            >
-              {t('panes.card.focusInput')}
-            </button>
-            {DETAIL_QUICK_KEYS.map((keySpec) => (
               <button
-                key={keySpec.id}
                 type="button"
-                data-testid={`pane-detail-key-${keySpec.id}-${config.id}`}
-                title={t(keySpec.titleKey)}
+                data-testid={`pane-status-detail-toggle-${config.id}`}
+                aria-expanded={detailExpanded}
+                aria-label={
+                  detailExpanded
+                    ? t('panes.card.collapseStatusDetail')
+                    : t('panes.card.expandStatusDetail')
+                }
+                title={displayStatusDetail}
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  wsClient.sendInput(config.id, keySpec.sequence, true);
+                  setDetailExpanded((prev) => !prev);
                 }}
-                className="font-mono-code focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
+                className={`focus-ring flex w-full min-w-0 max-w-full gap-1.5 rounded text-left ${
+                  detailExpanded ? 'items-start' : 'flex-1 items-center'
+                }`}
               >
-                {keySpec.label}
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    detailExpanded ? 'mt-1' : ''
+                  } ${statusMeta.dotClass}`}
+                />
+                <span
+                  data-testid={`pane-status-detail-text-${config.id}`}
+                  className={
+                    detailExpanded
+                      ? 'min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed'
+                      : 'min-w-0 flex-1 truncate'
+                  }
+                >
+                  {displayStatusDetail}
+                </span>
+                {detailExpanded ? (
+                  <ChevronUp className="mt-0.5 h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                )}
               </button>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* Terminal Body */}
-      <div className="relative min-h-0 flex-1 bg-[var(--bg-terminal)]">
+              <div
+                data-testid={`pane-detail-actions-${config.id}`}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                className={
+                  detailExpanded
+                    ? 'flex w-full max-w-full min-w-0 flex-wrap items-center justify-end gap-1'
+                    : 'hidden shrink-0 flex-nowrap items-center justify-end gap-1 @[22rem]:flex'
+                }
+              >
+                <button
+                  type="button"
+                  data-testid={`pane-detail-focus-${config.id}`}
+                  title={t('panes.card.focusInputTitle')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    focusTerminalInput();
+                  }}
+                  className="focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
+                >
+                  {t('panes.card.focusInput')}
+                </button>
+                {DETAIL_QUICK_KEYS.map((keySpec) => (
+                  <button
+                    key={keySpec.id}
+                    type="button"
+                    data-testid={`pane-detail-key-${keySpec.id}-${config.id}`}
+                    title={t(keySpec.titleKey)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      wsClient.sendInput(config.id, keySpec.sequence, true);
+                    }}
+                    className="font-mono-code focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
+                  >
+                    {keySpec.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Terminal Body */}
+        <div className="relative min-h-0 flex-1 bg-[var(--bg-terminal)]">
         <TerminalView
           paneId={config.id}
           isFocused={isFocused}
@@ -697,6 +713,7 @@ export function PaneCard({
             </button>
           </div>
         )}
+      </div>
       </div>
     </section>
   );
