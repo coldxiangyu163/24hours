@@ -228,6 +228,11 @@ describe('NewTaskModal', () => {
     expect(body?.contains(footer)).toBe(false);
     expect(body?.contains(description())).toBe(true);
     expect(body?.contains(group)).toBe(true);
+    expect(Number(description().rows)).toBe(5);
+    expect(description().compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const routeFieldset = group!.closest('fieldset')!;
+    expect(routeFieldset.contains(column())).toBe(true);
+    expect(routeFieldset.contains(route('advisor'))).toBe(true);
     expect(column().compareDocumentPosition(group!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const radios = [...group!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
@@ -241,7 +246,7 @@ describe('NewTaskModal', () => {
     const frame = Promise.withResolvers<void>();
     requestAnimationFrame(() => frame.resolve());
     await frame.promise;
-    expect(document.activeElement).toBe(title());
+    expect(document.activeElement).toBe(description());
   });
 
   it('creates from a body-only click, using its first nonblank line and saving the full description', async () => {
@@ -367,17 +372,19 @@ describe('NewTaskModal', () => {
   });
 
   it.each([
-    ['click', 'en', 'Leave blank to use the first line of the description.'],
-    ['Ctrl+Enter', 'zh-CN', '留空时使用正文首行作为标题。'],
-  ] as const)('reports a whitespace-only draft inline and focuses its title on %s in %s', async (method, locale, hint) => {
+    ['click', 'en', 'Optional — leave blank to automatically use the first line of the description.', 'Prompt first — focus starts here.'],
+    ['Ctrl+Enter', 'zh-CN', '可选 — 留空时自动截取描述首行作为标题。', 'Prompt 优先 — 弹窗默认聚焦此处。'],
+  ] as const)('reports a whitespace-only draft inline and focuses its prompt on %s in %s', async (method, locale, titleHint, descHint) => {
     await act(() => useAppStore.setState({ locale }));
     await openModal();
-    const hintId = title().getAttribute('aria-describedby');
-    expect(hintId && document.getElementById(hintId)?.textContent).toBe(hint);
+    const titleHintId = title().getAttribute('aria-describedby');
+    expect(titleHintId && document.getElementById(titleHintId)?.textContent).toBe(titleHint);
+    const descHintId = description().getAttribute('aria-describedby');
+    expect(descHintId && document.getElementById(descHintId)?.textContent).toBe(descHint);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     await fill(title(), '   ');
     await fill(description(), '\n \t\n');
-    description().focus();
+    title().focus();
     if (method === 'click') {
       expect(submit().disabled).toBe(false);
       await click(submit());
@@ -386,8 +393,8 @@ describe('NewTaskModal', () => {
     }
     const error = get('[role="alert"]', get('[role="dialog"]'));
     expect(error.textContent?.trim()).toBeTruthy();
-    expect(title().getAttribute('aria-describedby')).toBe(error.id);
-    expect(document.activeElement).toBe(title());
+    expect(description().getAttribute('aria-describedby')).toBe(error.id);
+    expect(document.activeElement).toBe(description());
     expect(apiClient.createTask).not.toHaveBeenCalled();
     expect(handoffTask).not.toHaveBeenCalled();
   });
@@ -669,6 +676,71 @@ describe('BoardView quick create', () => {
       title: '中文输入', source: 'manual', status: 'inbox',
     }));
     expect(handoffTask).not.toHaveBeenCalled();
+  });
+  it('shows inline quick-create shortcut hint only before focus/input and filters board lanes & Done section by assignee and source', async () => {
+    const hint = () => container.querySelector('[data-testid="board-quick-create-hint"]');
+    expect(hint()?.textContent).toContain('Enter queue');
+    expect(hint()?.textContent).toContain('+Enter dispatch');
+
+    await act(() => {
+      quick().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    expect(hint()).toBeNull();
+    await act(() => {
+      quick().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(hint()).not.toBeNull();
+    await fill(quick(), 'x');
+    expect(hint()).toBeNull();
+    await fill(quick(), '');
+    expect(hint()).not.toBeNull();
+
+    // Seed tasks across lanes + Done with varied assignees and sources
+    const manualDevActive: Task = {
+      ...makeTask(workspace.id, { title: 'Manual Dev Active', status: 'active' }, 't-man-dev'),
+      source: 'manual',
+      assignedPaneId: workspace.panes[0]!.id,
+    };
+    const patrolUnassignedInbox: Task = {
+      ...makeTask(workspace.id, { title: 'Patrol Inbox Finding', status: 'inbox' }, 't-pat-un'),
+      source: 'patrol',
+    };
+    const webhookAgentDone: Task = {
+      ...makeTask(workspace.id, { title: 'Webhook Done Item', status: 'done' }, 't-web-done'),
+      source: 'webhook',
+      assignedPaneId: workspace.panes[1]!.id,
+    };
+    await act(() => {
+      useAppStore.setState({ tasks: [manualDevActive, patrolUnassignedInbox, webhookAgentDone] });
+    });
+
+    await click(byId('board-filter-trigger'));
+    expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
+
+    // Filter by unassigned -> shows only Patrol Inbox Finding
+    await click(byId('board-assignee-unassigned'));
+    expect(byId('board-filter-active-dot')).toBeTruthy();
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('Patrol Inbox Finding');
+    expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
+
+    // Filter by Dev pane -> shows Manual Dev Active, hides Patrol Inbox Finding
+    await click(byId(`board-assignee-${workspace.panes[0]!.id}`));
+    expect(get('[data-testid="kanban-col-active"]').textContent).toContain('Manual Dev Active');
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
+
+    // Reset assignee filter and filter by source 'agent' -> matches webhook Done task too
+    await click(byId('board-assignee-all'));
+    await click(byId('board-source-agent'));
+    await click(byId('toggle-done-column'));
+    expect(get('[data-testid="kanban-col-done"]').textContent).toContain('Webhook Done Item');
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
+    expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
+
+    // Clear all filters restores full board + Done count and clears red dot
+    await click(byId('board-filter-clear'));
+    expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('Patrol Inbox Finding');
+    expect(get('[data-testid="kanban-col-active"]').textContent).toContain('Manual Dev Active');
   });
 });
 

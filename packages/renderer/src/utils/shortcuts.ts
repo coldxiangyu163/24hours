@@ -3,6 +3,7 @@ import { detectRendererPlatform } from './platform';
 
 export type GlobalAppShortcutAction =
   | 'toggle-palette'
+  | 'toggle-board'
   | 'toggle-sidebar'
   | 'toggle-zoom'
   | 'toggle-changes'
@@ -121,9 +122,10 @@ export function resolveGlobalAppShortcut(
     return null;
   }
 
-  // Cmd/Ctrl+Shift+B/Z/D/E/A -> sidebar, zoom or exit compare, Changes, Files, Jump next attention
+  // Cmd/Ctrl+Shift+B/K/Z/D/E/A -> sidebar, Kanban board, zoom/compare, Changes, Files, Jump next attention
   if (mod && e.shiftKey && !e.altKey) {
     if (lower === 'b') return 'toggle-sidebar';
+    if (lower === 'k') return editableTarget ? null : 'toggle-board';
     if (lower === 'z') return editableTarget ? null : 'toggle-zoom';
     if (lower === 'd') return 'toggle-changes';
     if (lower === 'e') return 'toggle-files';

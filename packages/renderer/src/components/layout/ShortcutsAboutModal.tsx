@@ -32,6 +32,10 @@ export function buildShortcutSections(options: {
       rows: [
         { label: translate(locale, 'palette.title'), keys: [`${mod}K`] },
         {
+          label: translate(locale, 'shortcuts.kanbanBoard'),
+          keys: [isMac ? '⇧⌘K' : 'Ctrl+Shift+K'],
+        },
+        {
           label: translate(locale, 'shortcuts.jumpNextAttention'),
           keys: [isMac ? '⇧⌘A' : 'Ctrl+Shift+A'],
         },

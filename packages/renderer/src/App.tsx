@@ -259,6 +259,7 @@ export function App() {
       if (
         isEditableInputTarget(e.target) &&
         (action === 'toggle-zoom' ||
+          action === 'toggle-board' ||
           action === 'prev-tab' ||
           action === 'next-tab' ||
           (typeof action === 'object' && action.type === 'select-workspace'))
@@ -266,6 +267,10 @@ export function App() {
         return;
       }
       e.preventDefault();
+      if (action === 'toggle-board') {
+        setActiveView(useAppStore.getState().activeView === 'board' ? 'panes' : 'board');
+        return;
+      }
       if (action === 'toggle-sidebar') {
         useAppStore.getState().toggleRailCollapsed();
         return;

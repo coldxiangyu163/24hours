@@ -238,6 +238,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(html).toContain(`v${APP_VERSION}`);
     expect(html).toContain('Electron Desktop · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0');
     expect(html).toContain('Ctrl+K');
+    expect(html).toContain('Ctrl+Shift+K');
     expect(html).toContain('Ctrl+Shift+A');
     expect(html).toContain('Ctrl+,');
     expect(html).toContain('Ctrl+Shift+C');
@@ -796,9 +797,10 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(paletteHtml).toContain('24h/palette-search-48');
     expect(paletteHtml).toContain('data-testid="command-item-action-jump-next-attention"');
 
-    // Mac shortcut sheet includes ⇧⌘A for Jump to Next Attention Item
+    // Mac shortcut sheet includes ⇧⌘K (Kanban Board) and ⇧⌘A (Jump to Next Attention Item)
     const macSections = buildShortcutSections({ isMac: true, locale: 'en' });
     const navRows = macSections.find((s) => s.id === 'navigation')?.rows ?? [];
+    expect(navRows.some((r) => r.label === 'Kanban Board' && r.keys.includes('⇧⌘K'))).toBe(true);
     expect(navRows.some((r) => r.keys.includes('⇧⌘A'))).toBe(true);
   });
 });

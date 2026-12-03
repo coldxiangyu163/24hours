@@ -66,6 +66,7 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       keyEvent('k', { ctrlKey: true }),
       keyEvent(',', { ctrlKey: true }),
       keyEvent('B', { ctrlKey: true, shiftKey: true }),
+      keyEvent('K', { ctrlKey: true, shiftKey: true }),
       keyEvent('Z', { ctrlKey: true, shiftKey: true }),
       keyEvent('D', { ctrlKey: true, shiftKey: true }),
       keyEvent('E', { ctrlKey: true, shiftKey: true }),
@@ -76,6 +77,7 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       keyEvent('K', { metaKey: true }),
       keyEvent(',', { metaKey: true }),
       keyEvent('b', { metaKey: true, shiftKey: true }),
+      keyEvent('k', { metaKey: true, shiftKey: true }),
       keyEvent('z', { metaKey: true, shiftKey: true }),
       keyEvent('d', { metaKey: true, shiftKey: true }),
       keyEvent('e', { metaKey: true, shiftKey: true }),
@@ -119,10 +121,19 @@ describe('Task #30: global shortcut single source of truth & TerminalView key de
       expect(resolveGlobalAppShortcut(keyEvent('™', { altKey: true, code: 'Digit2', target }), true)).toBeNull();
       expect(resolveGlobalAppShortcut(keyEvent('z', { metaKey: true, shiftKey: true, target }), true)).toBeNull();
       expect(resolveGlobalAppShortcut(keyEvent('Z', { ctrlKey: true, shiftKey: true, target }), false)).toBeNull();
+      expect(resolveGlobalAppShortcut(keyEvent('k', { metaKey: true, shiftKey: true, target }), true)).toBeNull();
+      expect(resolveGlobalAppShortcut(keyEvent('K', { ctrlKey: true, shiftKey: true, target }), false)).toBeNull();
       expect(resolveGlobalAppShortcut(keyEvent('a', { metaKey: true, shiftKey: true, target }), true)).toBeNull();
       expect(resolveGlobalAppShortcut(keyEvent('A', { ctrlKey: true, shiftKey: true, target }), false)).toBeNull();
     }
     // xterm helper textarea stays excluded from editable-input guard so terminal shortcuts still delegate
+    expect(resolveGlobalAppShortcut(keyEvent('k', { metaKey: true, shiftKey: true, target: xtermTextarea }), true)).toBe(
+      'toggle-board',
+    );
+    expect(resolveGlobalAppShortcut(keyEvent('K', { ctrlKey: true, shiftKey: true, target: xtermTextarea }), false)).toBe(
+      'toggle-board',
+    );
+    expect(resolveGlobalAppShortcut(keyEvent('K', { ctrlKey: true, shiftKey: true, target: xtermTextarea }), true)).toBeNull();
     expect(resolveGlobalAppShortcut(keyEvent('2', { altKey: true, code: 'Digit2', target: xtermTextarea }), false)).toEqual({
       type: 'select-workspace',
       index: 1,
@@ -546,6 +557,10 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
     expect(useAppStore.getState().changesDrawerOpen).toBe(false);
     await dispatchKey(terminalInput!, 'keydown', ',', { ctrlKey: true });
     expect(useAppStore.getState().activeView).toBe('settings');
+    await dispatchKey(terminalInput!, 'keydown', 'K', { ctrlKey: true, shiftKey: true });
+    expect(useAppStore.getState().activeView).toBe('board');
+    await dispatchKey(window, 'keydown', 'K', { ctrlKey: true, shiftKey: true });
+    expect(useAppStore.getState().activeView).toBe('panes');
     await dispatchKey(terminalInput!, 'keydown', '1', { ctrlKey: true });
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(sendInput).not.toHaveBeenCalled();
