@@ -344,82 +344,81 @@ export function PaneCard({
           )}
         </div>
 
-        <div className="flex min-w-0 max-w-[min(58%,max(3rem,45%))] items-center gap-x-1.5 @[16rem]:max-w-[calc(100%_-_5.5rem)]">
-          {isRunning && fitMismatchSize && (
-            <button
-              type="button"
-              data-testid={`pane-fit-${config.id}`}
-              title={t('panes.card.fitSizeTitle', {
-                cols: fitMismatchSize.cols,
-                rows: fitMismatchSize.rows,
-              })}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                focusTerminalInput();
-                setFitClaimRequestSeq((n) => n + 1);
-              }}
-              className="focus-ring font-mono-code tabular-nums inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-tight text-[var(--accent-fg)] transition hover:brightness-110"
-            >
-              {t('panes.card.fitSize', {
-                cols: fitMismatchSize.cols,
-                rows: fitMismatchSize.rows,
-              })}
-            </button>
-          )}
-
-          <div
-            data-testid={`pane-actions-scroll-${config.id}`}
-            className="min-w-0 flex-1 overflow-x-auto [direction:rtl]"
-          >
-            {/* Start at Search and pane view controls when the action row can scroll. */}
-            <div className="flex w-max items-center [direction:ltr] @[9rem]:gap-x-0.5">
+        <div
+          data-testid={`pane-actions-scroll-${config.id}`}
+          className="min-w-0 max-w-[min(58%,max(3rem,45%))] overflow-x-auto [direction:rtl] @[16rem]:max-w-[calc(100%_-_5.5rem)]"
+        >
+          {/* Start at Search and pane view controls when the action row can scroll. */}
+          <div className="flex w-max items-center [direction:ltr] @[9rem]:gap-x-0.5">
+            <div className="flex shrink-0 items-center gap-x-1.5">
               <div className="flex shrink-0 items-center gap-x-1.5">
-                <div className="flex shrink-0 items-center gap-x-1.5">
-                  {activeTaskId && (
-                    <button
-                      type="button"
-                      data-testid={`pane-active-task-${config.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedTaskId(activeTaskId);
-                        setActiveView('board');
-                      }}
-                      title={activeTaskTooltip}
-                      className="inline-flex max-w-[14rem] shrink-0 items-center whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <span className="truncate font-mono-code tabular-nums">
-                        {activeTaskChipLabel}
-                      </span>
-                    </button>
-                  )}
-
-                  <DraftShieldBadge
-                    paneId={config.id}
-                    draftProtectedUntil={runtime?.draftProtectedUntil}
-                    lastHumanInputAt={runtime?.lastHumanInputAt}
-                    draftWaitMs={draftWaitMs}
-                  />
-
-                  {runtime?.stalled && (
-                    <span
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-rose-600 dark:text-rose-300"
-                      title={t('panes.card.stalledTitle')}
-                    >
-                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                      <span>{t('panes.card.stalled')}</span>
-                    </span>
-                  )}
-
-                  <span
-                    className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${statusMeta.textClass}`}
-                    title={headerTooltip}
+                {activeTaskId && (
+                  <button
+                    type="button"
+                    data-testid={`pane-active-task-${config.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedTaskId(activeTaskId);
+                      setActiveView('board');
+                    }}
+                    title={activeTaskTooltip}
+                    className="inline-flex max-w-[14rem] shrink-0 items-center whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    {statusLabel}
-                  </span>
-                </div>
+                    <span className="truncate font-mono-code tabular-nums">
+                      {activeTaskChipLabel}
+                    </span>
+                  </button>
+                )}
 
-                <div data-testid={`pane-header-actions-${config.id}`} className={headerActionsReveal}>
+                <DraftShieldBadge
+                  paneId={config.id}
+                  draftProtectedUntil={runtime?.draftProtectedUntil}
+                  lastHumanInputAt={runtime?.lastHumanInputAt}
+                  draftWaitMs={draftWaitMs}
+                />
+
+                {runtime?.stalled && (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-rose-600 dark:text-rose-300"
+                    title={t('panes.card.stalledTitle')}
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                    <span>{t('panes.card.stalled')}</span>
+                  </span>
+                )}
+
+                {isRunning && fitMismatchSize && (
+                  <button
+                    type="button"
+                    data-testid={`pane-fit-${config.id}`}
+                    title={t('panes.card.fitSizeTitle', {
+                      cols: fitMismatchSize.cols,
+                      rows: fitMismatchSize.rows,
+                    })}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      focusTerminalInput();
+                      setFitClaimRequestSeq((n) => n + 1);
+                    }}
+                    className="focus-ring font-mono-code tabular-nums inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-tight text-[var(--accent-fg)] transition hover:brightness-110"
+                  >
+                    {t('panes.card.fitSize', {
+                      cols: fitMismatchSize.cols,
+                      rows: fitMismatchSize.rows,
+                    })}
+                  </button>
+                )}
+
+                <span
+                  className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${statusMeta.textClass}`}
+                  title={headerTooltip}
+                >
+                  {statusLabel}
+                </span>
+              </div>
+
+              <div data-testid={`pane-header-actions-${config.id}`} className={headerActionsReveal}>
                 {!isRunning ? (
                   <button
                     type="button"
@@ -524,7 +523,6 @@ export function PaneCard({
                     </button>
                   )
                 )}
-                </div>
               </div>
             </div>
           </div>
