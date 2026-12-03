@@ -462,8 +462,10 @@ describe('sidebar workspace tree', () => {
     expect(triggerA.classList.contains('group-focus-within/ws:opacity-100')).toBe(false);
     expect(triggerA.className).toContain('absolute right-1 top-1/2');
     expect(triggerA.classList.contains('pointer-coarse:static')).toBe(true);
-    expect(triggerA.classList.contains('pointer-coarse:min-h-11')).toBe(true);
-    expect(triggerA.classList.contains('pointer-coarse:min-w-11')).toBe(true);
+    expect(triggerA.classList.contains('pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(triggerA.classList.contains('pointer-coarse:min-w-[44px]')).toBe(true);
+    expect(triggerA.classList.contains('pointer-coarse:min-h-11')).toBe(false);
+    expect(triggerA.classList.contains('pointer-coarse:min-w-11')).toBe(false);
     expect(triggerA.classList.contains('pointer-coarse:opacity-100')).toBe(true);
     expect(triggerA.className).not.toMatch(/\bmax-w-0\b|\bw-0\b/);
 
@@ -661,8 +663,10 @@ describe('sidebar workspace tree', () => {
     expect(rowA.classList.contains('sidebar-workspace-row')).toBe(true);
     expect(rowA.classList.contains('group/ws')).toBe(true);
     expect(rowA.classList.contains('px-2')).toBe(true);
-    expect(rowA.classList.contains('min-h-11')).toBe(true);
+    expect(rowA.classList.contains('min-h-[44px]')).toBe(true);
     expect(rowA.classList.contains('md:min-h-[30px]')).toBe(true);
+    expect(rowA.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(rowA.classList.contains('pointer-coarse:pr-1')).toBe(true);
     expect(rowA.contains(optionA)).toBe(true);
     expect(rowA.contains(toggleA)).toBe(true);
     expect(rowA.contains(menuA)).toBe(true);
@@ -670,6 +674,7 @@ describe('sidebar workspace tree', () => {
     // Permanent frameless monogram sits inside workspace-option (never vanishes on hover, zero border/inset shadow), with full-row ::after stretch
     expect(optionA.classList.contains('relative')).toBe(false);
     expect(optionA.className).toContain("after:absolute after:inset-0 after:rounded-md after:content-['']");
+    expect(optionA.classList.contains('pointer-coarse:gap-1.5')).toBe(true);
     const monogramA = optionA.querySelector<HTMLElement>('[data-workspace-monogram]')!;
     expect(monogramA).not.toBeNull();
     expect(monogramA.textContent).toBe('A');
@@ -680,31 +685,55 @@ describe('sidebar workspace tree', () => {
     expect(monogramA.className).not.toContain('group-hover/ws:opacity-0');
     expect(optionA.textContent).toContain('Alpha');
 
-    // Inline whisper disclosure chevron sits directly after workspace-option and toggles without switching/dismissing
+    // Inline whisper disclosure chevron sits directly after workspace-option with physical 44px touch targets
     expect(optionA.nextElementSibling).toBe(toggleA);
     expect(toggleA.getAttribute('aria-expanded')).toBe('true');
     expect(toggleA.getAttribute('aria-controls')).toBe('workspace-agents-alpha');
     expect(toggleA.querySelector('svg')?.getAttribute('class')).toContain('rotate-90');
-    expect(toggleA.classList.contains('pointer-coarse:min-h-11')).toBe(true);
-    expect(toggleA.classList.contains('pointer-coarse:min-w-11')).toBe(true);
+    expect(toggleA.classList.contains('pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(toggleA.classList.contains('pointer-coarse:min-w-[44px]')).toBe(true);
+    expect(toggleA.classList.contains('pointer-coarse:min-h-11')).toBe(false);
+    expect(toggleA.classList.contains('pointer-coarse:min-w-11')).toBe(false);
+    expect(toggleA.classList.contains('pointer-coarse:ml-0')).toBe(true);
 
     const toggleB = item('workspace-toggle-beta');
     expect(toggleB.getAttribute('aria-expanded')).toBe('false');
     expect(toggleB.querySelector('svg')?.getAttribute('class')).not.toContain('rotate-90');
     expect(item('workspace-row-beta').className).toContain('hover:bg-[var(--bg-elevated)]/55');
 
-    // Right metadata sits flush at right edge, uses frameless ready badge, and crossfades only on hover / trigger focus-visible / open menu
+    // Right metadata reserves min-w-5 on fine pointers (0px on coarse), and gates fade-out strictly via pointer-fine:
     const metaB = item('workspace-row-beta').querySelector<HTMLElement>('[data-workspace-meta]')!;
     expect(metaB).not.toBeNull();
-    expect(metaB.className).toContain('group-hover/ws:opacity-0');
-    expect(metaB.className).toContain('group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0');
+    expect(metaB.classList.contains('min-w-5')).toBe(true);
+    expect(metaB.classList.contains('pointer-coarse:min-w-0')).toBe(true);
+    expect(metaB.classList.contains('pointer-coarse:ml-0.5')).toBe(true);
+    expect(metaB.classList.contains('pointer-coarse:gap-1')).toBe(true);
+    expect(metaB.classList.contains('pointer-fine:group-hover/ws:opacity-0')).toBe(true);
+    expect(metaB.classList.contains('pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0')).toBe(true);
+    expect(metaB.classList.contains('group-hover/ws:opacity-0')).toBe(false);
+    expect(metaB.classList.contains('group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0')).toBe(false);
     expect(metaB.className).not.toContain('group-focus-within/ws');
-    expect(metaB.classList.contains('pointer-coarse:opacity-100')).toBe(true);
     const readyB = item('workspace-ready-beta');
     expect(readyB.textContent).toBe('2');
     expect(readyB.className).toContain('h-[18px]');
     expect(readyB.className).not.toContain('border');
     expect(readyB.className).not.toContain('shadow-[');
+
+    // Open menu also gates metadata fade-out strictly to fine pointers (stays visible on coarse pointers)
+    click('sidebar-workspace-menu-trigger-beta');
+    expect(metaB.classList.contains('pointer-fine:opacity-0')).toBe(true);
+    expect(metaB.classList.contains('opacity-0')).toBe(false);
+    click('sidebar-workspace-menu-trigger-beta');
+
+    // Empty workspace (panes: [], readyCount: 0) still reserves right-slot min-w-5 on fine pointers so chevron stays disjoint from ⋯
+    const emptyWs = { ...workspace('empty-ws', 'very-long-empty-workspace-name'), panes: [] };
+    act(() => {
+      useAppStore.setState((s) => ({ workspaces: [...s.workspaces, emptyWs] }));
+    });
+    const emptyMeta = item('workspace-row-empty-ws').querySelector<HTMLElement>('[data-workspace-meta]')!;
+    expect(emptyMeta).not.toBeNull();
+    expect(emptyMeta.classList.contains('min-w-5')).toBe(true);
+    expect(emptyMeta.classList.contains('pointer-coarse:min-w-0')).toBe(true);
 
     // Toggling Beta background workspace neither selects Beta nor closes mobile drawer
     click('workspace-toggle-beta');

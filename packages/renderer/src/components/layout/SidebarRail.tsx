@@ -936,7 +936,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     data-testid={`workspace-row-${ws.id}`}
                     className={
                       !effectiveCollapsed && !isRenaming
-                        ? `sidebar-workspace-row group/ws relative flex min-h-11 items-center rounded-md px-2 transition-colors md:min-h-[30px] md:pointer-coarse:min-h-11 ${expandedRowSurfaceClass}`
+                        ? `sidebar-workspace-row group/ws relative flex min-h-[44px] items-center rounded-md px-2 transition-colors md:min-h-[30px] pointer-coarse:pr-1 md:pointer-coarse:min-h-[44px] ${expandedRowSurfaceClass}`
                         : 'flex items-stretch gap-0.5'
                     }
                   >
@@ -1023,7 +1023,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           aria-label={workspaceLabel}
                           title={tooltip}
                           onClick={handleSelectWorkspace}
-                          className="flex min-w-0 max-w-full cursor-pointer items-center gap-2 py-1 text-left after:absolute after:inset-0 after:rounded-md after:content-['']"
+                          className="flex min-w-0 max-w-full cursor-pointer items-center gap-2 py-1 text-left after:absolute after:inset-0 after:rounded-md after:content-[''] pointer-coarse:gap-1.5"
                         >
                           <span
                             aria-hidden="true"
@@ -1049,7 +1049,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           aria-label={toggleLabel}
                           title={toggleLabel}
                           onClick={() => toggleWorkspaceExpanded(ws.id)}
-                          className="relative z-[1] ml-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[5px] transition-[color,background-color] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                          className="relative z-[1] ml-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[5px] transition-[color,background-color] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)] pointer-coarse:ml-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
                         >
                           <ChevronRight
                             aria-hidden="true"
@@ -1066,10 +1066,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
                         <span
                           data-workspace-meta=""
-                          className={`ml-1.5 flex shrink-0 items-center gap-1.5 transition-opacity duration-150 pointer-coarse:opacity-100 ${
+                          className={`ml-1.5 flex min-w-5 shrink-0 items-center gap-1.5 transition-opacity duration-150 pointer-coarse:ml-0.5 pointer-coarse:min-w-0 pointer-coarse:gap-1 ${
                             isMenuOpen
-                              ? 'opacity-0'
-                              : 'group-hover/ws:opacity-0 group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0'
+                              ? 'pointer-fine:opacity-0'
+                              : 'pointer-fine:group-hover/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0'
                           }`}
                         >
                           {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
@@ -1114,7 +1114,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                               openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
                             }
                           }}
-                          className={`workspace-menu-trigger absolute right-1 top-1/2 z-[1] flex size-6 -translate-y-1/2 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)] pointer-coarse:static pointer-coarse:-mr-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:translate-y-0 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 ${
+                          className={`workspace-menu-trigger absolute right-1 top-1/2 z-[1] flex size-6 -translate-y-1/2 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)] pointer-coarse:static pointer-coarse:-mr-1 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] pointer-coarse:translate-y-0 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 ${
                             isMenuOpen
                               ? 'pointer-events-auto bg-[var(--bg-hover)]/75 text-[var(--text-primary)] opacity-100'
                               : 'pointer-events-none opacity-0 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
