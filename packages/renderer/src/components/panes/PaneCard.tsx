@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -500,10 +500,18 @@ export function PaneCard({
         <div
           data-testid={`pane-status-detail-${config.id}`}
           data-expanded={detailExpanded ? 'true' : 'false'}
-          style={detailExpanded ? undefined : { height: `${PANE_STATUS_DETAIL_HEIGHT_REM}rem` }}
+          style={
+            detailExpanded
+              ? undefined
+              : ({
+                  '--pane-status-detail-h': `${PANE_STATUS_DETAIL_HEIGHT_REM}rem`,
+                } as CSSProperties)
+          }
           onClick={() => setDetailExpanded((prev) => !prev)}
-          className={`flex shrink-0 cursor-pointer border-b border-b-[var(--border-subtle)] border-l-2 px-2.5 text-[0.6875rem] ${
-            detailExpanded ? 'flex-col gap-1.5 py-1.5' : 'items-center justify-between gap-2'
+          className={`flex shrink-0 cursor-pointer flex-col items-stretch border-b border-b-[var(--border-subtle)] border-l-2 px-1.5 text-[0.6875rem] @[22rem]:px-2.5 ${
+            detailExpanded
+              ? 'gap-1.5 py-1.5'
+              : 'min-h-[var(--pane-status-detail-h)] gap-1 py-1 @[22rem]:h-[var(--pane-status-detail-h)] @[22rem]:flex-row @[22rem]:items-center @[22rem]:justify-between @[22rem]:gap-2 @[22rem]:py-0'
           } ${
             status === 'blocked'
               ? 'border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
@@ -525,8 +533,10 @@ export function PaneCard({
               e.stopPropagation();
               setDetailExpanded((prev) => !prev);
             }}
-            className={`focus-ring flex min-w-0 flex-1 gap-1.5 rounded text-left ${
-              detailExpanded ? 'items-start' : 'items-center'
+            className={`focus-ring flex w-full min-w-0 max-w-full gap-1.5 rounded text-left ${
+              detailExpanded
+                ? 'items-start'
+                : 'items-center @[22rem]:w-auto @[22rem]:flex-1'
             }`}
           >
             <span
@@ -538,8 +548,8 @@ export function PaneCard({
               data-testid={`pane-status-detail-text-${config.id}`}
               className={
                 detailExpanded
-                  ? 'whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed'
-                  : 'truncate'
+                  ? 'min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed'
+                  : 'min-w-0 flex-1 truncate'
               }
             >
               {displayStatusDetail}
@@ -552,10 +562,13 @@ export function PaneCard({
           </button>
 
           <div
+            data-testid={`pane-detail-actions-${config.id}`}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className={`flex shrink-0 items-center gap-1 ${
-              detailExpanded ? 'flex-wrap justify-end' : ''
+            className={`flex w-full max-w-full min-w-0 flex-wrap items-center gap-1 ${
+              detailExpanded
+                ? 'justify-end'
+                : 'justify-start @[22rem]:w-auto @[22rem]:shrink-0 @[22rem]:flex-nowrap @[22rem]:justify-end'
             }`}
           >
             <button
@@ -566,7 +579,7 @@ export function PaneCard({
                 e.stopPropagation();
                 focusTerminalInput();
               }}
-              className="focus-ring inline-flex shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
+              className="focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
             >
               {t('panes.card.focusInput')}
             </button>
@@ -580,7 +593,7 @@ export function PaneCard({
                   e.stopPropagation();
                   wsClient.sendInput(config.id, keySpec.sequence, true);
                 }}
-                className="font-mono-code focus-ring inline-flex shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
+                className="font-mono-code focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
               >
                 {keySpec.label}
               </button>

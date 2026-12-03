@@ -149,22 +149,13 @@ export function resolveTaskLiveRuntimes(
   }
 
   let matched = paneRuntimes.filter((rt) => rt.activeTaskId === task.id);
-  if (matched.length === 0) {
-    const runtimeById = new Map(paneRuntimes.map((rt) => [rt.paneId, rt]));
-    const assignedPane = task.assignedPaneId
-      ? panes.find((p) => p.id === task.assignedPaneId) ?? null
-      : null;
-    if (assignedPane) {
-      const rt = runtimeById.get(assignedPane.id);
-      if (rt && (!rt.activeTaskId || rt.activeTaskId === task.id)) {
-        matched = [rt];
-      }
-    } else {
-      const fallbackPane = resolveTaskTargetPane(task, panes);
-      const rt = fallbackPane ? runtimeById.get(fallbackPane.id) : undefined;
-      if (rt && (!rt.activeTaskId || rt.activeTaskId === task.id)) {
-        matched = [rt];
-      }
+  if (matched.length === 0 && task.assignedPaneId) {
+    const assignedPane = panes.find((p) => p.id === task.assignedPaneId);
+    const rt = assignedPane
+      ? paneRuntimes.find((item) => item.paneId === assignedPane.id)
+      : undefined;
+    if (rt && (!rt.activeTaskId || rt.activeTaskId === task.id)) {
+      matched = [rt];
     }
   }
 

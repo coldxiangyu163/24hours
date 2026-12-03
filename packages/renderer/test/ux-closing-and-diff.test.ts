@@ -641,13 +641,26 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         );
       });
 
-      // Default collapsed state preserves 1.5rem compact height & truncation
+      // Default collapsed state adapts for narrow splits (<22rem stacks & wraps) while reserving 1.5rem single-row height at >=22rem
       const banner = byId(`pane-status-detail-${paneDev.id}`);
       const detailText = byId(`pane-status-detail-text-${paneDev.id}`);
       const toggle = byId<HTMLButtonElement>(`pane-status-detail-toggle-${paneDev.id}`);
+      const actions = byId(`pane-detail-actions-${paneDev.id}`);
       expect(banner.getAttribute('data-expanded')).toBe('false');
-      expect(banner.style.height).toBe('1.5rem');
+      expect(banner.style.height).toBe('');
+      expect(banner.style.getPropertyValue('--pane-status-detail-h')).toBe('1.5rem');
+      expect(banner.className).toContain('flex-col');
+      expect(banner.className).toContain('min-h-[var(--pane-status-detail-h)]');
+      expect(banner.className).toContain('@[22rem]:h-[var(--pane-status-detail-h)]');
+      expect(banner.className).toContain('@[22rem]:flex-row');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.className).toContain('w-full');
+      expect(toggle.className).toContain('@[22rem]:w-auto');
+      expect(toggle.className).toContain('@[22rem]:flex-1');
+      expect(actions.className).toContain('flex-wrap');
+      expect(actions.className).toContain('@[22rem]:flex-nowrap');
+      expect(byId(`pane-detail-key-esc-${paneDev.id}`).className).toContain('max-w-full');
+      expect(byId(`pane-detail-key-ctrlc-${paneDev.id}`).className).toContain('max-w-full');
       expect(detailText.className).toContain('truncate');
       expect(sendInputSpy).not.toHaveBeenCalled();
 
@@ -657,6 +670,9 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       });
       expect(banner.getAttribute('data-expanded')).toBe('true');
       expect(banner.style.height).toBe('');
+      expect(banner.style.getPropertyValue('--pane-status-detail-h')).toBe('');
+      expect(banner.className).not.toContain('@[22rem]:h-[var(--pane-status-detail-h)]');
+      expect(banner.className).not.toContain('@[22rem]:flex-row');
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       expect(detailText.textContent).toBe(longDetail);
       expect(detailText.className).toContain('whitespace-pre-wrap');
@@ -667,7 +683,8 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         banner.click();
       });
       expect(banner.getAttribute('data-expanded')).toBe('false');
-      expect(banner.style.height).toBe('1.5rem');
+      expect(banner.style.getPropertyValue('--pane-status-detail-h')).toBe('1.5rem');
+      expect(banner.className).toContain('@[22rem]:h-[var(--pane-status-detail-h)]');
 
       // Quick action buttons stopPropagation (keep collapsed state) and invoke exact PTY inputs + terminal focus
       await act(async () => {

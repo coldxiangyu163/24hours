@@ -1164,6 +1164,10 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       ...makeTask('t-unassigned-rev', source.id, 'review'),
       seq: 22,
     };
+    const unrelatedUnassignedReview: Task = {
+      ...makeTask('t-unassigned-rev-idle', source.id, 'review'),
+      seq: 24,
+    };
     const finishedTask: Task = {
       ...makeTask('t-done-live', source.id, 'done'),
       seq: 23,
@@ -1221,7 +1225,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       useAppStore.setState({
         activeWorkspace: squadWorkspace,
         workspaces: [squadWorkspace, advisorTarget, queueTarget],
-        tasks: [assignedActive, unassignedReview, finishedTask],
+        tasks: [assignedActive, unassignedReview, unrelatedUnassignedReview, finishedTask],
         panes: runtimes,
         paneStatusSince: {
           'p-dev': now - 3 * 60_000 - 15_000,
@@ -1240,13 +1244,36 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(assignedJump.getAttribute('data-assigned')).toBe('true');
     expect(assignedJump.textContent).toBe('Dev');
 
-    // 2. Unassigned review card surfaces Review A (Blocked) & Review B (Working 2m), and avoids contradictory 'Rev' assignee label
+    // 2. Unassigned review card bound via activeTaskId surfaces Review A/B, while an unrelated unassigned review card does NOT inherit blocked Review A
     const revPills = byId(`task-live-runtimes-${unassignedReview.id}`);
     expect(revPills.textContent).toContain('Review A');
     expect(revPills.textContent).toContain('Blocked');
     expect(revPills.textContent).toContain('Review B');
     expect(byId(`task-pane-runtime-duration-${unassignedReview.id}-p-rev-b`).textContent).toBe('2m');
     expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).getAttribute('title')).toContain('Permission prompt');
+
+    expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
+    const unrelatedJump = byId(`task-jump-pane-${unrelatedUnassignedReview.id}`);
+    expect(unrelatedJump.getAttribute('data-assigned')).toBe('false');
+    expect(unrelatedJump.textContent).toBe('Terminal');
+
+    // Even when a role-matched Review A pane is blocked with NO activeTaskId, unassigned review cards must not borrow Review A's status via resolveTaskTargetPane
+    await act(() =>
+      useAppStore.setState({
+        panes: [
+          { ...runtimes[0]!, activeTaskId: undefined },
+          { ...runtimes[1]!, activeTaskId: undefined },
+        ],
+      }),
+    );
+    expect(byId(`task-pane-runtime-${assignedActive.id}-p-dev`).textContent).toContain('Working');
+    expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
+    expect(resolveTaskTargetPane(unrelatedUnassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
+    await act(() =>
+      useAppStore.setState({
+        panes: runtimes,
+      }),
+    );
 
     const unassignedJump = byId(`task-jump-pane-${unassignedReview.id}`);
     expect(unassignedJump.getAttribute('data-assigned')).toBe('false');
