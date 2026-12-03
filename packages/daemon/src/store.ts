@@ -2191,22 +2191,43 @@ export class DaemonStore {
     return row.active === 1 ? 'active_or_delivered' : 'failed_only';
   }
 
+  countHandoffs(
+    workspaceId: string,
+    opts: { taskId?: string } = {},
+  ): number {
+    if (opts.taskId) {
+      const row = this.db
+        .prepare('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ? AND task_id = ?')
+        .get(workspaceId, opts.taskId) as { count: number } | undefined;
+      return row?.count ?? 0;
+    }
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ?')
+      .get(workspaceId) as { count: number } | undefined;
+    return row?.count ?? 0;
+  }
+
   listHandoffs(
     workspaceId: string,
-    opts: { taskId?: string; limit?: number } = {},
+    opts: { taskId?: string; limit?: number; offset?: number } = {},
   ): HandoffEvent[] {
-    const limit = opts.limit ?? 100;
+    const rawLimit = opts.limit ?? 100;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, Math.floor(rawLimit))) : 100;
+    const rawOffset = opts.offset ?? 0;
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
     if (opts.taskId) {
       const rows = this.db
         .prepare(
-          'SELECT * FROM handoffs WHERE workspace_id = ? AND task_id = ? ORDER BY created_at DESC LIMIT ?',
+          'SELECT * FROM handoffs WHERE workspace_id = ? AND task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?',
         )
-        .all(workspaceId, opts.taskId, limit) as Row[];
+        .all(workspaceId, opts.taskId, limit, offset) as Row[];
       return rows.map((row) => this.mapHandoff(row));
     }
     const rows = this.db
-      .prepare('SELECT * FROM handoffs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?')
-      .all(workspaceId, limit) as Row[];
+      .prepare(
+        'SELECT * FROM handoffs WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?',
+      )
+      .all(workspaceId, limit, offset) as Row[];
     return rows.map((row) => this.mapHandoff(row));
   }
 

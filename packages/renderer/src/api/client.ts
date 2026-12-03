@@ -216,8 +216,10 @@ export class DaemonApiClient {
         ? Promise.resolve({ tasks: raw.tasks })
         : this.listTasks(workspaceId, true).catch(() => ({ tasks: [] })),
       raw.handoffs
-        ? Promise.resolve({ handoffs: raw.handoffs })
-        : this.listHandoffs(workspaceId).catch(() => ({ handoffs: [] })),
+        ? Promise.resolve({ handoffs: raw.handoffs, total: raw.handoffTotal })
+        : this.listHandoffs(workspaceId).catch(
+            (): ListHandoffsResponse => ({ handoffs: [] }),
+          ),
       raw.patrols && raw.recentPatrolRuns
         ? Promise.resolve({ patrols: raw.patrols, recentRuns: raw.recentPatrolRuns })
         : this.listPatrols(workspaceId).catch(() => ({ patrols: [], recentRuns: [] })),
@@ -231,6 +233,7 @@ export class DaemonApiClient {
       panes: panesRes.panes,
       tasks: tasksRes.tasks,
       handoffs: handoffsRes.handoffs,
+      ...(typeof handoffsRes.total === 'number' ? { handoffTotal: handoffsRes.total } : {}),
       patrols: patrolsRes.patrols,
       recentPatrolRuns: patrolsRes.recentRuns,
       alerts: alertsRes.alerts,
@@ -522,8 +525,18 @@ export class DaemonApiClient {
     });
   }
 
-  listHandoffs(workspaceId: string): Promise<ListHandoffsResponse> {
-    return this.request<ListHandoffsResponse>(API_ROUTES.handoffs(workspaceId));
+  listHandoffs(
+    workspaceId: string,
+    opts?: { taskId?: string; limit?: number; offset?: number },
+  ): Promise<ListHandoffsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.taskId) params.set('taskId', opts.taskId);
+    if (typeof opts?.limit === 'number') params.set('limit', String(opts.limit));
+    if (typeof opts?.offset === 'number') params.set('offset', String(opts.offset));
+    const qs = params.toString();
+    return this.request<ListHandoffsResponse>(
+      `${API_ROUTES.handoffs(workspaceId)}${qs ? `?${qs}` : ''}`,
+    );
   }
 
   // --- Patrols ---

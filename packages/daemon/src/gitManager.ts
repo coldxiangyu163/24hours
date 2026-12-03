@@ -1,13 +1,16 @@
 import { spawn } from 'node:child_process';
 import {
   appendFileSync,
+  closeSync,
   copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   opendirSync,
   readFileSync,
+  readSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -3021,17 +3024,23 @@ export class GitManager {
       // Synthesize bounded preview hunk for untracked files when specifically requested
       // or when total changed files count is small.
       if (entry.status === 'untracked' && (validatedFile || filteredEntries.length <= 12)) {
+        const UNTRACKED_PREVIEW_MAX_BYTES = 64 * 1024;
+        const UNTRACKED_PREVIEW_MAX_LINES = 400;
+        const BINARY_SNIFF_BYTES = 8 * 1024;
         const absFile = resolve(targetDir, entry.path);
         const relCheck = relative(targetDir, absFile);
+        const realTargetDir = realpathOrResolve(targetDir);
+        const realAbsFile = realpathOrResolve(absFile);
         if (
           relCheck &&
           !relCheck.startsWith('..') &&
           !isAbsolute(relCheck) &&
+          isInsideDirectory(realAbsFile, realTargetDir) &&
           existsSync(absFile)
         ) {
           try {
             const st = statSync(absFile);
-            if (st.isFile() && st.size <= 64 * 1024) {
+            if (st.isFile() && st.size <= UNTRACKED_PREVIEW_MAX_BYTES) {
               const rawBuf = readFileSync(absFile);
               const isBin = rawBuf.includes(0);
               if (isBin) {
@@ -3041,6 +3050,7 @@ export class GitManager {
                   deletions: 0,
                   isBinary: true,
                   hunks: [],
+                  fileSizeBytes: st.size,
                 });
                 continue;
               }
@@ -3049,7 +3059,9 @@ export class GitManager {
               if (textLines.length > 0 && textLines[textLines.length - 1] === '') {
                 textLines.pop();
               }
-              const cappedLines = textLines.slice(0, 400);
+              const totalLines = textLines.length;
+              const cappedLines = textLines.slice(0, UNTRACKED_PREVIEW_MAX_LINES);
+              const lineTruncated = totalLines > UNTRACKED_PREVIEW_MAX_LINES;
               const diffLines: DiffLine[] = cappedLines.map((content, idx) => ({
                 kind: 'add',
                 content,
@@ -3061,6 +3073,15 @@ export class GitManager {
                 additions: cappedLines.length,
                 deletions: 0,
                 isBinary: false,
+                fileSizeBytes: st.size,
+                ...(lineTruncated
+                  ? {
+                      previewTruncated: true,
+                      previewTruncatedReason: 'line_limit' as const,
+                      previewLines: cappedLines.length,
+                      totalLines,
+                    }
+                  : {}),
                 hunks:
                   diffLines.length > 0
                     ? [
@@ -3074,6 +3095,40 @@ export class GitManager {
                         },
                       ]
                     : [],
+              });
+              continue;
+            }
+            if (st.isFile() && st.size > UNTRACKED_PREVIEW_MAX_BYTES) {
+              let isBin = false;
+              const fd = openSync(absFile, 'r');
+              try {
+                const sampleBuf = Buffer.allocUnsafe(Math.min(st.size, BINARY_SNIFF_BYTES));
+                const bytesRead = readSync(fd, sampleBuf, 0, sampleBuf.length, 0);
+                isBin = sampleBuf.subarray(0, bytesRead).includes(0);
+              } finally {
+                closeSync(fd);
+              }
+              if (isBin) {
+                files.push({
+                  ...entry,
+                  additions: 0,
+                  deletions: 0,
+                  isBinary: true,
+                  hunks: [],
+                  fileSizeBytes: st.size,
+                });
+                continue;
+              }
+              files.push({
+                ...entry,
+                additions: 0,
+                deletions: 0,
+                isBinary: false,
+                hunks: [],
+                previewTruncated: true,
+                previewTruncatedReason: 'size_limit',
+                previewByteLimit: UNTRACKED_PREVIEW_MAX_BYTES,
+                fileSizeBytes: st.size,
               });
               continue;
             }

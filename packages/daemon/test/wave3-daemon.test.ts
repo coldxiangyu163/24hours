@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,6 +10,7 @@ import {
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type CreateWorkspaceRequest,
+  type ListHandoffsResponse,
   type MergeAuthority,
   type MergePreviewResponse,
   type MergeTaskResponse,
@@ -20,6 +21,7 @@ import {
   type TaskDiffResponse,
   type WorkspaceConfig,
   type WorkspaceGitChangesResponse,
+  type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
 import { runMigrations } from '../src/db.js';
 import {
@@ -2698,5 +2700,145 @@ describe('Desktop-native local attachments (v5 schema, persistence, and PTY path
     expect(directBody.handoff.message).toContain('[Attachments (1)]');
     expect(directBody.handoff.message).toContain(logAtt.path);
     expect(directBody.handoff.attachments).toHaveLength(1);
+  });
+});
+
+describe('P2 files/handoffs pagination and untracked preview metadata (task #71)', () => {
+  it('returns handoffTotal on workspace snapshot and paginates /handoffs deterministically with limit & offset', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-handoff-page-data-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Handoff Pagination Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+
+    for (let i = 1; i <= 25; i += 1) {
+      daemon.store.createHandoff({
+        workspaceId: ws.id,
+        fromRole: 'human',
+        toPaneId: devPane.id,
+        toRole: 'dev',
+        kind: 'note',
+        message: `handoff-entry-${String(i).padStart(2, '0')}`,
+        escalatedToAdvisor: false,
+        deliveryStatus: 'delivered',
+        respectDraftShield: false,
+      });
+    }
+
+    const snapRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`);
+    expect(snapRes.status).toBe(200);
+    const snap = (await snapRes.json()) as WorkspaceSnapshotResponse;
+    expect(snap.handoffTotal).toBe(25);
+    expect(snap.handoffs).toHaveLength(25);
+
+    const page1Res = await fetch(`${daemon.url}${API_ROUTES.handoffs(ws.id)}?limit=10&offset=0`);
+    const page2Res = await fetch(`${daemon.url}${API_ROUTES.handoffs(ws.id)}?limit=10&offset=10`);
+    const page3Res = await fetch(`${daemon.url}${API_ROUTES.handoffs(ws.id)}?limit=10&offset=20`);
+    expect(page1Res.status).toBe(200);
+    expect(page2Res.status).toBe(200);
+    expect(page3Res.status).toBe(200);
+
+    const page1 = (await page1Res.json()) as ListHandoffsResponse;
+    const page2 = (await page2Res.json()) as ListHandoffsResponse;
+    const page3 = (await page3Res.json()) as ListHandoffsResponse;
+
+    expect(page1.total).toBe(25);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.handoffs).toHaveLength(10);
+    expect(page2.total).toBe(25);
+    expect(page2.hasMore).toBe(true);
+    expect(page2.handoffs).toHaveLength(10);
+    expect(page3.total).toBe(25);
+    expect(page3.hasMore).toBe(false);
+    expect(page3.handoffs).toHaveLength(5);
+
+    const allIds = [...page1.handoffs, ...page2.handoffs, ...page3.handoffs].map((h) => h.id);
+    expect(new Set(allIds).size).toBe(25);
+    expect(page1.handoffs[0]!.message).toBe('handoff-entry-25');
+    expect(page3.handoffs[4]!.message).toBe('handoff-entry-01');
+  });
+
+  it('reports untracked line-limit and 64 KiB size-limit truncation while preserving binary detection and symlink boundary safety', async () => {
+    const repoDir = initTempGitRepo('main');
+    const outsideDir = makeTempDir('24h-outside-symlink-');
+    const outsideSecret = join(outsideDir, 'secret.txt');
+    writeFileSync(outsideSecret, 'TOP_SECRET_OUTSIDE_REPO\n', 'utf8');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-untracked-meta-data-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Untracked Limits Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+    });
+
+    // 1. 405-line untracked text file (under 64 KiB) -> capped at 400 lines with line_limit metadata
+    const lines405 = Array.from({ length: 405 }, (_, i) => `line-${i + 1}`).join('\n') + '\n';
+    writeFileSync(join(repoDir, 'long-405.txt'), lines405, 'utf8');
+
+    // 2. > 64 KiB untracked text file -> size_limit metadata, not binary
+    const largeText = 'a'.repeat(70 * 1024);
+    writeFileSync(join(repoDir, 'huge-text.log'), largeText, 'utf8');
+
+    // 3. > 64 KiB untracked binary file (contains NUL byte) -> still classified as binary
+    const largeBin = Buffer.alloc(70 * 1024, 0x41);
+    largeBin[128] = 0;
+    writeFileSync(join(repoDir, 'huge-bin.dat'), largeBin);
+
+    // 4. Untracked symlink escaping repository root -> never read
+    symlinkSync(outsideSecret, join(repoDir, 'escape-link.txt'));
+
+    const res = await fetch(`${daemon.url}${API_ROUTES.workspaceGitChanges(ws.id)}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as WorkspaceGitChangesResponse;
+
+    const longFile = body.files.find((f) => f.path === 'long-405.txt')!;
+    expect(longFile.isBinary).toBe(false);
+    expect(longFile.additions).toBe(400);
+    expect(longFile.hunks?.[0]?.lines).toHaveLength(400);
+    expect(longFile.previewTruncated).toBe(true);
+    expect(longFile.previewTruncatedReason).toBe('line_limit');
+    expect(longFile.previewLines).toBe(400);
+    expect(longFile.totalLines).toBe(405);
+
+    const hugeTextFile = body.files.find((f) => f.path === 'huge-text.log')!;
+    expect(hugeTextFile.isBinary).toBe(false);
+    expect(hugeTextFile.hunks).toEqual([]);
+    expect(hugeTextFile.previewTruncated).toBe(true);
+    expect(hugeTextFile.previewTruncatedReason).toBe('size_limit');
+    expect(hugeTextFile.previewByteLimit).toBe(64 * 1024);
+    expect(hugeTextFile.fileSizeBytes).toBe(70 * 1024);
+
+    const hugeBinFile = body.files.find((f) => f.path === 'huge-bin.dat')!;
+    expect(hugeBinFile.isBinary).toBe(true);
+    expect(hugeBinFile.previewTruncated).toBeUndefined();
+
+    const escaped = body.files.find((f) => f.path === 'escape-link.txt');
+    if (escaped) {
+      expect(escaped.hunks).toBeUndefined();
+      expect(JSON.stringify(escaped)).not.toContain('TOP_SECRET_OUTSIDE_REPO');
+    }
   });
 });

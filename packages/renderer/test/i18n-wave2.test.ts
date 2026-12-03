@@ -844,11 +844,12 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('= dedup');
     expect(html).not.toContain('No output diff');
 
-    // 0 configured patrols must NOT claim "全部正常" / "All nominal"
+    // 0 configured patrols hides empty ROI stats and duplicate header CTA, never claiming "全部正常" / "All nominal"
     useAppStore.setState({ patrols: [], recentPatrolRuns: [] });
     const zeroPatrolsHtml = renderToStaticMarkup(createElement(PatrolsView));
-    expect(zeroPatrolsHtml).toContain('data-testid="patrol-health-unconfigured"');
-    expect(zeroPatrolsHtml).toContain('未配置');
+    expect(zeroPatrolsHtml).toContain('data-testid="patrols-empty-state"');
+    expect(zeroPatrolsHtml.match(/data-testid="new-patrol-button"/g)).toHaveLength(1);
+    expect(zeroPatrolsHtml).not.toContain('data-testid="patrol-roi-strip"');
     expect(zeroPatrolsHtml).not.toContain('全部正常');
     expect(zeroPatrolsHtml).not.toContain('All nominal');
 

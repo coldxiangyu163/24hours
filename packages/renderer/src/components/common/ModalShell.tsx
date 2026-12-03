@@ -110,7 +110,7 @@ export function ModalShell({
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
     onKeyDown?.(e);
-    if (isImeComposingEvent(e.nativeEvent)) {
+    if (isImeComposingEvent(e.nativeEvent) || imeComposingRef.current) {
       if (e.key === 'Escape') {
         lastImeEscapeTsRef.current = Date.now();
       }
@@ -219,6 +219,12 @@ export function ModalShell({
       aria-describedby={ariaDescribedBy}
       aria-busy={ariaBusy ? true : undefined}
       tabIndex={-1}
+      onCompositionStart={() => {
+        imeComposingRef.current = true;
+      }}
+      onCompositionEnd={() => {
+        imeComposingRef.current = false;
+      }}
       onKeyDown={handleKeyDown}
       onPointerDown={handlePointerDown}
       onMouseDown={handleMouseDown}

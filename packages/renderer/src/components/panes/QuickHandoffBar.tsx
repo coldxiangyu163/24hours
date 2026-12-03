@@ -3,9 +3,14 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   GitBranch,
+  Loader2,
+  Terminal,
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -20,6 +25,9 @@ import {
   getRoleLabel,
   HANDOFF_DELIVERY_META,
 } from '../../utils/format';
+import { isImeComposingEvent } from '../../utils/shortcuts';
+
+const HANDOFF_PAGE_SIZE = 20;
 
 export function QuickHandoffBar() {
   const { locale, t } = useI18n();
@@ -29,6 +37,8 @@ export function QuickHandoffBar() {
   const paneRuntimes = useAppStore((s) => s.panes);
   const unseenCompletedPaneIds = useAppStore((s) => s.unseenCompletedPaneIds);
   const handoffs = useAppStore((s) => s.handoffs);
+  const handoffsTotal = useAppStore((s) => s.handoffsTotal);
+  const loadMoreHandoffs = useAppStore((s) => s.loadMoreHandoffs);
   const tasks = useAppStore((s) => s.tasks);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
@@ -37,7 +47,22 @@ export function QuickHandoffBar() {
 
   const panes = activeWorkspace?.panes ?? [];
   const [timelineExpanded, setTimelineExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(HANDOFF_PAGE_SIZE);
+  const [expandedErrorIds, setExpandedErrorIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedItemIds, setExpandedItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const workspaceId = activeWorkspace?.id ?? null;
+
+  useEffect(() => {
+    setVisibleCount(HANDOFF_PAGE_SIZE);
+    setExpandedErrorIds(new Set());
+    setExpandedItemIds(new Set());
+    setLoadingMore(false);
+    setLoadMoreError(null);
+  }, [workspaceId]);
 
   // Close the timeline on outside click or Escape.
   useEffect(() => {
@@ -50,8 +75,14 @@ export function QuickHandoffBar() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented && !isImeComposingEvent(event)) {
+        const focusInside = Boolean(
+          barRef.current && document.activeElement && barRef.current.contains(document.activeElement),
+        );
         setTimelineExpanded(false);
+        if (focusInside) {
+          toggleRef.current?.focus({ preventScroll: true });
+        }
       }
     };
 
@@ -105,6 +136,51 @@ export function QuickHandoffBar() {
     unseenDonePanes.length > 0;
   const isSlimQuietBar = !timelineExpanded && !hasAttentionAlerts;
 
+  const totalHandoffCount = Math.max(handoffs.length, handoffsTotal ?? 0);
+  const visibleHandoffs = handoffs.slice(0, visibleCount);
+  const shownHandoffCount = visibleHandoffs.length;
+  const hasMoreLoaded = handoffs.length > visibleCount;
+  const hasMoreRemote = handoffsTotal !== null && handoffs.length < handoffsTotal;
+  const hasMoreHandoffs = hasMoreLoaded || hasMoreRemote;
+  const remainingHandoffCount = Math.max(0, totalHandoffCount - shownHandoffCount);
+
+  const toggleErrorExpanded = (handoffId: string) => {
+    setExpandedErrorIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(handoffId)) next.delete(handoffId);
+      else next.add(handoffId);
+      return next;
+    });
+  };
+
+  const toggleItemExpanded = (handoffId: string) => {
+    setExpandedItemIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(handoffId)) next.delete(handoffId);
+      else next.add(handoffId);
+      return next;
+    });
+  };
+
+  const handleLoadEarlier = async () => {
+    if (loadingMore) return;
+    setLoadMoreError(null);
+    const nextVisible = visibleCount + HANDOFF_PAGE_SIZE;
+    if (handoffs.length >= nextVisible || !hasMoreRemote) {
+      setVisibleCount(nextVisible);
+      return;
+    }
+    setLoadingMore(true);
+    try {
+      await loadMoreHandoffs(Math.max(HANDOFF_PAGE_SIZE, nextVisible - handoffs.length));
+      setVisibleCount(nextVisible);
+    } catch {
+      setLoadMoreError(t('panes.handoff.loadMoreError'));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   const formatFromRole = (fromRole?: (typeof handoffs)[number]['fromRole']): string => {
     if (!fromRole || fromRole === 'human') return t('panes.handoff.fromHuman');
     if (fromRole === 'daemon') return t('panes.handoff.fromDaemon');
@@ -126,21 +202,33 @@ export function QuickHandoffBar() {
       {timelineExpanded && (
         <div
           data-testid="handoff-timeline"
-          className="absolute right-3 bottom-full z-50 mb-2 flex max-h-72 w-[33.75rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
+          className="absolute right-3 bottom-full z-50 mb-2 flex max-h-[min(22rem,70dvh)] w-[33.75rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
         >
-          <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 px-3 py-1.5">
-            <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--text-primary)]">
-              <Activity className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 px-3 py-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--text-primary)]">
+              <Activity className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               <span>{t('panes.handoff.activityTitle')}</span>
-              <span className="font-mono-code tabular-nums text-[var(--text-muted)]">
-                ({handoffs.length})
+              <span
+                data-testid="handoff-timeline-count"
+                className="font-mono-code tabular-nums text-[0.65625rem] font-normal text-[var(--text-muted)]"
+              >
+                {totalHandoffCount > 0
+                  ? t('panes.handoff.showingCount', {
+                      shown: shownHandoffCount,
+                      total: totalHandoffCount,
+                    })
+                  : '(0)'}
               </span>
             </div>
             <button
               type="button"
-              onClick={() => setTimelineExpanded(false)}
-              className="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              onClick={() => {
+                setTimelineExpanded(false);
+                toggleRef.current?.focus({ preventScroll: true });
+              }}
+              className="focus-ring shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               title={t('panes.handoff.closeActivityTitle')}
+              aria-label={t('panes.handoff.closeActivityTitle')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -152,58 +240,212 @@ export function QuickHandoffBar() {
                 {t('panes.handoff.activityEmpty')}
               </div>
             ) : (
-              handoffs.slice(0, 20).map((h) => {
-                const targetName =
-                  panes.find((p) => p.id === h.toPaneId)?.name ??
-                  getRoleLabel(h.toRole, locale);
-                const deliveryMeta = HANDOFF_DELIVERY_META[h.deliveryStatus];
-                return (
-                  <div
-                    key={h.id}
-                    className="flex items-start justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-[0.6875rem]"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono-code font-medium uppercase text-[var(--text-secondary)]">
-                          {formatFromRole(h.fromRole)}
-                        </span>
-                        <ArrowRight className="h-3 w-3 text-[var(--text-muted)]" />
-                        <span className="font-medium text-[var(--text-primary)]">
-                          {targetName}
-                        </span>
-                        <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
-                          {getHandoffKindLabel(h.kind, locale)}
-                        </span>
-                        {h.round !== undefined && h.maxRounds !== undefined && (
-                          <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] text-amber-600 dark:text-amber-300">
-                            R{h.round}/{h.maxRounds}
-                          </span>
-                        )}
-                        {h.escalatedToAdvisor && (
-                          <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-rose-600 dark:text-rose-300">
-                            <AlertTriangle className="h-2.5 w-2.5" />
-                            {t('panes.handoff.escalated')}
-                          </span>
-                        )}
-                        <span
-                          className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[0.625rem] ${deliveryMeta.className}`}
-                        >
-                          {getHandoffDeliveryLabel(h.deliveryStatus, locale)}
+              <>
+                {visibleHandoffs.map((h) => {
+                  const targetPane = panes.find((p) => p.id === h.toPaneId);
+                  const targetName = targetPane?.name ?? getRoleLabel(h.toRole, locale);
+                  const linkedTask = h.taskId ? tasks.find((item) => item.id === h.taskId) : undefined;
+                  const deliveryMeta = HANDOFF_DELIVERY_META[h.deliveryStatus];
+                  const errorText = h.deliveryError || h.error;
+                  const isErrorExpanded = expandedErrorIds.has(h.id);
+                  const isItemExpanded = expandedItemIds.has(h.id);
+                  const errorTextId = `handoff-error-text-${h.id}`;
+                  const itemDetailId = `handoff-detail-${h.id}`;
+                  return (
+                    <div
+                      key={h.id}
+                      data-testid={`handoff-item-${h.id}`}
+                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-[0.6875rem]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono-code font-medium uppercase text-[var(--text-secondary)]">
+                              {formatFromRole(h.fromRole)}
+                            </span>
+                            <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                            <span className="font-medium text-[var(--text-primary)]">
+                              {targetName}
+                            </span>
+                            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
+                              {getHandoffKindLabel(h.kind, locale)}
+                            </span>
+                            {h.round !== undefined && h.maxRounds !== undefined && (
+                              <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] text-amber-600 dark:text-amber-300">
+                                R{h.round}/{h.maxRounds}
+                              </span>
+                            )}
+                            {h.escalatedToAdvisor && (
+                              <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-rose-600 dark:text-rose-300">
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                                {t('panes.handoff.escalated')}
+                              </span>
+                            )}
+                            <span
+                              className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[0.625rem] ${deliveryMeta.className}`}
+                            >
+                              {getHandoffDeliveryLabel(h.deliveryStatus, locale)}
+                            </span>
+                          </div>
+
+                          <div className="flex items-start gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`handoff-item-toggle-${h.id}`}
+                              aria-expanded={isItemExpanded}
+                              aria-controls={itemDetailId}
+                              onClick={() => toggleItemExpanded(h.id)}
+                              className="focus-ring group flex min-h-6 min-w-0 flex-1 cursor-pointer items-start justify-between gap-1.5 rounded px-0.5 py-0.5 text-left text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                            >
+                              <span
+                                id={itemDetailId}
+                                className={
+                                  isItemExpanded
+                                    ? 'min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--text-primary)]'
+                                    : 'min-w-0 flex-1 truncate'
+                                }
+                              >
+                                {h.message}
+                              </span>
+                              <span className="inline-flex shrink-0 items-center gap-0.5 text-[0.625rem] text-[var(--text-muted)] group-hover:text-[var(--text-primary)]">
+                                <span className="sr-only">
+                                  {isItemExpanded
+                                    ? t('panes.handoff.collapseMessage')
+                                    : t('panes.handoff.expandMessage')}
+                                </span>
+                                {isItemExpanded ? (
+                                  <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                )}
+                              </span>
+                            </button>
+                          </div>
+
+                          {isItemExpanded && (linkedTask || targetPane) && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {linkedTask && (
+                                <button
+                                  type="button"
+                                  data-testid={`handoff-open-task-${h.id}`}
+                                  onClick={() => {
+                                    setSelectedTaskId(linkedTask.id);
+                                    setActiveView('board');
+                                    setTimelineExpanded(false);
+                                  }}
+                                  className="focus-ring inline-flex min-h-6 cursor-pointer items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
+                                >
+                                  <span>
+                                    {typeof linkedTask.seq === 'number'
+                                      ? `#${linkedTask.seq}`
+                                      : t('panes.handoff.openTask')}
+                                  </span>
+                                  <ArrowUpRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                </button>
+                              )}
+                              {targetPane && (
+                                <button
+                                  type="button"
+                                  data-testid={`handoff-jump-pane-${h.id}`}
+                                  onClick={() => {
+                                    jumpToPane(targetPane.id);
+                                    setTimelineExpanded(false);
+                                  }}
+                                  className="focus-ring inline-flex min-h-6 cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                                >
+                                  <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                  <span>{t('panes.handoff.openPane', { name: targetPane.name })}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {errorText && (
+                            <div
+                              data-testid={`handoff-error-${h.id}`}
+                              className="rounded border border-rose-500/20 bg-rose-500/[0.06] px-2 py-1 text-[0.625rem] text-rose-600 dark:text-rose-300"
+                            >
+                              <p
+                                id={errorTextId}
+                                data-testid={isErrorExpanded ? `handoff-error-full-${h.id}` : `handoff-error-preview-${h.id}`}
+                                className={
+                                  isErrorExpanded
+                                    ? 'whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed'
+                                    : 'truncate'
+                                }
+                              >
+                                {errorText}
+                              </p>
+                              <button
+                                type="button"
+                                data-testid={`handoff-error-toggle-${h.id}`}
+                                aria-expanded={isErrorExpanded}
+                                aria-controls={errorTextId}
+                                onClick={() => toggleErrorExpanded(h.id)}
+                                className="focus-ring mt-1 inline-flex min-h-6 cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-medium text-rose-700 underline-offset-2 transition hover:bg-rose-500/12 hover:underline dark:text-rose-200"
+                              >
+                                {isErrorExpanded ? (
+                                  <>
+                                    <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span>{t('panes.handoff.collapseError')}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span>{t('panes.handoff.expandError')}</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <span className="tabular-nums shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-muted)]">
+                          {formatRelativeTime(h.createdAt, locale)}
                         </span>
                       </div>
-                      <p className="truncate text-[var(--text-secondary)]">{h.message}</p>
-                      {(h.deliveryError || h.error) && (
-                        <p className="truncate text-[0.625rem] text-rose-500">
-                          {h.deliveryError || h.error}
-                        </p>
-                      )}
                     </div>
-                    <span className="tabular-nums shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-muted)]">
-                      {formatRelativeTime(h.createdAt, locale)}
-                    </span>
+                  );
+                })}
+
+                {loadMoreError && (
+                  <div
+                    role="alert"
+                    data-testid="handoff-load-more-error"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/25 bg-rose-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-rose-700 dark:text-rose-300"
+                  >
+                    <span>{loadMoreError}</span>
+                    <button
+                      type="button"
+                      data-testid="handoff-load-more-retry"
+                      onClick={() => void handleLoadEarlier()}
+                      className="focus-ring cursor-pointer rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      {t('panes.handoff.retryLoadMore')}
+                    </button>
                   </div>
-                );
-              })
+                )}
+
+                {hasMoreHandoffs && (
+                  <button
+                    type="button"
+                    data-testid="handoff-load-more"
+                    disabled={loadingMore}
+                    onClick={() => void handleLoadEarlier()}
+                    className="focus-ring flex min-h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
+                  >
+                    {loadingMore && (
+                      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    )}
+                    <span className="tabular-nums">
+                      {loadingMore
+                        ? t('panes.handoff.loadingMore')
+                        : t('panes.handoff.loadEarlier', {
+                            remaining: remainingHandoffCount,
+                          })}
+                    </span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -335,6 +577,7 @@ export function QuickHandoffBar() {
         </div>
 
         <button
+          ref={toggleRef}
           type="button"
           data-testid="toggle-handoff-timeline"
           aria-expanded={timelineExpanded}
@@ -351,7 +594,7 @@ export function QuickHandoffBar() {
           <Activity className="h-3 w-3 text-[var(--text-muted)]" />
           <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
           <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
-            ({handoffs.length})
+            ({totalHandoffCount})
           </span>
         </button>
       </div>

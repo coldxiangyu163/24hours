@@ -409,6 +409,16 @@ const pendingModelRequests = new Map<AdapterId, Promise<void>>();
 type PaneLifecycleAction = 'start' | 'stop' | 'restart' | 'interrupt';
 type PendingPaneActions = Partial<Record<string, PaneLifecycleAction>>;
 
+export type BoardSourceFilter = 'all' | 'manual' | 'patrol' | 'cli' | 'agent';
+export type BoardStatusFilter = 'all' | 'inbox' | 'active' | 'review' | 'ready';
+
+export interface BoardFilterPreset {
+  workspaceId: string;
+  source?: BoardSourceFilter;
+  status?: BoardStatusFilter;
+  seq: number;
+}
+
 export interface AppState {
   // UI Shell
   theme: ThemeMode;
@@ -435,6 +445,7 @@ export interface AppState {
   focusedPaneId: string | null;
   explicitPaneFocus: ExplicitPaneFocusSignal | null;
   explicitPatrolsFocusSeq: number;
+  boardFilterPreset: BoardFilterPreset | null;
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
   newWorkspaceModalOpen: boolean;
@@ -469,6 +480,7 @@ export interface AppState {
   pendingPaneActions: PendingPaneActions;
   tasks: Task[];
   handoffs: HandoffEvent[];
+  handoffsTotal: number | null;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   alerts: Alert[];
@@ -513,6 +525,9 @@ export interface AppState {
   clearUnseenCompletedPane: (paneId: string) => void;
   jumpToNextAttentionItem: () => AttentionTarget | null;
   setSelectedTaskId: (taskId: string | null) => void;
+  openBoardWithFilters: (filters: { source?: BoardSourceFilter; status?: BoardStatusFilter }) => void;
+  consumeBoardFilterPreset: (seq: number) => void;
+  loadMoreHandoffs: (pageSize?: number) => Promise<{ loaded: number; hasMore: boolean }>;
   setNewWorkspaceModalOpen: (open: boolean) => void;
   setAlertsPopoverOpen: (open: boolean) => void;
   setShortcutsModalOpen: (open: boolean) => void;
@@ -1312,6 +1327,22 @@ function withoutPaneIds(
   return next.length === current.length ? (current as string[]) : next;
 }
 
+function upsertHandoffState(
+  state: Pick<AppState, 'handoffs' | 'handoffsTotal'>,
+  handoff: HandoffEvent,
+): Pick<AppState, 'handoffs' | 'handoffsTotal'> {
+  const exists = state.handoffs.some((item) => item.id === handoff.id);
+  const maxLen = Math.max(120, state.handoffs.length + (exists ? 0 : 1));
+  const handoffs = exists
+    ? state.handoffs.map((item) => (item.id === handoff.id ? handoff : item))
+    : [handoff, ...state.handoffs].slice(0, maxLen);
+  const handoffsTotal =
+    state.handoffsTotal === null
+      ? null
+      : Math.max(state.handoffsTotal + (exists ? 0 : 1), handoffs.length);
+  return { handoffs, handoffsTotal };
+}
+
 function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
   return {
     activeWorkspace: null,
@@ -1319,6 +1350,8 @@ function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     pendingPaneActions: {},
     tasks: [],
     handoffs: [],
+    handoffsTotal: null,
+    boardFilterPreset: null,
     patrols: [],
     recentPatrolRuns: [],
     alerts: [],
@@ -1457,6 +1490,18 @@ function applyWorkspaceSnapshot(
         const rt = panes.find((p) => p.paneId === paneId);
         return rt?.status === 'done' || rt?.status === 'idle';
       });
+  const nextHandoffs = (() => {
+    if (isWorkspaceSwitch || state.handoffs.length <= snap.handoffs.length) {
+      return snap.handoffs;
+    }
+    const freshIds = new Set(snap.handoffs.map((item) => item.id));
+    const olderLoaded = state.handoffs.filter((item) => !freshIds.has(item.id));
+    return [...snap.handoffs, ...olderLoaded];
+  })();
+  const nextHandoffsTotal =
+    typeof snap.handoffTotal === 'number'
+      ? Math.max(snap.handoffTotal, nextHandoffs.length)
+      : null;
   const snapshot: Partial<AppState> = {
     activeWorkspace: workspace,
     workspaces: state.loadingSnapshot && !state.workspaces.some((w) => w.id === workspaceId)
@@ -1478,13 +1523,15 @@ function applyWorkspaceSnapshot(
     unseenCompletedPaneIds: nextUnseenCompleted,
     panes,
     tasks: snap.tasks,
-    handoffs: snap.handoffs,
+    handoffs: nextHandoffs,
+    handoffsTotal: nextHandoffsTotal,
     patrols,
     recentPatrolRuns: snap.recentPatrolRuns,
     alerts: snapshotAlerts,
     ...paneSelection,
     selectedTaskId: isWorkspaceSwitch ? null : state.selectedTaskId,
     ...(isWorkspaceSwitch ? {
+      boardFilterPreset: null,
       ...savedCompanionDrawer(workspaceId),
       pendingPaneActions: paneActionRequests.get(workspaceId)?.actions ?? {},
     } : {}),
@@ -1521,6 +1568,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   focusedPaneId: null,
   explicitPaneFocus: null,
   explicitPatrolsFocusSeq: 0,
+  boardFilterPreset: null,
   maximizedPaneId: null,
   selectedTaskId: null,
   newWorkspaceModalOpen: false,
@@ -1552,6 +1600,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingPaneActions: {},
   tasks: [],
   handoffs: [],
+  handoffsTotal: null,
   patrols: [],
   recentPatrolRuns: [],
   alerts: [],
@@ -2054,6 +2103,62 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSelectedTaskId: (selectedTaskId) => {
     ++navigationSeq;
     set({ selectedTaskId });
+  },
+
+  openBoardWithFilters: (filters) => {
+    get().requestSettingsNavigation(() => {
+      const wid = displayedWorkspaceId(get());
+      if (!wid) return;
+      ++navigationSeq;
+      set((state) => ({
+        activeView: 'board',
+        boardFilterPreset: {
+          workspaceId: wid,
+          ...(filters.source !== undefined ? { source: filters.source } : {}),
+          ...(filters.status !== undefined ? { status: filters.status } : {}),
+          seq: (state.boardFilterPreset?.seq ?? 0) + 1,
+        },
+      }));
+    });
+  },
+
+  consumeBoardFilterPreset: (seq) => {
+    set((state) => (state.boardFilterPreset?.seq === seq ? { boardFilterPreset: null } : state));
+  },
+
+  loadMoreHandoffs: async (pageSize = 50) => {
+    const wid = displayedWorkspaceId(get());
+    if (!wid) return { loaded: 0, hasMore: false };
+    const offset = get().handoffs.length;
+    const res = await apiClient.listHandoffs(wid, { limit: pageSize, offset });
+    if (!isDisplayedWorkspace(get(), wid)) return { loaded: 0, hasMore: false };
+    let newlyAdded = 0;
+    let totalAfter = res.total;
+    set((state) => {
+      const existingIds = new Set(state.handoffs.map((item) => item.id));
+      const appended = res.handoffs.filter((item) => !existingIds.has(item.id));
+      newlyAdded = appended.length;
+      const merged = appended.length > 0 ? [...state.handoffs, ...appended] : state.handoffs;
+      const nextTotal =
+        typeof res.total === 'number'
+          ? Math.max(res.total, merged.length)
+          : state.handoffsTotal !== null
+            ? Math.max(state.handoffsTotal, merged.length)
+            : null;
+      totalAfter = nextTotal ?? undefined;
+      return {
+        handoffs: merged,
+        handoffsTotal: nextTotal,
+      };
+    });
+    const currentLen = get().handoffs.length;
+    const hasMore =
+      typeof res.hasMore === 'boolean'
+        ? res.hasMore
+        : typeof totalAfter === 'number'
+          ? currentLen < totalAfter
+          : newlyAdded > 0 && res.handoffs.length >= pageSize;
+    return { loaded: newlyAdded, hasMore };
   },
   setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
   setAlertsPopoverOpen: (alertsPopoverOpen) => set({ alertsPopoverOpen }),
@@ -2734,14 +2839,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           return;
         }
         const h = event.handoff;
-        set((state) => {
-          const exists = state.handoffs.some((item) => item.id === h.id);
-          return {
-            handoffs: exists
-              ? state.handoffs.map((item) => (item.id === h.id ? h : item))
-              : [h, ...state.handoffs].slice(0, 120),
-          };
-        });
+        set((state) => upsertHandoffState(state, h));
         break;
       }
 
@@ -3233,9 +3331,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const { handoff } = await apiClient.sendPaneMessage(wid, paneId, payload);
       if (!isDisplayedWorkspace(get(), wid)) return null;
-      set((state) => ({
-        handoffs: [handoff, ...state.handoffs.filter((h) => h.id !== handoff.id)].slice(0, 120),
-      }));
+      set((state) => upsertHandoffState(state, handoff));
       const toast = buildHandoffDeliveryToast(get().locale, handoff, payload.text.slice(0, 90));
       get().pushToast({
         ...toast,
@@ -3343,9 +3439,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (isDisplayedWorkspace(state, task.workspaceId)) {
         return {
           tasks: [task, ...state.tasks.filter((item) => item.id !== task.id)],
-          handoffs: handoff
-            ? [handoff, ...state.handoffs.filter((item) => item.id !== handoff.id)].slice(0, 120)
-            : state.handoffs,
+          ...(handoff ? upsertHandoffState(state, handoff) : {}),
         };
       }
       return state;
@@ -3377,10 +3471,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (displayed) {
         set((state) => ({
           tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
-          handoffs: [res.handoff, ...state.handoffs.filter((h) => h.id !== res.handoff.id)].slice(
-            0,
-            120,
-          ),
+          ...upsertHandoffState(state, res.handoff),
         }));
       } else if (!workspaceId) {
         return false;
@@ -3423,9 +3514,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!isDisplayedWorkspace(get(), wid)) return false;
       set((state) => ({
         tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
-        handoffs: res.handoff
-          ? [res.handoff, ...state.handoffs.filter((h) => h.id !== res.handoff!.id)].slice(0, 120)
-          : state.handoffs,
+        ...(res.handoff ? upsertHandoffState(state, res.handoff) : {}),
       }));
       const locale = get().locale;
       const notifyFailed = res.handoff?.deliveryStatus === 'failed';

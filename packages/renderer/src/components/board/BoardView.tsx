@@ -34,7 +34,7 @@ import {
   type TaskStatus,
 } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
 import { orderPanesByWorkspace } from '../../utils/attention';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
@@ -109,7 +109,7 @@ const PRIORITY_FILTER_OPTIONS: Array<{
   { id: 'low', labelKey: 'board.filter.low' },
 ];
 
-type DoneSourceFilter = 'all' | 'manual' | 'patrol' | 'cli' | 'agent';
+type DoneSourceFilter = BoardSourceFilter;
 
 const DONE_SOURCE_OPTIONS: Array<{
   id: DoneSourceFilter;
@@ -120,6 +120,14 @@ const DONE_SOURCE_OPTIONS: Array<{
   { id: 'patrol', labelKey: 'board.doneSection.source.patrol' },
   { id: 'cli', labelKey: 'board.doneSection.source.cli' },
   { id: 'agent', labelKey: 'board.doneSection.source.agent' },
+];
+
+const STATUS_FILTER_OPTIONS: Array<{ id: BoardStatusFilter }> = [
+  { id: 'all' },
+  { id: 'inbox' },
+  { id: 'active' },
+  { id: 'review' },
+  { id: 'ready' },
 ];
 
 const QUICK_CREATE_DISABLED_CLASSES = 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]';
@@ -224,6 +232,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const alerts = useAppStore((s) => s.alerts);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+  const boardFilterPreset = useAppStore((s) => s.boardFilterPreset);
+  const consumeBoardFilterPreset = useAppStore((s) => s.consumeBoardFilterPreset);
   const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
   const deleteTask = useAppStore((s) => s.deleteTask);
@@ -277,7 +287,23 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
   const [assigneeFilter, setAssigneeFilter] = useState<'all' | 'unassigned' | string>('all');
   const [sourceFilter, setSourceFilter] = useState<DoneSourceFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<BoardStatusFilter>('all');
   const [quickFocused, setQuickFocused] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!boardFilterPreset || !quickWorkspaceId) return;
+    if (boardFilterPreset.workspaceId !== quickWorkspaceId) return;
+    setSearch('');
+    setPriorityFilter('all');
+    setAssigneeFilter('all');
+    setSourceFilter(boardFilterPreset.source ?? 'all');
+    setStatusFilter(boardFilterPreset.status ?? 'all');
+    setDoneSourceFilter('all');
+    if (boardFilterPreset.source === 'patrol') {
+      setPatrolExpanded(true);
+    }
+    consumeBoardFilterPreset(boardFilterPreset.seq);
+  }, [boardFilterPreset, consumeBoardFilterPreset, quickWorkspaceId]);
 
   const [patrolExpanded, setPatrolExpanded] = useState(true);
   const [ackingPatrols, setAckingPatrols] = useState(false);
@@ -433,13 +459,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     Boolean(query) ||
     priorityFilter !== 'all' ||
     effectiveAssigneeFilter !== 'all' ||
-    sourceFilter !== 'all';
+    sourceFilter !== 'all' ||
+    statusFilter !== 'all';
 
   const clearBoardFilters = () => {
     setSearch('');
     setPriorityFilter('all');
     setAssigneeFilter('all');
     setSourceFilter('all');
+    setStatusFilter('all');
     setDoneSourceFilter('all');
   };
 
@@ -454,6 +482,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       return false;
     }
     if (!matchesDoneSourceFilter(task.source, sourceFilter)) return false;
+    if (statusFilter !== 'all' && task.status !== statusFilter) return false;
     if (query) {
       const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
       const hay =
@@ -1110,6 +1139,39 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   </div>
                 </div>
 
+                <div className="mt-2.5">
+                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                    {t('board.filter.statusLabel')}
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={t('board.filter.statusAria')}
+                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+                  >
+                    {STATUS_FILTER_OPTIONS.map((opt) => {
+                      const active = statusFilter === opt.id;
+                      const label =
+                        opt.id === 'all' ? t('board.filter.all') : getTaskStatusLabel(opt.id, locale);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`board-status-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setStatusFilter(opt.id)}
+                          className={`inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
+                            active
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {hasActiveFilter && (
                   <button
                     type="button"
@@ -1128,17 +1190,80 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           </div>
 
         {hasActiveFilter && (
-          <div className="order-4 flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] pt-1.5 text-xs text-[var(--text-secondary)]">
-            <span role="status" data-testid="board-filter-results">
-              {activeLaneTasks.length || allDoneAndArchivedTasks.length
-                ? t('board.filter.results', { active: activeLaneTasks.length, done: allDoneAndArchivedTasks.length })
-                : t('board.filter.noMatches')}
-            </span>
+          <div
+            data-testid="board-active-filter-bar"
+            className="order-4 flex min-w-0 basis-full flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-[var(--border-subtle)] pt-1.5 text-xs text-[var(--text-secondary)]"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {sourceFilter !== 'all' && (
+                <span
+                  data-testid="board-active-filter-source"
+                  className="inline-flex items-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)]"
+                >
+                  {t('board.filter.activeSourceChip', {
+                    value: t(
+                      DONE_SOURCE_OPTIONS.find((opt) => opt.id === sourceFilter)?.labelKey ??
+                        'board.doneSection.source.all',
+                    ),
+                  })}
+                </span>
+              )}
+              {statusFilter !== 'all' && (
+                <span
+                  data-testid="board-active-filter-status"
+                  className="inline-flex items-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)]"
+                >
+                  {t('board.filter.activeStatusChip', {
+                    value: getTaskStatusLabel(statusFilter, locale),
+                  })}
+                </span>
+              )}
+              {priorityFilter !== 'all' && (
+                <span
+                  data-testid="board-active-filter-priority"
+                  className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
+                >
+                  {t('board.filter.activePriorityChip', {
+                    value: t(
+                      PRIORITY_FILTER_OPTIONS.find((opt) => opt.id === priorityFilter)?.labelKey ??
+                        'board.filter.all',
+                    ),
+                  })}
+                </span>
+              )}
+              {effectiveAssigneeFilter !== 'all' && (
+                <span
+                  data-testid="board-active-filter-assignee"
+                  className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
+                >
+                  {t('board.filter.activeAssigneeChip', {
+                    value:
+                      effectiveAssigneeFilter === 'unassigned'
+                        ? t('board.filter.unassigned')
+                        : workspacePanesSorted.find((p) => p.id === effectiveAssigneeFilter)?.name ??
+                          effectiveAssigneeFilter,
+                  })}
+                </span>
+              )}
+              {query && (
+                <span
+                  data-testid="board-active-filter-search"
+                  className="inline-flex max-w-48 items-center truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
+                >
+                  {t('board.filter.activeSearchChip', { value: search.trim() })}
+                </span>
+              )}
+              <span role="status" data-testid="board-filter-results" className="tabular-nums text-[0.6875rem]">
+                {activeLaneTasks.length || allDoneAndArchivedTasks.length
+                  ? t('board.filter.results', { active: activeLaneTasks.length, done: allDoneAndArchivedTasks.length })
+                  : t('board.filter.noMatches')}
+              </span>
+            </div>
             {allDoneAndArchivedTasks.length > 0 && (
               <button
                 type="button"
                 data-testid="board-show-done-matches"
-                className="focus-ring rounded-sm font-medium text-[var(--accent-fg)] hover:underline"
+                className="focus-ring rounded-sm text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
                 onClick={() => {
                   setDoneExpanded(true);
                   setDoneSourceFilter('all');
@@ -1150,13 +1275,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             )}
             <button
               type="button"
-              className="focus-ring ml-auto rounded-sm text-[var(--text-secondary)] hover:underline"
+              data-testid="board-toolbar-clear-filters"
+              className="focus-ring ml-auto inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
               onClick={() => {
                 clearBoardFilters();
                 filterTriggerRef.current?.focus();
               }}
             >
-              {t('board.toolbar.clearFilters')}
+              <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{t('board.toolbar.clearFilters')}</span>
             </button>
           </div>
         )}
