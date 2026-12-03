@@ -19,7 +19,7 @@ import {
 import { ApiClientError, apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { CopyButton } from '../common/CopyButton';
+import { CopyButton, CopyablePath } from '../common/CopyButton';
 
 function formatCompactPath(filePath: string): string {
   return filePath
@@ -106,6 +106,8 @@ export function CliInstallCard() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflictState | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [failedCopyRows, setFailedCopyRows] = useState<Record<string, boolean>>({});
+  const [copyResetSeq, setCopyResetSeq] = useState(0);
   const conflictCancelRef = useRef<HTMLButtonElement>(null);
   const refreshRef = useRef<HTMLButtonElement>(null);
   const hadConflict = useRef(false);
@@ -123,6 +125,8 @@ export function CliInstallCard() {
       const next = await apiClient.getCliInstallStatus();
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setStatus(next);
+      setFailedCopyRows({});
+      setCopyResetSeq((seq) => seq + 1);
     } catch (err) {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : '');
@@ -149,6 +153,8 @@ export function CliInstallCard() {
         const res = await apiClient.installCliAndSkills(request);
         if (!mountedRef.current) return;
         setStatus(res.status);
+        setFailedCopyRows({});
+        setCopyResetSeq((seq) => seq + 1);
         setPendingConflict(null);
         pushToast({
           title: t('settings.cliInstall.toastSuccess'),
@@ -490,14 +496,20 @@ export function CliInstallCard() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                      <span
-                        title={status.cli.target}
-                        className="font-mono-code break-all text-[var(--text-secondary)]"
-                      >
-                        {formatCompactPath(status.cli.target)}
-                      </span>
+                      <CopyablePath
+                        fullPath={status.cli.target}
+                        displayPath={formatCompactPath(status.cli.target)}
+                        copyTitle={t('settings.adapters.clickToCopy', { path: status.cli.target })}
+                        copiedLabel={t('copyBtn.copied')}
+                        testIdPrefix="cli-install-bin-path"
+                        textClassName="text-[var(--text-secondary)]"
+                        resetSignal={copyResetSeq}
+                      />
                       {status.cli.shimPath && status.cli.shimPath !== status.cli.target && (
-                        <span title={status.cli.shimPath} className="font-mono-code break-all">
+                        <span
+                          title={status.cli.shimPath}
+                          className="font-mono-code select-text whitespace-pre-wrap break-all"
+                        >
                           {t('settings.cliInstall.viaShim', {
                             path: formatCompactPath(status.cli.shimPath),
                           })}
@@ -622,7 +634,10 @@ export function CliInstallCard() {
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 text-[0.6875rem] text-[var(--text-muted)]">
-                          <span title={skill.target} className="font-mono-code break-all">
+                          <span
+                            title={skill.target}
+                            className="font-mono-code select-text whitespace-pre-wrap break-all"
+                          >
                             {formatCompactPath(skill.target)}
                           </span>
                           {!skill.detected && (
@@ -665,70 +680,130 @@ export function CliInstallCard() {
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="w-9 shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                      {t('settings.cliInstall.cmdCliLabel')}
-                    </span>
-                    <code
-                      data-testid="cli-install-cmd-cli"
-                      className="font-mono-code truncate text-[0.6875rem] text-[var(--text-primary)]"
-                    >
-                      {status.commands.installCli}
-                    </code>
-                  </div>
-                  <CopyButton
-                    text={status.commands.installCli}
-                    size="xs"
-                    variant="ghost"
-                    data-testid="cli-install-copy-cli-cmd"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="w-9 shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                      {t('settings.cliInstall.cmdSkillLabel')}
-                    </span>
-                    <code
-                      data-testid="cli-install-cmd-skill"
-                      className="font-mono-code truncate text-[0.6875rem] text-[var(--text-primary)]"
-                    >
-                      {status.commands.installSkill}
-                    </code>
-                  </div>
-                  <CopyButton
-                    text={status.commands.installSkill}
-                    size="xs"
-                    variant="ghost"
-                    data-testid="cli-install-copy-skill-cmd"
-                  />
-                </div>
-
-                {status.commands.addToPath && (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-[var(--bg-surface)] px-2.5 py-1.5">
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <span
-                        data-testid="cli-install-cmd-path-label"
-                        className="shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-amber-700 dark:text-amber-300"
-                      >
-                        {status.platform === 'win32'
-                          ? t('settings.cliInstall.cmdPathPowerShellLabel')
-                          : t('settings.cliInstall.cmdPathLabel')}
+                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
+                      <span className="w-9 shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                        {t('settings.cliInstall.cmdCliLabel')}
                       </span>
                       <code
-                        data-testid="cli-install-cmd-path"
-                        className="font-mono-code truncate text-[0.6875rem] text-[var(--text-primary)]"
+                        data-testid="cli-install-cmd-cli"
+                        className={`font-mono-code select-text text-[0.6875rem] text-[var(--text-primary)] ${
+                          failedCopyRows.cli ? 'break-all whitespace-pre-wrap' : 'truncate'
+                        }`}
                       >
-                        {status.commands.addToPath}
+                        {status.commands.installCli}
                       </code>
                     </div>
                     <CopyButton
-                      text={status.commands.addToPath}
+                      text={status.commands.installCli}
                       size="xs"
                       variant="ghost"
-                      data-testid="cli-install-copy-path-cmd"
+                      data-testid="cli-install-copy-cli-cmd"
+                      resetSignal={copyResetSeq}
+                      onCopied={() =>
+                        setFailedCopyRows((prev) => (prev.cli ? { ...prev, cli: false } : prev))
+                      }
+                      onCopyFailed={() =>
+                        setFailedCopyRows((prev) => ({ ...prev, cli: true }))
+                      }
                     />
+                  </div>
+                  {failedCopyRows.cli && (
+                    <p
+                      role="alert"
+                      data-testid="cli-install-copy-error-cli"
+                      className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+                    >
+                      {t('copyBtn.failedHint')}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
+                      <span className="w-9 shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                        {t('settings.cliInstall.cmdSkillLabel')}
+                      </span>
+                      <code
+                        data-testid="cli-install-cmd-skill"
+                        className={`font-mono-code select-text text-[0.6875rem] text-[var(--text-primary)] ${
+                          failedCopyRows.skill ? 'break-all whitespace-pre-wrap' : 'truncate'
+                        }`}
+                      >
+                        {status.commands.installSkill}
+                      </code>
+                    </div>
+                    <CopyButton
+                      text={status.commands.installSkill}
+                      size="xs"
+                      variant="ghost"
+                      data-testid="cli-install-copy-skill-cmd"
+                      resetSignal={copyResetSeq}
+                      onCopied={() =>
+                        setFailedCopyRows((prev) => (prev.skill ? { ...prev, skill: false } : prev))
+                      }
+                      onCopyFailed={() =>
+                        setFailedCopyRows((prev) => ({ ...prev, skill: true }))
+                      }
+                    />
+                  </div>
+                  {failedCopyRows.skill && (
+                    <p
+                      role="alert"
+                      data-testid="cli-install-copy-error-skill"
+                      className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+                    >
+                      {t('copyBtn.failedHint')}
+                    </p>
+                  )}
+                </div>
+
+                {status.commands.addToPath && (
+                  <div className="space-y-1 rounded-lg border border-amber-500/25 bg-[var(--bg-surface)] px-2.5 py-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
+                        <span
+                          data-testid="cli-install-cmd-path-label"
+                          className="shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-amber-700 dark:text-amber-300"
+                        >
+                          {status.platform === 'win32'
+                            ? t('settings.cliInstall.cmdPathPowerShellLabel')
+                            : t('settings.cliInstall.cmdPathLabel')}
+                        </span>
+                        <code
+                          data-testid="cli-install-cmd-path"
+                          className={`font-mono-code select-text text-[0.6875rem] text-[var(--text-primary)] ${
+                            failedCopyRows.path ? 'break-all whitespace-pre-wrap' : 'truncate'
+                          }`}
+                        >
+                          {status.commands.addToPath}
+                        </code>
+                      </div>
+                      <CopyButton
+                        text={status.commands.addToPath}
+                        size="xs"
+                        variant="ghost"
+                        data-testid="cli-install-copy-path-cmd"
+                        resetSignal={copyResetSeq}
+                        onCopied={() =>
+                          setFailedCopyRows((prev) => (prev.path ? { ...prev, path: false } : prev))
+                        }
+                        onCopyFailed={() =>
+                          setFailedCopyRows((prev) => ({ ...prev, path: true }))
+                        }
+                      />
+                    </div>
+                    {failedCopyRows.path && (
+                      <p
+                        role="alert"
+                        data-testid="cli-install-copy-error-path"
+                        className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+                      >
+                        {t('copyBtn.failedHint')}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

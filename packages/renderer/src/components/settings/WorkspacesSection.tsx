@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
-  Copy,
   FolderGit2,
   GitBranch,
   Pencil,
@@ -21,7 +20,7 @@ import {
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { useCopyFeedback } from '../common/CopyButton';
+import { CopyablePath } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 
@@ -46,40 +45,20 @@ export function filterWorkspaces(
 }
 
 interface WorkspacePathCopyButtonProps {
+  workspaceId: string;
   repoPath: string;
 }
 
-function WorkspacePathCopyButton({ repoPath }: WorkspacePathCopyButtonProps) {
+function WorkspacePathCopyButton({ workspaceId, repoPath }: WorkspacePathCopyButtonProps) {
   const { t } = useI18n();
-  const { copied, copy } = useCopyFeedback(2000);
-  const compactPath = formatCompactHomePath(repoPath);
-
   return (
-    <button
-      type="button"
-      onClick={() => void copy(repoPath)}
-      title={
-        copied
-          ? t('settings.workspaces.copied')
-          : t('settings.workspaces.copyPathTitle', { path: repoPath })
-      }
-      className="group/path inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-    >
-      <span className="font-mono-code truncate text-[0.6875rem] text-[var(--text-muted)] transition group-hover/path:text-[var(--text-primary)]">
-        {compactPath}
-      </span>
-      {copied ? (
-        <span className="inline-flex shrink-0 items-center gap-0.5 text-[0.625rem] font-medium text-emerald-600 dark:text-emerald-400">
-          <Check className="h-3 w-3" aria-hidden="true" />
-          <span>{t('settings.workspaces.copied')}</span>
-        </span>
-      ) : (
-        <Copy
-          aria-hidden="true"
-          className="h-3 w-3 shrink-0 text-[var(--text-faint)] opacity-0 transition group-hover/path:opacity-100 group-focus-visible/path:opacity-100"
-        />
-      )}
-    </button>
+    <CopyablePath
+      fullPath={repoPath}
+      displayPath={formatCompactHomePath(repoPath)}
+      copyTitle={t('settings.workspaces.copyPathTitle', { path: repoPath })}
+      copiedLabel={t('settings.workspaces.copied')}
+      testIdPrefix={`workspace-path-${workspaceId}`}
+    />
   );
 }
 
@@ -480,7 +459,7 @@ export function WorkspacesSection() {
                   {isRenaming && renameError && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{renameError}</p>}
 
                   <div className="min-w-0">
-                    <WorkspacePathCopyButton repoPath={ws.repoPath} />
+                    <WorkspacePathCopyButton workspaceId={ws.id} repoPath={ws.repoPath} />
                   </div>
                 </div>
 

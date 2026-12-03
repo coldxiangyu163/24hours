@@ -156,7 +156,16 @@ function DeleteTaskDialog({
 }) {
   const { t } = useI18n();
   const pending = useRef(false);
+  const mountedRef = useRef(true);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   return (
     <ConfirmDialog
@@ -164,16 +173,37 @@ function DeleteTaskDialog({
       manageFocus
       title={t('board.drawer.deleteDialog.title')}
       description={t('board.drawer.deleteDialog.desc', { title: task.title })}
-      confirmLabel={t('board.drawer.deleteDialog.confirm')}
+      error={deleteError}
+      confirmLabel={
+        deleteError
+          ? t('board.drawer.deleteDialog.retry')
+          : t('board.drawer.deleteDialog.confirm')
+      }
       busy={deleting}
       onConfirm={async () => {
         if (pending.current) return;
         pending.current = true;
         setDeleting(true);
+        setDeleteError(null);
         try {
           await onDelete();
+          if (mountedRef.current) {
+            onClose();
+          }
+        } catch (err) {
+          if (mountedRef.current) {
+            const detail = err instanceof Error ? err.message.trim() : String(err ?? '').trim();
+            setDeleteError(
+              detail
+                ? t('board.drawer.deleteDialog.failed', { error: detail })
+                : t('board.drawer.deleteDialog.failedFallback'),
+            );
+          }
         } finally {
-          onClose();
+          pending.current = false;
+          if (mountedRef.current) {
+            setDeleting(false);
+          }
         }
       }}
       onCancel={onClose}
@@ -1199,7 +1229,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       {/* Kanban columns */}
       <div
         data-testid="kanban-board"
-        className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-2.5 sm:p-3 md:@[26rem]:grid-cols-2 lg:@[46rem]:grid-cols-4 lg:@[46rem]:overflow-hidden"
+        className="grid min-h-0 flex-1 grid-cols-1 content-start gap-2.5 overflow-y-auto p-2.5 sm:p-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch lg:@[46rem]:grid-cols-4 lg:@[46rem]:overflow-hidden"
       >
         {ACTIVE_COLUMNS.map((col) => {
           const colTitle = getTaskStatusLabel(col.id, locale);
@@ -1217,12 +1247,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             ? colTasks.filter((item) => item.source === 'patrol')
             : [];
 
+          const isEmptyColumn = primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0;
           const isDropTarget = dragOverCol === col.id;
+          const collapseEmptySingleCol = isEmptyColumn && !isDropTarget;
 
           return (
             <section
               key={col.id}
               data-testid={`kanban-col-${col.id}`}
+              data-empty={isEmptyColumn ? 'true' : 'false'}
+              data-collapsed-single-col={collapseEmptySingleCol ? 'true' : 'false'}
               data-drop-active={isDropTarget ? 'true' : 'false'}
               onDragOver={(e) => {
                 e.preventDefault();
@@ -1235,7 +1269,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 }
               }}
               onDrop={(e) => handleDropOnColumn(e, col.id)}
-              className={`flex min-h-[13.75rem] min-w-0 flex-col overflow-hidden rounded-lg transition-colors lg:@[46rem]:min-h-0 ${
+              className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg transition-colors md:@[26rem]:min-h-[13.75rem] lg:@[46rem]:min-h-0 ${
                 isDropTarget
                   ? 'bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
                   : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 dark:border-[var(--border-subtle)]/75 dark:bg-[var(--bg-rail)]/85'
@@ -1244,7 +1278,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               {/* Single Column Header */}
               <header
                 title={colSubtitle}
-                className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 px-3"
+                className={`flex h-9 shrink-0 items-center justify-between gap-2 px-3 ${
+                  collapseEmptySingleCol
+                    ? 'border-b-0 md:@[26rem]:border-b'
+                    : 'border-b'
+                } border-[var(--border-subtle)]/60`}
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
@@ -1255,10 +1293,20 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     {colTasks.length}
                   </span>
                 </div>
+                {collapseEmptySingleCol && draggingTaskId && (
+                  <span className="truncate text-[0.65625rem] text-[var(--text-faint)] md:@[26rem]:hidden">
+                    {t('board.col.dropToMove', { title: colTitle })}
+                  </span>
+                )}
               </header>
 
               {/* Card Stack */}
-              <div className="relative min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
+              <div
+                data-testid={`kanban-col-body-${col.id}`}
+                className={`relative min-h-0 flex-1 space-y-2 overflow-y-auto p-2 ${
+                  collapseEmptySingleCol ? 'hidden md:@[26rem]:block' : ''
+                }`.trim()}
+              >
                 {isDropTarget && (
                   <div
                     aria-hidden="true"
@@ -1437,7 +1485,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     isDoneDropTarget
                       ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]/80'
-                  } ${doneExpanded ? 'max-h-[48%]' : ''}`}
+                  } ${doneExpanded ? 'max-h-[24rem] lg:@[46rem]:max-h-[48%]' : ''}`}
                 >
                   <button
                     type="button"

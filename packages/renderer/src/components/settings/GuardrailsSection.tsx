@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, ChevronRight, Info, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronRight,
+  FolderGit2,
+  Info,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+} from 'lucide-react';
 import {
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
@@ -406,11 +415,23 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
 
   return (
     <section id="settings-guardrails" data-testid="guardrails-section" className="@container max-w-5xl space-y-5">
-      <div>
-        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-          {t('settings.tab.policy')}
-        </h3>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.policy.subtitle', { name: activeWorkspace.name })}</p>
+      <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="shrink-0 text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+            {t('settings.tab.policy')}
+          </h3>
+          <span
+            data-testid="policy-workspace-scope-badge"
+            title={activeWorkspace.name}
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] lg:@[46rem]/settings:hidden"
+          >
+            <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{activeWorkspace.name}</span>
+          </span>
+        </div>
+        <p className="mt-1 text-xs [overflow-wrap:anywhere] text-[var(--text-muted)]">
+          {t('settings.policy.subtitle', { name: activeWorkspace.name })}
+        </p>
       </div>
 
       <form onSubmit={handleSubmit} noValidate aria-busy={saving}>
@@ -1189,12 +1210,12 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
             data-testid="guardrails-dirty-bar"
             className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-lg backdrop-blur-xs"
           >
-            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+            <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
               <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-              <span>{t('settings.policy.unsavedChanges')}</span>
+              <span className="truncate">{t('settings.policy.unsavedChanges')}</span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={saving}

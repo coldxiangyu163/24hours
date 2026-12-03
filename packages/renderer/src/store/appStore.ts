@@ -3271,6 +3271,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         description: getErrorMessage(err),
         tone: 'error',
       });
+      throw err;
     }
   },
 

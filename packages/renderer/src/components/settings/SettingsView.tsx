@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useId, useMemo, useRef } from 'react';
 import { Cpu, FolderGit2, Globe, Shield, SlidersHorizontal, Users } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore, type SettingsTabId } from '../../store/appStore';
@@ -46,6 +46,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
 
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const mobileNavRef = useRef<HTMLElement>(null);
+  const mobileGroupId = useId();
   const initialHash = useRef(typeof window === 'undefined' ? '' : window.location?.hash?.slice(1) ?? '');
 
   const requestedTab = activeTabOverride ?? storeSettingsTab;
@@ -244,43 +245,92 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
     );
   };
 
+  const renderMobilePill = (item: NavItem) => {
+    const Icon = item.icon;
+    const active = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        data-testid={`settings-tab-mobile-${item.id}`}
+        onClick={() => handleSelectTab(item.id)}
+        aria-current={active ? 'page' : undefined}
+        className={`focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+          active
+            ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
+            : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+        }`}
+      >
+        <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+        <span>{item.label}</span>
+        {renderBadge(item.id)}
+      </button>
+    );
+  };
+
   return (
     <div
       data-testid="settings-view"
-      className="@container grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
+      className="@container/settings grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
     >
-      {/* Horizontal tab pills when the settings canvas is narrow */}
-      <nav ref={mobileNavRef} aria-label={t('settings.navAriaLabel')} className="col-span-2 min-w-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:@[46rem]:hidden">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          {allNavItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`settings-tab-mobile-${item.id}`}
-                onClick={() => handleSelectTab(item.id)}
-                aria-current={active ? 'page' : undefined}
-                className={`focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                  active
-                    ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
-                    : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                <span>{item.label}</span>
-                {renderBadge(item.id)}
-              </button>
-            );
-          })}
+      {/* Grouped horizontal tab pills when the settings canvas is narrow */}
+      <nav
+        ref={mobileNavRef}
+        data-testid="settings-mobile-nav"
+        aria-label={t('settings.navAriaLabel')}
+        className="col-span-2 min-w-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:@[46rem]/settings:hidden"
+      >
+        <div
+          role="group"
+          data-testid="settings-mobile-group-app"
+          aria-labelledby={`${mobileGroupId}-app`}
+          className="min-w-0 space-y-1"
+        >
+          <div
+            id={`${mobileGroupId}-app`}
+            className="text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]"
+          >
+            {t('settings.group.app')}
+          </div>
+          <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+            {appNavItems.map(renderMobilePill)}
+          </div>
         </div>
+
+        {activeWorkspace && workspaceNavItems.length > 0 && (
+          <div
+            role="group"
+            data-testid="settings-mobile-group-workspace"
+            aria-labelledby={`${mobileGroupId}-workspace`}
+            className="min-w-0 space-y-1 border-t border-[var(--border-subtle)]/70 pt-1.5"
+          >
+            <div
+              id={`${mobileGroupId}-workspace`}
+              className="flex min-w-0 items-center gap-1.5 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]"
+            >
+              <span className="shrink-0">{t('settings.group.workspace')}</span>
+              <span aria-hidden="true" className="shrink-0 opacity-60">
+                ·
+              </span>
+              <span
+                data-testid="settings-mobile-workspace-name"
+                title={activeWorkspace.name}
+                className="min-w-0 truncate normal-case tracking-normal text-[var(--text-secondary)]"
+              >
+                {activeWorkspace.name}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              {workspaceNavItems.map(renderMobilePill)}
+            </div>
+          </div>
+        )}
       </nav>
 
       {/* Secondary rail when there is room for the content beside it */}
       <aside
         aria-label={t('settings.navAriaLabel')}
-        className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-2.5 py-4 sm:py-5 lg:@[46rem]:block"
+        className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-2.5 py-4 sm:py-5 lg:@[46rem]/settings:block"
       >
         <div className="mb-3.5 px-2.5">
           <h2 className="text-sm font-semibold leading-6 tracking-[-0.015em] text-[var(--text-primary)]">
@@ -313,7 +363,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
       </aside>
 
       {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all tabs */}
-      <div ref={contentScrollRef} className="col-start-2 row-start-2 min-w-0 overflow-y-auto lg:@[46rem]:row-span-full">
+      <div ref={contentScrollRef} className="col-start-2 row-start-2 min-w-0 overflow-y-auto lg:@[46rem]/settings:row-span-full">
         <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}

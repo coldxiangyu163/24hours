@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
-import { Check, Copy, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { DEFAULT_CLI_ADAPTERS } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getAdapterBadges, type DetectedAdapter } from '../../utils/format';
-import { useCopyFeedback } from '../common/CopyButton';
+import { CopyablePath } from '../common/CopyButton';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { CliInstallCard } from './CliInstallCard';
 
@@ -45,7 +45,6 @@ interface AdapterRowProps {
 
 function AdapterRow({ adapter }: AdapterRowProps) {
   const { locale, t } = useI18n();
-  const { copied, copy } = useCopyFeedback(2000);
   const compactVersion = formatCompactAdapterVersion(adapter.name, adapter.version);
   const badges = getAdapterBadges(adapter);
   const displayPath = adapter.binaryPath ? formatDisplayBinaryPath(adapter.binaryPath) : null;
@@ -102,34 +101,16 @@ function AdapterRow({ adapter }: AdapterRowProps) {
         )}
       </div>
 
-      {/* Col 3: Binary path with inline click-to-copy */}
+      {/* Col 3: Binary path with inline selectable text & copy fallback */}
       <div className="min-w-0 pl-4 @[43rem]:pl-0">
-        {adapter.binaryPath ? (
-          <button
-            type="button"
-            onClick={() => void copy(adapter.binaryPath!)}
-            title={
-              copied
-                ? t('settings.adapters.copied')
-                : t('settings.adapters.clickToCopy', { path: adapter.binaryPath })
-            }
-            className="group/path inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-          >
-            <span className="font-mono-code truncate text-[0.6875rem] text-[var(--text-muted)] transition group-hover/path:text-[var(--text-primary)]">
-              {displayPath}
-            </span>
-            {copied ? (
-              <span className="inline-flex shrink-0 items-center gap-0.5 text-[0.625rem] font-medium text-emerald-600 dark:text-emerald-400">
-                <Check className="h-3 w-3" aria-hidden="true" />
-                <span>{t('settings.adapters.copied')}</span>
-              </span>
-            ) : (
-              <Copy
-                aria-hidden="true"
-                className="h-3 w-3 shrink-0 text-[var(--text-faint)] opacity-0 transition group-hover/path:opacity-100 group-focus-visible/path:opacity-100"
-              />
-            )}
-          </button>
+        {adapter.binaryPath && displayPath ? (
+          <CopyablePath
+            fullPath={adapter.binaryPath}
+            displayPath={displayPath}
+            copyTitle={t('settings.adapters.clickToCopy', { path: adapter.binaryPath })}
+            copiedLabel={t('settings.adapters.copied')}
+            testIdPrefix={`adapter-path-${adapter.id}`}
+          />
         ) : (
           <span className="font-mono-code text-[0.6875rem] text-[var(--text-faint)]">—</span>
         )}

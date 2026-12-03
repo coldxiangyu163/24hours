@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react';
 import { shallow } from 'zustand/shallow';
-import { ChevronRight, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import { ChevronRight, FolderGit2, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
@@ -670,11 +670,19 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
     <section id="settings-squad" data-testid="squad-section" className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-[1_1_12rem]">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h3 className="shrink-0 text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
               {t('settings.tab.squad')}
             </h3>
-            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            <span
+              data-testid="squad-workspace-scope-badge"
+              title={activeWorkspace.name}
+              className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] lg:@[46rem]/settings:hidden"
+            >
+              <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{activeWorkspace.name}</span>
+            </span>
+            <span className="font-mono-code tabular-nums shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {orderedPanes.length === 1
                 ? t('settings.squad.paneCountSingle', { count: orderedPanes.length })
                 : t('settings.squad.paneCountPlural', { count: orderedPanes.length })}
