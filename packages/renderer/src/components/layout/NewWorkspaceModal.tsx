@@ -153,6 +153,7 @@ export function WorkspaceCreatorForm({
   const [name, setName] = useState('');
   const nameManuallyEditedRef = useRef(false);
   const [repoPath, setRepoPath] = useState('');
+  const repoInputRef = useRef<HTMLInputElement>(null);
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [branchManuallyEdited, setBranchManuallyEdited] = useState(false);
   const branchManuallyEditedRef = useRef(false);
@@ -362,6 +363,11 @@ export function WorkspaceCreatorForm({
     const epoch = ++submitEpochRef.current;
     const submittedPath = trimmedRepoPath;
     setError(null);
+    if (!submittedPath) {
+      setError(t('newWorkspace.errRepoRequired'));
+      repoInputRef.current?.focus();
+      return;
+    }
     const resolvedName =
       name.trim() || (!nameManuallyEditedRef.current ? inferWorkspaceNameFromPath(submittedPath) : '');
     if (!resolvedName) {
@@ -369,12 +375,9 @@ export function WorkspaceCreatorForm({
       setError(t('newWorkspace.errNameRequired'));
       return;
     }
-    if (!submittedPath) {
-      setError(t('newWorkspace.errRepoRequired'));
-      return;
-    }
     if (currentInspection && !currentInspection.valid) {
       setError(repoInvalidMessage || t('newWorkspace.errRepoMustBeGit'));
+      repoInputRef.current?.focus();
       return;
     }
 
@@ -393,6 +396,7 @@ export function WorkspaceCreatorForm({
               ? t('newWorkspace.errNotGitRepo')
               : t('newWorkspace.errInvalidRepoPath'));
         setError(invalidMsg);
+        repoInputRef.current?.focus();
         return;
       }
 
@@ -470,6 +474,8 @@ export function WorkspaceCreatorForm({
       {error && (
         <div
           data-testid="workspace-form-error"
+          id={`${formId}-error`}
+          role="alert"
           className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
         >
           {error}
@@ -487,6 +493,10 @@ export function WorkspaceCreatorForm({
         <div className="flex flex-wrap items-center gap-2">
           <input
             id={`${formId}-repo-path`}
+            ref={repoInputRef}
+            aria-required="true"
+            aria-invalid={Boolean(repoInvalidMessage || (!trimmedRepoPath && error)) || undefined}
+            aria-describedby={repoInvalidMessage ? `${formId}-repo-error` : !trimmedRepoPath && error ? `${formId}-error` : undefined}
             name="repoPath"
             type="text"
             data-testid="workspace-repo-input"
@@ -533,6 +543,7 @@ export function WorkspaceCreatorForm({
         {repoInvalidMessage && (
           <div
             data-testid="repo-validation-error"
+            id={`${formId}-repo-error`}
             className="flex items-start gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[0.6875rem] text-rose-600 dark:text-rose-300"
           >
             <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -690,6 +701,7 @@ export function WorkspaceCreatorForm({
                 key={tmpl.id}
                 type="button"
                 data-testid={`squad-template-${tmpl.id}`}
+                aria-pressed={selected}
                 onClick={() => {
                   setPanesManuallyEdited(true);
                   if (!selected) setPaneOverrides(new Map());

@@ -1,4 +1,5 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react';
+import { shallow } from 'zustand/shallow';
 import { ChevronRight, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
@@ -7,6 +8,7 @@ import {
   type PanePermissionScope,
   type PaneRole,
   type PaneStatus,
+  type WorkspaceConfig,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -26,6 +28,7 @@ import { ModelCombobox } from '../common/ModelCombobox';
 import { Switch } from '../common/Switch';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 
 interface PaneFormState {
   name: string;
@@ -135,8 +138,10 @@ function PaneInlineEditor({
     <form
       data-testid="pane-editor-form"
       onSubmit={onSubmit}
-      className="space-y-4 border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)]/45 px-4 py-4"
+      aria-busy={saving}
+      className="border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)]/45 px-4 py-4"
     >
+      <fieldset disabled={saving} className="min-w-0 space-y-4">
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]">
           {mode === 'new'
@@ -158,6 +163,7 @@ function PaneInlineEditor({
       {formError && (
         <div
           data-testid="pane-form-error"
+          role="alert"
           className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs [overflow-wrap:anywhere] text-rose-600 dark:text-rose-300"
         >
           {formError}
@@ -168,10 +174,12 @@ function PaneInlineEditor({
       <div className="space-y-3">
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
           <div>
-            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            <label htmlFor="pane-edit-name" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldName')}
             </label>
             <input
+              id="pane-edit-name"
+              autoFocus
               type="text"
               required
               data-testid="pane-form-name"
@@ -183,10 +191,11 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            <label htmlFor="pane-edit-role" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldRole')}
             </label>
             <select
+              id="pane-edit-role"
               disabled={mode !== 'new'}
               value={form.role}
               onChange={(e) => {
@@ -212,10 +221,11 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            <label htmlFor="pane-edit-adapter" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldAdapter')}
             </label>
             <select
+              id="pane-edit-adapter"
               data-testid="pane-form-adapter"
               value={form.adapterId}
               onChange={(e) => {
@@ -224,6 +234,7 @@ function PaneInlineEditor({
               }}
               className={INPUT_CLASS}
             >
+              {!adapters.some((adapter) => adapter.id === form.adapterId) && <option value={form.adapterId}>{form.adapterId}</option>}
               {adapters.map((a) => (
                 <option key={a.id} value={a.id}>
                   {formatAdapterSelectLabel(a)}
@@ -255,10 +266,11 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            <label htmlFor="pane-edit-scope" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldPermissionScope')}
             </label>
             <select
+              id="pane-edit-scope"
               value={form.permissionScope}
               onChange={(e) =>
                 setForm({ ...form, permissionScope: e.target.value as PanePermissionScope })
@@ -274,10 +286,11 @@ function PaneInlineEditor({
           </div>
 
           <div>
-            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            <label htmlFor="pane-edit-tab" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldTabGroup')}
             </label>
             <input
+              id="pane-edit-tab"
               type="text"
               maxLength={64}
               data-testid="pane-form-tab"
@@ -333,6 +346,7 @@ function PaneInlineEditor({
           type="button"
           data-testid="pane-form-advanced-toggle"
           aria-expanded={advancedOpen}
+          aria-controls="pane-editor-advanced"
           onClick={() => setAdvancedOpen(!advancedOpen)}
           className="inline-flex cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-1 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >
@@ -353,13 +367,14 @@ function PaneInlineEditor({
         </button>
 
         {advancedOpen && (
-          <div className="mt-3 space-y-3">
+          <div id="pane-editor-advanced" className="mt-3 space-y-3">
             <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                <label htmlFor="pane-edit-command" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                   {t('settings.squad.fieldCommand')}
                 </label>
                 <input
+                  id="pane-edit-command"
                   type="text"
                   value={form.command}
                   onChange={(e) => setForm({ ...form, command: e.target.value })}
@@ -369,10 +384,11 @@ function PaneInlineEditor({
               </div>
 
               <div>
-                <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                <label htmlFor="pane-edit-args" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                   {t('settings.squad.fieldArgs')}
                 </label>
                 <input
+                  id="pane-edit-args"
                   type="text"
                   data-testid="pane-form-args"
                   value={form.argsText}
@@ -384,10 +400,11 @@ function PaneInlineEditor({
             </div>
 
             <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+              <label htmlFor="pane-edit-cwd" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                 {t('settings.squad.fieldCwd')}
               </label>
               <input
+                id="pane-edit-cwd"
                 type="text"
                 data-testid="pane-form-cwd"
                 value={form.cwd}
@@ -398,10 +415,11 @@ function PaneInlineEditor({
             </div>
 
             <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+              <label htmlFor="pane-edit-env" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                 {t('settings.squad.fieldEnv')}
               </label>
               <textarea
+                id="pane-edit-env"
                 rows={3}
                 data-testid="pane-form-env"
                 value={form.envText}
@@ -412,10 +430,11 @@ function PaneInlineEditor({
             </div>
 
             <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+              <label htmlFor="pane-edit-prompt" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                 {t('settings.squad.fieldPrompt')}
               </label>
               <textarea
+                id="pane-edit-prompt"
                 rows={3}
                 data-testid="pane-form-prompt"
                 value={form.systemPrompt}
@@ -453,13 +472,18 @@ function PaneInlineEditor({
           </span>
         </button>
       </div>
+      </fieldset>
     </form>
   );
 }
 
 export function SquadSection() {
+  const workspace = useAppStore((s) => s.activeWorkspace);
+  return workspace ? <WorkspaceSquad key={workspace.id} activeWorkspace={workspace} /> : null;
+}
+
+function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig }) {
   const { locale, t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const runtimePanes = useAppStore((s) => s.panes);
   const adapters = useAppStore((s) => s.adapters);
   const createPane = useAppStore((s) => s.createPane);
@@ -467,31 +491,33 @@ export function SquadSection() {
   const deletePane = useAppStore((s) => s.deletePane);
   const pendingSquadNewPane = useAppStore((s) => s.pendingSquadNewPane);
   const consumePendingSquadNewPane = useAppStore((s) => s.consumePendingSquadNewPane);
+  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
 
   const [editingPaneId, setEditingPaneId] = useState<string | 'new' | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [form, setForm] = useState<PaneFormState>(EMPTY_FORM);
+  const [initialForm, setInitialForm] = useState<PaneFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [pendingDeletePane, setPendingDeletePane] = useState<PaneConfig | null>(null);
   const [deletingPane, setDeletingPane] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!pendingSquadNewPane || !activeWorkspace) return;
-    consumePendingSquadNewPane();
-    setFormError(null);
+  const closeEditor = () => {
+    setEditingPaneId(null);
     setAdvancedOpen(false);
-    setEditingPaneId('new');
-    const ordered = activeWorkspace.panes.slice().sort((a, b) => a.order - b.order);
-    setForm({
-      ...EMPTY_FORM,
-      adapterId: adapters.find((a) => a.detected)?.id ?? 'shell',
-      tab: suggestSmartTabForRole(EMPTY_FORM.role, ordered),
-    });
-  }, [pendingSquadNewPane, activeWorkspace, adapters, consumePendingSquadNewPane]);
-
-  if (!activeWorkspace) return null;
+    setFormError(null);
+  };
+  useEffect(() => {
+    if (editingPaneId || !openerRef.current) return;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    (opener.isConnected ? opener : addButtonRef.current)?.focus();
+  }, [editingPaneId]);
+  useSettingsDraftGuard(Boolean(editingPaneId) && !saving && !shallow(form, initialForm), closeEditor);
 
   const orderedPanes = activeWorkspace.panes.slice().sort((a, b) => a.order - b.order);
 
@@ -504,22 +530,37 @@ export function SquadSection() {
     exited: t('settings.squad.status.exited'),
   };
 
-  const openNew = () => {
+  const startEditor = (id: string, values: PaneFormState, opener: HTMLButtonElement | null) => {
+    openerRef.current = opener;
+    setEditingPaneId(id);
+    setInitialForm(values);
+    setForm(values);
     setFormError(null);
     setAdvancedOpen(false);
-    setEditingPaneId((prev) => (prev === 'new' ? null : 'new'));
-    setForm({
+  };
+
+  const openNew = () => {
+    if (saving) return;
+    if (editingPaneId === 'new') {
+      document.getElementById('pane-edit-name')?.focus();
+      return;
+    }
+    requestSettingsNavigation(() => startEditor('new', {
       ...EMPTY_FORM,
       adapterId: adapters.find((a) => a.detected)?.id ?? 'shell',
       tab: suggestSmartTabForRole(EMPTY_FORM.role, orderedPanes),
-    });
+    }, addButtonRef.current));
   };
 
-  const openEdit = (pane: PaneConfig) => {
-    setFormError(null);
-    setAdvancedOpen(false);
-    setEditingPaneId(pane.id);
-    setForm({
+  const openRequestedPane = useEffectEvent(openNew);
+  useEffect(() => {
+    if (!pendingSquadNewPane || saving) return;
+    consumePendingSquadNewPane();
+    openRequestedPane();
+  }, [pendingSquadNewPane, saving, consumePendingSquadNewPane]);
+
+  const openEdit = (pane: PaneConfig, opener: HTMLButtonElement) => {
+    requestSettingsNavigation(() => startEditor(pane.id, {
       name: pane.name,
       role: pane.role,
       adapterId: pane.adapterId,
@@ -533,13 +574,18 @@ export function SquadSection() {
       autoRestart: pane.autoRestart,
       persistent: pane.persistent,
       systemPrompt: pane.systemPrompt ?? '',
-    });
+    }, opener));
   };
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setFormError(null);
-    if (!form.name.trim()) return;
+    if (!form.name.trim()) {
+      setFormError(t('settings.squad.nameRequired'));
+      document.getElementById('pane-edit-name')?.focus();
+      return;
+    }
 
     const { env: parsedEnv, errors: envErrors } = parseEnvText(form.envText);
     if (envErrors.length > 0) {
@@ -590,22 +636,24 @@ export function SquadSection() {
           systemPrompt: form.systemPrompt.trim() || null,
         });
       }
-      setEditingPaneId(null);
-      setAdvancedOpen(false);
+      closeEditor();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : t('settings.saveError'));
     } finally {
       setSaving(false);
     }
   };
 
   const handleConfirmDeletePane = async () => {
-    if (!pendingDeletePane) return;
+    if (!pendingDeletePane || deletingPane) return;
     setDeletingPane(true);
+    setDeleteError(null);
     try {
-      if (editingPaneId === pendingDeletePane.id) {
-        setEditingPaneId(null);
-      }
       await deletePane(pendingDeletePane.id);
+      if (editingPaneId === pendingDeletePane.id) closeEditor();
       setPendingDeletePane(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : t('settings.deleteError'));
     } finally {
       setDeletingPane(false);
     }
@@ -633,6 +681,8 @@ export function SquadSection() {
         <button
           type="button"
           data-testid="add-pane-button"
+          ref={addButtonRef}
+          disabled={saving}
           onClick={openNew}
           className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >
@@ -656,10 +706,7 @@ export function SquadSection() {
             formError={formError}
             saving={saving}
             onSubmit={handleSave}
-            onCancel={() => {
-              setEditingPaneId(null);
-              setAdvancedOpen(false);
-            }}
+            onCancel={() => requestSettingsNavigation(closeEditor)}
           />
         )}
 
@@ -770,7 +817,8 @@ export function SquadSection() {
                   <button
                     type="button"
                     data-testid={`edit-pane-${pane.id}`}
-                    onClick={() => (isEditing ? setEditingPaneId(null) : openEdit(pane))}
+                    disabled={saving}
+                    onClick={(e) => isEditing ? requestSettingsNavigation(closeEditor) : openEdit(pane, e.currentTarget)}
                     aria-label={t('settings.squad.editPaneAria', { name: pane.name })}
                     aria-expanded={isEditing}
                     title={
@@ -787,7 +835,8 @@ export function SquadSection() {
                   <button
                     type="button"
                     data-testid={`delete-pane-${pane.id}`}
-                    onClick={() => setPendingDeletePane(pane)}
+                    disabled={saving}
+                    onClick={() => { setDeleteError(null); setPendingDeletePane(pane); }}
                     aria-label={t('settings.squad.removePaneAria', { name: pane.name })}
                     title={t('settings.squad.removePane')}
                     className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400"
@@ -811,10 +860,7 @@ export function SquadSection() {
                     formError={formError}
                     saving={saving}
                     onSubmit={handleSave}
-                    onCancel={() => {
-                      setEditingPaneId(null);
-                      setAdvancedOpen(false);
-                    }}
+                    onCancel={() => requestSettingsNavigation(closeEditor)}
                   />
                 </div>
               )}
@@ -835,10 +881,10 @@ export function SquadSection() {
         title={t('settings.squad.deleteDialogTitle')}
         description={
           pendingDeletePane
-            ? t('settings.squad.deleteDialogDesc', {
+            ? [t('settings.squad.deleteDialogDesc', {
                 name: pendingDeletePane.name,
                 role: getRoleLabel(pendingDeletePane.role, locale),
-              })
+              }), deleteError].filter(Boolean).join(' ')
             : ''
         }
         confirmLabel={t('settings.squad.deleteDialogTitle')}

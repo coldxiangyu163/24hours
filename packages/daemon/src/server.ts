@@ -2103,9 +2103,9 @@ export async function startDaemonServer(
             return;
           }
           if (method === 'DELETE') {
-            patrolEngine.removePatrol(patrolId);
             const deleted = store.deletePatrol(workspaceId, patrolId);
             if (deleted) {
+              patrolEngine.removePatrol(patrolId);
               broadcastPatrolUpdated(workspaceId, patrolId, 'deleted');
             }
             sendJson(res, 200, { deleted }, corsHeaders);

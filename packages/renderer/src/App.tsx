@@ -14,7 +14,7 @@ import {
   UntrustedRepoConfigBanner,
 } from './components/layout/SecurityBanners';
 import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
-import { OnboardingEmptyState } from './components/layout/OnboardingEmptyState';
+import { WorkspaceLanding } from './components/layout/OnboardingEmptyState';
 import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
 import { AlertsPopover } from './components/layout/AlertsPopover';
 import { ToastContainer } from './components/layout/ToastContainer';
@@ -79,12 +79,8 @@ export function App() {
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
-  const daemonUrl = useAppStore((s) => s.daemonUrl);
-  const authToken = useAppStore((s) => s.authToken);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
-  const workspaces = useAppStore((s) => s.workspaces);
-  const loadingWorkspaces = useAppStore((s) => s.loadingWorkspaces);
 
   const fetchHealth = useAppStore((s) => s.fetchHealth);
   const fetchAdapters = useAppStore((s) => s.fetchAdapters);
@@ -358,6 +354,7 @@ export function App() {
     const unsubStatus = wsClient.onStatus(setWsStatus);
     const unsubEvents = wsClient.onEvent(handleWsEvent);
 
+    const { daemonUrl, authToken } = useAppStore.getState();
     wsClient.connect(daemonUrl, authToken);
     void Promise.all([fetchHealth(), fetchAdapters(), fetchWorkspaces()]);
 
@@ -387,17 +384,12 @@ export function App() {
       unsubEvents();
     };
   }, [
-    daemonUrl,
-    authToken,
     fetchHealth,
     fetchAdapters,
     fetchWorkspaces,
     setWsStatus,
     handleWsEvent,
   ]);
-
-  const showOnboarding =
-    !loadingWorkspaces && workspaces.length === 0 && activeView !== 'settings';
 
   const appShellStyle = {
     '--rail-width': railCollapsed ? '3rem' : 'clamp(224px, 14rem, 276px)',
@@ -430,8 +422,8 @@ export function App() {
         <UntrustedRepoConfigBanner />
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {showOnboarding ? (
-            <OnboardingEmptyState />
+          {!activeWorkspace && activeView !== 'settings' ? (
+            <WorkspaceLanding />
           ) : (
             <>
               {activeWorkspace && (

@@ -13,6 +13,15 @@ export const SETTINGS_EN = {
   'settings.status.daemonLive': 'Daemon live',
   'settings.status.daemonReconnecting': 'Daemon reconnecting',
   'settings.status.daemonOffline': 'Daemon offline',
+  'settings.discardDialogTitle': 'Discard unsaved changes?',
+  'settings.discardDialogDesc': 'You have unsaved changes in {section}. Discard them to continue.',
+  'settings.discardDialogConfirm': 'Discard changes',
+  'settings.discardDialogCancel': 'Keep editing',
+  'settings.saveError': 'Couldn’t save these changes. Try again.',
+  'settings.deleteError': 'Couldn’t remove this item. Try again.',
+  'settings.requiredField': 'Enter a value for this field.',
+  'settings.cachedList': 'Showing the last available results.',
+  'settings.retry': 'Retry',
 
   // Workspaces Management section
   'settings.workspaces.subtitle':
@@ -65,6 +74,8 @@ export const SETTINGS_EN = {
   'settings.general.subtitle':
     'Display language, theme appearance, interface and terminal font sizes, and desktop behavior.',
   'settings.general.appearanceLanguage': 'Appearance & Language',
+  'settings.general.preferencesUnavailable': 'Desktop preferences could not be loaded. Retry to see their current values.',
+  'settings.general.loadingPreferences': 'Reading desktop preferences…',
   'settings.general.language': 'Language',
   'settings.general.languageHint':
     'Choose the display language for menus, settings, and dialogs.',
@@ -130,7 +141,7 @@ export const SETTINGS_EN = {
 
   // Policy & Merge section
   'settings.policy.subtitle':
-    'Git worktree isolation, merge authority, deterministic verify checks, and loop safeguards.',
+    'Manage worktree isolation, merge authority and verification for {name}.',
   'settings.policy.workspaceGit': 'Workspace & Git',
   'settings.policy.workspaceName': 'Workspace Name',
   'settings.policy.defaultBranch': 'Default Target Branch',
@@ -203,6 +214,12 @@ export const SETTINGS_EN = {
   'settings.policy.verifyRemove': 'Remove',
   'settings.policy.verifyStepPlaceholder': 'Step Name',
   'settings.policy.verifyCommandPlaceholder': 'e.g. pnpm typecheck && pnpm test',
+  'settings.policy.verifyIncomplete': 'Enter a step name and a command, or remove this step.',
+  'settings.policy.verifyConflict': 'The saved verification steps changed while you were editing. Choose which list to use before saving.',
+  'settings.policy.verifyUseLatest': 'Use saved steps',
+  'settings.policy.verifyKeepDraft': 'Keep my steps',
+  'settings.policy.integerRange': 'Enter a whole number from {min} to {max}.',
+  'settings.policy.numberRange': 'Enter a number from {min} to {max}.',
   'settings.policy.verifyDefaultName': 'Test Suite',
   'settings.policy.verifyEmpty':
     'No verify commands configured — agents run project checks freely.',
@@ -252,22 +269,17 @@ export const SETTINGS_EN = {
   'settings.policy.deleteDialogDesc':
     'Remove "{name}" from 24hours? Active PTY panes, tasks, and patrol schedules for this workspace will be stopped and removed from the daemon database. Your Git repository on disk will not be deleted.',
   'settings.policy.cancel': 'Cancel',
-  'settings.policy.discardDialogTitle': 'Discard unsaved policy changes?',
-  'settings.policy.discardDialogDesc':
-    'You have unsaved workspace policy changes. Leaving now will discard your edits.',
-  'settings.policy.discardDialogConfirm': 'Discard & Leave',
-  'settings.policy.discardDialogCancel': 'Keep Editing',
 
   // Daemon & Remote section
   'settings.daemon.subtitle':
-    'Connect this desktop workbench to the embedded local daemon or a 24/7 host over LAN / Tailscale.',
+    'Connect this workbench to a local daemon or a remote host over LAN or Tailscale.',
   'settings.daemon.connected': 'Connected · WS {status}',
   'settings.daemon.wsConnected': 'connected',
   'settings.daemon.wsReconnecting': 'reconnecting',
   'settings.daemon.wsDisconnected': 'disconnected',
   'settings.daemon.disconnected': 'Disconnected',
   'settings.daemon.remoteAccessCardTitle': 'Daemon API Endpoint',
-  'settings.daemon.apiEndpoint': 'Local / Remote API Base URL (Desktop & 24h CLI only)',
+  'settings.daemon.apiEndpoint': 'Current API base URL',
   'settings.daemon.copyBaseUrl': 'Copy Endpoint',
   'settings.daemon.copied': 'Copied',
   'settings.daemon.copy': 'Copy',
@@ -282,6 +294,10 @@ export const SETTINGS_EN = {
   'settings.daemon.tokenPlaceholder': 'Bearer token for remote LAN',
   'settings.daemon.connect': 'Connect',
   'settings.daemon.connecting': 'Connecting...',
+  'settings.daemon.alreadyConnected': 'Connected',
+  'settings.daemon.invalidUrl': 'Enter an HTTP or HTTPS base URL, such as http://localhost:24042. Put credentials in the token field and omit the query and fragment.',
+  'settings.daemon.connectionFailed': 'Couldn’t connect. Check the address and token, then retry.',
+  'settings.daemon.newHostToken': 'Enter this daemon’s token if it requires one.',
   'settings.daemon.diagPlatform': 'Platform',
   'settings.daemon.diagStoragePty': 'Storage & PTY',
   'settings.daemon.diagPidUptime': 'PID / Uptime',
@@ -289,11 +305,12 @@ export const SETTINGS_EN = {
   'settings.daemon.ptyReady': 'ready',
   'settings.daemon.ptyOff': 'off',
   'settings.daemon.clientElectron': 'Electron Desktop',
+  'settings.daemon.clientBrowser': 'Web browser',
 
   // Agent CLIs section
   'settings.adapters.detectedCount': '{detected}/{total} detected',
   'settings.adapters.subtitle':
-    'Auto-discovered local agent binaries across PATH and user shims without mutating global configs.',
+    'The connected daemon discovers agent CLIs on its host’s PATH and in user shims.',
   'settings.adapters.rescan': 'Rescan',
   'settings.adapters.scanning': 'Scanning...',
   'settings.adapters.colRuntime': 'Runtime',
@@ -304,6 +321,7 @@ export const SETTINGS_EN = {
   'settings.adapters.notFound': 'Not found',
   'settings.adapters.copied': 'Copied',
   'settings.adapters.clickToCopy': 'Click to copy: {path}',
+  'settings.adapters.loadError': 'Couldn’t load the CLI list. Rescan to try again.',
   'settings.adapters.empty':
     'No CLI adapters registered. Click Rescan to check your local environment.',
   'settings.adapters.desc.claude':
@@ -325,7 +343,7 @@ export const SETTINGS_EN = {
   // CLI & Agent Skills installer card
   'settings.cliInstall.title': '24h CLI & Agent Skills',
   'settings.cliInstall.subtitle':
-    'Managed terminals auto-inject 24h. External global CLI and Agent Skill paths are only modified when triggered here.',
+    'Install the CLI and agent skills on the daemon host at {url}. Managed panes already include 24h.',
   'settings.cliInstall.packagedBadge': 'Packaged',
   'settings.cliInstall.refresh': 'Refresh',
   'settings.cliInstall.refreshing': 'Checking...',
@@ -360,6 +378,7 @@ export const SETTINGS_EN = {
   'settings.cliInstall.action.overwrite': 'Overwrite...',
   'settings.cliInstall.action.synced': 'Synced',
   'settings.cliInstall.conflictTitle': 'Existing files detected — confirm overwrite',
+  'settings.cliInstall.unknownConflict': 'The daemon reported a file conflict without identifying every path. Refresh the installation status before trying again.',
   'settings.cliInstall.conflictDesc':
     'The following path(s) already exist and will not be overwritten automatically. Review them before replacing:',
   'settings.cliInstall.conflictCancel': 'Cancel',
@@ -378,6 +397,7 @@ export const SETTINGS_EN = {
   'settings.squad.subtitle':
     'Configure CLI/model roles, tab groups, working directories, and env vars for {name}.',
   'settings.squad.addPane': 'Add Pane',
+  'settings.squad.nameRequired': 'Enter a pane name.',
   'settings.squad.colPaneRole': 'Pane & Role',
   'settings.squad.colRuntimeModel': 'Runtime & Model',
   'settings.squad.colScopeGroup': 'Scope & Group',

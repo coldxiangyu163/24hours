@@ -50,8 +50,11 @@ import {
   pickNativeAttachments,
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import type { TaskActions } from './TaskActionsMenu';
 import { TaskCard } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
@@ -196,6 +199,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const deleteTask = useAppStore((s) => s.deleteTask);
   const transferTask = useAppStore((s) => s.transferTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
+  const pendingTaskHandoffs = usePendingTaskHandoffs();
   const ackAlert = useAppStore((s) => s.ackAlert);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
@@ -223,6 +227,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setQuickDragOver(false);
     setQuickCreateMode(null);
     setTaskActionDialog(null);
+    setAckingPatrols(false);
     return () => {
       quickDraft.active = false;
     };
@@ -259,6 +264,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterPopoverRef = useRef<HTMLDivElement>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement>(null);
+  const doneToggleRef = useRef<HTMLButtonElement>(null);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const previousTaskActionDialog = useRef<TaskActionDialog | null>(null);
 
@@ -281,6 +288,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       if (newTaskModalOpen || selectedTaskId || visibleTaskActionDialog) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key !== '/') return;
+      if (e.defaultPrevented || isImeComposingEvent(e) || hasExternalBlockingModal(null)) return;
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
 
       e.preventDefault();
@@ -294,7 +302,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog]);
 
-  // Close filter popover on outside click or Escape
+  // Leave the selected filters applied when focus moves back to the board.
   useEffect(() => {
     if (!filterOpen) return;
     const onDocMouseDown = (e: MouseEvent) => {
@@ -302,16 +310,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         setFilterOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setFilterOpen(false);
-      }
+    const onFocusIn = (e: FocusEvent) => {
+      if (!filterPopoverRef.current?.contains(e.target as Node)) setFilterOpen(false);
     };
     document.addEventListener('mousedown', onDocMouseDown);
-    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocusIn);
     return () => {
       document.removeEventListener('mousedown', onDocMouseDown);
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', onFocusIn);
     };
   }, [filterOpen]);
 
@@ -399,6 +405,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     effectiveAssigneeFilter !== 'all' ||
     sourceFilter !== 'all';
 
+  const clearBoardFilters = () => {
+    setSearch('');
+    setPriorityFilter('all');
+    setAssigneeFilter('all');
+    setSourceFilter('all');
+    setDoneSourceFilter('all');
+  };
+
   const matchesTaskFilters = (task: Task): boolean => {
     if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
     if (effectiveAssigneeFilter === 'unassigned' && Boolean(task.assignedPaneId)) return false;
@@ -413,7 +427,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (query) {
       const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
       const hay =
-        `${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase();
+        `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
@@ -473,15 +487,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       }
       if (!targetPane) return;
 
-      await handoffTask(created.id, {
+      await runTaskHandoff(created, (saved) => handoffTask(saved.id, {
         toPaneId: targetPane.id,
         kind: 'assign',
         message: targetPane.role === 'advisor'
-          ? `New incoming task "${created.title}": inspect the board and codebase, triage/split if needed, and assign Dev via \`24h handoff dev ... --kind assign\`.`
-          : `Work on task "${created.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
+          ? `New incoming task "${saved.title}": inspect the board and codebase, triage/split if needed, and assign Dev via \`24h handoff dev ... --kind assign\`.`
+          : `Work on task "${saved.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
         ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
         respectDraftShield: true,
-      }, created.workspaceId);
+      }, saved.workspaceId));
     } catch (error) {
       pushToast({
         title: t(created ? 'toast.task.handoffFailed' : 'toast.task.createFailed'),
@@ -524,11 +538,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const handleQuickInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || quickCreateDisabled) return;
     if (e.key === 'Escape') {
-      if (quickTitle) {
-        setQuickTitle('');
-      } else {
-        e.currentTarget.blur();
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
       return;
     }
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -545,34 +557,36 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setDraggingTaskId(null);
     if (!taskId) return;
     const task = tasks.find((item) => item.id === taskId);
-    if (!task || task.status === targetStatus) return;
+    if (!task) return;
+    const restore = task.archived && targetStatus !== 'done';
+    if (task.status === targetStatus && !restore) return;
     void updateTask(task.id, {
       status: targetStatus,
-      ...(task.archived && targetStatus !== 'done' ? { archived: false } : {}),
+      ...(restore ? { archived: false } : {}),
     });
   };
 
   const handleQuickDispatch = (task: Task) => {
-    if (!intakePane) return;
+    if (!intakePane || !readDisplayedTask(task)) return;
     const isAdvisor = intakePane.role === 'advisor';
-    void handoffTask(task.id, {
+    void runTaskHandoff(task, () => handoffTask(task.id, {
       toPaneId: intakePane.id,
       kind: 'assign',
       message: isAdvisor
         ? `New incoming task "${task.title}": ${task.description || 'Inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
         : `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
       respectDraftShield: true,
-    });
+    }));
   };
 
   const handleQuickReview = (task: Task) => {
-    if (reviewPanes.length === 0) return;
+    if (reviewPanes.length === 0 || !readDisplayedTask(task)) return;
     const maxRounds = task.maxReviewRounds || activeWorkspace.maxReviewRounds || 2;
     const targets = shouldEscalateReview(task.reviewRound, maxRounds)
       ? [reviewPanes[0]]
       : reviewPanes;
-    const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${task.maxReviewRounds}). Focus on real bugs, regressions, and test coverage.`;
-    void Promise.all(
+    const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${maxRounds}). Focus on real bugs, regressions, and test coverage.`;
+    void runTaskHandoff(task, () => Promise.allSettled(
       targets.map((pane) =>
         handoffTask(task.id, {
           fromPaneId: devPane?.id,
@@ -582,7 +596,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           respectDraftShield: true,
         }),
       ),
-    );
+    ));
   };
 
   const handleOpenMergeGate = (task: Task) => {
@@ -616,15 +630,20 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (patrolTasks.length === 0 || ackingPatrols) return;
     setAckingPatrols(true);
     try {
-      await Promise.all(
+      const updated = await Promise.all(
         patrolTasks.map((item) => updateTask(item.id, { archived: true })),
       );
+      if (!ownsQuickDraft()) return;
+      const count = updated.filter((item) => item?.archived).length;
+      const complete = count === patrolTasks.length;
       pushToast({
-        title: t('board.patrol.ackToast', { count: patrolTasks.length }),
-        tone: 'info',
+        title: complete
+          ? t('board.patrol.ackToast', { count })
+          : t('board.patrol.ackIncomplete', { count, total: patrolTasks.length }),
+        tone: complete ? 'info' : 'warning',
       });
     } finally {
-      setAckingPatrols(false);
+      if (ownsQuickDraft()) setAckingPatrols(false);
     }
   };
 
@@ -874,9 +893,20 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         )}
 
         {/* Compact Filter & Search Popover */}
-        <div ref={filterPopoverRef} className="order-2 shrink-0 @[22rem]:relative @[40rem]:order-3">
+        <div
+          ref={filterPopoverRef}
+          onKeyDown={(event) => {
+            if (!filterOpen || event.key !== 'Escape' || isImeComposingEvent(event.nativeEvent)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setFilterOpen(false);
+            filterTriggerRef.current?.focus();
+          }}
+          className="order-2 shrink-0 @[22rem]:relative @[40rem]:order-3"
+        >
           <button
             type="button"
+            ref={filterTriggerRef}
             data-testid="board-filter-trigger"
             aria-expanded={filterOpen}
             aria-haspopup="dialog"
@@ -931,15 +961,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     data-testid="board-search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        if (search) {
-                          setSearch('');
-                        } else {
-                          setFilterOpen(false);
-                        }
-                      }
-                    }}
                     placeholder={t('board.search.placeholder')}
                     aria-label={t('board.search.aria')}
                     className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)] focus:outline-none"
@@ -1064,10 +1085,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     type="button"
                     data-testid="board-filter-clear"
                     onClick={() => {
-                      setSearch('');
-                      setPriorityFilter('all');
-                      setAssigneeFilter('all');
-                      setSourceFilter('all');
+                      clearBoardFilters();
+                      searchInputRef.current?.focus();
                     }}
                     className="mt-2 w-full rounded-md py-1 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
@@ -1077,6 +1096,40 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               </div>
             )}
           </div>
+
+        {hasActiveFilter && (
+          <div className="order-4 flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] pt-1.5 text-xs text-[var(--text-secondary)]">
+            <span role="status" data-testid="board-filter-results">
+              {activeLaneTasks.length || allDoneAndArchivedTasks.length
+                ? t('board.filter.results', { active: activeLaneTasks.length, done: allDoneAndArchivedTasks.length })
+                : t('board.filter.noMatches')}
+            </span>
+            {allDoneAndArchivedTasks.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-show-done-matches"
+                className="focus-ring rounded-sm font-medium text-[var(--accent-fg)] hover:underline"
+                onClick={() => {
+                  setDoneExpanded(true);
+                  setDoneSourceFilter('all');
+                  doneToggleRef.current?.focus();
+                }}
+              >
+                {t('board.filter.showDone')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="focus-ring ml-auto rounded-sm text-[var(--text-secondary)] hover:underline"
+              onClick={() => {
+                clearBoardFilters();
+                filterTriggerRef.current?.focus();
+              }}
+            >
+              {t('board.toolbar.clearFilters')}
+            </button>
+          </div>
+        )}
 
         {quickAttachments.length > 0 && (
           <div
@@ -1217,7 +1270,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   <div className="flex min-h-[5.5rem] items-center justify-center rounded-md px-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
                     {isDropTarget
                       ? t('board.col.dropToMove', { title: colTitle })
-                      : t('board.col.empty')}
+                      : t(hasActiveFilter ? 'board.filter.noMatches' : 'board.col.empty')}
                   </div>
                 ) : (
                   <>
@@ -1236,6 +1289,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         nowMs={nowMs}
                         isSelected={selectedTaskId === task.id}
                         isDragging={draggingTaskId === task.id}
+                        handoffPending={pendingTaskHandoffs.has(task.id)}
                         hasDevPane={Boolean(intakePane)}
                         dispatchTargetName={intakePane?.name}
                         hasReviewPane={Boolean(reviewPane)}
@@ -1269,6 +1323,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         <div className="flex flex-wrap items-center justify-between gap-1.5 px-1 pb-1.5">
                           <button
                             type="button"
+                            aria-expanded={patrolExpanded}
                             onClick={() => setPatrolExpanded((v) => !v)}
                             className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[0.6875rem] font-medium text-amber-700 dark:text-amber-300"
                           >
@@ -1288,7 +1343,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                             type="button"
                             data-testid="board-ack-all-patrols"
                             disabled={ackingPatrols}
-                            title={t('board.patrol.ackAllTitle')}
+                            title={t('board.patrol.ackAllTitle', { count: patrolInboxTasks.length })}
                             onClick={() => void handleAckPatrolTasks(patrolInboxTasks)}
                             className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                           >
@@ -1324,19 +1379,22 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                 <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
                                   <button
                                     type="button"
-                                    disabled={!intakePane}
+                                    data-testid={`task-quick-dispatch-${pt.id}`}
+                                    disabled={!intakePane || pendingTaskHandoffs.has(pt.id)}
+                                    aria-busy={pendingTaskHandoffs.has(pt.id)}
                                     onClick={() => handleQuickDispatch(pt)}
                                     className="inline-flex min-h-5 max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                                   >
                                     <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
                                     <span className="[overflow-wrap:anywhere]">
-                                      {intakePane
-                                        ? t('board.card.dispatchTo', { name: intakePane.name })
-                                        : t('board.card.dispatch')}
+                                      {pendingTaskHandoffs.has(pt.id)
+                                        ? t('board.card.handoffPending')
+                                        : intakePane ? t('board.card.dispatchTo', { name: intakePane.name }) : t('board.card.dispatch')}
                                     </span>
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={ackingPatrols}
                                     onClick={() => void handleAckPatrolTasks([pt])}
                                     className="inline-flex h-5 items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                   >
@@ -1383,6 +1441,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 >
                   <button
                     type="button"
+                    ref={doneToggleRef}
                     data-testid="toggle-done-column"
                     onClick={() => setDoneExpanded((v) => !v)}
                     aria-expanded={doneExpanded}
@@ -1396,7 +1455,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                           : t('board.doneSection.title')}
                       </span>
                       <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                        {allDoneAndArchivedTasks.length}
+                        {visibleDoneAndArchivedTasks.length}
                       </span>
                     </div>
                     {doneExpanded ? (
@@ -1434,7 +1493,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-2">
                         {visibleDoneAndArchivedTasks.length === 0 ? (
                           <div className="py-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
-                            {t('board.doneSection.empty')}
+                            {t(hasActiveFilter || doneSourceFilter !== 'all' ? 'board.filter.noMatches' : 'board.doneSection.empty')}
                           </div>
                         ) : (
                           visibleDoneAndArchivedTasks.map((task) => (
@@ -1479,6 +1538,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
       {selectedTask && (
         <TaskDetailDrawer
+          key={selectedTask.id}
           task={selectedTask}
           taskActions={taskActions}
           scrollToMergeGate={scrollToMergeGate}

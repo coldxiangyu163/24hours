@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronRight, Copy, Info } from 'lucide-react';
 import { DEFAULT_DAEMON_URL } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
+import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 
 const LAN_DAEMON_COMMAND =
   'TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN=<secret> node packages/daemon/dist/index.js';
@@ -18,6 +19,16 @@ function isLoopbackUrl(rawUrl: string): boolean {
     return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
   } catch {
     return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(rawUrl.trim());
+  }
+}
+
+function parseDaemonUrl(value: string): URL | null {
+  try {
+    const url = new URL(value);
+    if (!/^https?:\/\//i.test(value.trim()) || url.username || url.password || url.search || url.hash) return null;
+    return url;
+  } catch {
+    return null;
   }
 }
 
@@ -40,22 +51,35 @@ export function DaemonConnectionSection() {
   const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [urlInput, setUrlInput] = useState(daemonUrl);
-  const [tokenInput, setTokenInput] = useState(authToken);
+  const [urlDraft, setUrlDraft] = useState<string | null>(null);
+  const [tokenDraft, setTokenDraft] = useState<{ origin: string | null; value: string } | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
+  const connectingRef = useRef(false);
+  const urlInput = urlDraft ?? daemonUrl;
+  const target = parseDaemonUrl(urlInput);
+  const current = parseDaemonUrl(daemonUrl);
+  const origin = target?.origin ?? null;
+  const sameOrigin = origin !== null && origin === current?.origin;
+  const tokenInput = tokenDraft && tokenDraft.origin === origin ? tokenDraft.value : sameOrigin ? authToken : '';
+  const changed = (target?.href ?? urlInput.trim()).replace(/\/+$/, '') !== (current?.href ?? daemonUrl).replace(/\/+$/, '') || tokenInput.trim() !== authToken;
   const [switching, setSwitching] = useState(false);
   const [loopbackHelpOpen, setLoopbackHelpOpen] = useState(false);
 
   const baseCopy = useCopyFeedback(2000);
 
-  useEffect(() => {
-    setUrlInput(daemonUrl);
-    setTokenInput(authToken);
-  }, [daemonUrl, authToken]);
+  const resetDraft = () => {
+    setUrlDraft(null);
+    setTokenDraft(null);
+    setConnectError(null);
+  };
+  useSettingsDraftGuard(changed && !switching, resetDraft);
 
   const apiEndpointUrl = daemonUrl;
   const isLoopback = isLoopbackUrl(daemonUrl);
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
+  const alreadyConnected = !changed && isOnline && isWsLive;
 
   const handleCopyEndpoint = async () => {
     const ok = await baseCopy.copy(apiEndpointUrl);
@@ -70,11 +94,22 @@ export function DaemonConnectionSection() {
 
   const handleConnect = async (e: FormEvent) => {
     e.preventDefault();
-    if (!urlInput.trim()) return;
+    if (connectingRef.current || alreadyConnected) return;
+    if (!origin) {
+      setConnectError(t('settings.daemon.invalidUrl'));
+      urlRef.current?.focus();
+      return;
+    }
+    connectingRef.current = true;
+    setConnectError(null);
     setSwitching(true);
     try {
       await setDaemonTarget(urlInput, tokenInput);
+      resetDraft();
+    } catch (error) {
+      setConnectError(error instanceof Error ? error.message : t('settings.daemon.connectionFailed'));
     } finally {
+      connectingRef.current = false;
       setSwitching(false);
     }
   };
@@ -104,6 +139,7 @@ export function DaemonConnectionSection() {
 
         <span
           data-testid="daemon-connection-status"
+          role="status"
           className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium"
         >
           <span
@@ -222,45 +258,59 @@ export function DaemonConnectionSection() {
         </h4>
         <form
           onSubmit={handleConnect}
+          noValidate
+          aria-busy={switching}
           className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 @[31rem]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto]"
         >
           <div className="min-w-0">
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+            <label htmlFor="daemon-target-url" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
               {t('settings.daemon.urlLabelElectron')}
             </label>
             <input
+              id="daemon-target-url"
+              ref={urlRef}
+              required
+              disabled={switching}
+              aria-invalid={Boolean(connectError) && !origin}
+              aria-describedby={connectError ? 'daemon-connect-error' : undefined}
               type="url"
               data-testid="daemon-url-input"
               value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
+              onChange={(e) => { setUrlDraft(e.target.value); setConnectError(null); }}
               placeholder={DEFAULT_DAEMON_URL}
               className={INPUT_CLASS}
             />
           </div>
 
           <div className="min-w-0">
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+            <label htmlFor="daemon-target-token" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
               {t('settings.daemon.tokenLabel')}
             </label>
             <input
+              id="daemon-target-token"
+              disabled={switching}
+              autoComplete="off"
+              aria-describedby={connectError ? 'daemon-connect-error' : undefined}
               type="password"
               value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
+              onChange={(e) => { setTokenDraft({ origin, value: e.target.value }); setConnectError(null); }}
               placeholder={t('settings.daemon.tokenPlaceholder')}
               className={INPUT_CLASS}
             />
+            {!sameOrigin && origin && authToken && <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">{t('settings.daemon.newHostToken')}</p>}
           </div>
 
           <div className="flex items-end">
             <button
               type="submit"
               data-testid="daemon-connect-button"
-              disabled={switching}
+              disabled={switching || alreadyConnected}
               className="h-[1.875rem] w-full cursor-pointer whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-4 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 @[31rem]:w-auto @[31rem]:min-w-[6rem]"
             >
-              {switching ? t('settings.daemon.connecting') : t('settings.daemon.connect')}
+              {switching ? t('settings.daemon.connecting') : alreadyConnected ? t('settings.daemon.alreadyConnected') : t('settings.daemon.connect')}
             </button>
           </div>
+          {connectError && <p id="daemon-connect-error" role="alert" className="col-span-full text-xs [overflow-wrap:anywhere] text-rose-600 dark:text-rose-400">{connectError}</p>}
         </form>
       </div>
 
@@ -304,7 +354,7 @@ export function DaemonConnectionSection() {
                 {t('settings.daemon.diagClient')}
               </div>
               <div className="font-mono-code mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
-                {t('settings.daemon.clientElectron')}
+                {t(typeof window !== 'undefined' && window.twentyFourHours?.isElectron ? 'settings.daemon.clientElectron' : 'settings.daemon.clientBrowser')}
               </div>
             </div>
           </div>

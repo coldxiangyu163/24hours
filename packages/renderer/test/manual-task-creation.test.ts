@@ -482,6 +482,41 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it('reopens a populated draft with its destination and queue-only choice intact', async () => {
+    const target = makeWorkspace('second-workspace', ['advisor']);
+    await act(() => useAppStore.setState({ workspaces: [workspace, target] }));
+    await openModal();
+    await fill(description(), 'Prepare the other workspace');
+    await openMoreOptions();
+    await fill(destination(), target.id);
+    await click(route('none'));
+    await click(cancel());
+    await openModal();
+    expect(description().value).toBe('Prepare the other workspace');
+    await openMoreOptions();
+    expect(destination().value).toBe(target.id);
+    expect(route('none').checked).toBe(true);
+    await click(submit());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({
+      title: 'Prepare the other workspace', status: 'inbox',
+    }));
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
+  it('does not attach a file picked for a closed composer to the next submission', async () => {
+    const pending = Promise.withResolvers<TaskAttachment[]>();
+    vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(pending.promise);
+    await openModal();
+    await click(byId('new-task-attachments-add-button'));
+    await click(cancel());
+    await openModal();
+    await fill(title(), 'Independent task');
+    await act(() => pending.resolve([attachment]));
+    expect(byId('new-task-attachments-strip').textContent).not.toContain(attachment.name);
+    await click(queueOnly());
+    expect(vi.mocked(apiClient.createTask).mock.calls[0]?.[1].attachments).toBeUndefined();
+  });
+
   it('keeps route and error on a same-workspace pane refresh and resets both on reopen or workspace change', async () => {
     await openModal();
     await openMoreOptions();
@@ -721,6 +756,78 @@ describe('BoardView quick create', () => {
     }));
     expect(handoffTask).not.toHaveBeenCalled();
   });
+
+  it('preserves the quick title and its attachments together across an Escape dismissal', async () => {
+    await fill(quick(), 'Investigate the attached log');
+    await click(byId('board-quick-create-attach'));
+    await act(() => quick().focus());
+    for (const composing of [true, false]) {
+      await act(() => {
+        quick().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: composing, bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement === quick()).toBe(composing);
+      expect(quick().value).toBe('Investigate the attached log');
+      expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
+      expect(apiClient.createTask).not.toHaveBeenCalled();
+    }
+    await act(() => quick().focus());
+    await enter(quick());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: 'Investigate the attached log', attachments: [attachment],
+    }));
+    expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
+  });
+
+  it.each(['quick input', 'new task dialog'])('prevents a second card dispatch while a task created via %s is being delivered', async (origin) => {
+    const delivery = Promise.withResolvers<boolean>();
+    handoffTask.mockReturnValueOnce(delivery.promise);
+    if (origin === 'quick input') {
+      await fill(quick(), 'Create and deliver');
+      await enter(quick(), { ctrlKey: true });
+    } else {
+      await openModal();
+      await fill(title(), 'Create and deliver');
+      await click(submit());
+    }
+    const button = byId<HTMLButtonElement>('task-quick-dispatch-created-1');
+    try {
+      expect(button.disabled).toBe(true);
+      await click(button);
+      expect(handoffTask).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(() => delivery.resolve(false));
+    }
+    expect(button.disabled).toBe(false);
+  });
+
+  it('finds a copied task ID in collapsed history and keeps the search when dismissed with Escape', async () => {
+    const archived = { ...makeTask(workspace.id, { title: 'Investigate review' }, 'copied-uuid'), archived: true };
+    await act(() => useAppStore.setState({ tasks: [archived] }));
+    await click(byId('toggle-done-column'));
+    await click(byId('done-source-patrol'));
+    await click(byId('toggle-done-column'));
+    await click(byId('board-filter-trigger'));
+    const search = byId<HTMLInputElement>('board-search');
+    await fill(search, archived.id);
+    const escape = (isComposing: boolean) => act(() => {
+      search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing, bubbles: true, cancelable: true }));
+    });
+    await escape(true);
+    expect(byId('board-search')).toBe(search);
+    await escape(false);
+    expect(document.activeElement).toBe(byId('board-filter-trigger'));
+    expect(byId('board-filter-results').textContent).toBe(translate('en', 'board.filter.results', { active: 0, done: 1 }));
+    await click(byId('board-show-done-matches'));
+    expect(byId('kanban-col-done').contains(byId(`task-card-${archived.id}`))).toBe(true);
+    expect(document.activeElement).toBe(byId('toggle-done-column'));
+    await click(byId('board-filter-trigger'));
+    expect(byId<HTMLInputElement>('board-search').value).toBe(archived.id);
+    await fill(byId('board-search'), 'unmatched query');
+    expect(byId('board-filter-results').textContent).toBe(translate('en', 'board.filter.noMatches'));
+    await click(byId('board-filter-clear'));
+    expect(byId(`task-card-${archived.id}`)).toBeTruthy();
+  });
+
   it('shows non-overlapping flex inline & narrow quick-create hints without focus/blur layout shift, uses high-contrast focus borders, and filters board lanes & Done section by assignee and source', async () => {
     const group = () => byId('board-quick-create-group');
     const box = () => byId('board-quick-create-box');

@@ -52,9 +52,9 @@ export const COMMON_EN = {
 
   // format.ts — Patrol outcomes
   'fmt.patrolOutcome.quiet': 'quiet · 0 tokens',
-  'fmt.patrolOutcome.triggered': 'triggered · woke agent',
+  'fmt.patrolOutcome.triggered': 'triggered',
   'fmt.patrolOutcome.error': 'error',
-  'fmt.patrolOutcome.skipped': 'skipped · dedup',
+  'fmt.patrolOutcome.skipped': 'skipped',
   'fmt.patrolOutcome.never': 'never run',
 
   // format.ts — Relative time
@@ -182,7 +182,7 @@ export const COMMON_EN = {
   'toast.patrol.deletedTitle': 'Patrol deleted',
   'toast.patrol.deleteFailed': 'Failed to delete patrol',
   'toast.patrol.runQuiet': 'Patrol quiet (0 tokens)',
-  'toast.patrol.runTriggered': 'Patrol triggered — woke agent',
+  'toast.patrol.runTriggered': 'Patrol triggered',
   'toast.patrol.runSkipped': 'Patrol skipped',
   'toast.patrol.runError': 'Patrol error',
   'toast.patrol.runOutcome': 'Patrol {outcome}',

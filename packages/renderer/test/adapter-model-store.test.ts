@@ -83,6 +83,7 @@ describe('renderer adapter model discovery', () => {
   it('discards late responses across daemon and credential changes, including a return to the first URL', async () => {
     vi.stubGlobal('window', {});
     vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
+    vi.spyOn(DaemonApiClient.prototype, 'listWorkspaces').mockResolvedValue({ workspaces: [], summaries: {} });
     useAppStore.setState({ fetchHealth: async () => null, fetchAdapters: async () => {}, fetchWorkspaces: async () => {} });
     const first = Promise.withResolvers<GetAdapterModelsResponse>();
     const second = Promise.withResolvers<GetAdapterModelsResponse>();

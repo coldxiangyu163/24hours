@@ -35,7 +35,7 @@ import {
   isCompanionRefreshEvent,
 } from './companionRefresh';
 import { GitDiffFileList } from './GitDiffFileList';
-import { PANE_HEADER_HEIGHT_REM } from './splitLayout';
+import { COMPANION_OVERLAY_QUERY, PANE_HEADER_HEIGHT_REM } from './splitLayout';
 import { WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 
@@ -97,6 +97,17 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError';
 }
 
+function removeFileEntry<T>(entries: Record<string, T>, path: string): Record<string, T> {
+  if (!Object.hasOwn(entries, path)) return entries;
+  const next = { ...entries };
+  delete next[path];
+  return next;
+}
+
+function needsFilePreview(file: WorkspaceGitChangeFile, truncated: boolean): boolean {
+  return !file.isBinary && (truncated || !file.hunks?.length);
+}
+
 const COMPANION_TABS = [
   { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: FileDiff },
   { id: 'files', testId: 'changes-tab-files', label: 'panes.files.tab', icon: FolderOpen },
@@ -118,18 +129,33 @@ export function ChangesCompanionDrawer() {
   const setActiveView = useAppStore((s) => s.setActiveView);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
 
+  const workspaceId = activeWorkspace?.id ?? '';
+  const focusedConfig = activeWorkspace?.panes.find((pane) => pane.id === focusedPaneId);
+  const paneId = focusedConfig?.id;
+  const focusedRuntime = panes.find((pane) => pane.paneId === paneId && pane.workspaceId === workspaceId);
+  const contextPath = focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace?.repoPath || '';
+  const changesScope = useMemo(() => JSON.stringify([workspaceId, paneId, contextPath]), [workspaceId, paneId, contextPath]);
+
   const tabId = useId();
-  const [changes, setChanges] = useState<WorkspaceGitChangesResponse | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    scope: string;
+    data?: WorkspaceGitChangesResponse;
+    error?: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const currentSnapshot = snapshot?.scope === changesScope ? snapshot : null;
+  const changes = currentSnapshot?.data;
+  const error = !loading && currentSnapshot?.error;
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
   const [fileDetails, setFileDetails] = useState<Record<string, WorkspaceGitChangeFile>>({});
+  const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
+  const [fileTruncated, setFileTruncated] = useState<Record<string, boolean>>({});
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
   const [wrapLines, setWrapLines] = useState(false);
-  const [selectedTaskId, setSelectedTaskId] = useState<string>('');
+  const [taskChoice, setTaskChoice] = useState<{ taskId: string; paneId?: string } | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [isOverlayViewport, setIsOverlayViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' && (window.matchMedia?.('(width < 80rem)').matches ?? false),
+    typeof window !== 'undefined' && (window.matchMedia?.(COMPANION_OVERLAY_QUERY).matches ?? false),
   );
   const [drawerWidth, setDrawerWidth] = useState<number>(() => loadCompanionDrawerWidth());
   const [isResizing, setIsResizing] = useState(false);
@@ -183,7 +209,7 @@ export function ChangesCompanionDrawer() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const media = window.matchMedia?.('(width < 80rem)');
+    const media = window.matchMedia?.(COMPANION_OVERLAY_QUERY);
     const onMediaChange = () => setIsOverlayViewport(media?.matches ?? false);
     onMediaChange();
     media?.addEventListener('change', onMediaChange);
@@ -195,10 +221,6 @@ export function ChangesCompanionDrawer() {
       window.removeEventListener('resize', onWindowResize);
     };
   }, []);
-
-  const workspaceId = activeWorkspace?.id ?? '';
-  const focusedConfig = activeWorkspace?.panes.find((p) => p.id === focusedPaneId);
-  const focusedRuntime = panes.find((p) => p.paneId === focusedConfig?.id && p.workspaceId === workspaceId);
 
   const openTasks = useMemo(() => {
     const rank: Record<string, number> = { ready: 0, review: 1, active: 2, inbox: 3 };
@@ -212,20 +234,6 @@ export function ChangesCompanionDrawer() {
         return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
       });
   }, [tasks]);
-
-  // Keep selected Task Gate target synced with focused pane activeTaskId or highest-priority open task
-  useEffect(() => {
-    if (focusedRuntime?.activeTaskId) {
-      if (tasks.some((item) => item.id === focusedRuntime.activeTaskId)) {
-        setSelectedTaskId(focusedRuntime.activeTaskId);
-        return;
-      }
-    }
-    setSelectedTaskId((prev) => {
-      if (prev && openTasks.some((item) => item.id === prev)) return prev;
-      return openTasks[0]?.id ?? '';
-    });
-  }, [focusedRuntime?.activeTaskId, openTasks, tasks]);
 
   const fetchSingleFileDetail = useCallback(
     async (filePath: string, opts: { silent?: boolean } = {}) => {
@@ -252,24 +260,24 @@ export function ChangesCompanionDrawer() {
 
       try {
         const single = await apiClient.getWorkspaceGitChanges(workspaceId, {
-          paneId: focusedPaneId || undefined,
+          paneId,
           file: filePath,
           signal: controller.signal,
         });
         if (!isCurrent()) return;
         const matched = single.files.find((f) => f.path === filePath);
-        setFileDetails((prev) => {
-          if (matched) {
-            return { ...prev, [filePath]: matched };
-          }
-          if (!Object.hasOwn(prev, filePath)) return prev;
-          const next = { ...prev };
-          delete next[filePath];
-          return next;
-        });
+        if (!matched) {
+          setFileErrors((prev) => ({ ...prev, [filePath]: t('panes.changes.fileGone') }));
+          return;
+        }
+        setFileDetails((prev) => ({ ...prev, [filePath]: matched }));
+        setFileErrors((prev) => removeFileEntry(prev, filePath));
+        setFileTruncated((prev) => single.truncated
+          ? { ...prev, [filePath]: true }
+          : removeFileEntry(prev, filePath));
       } catch (err) {
         if (!isCurrent() || isAbortError(err)) return;
-        // Keep previously rendered detail or summary-only state on transient error.
+        setFileErrors((prev) => ({ ...prev, [filePath]: t('panes.commits.fileLoadError') }));
       } finally {
         if (isCurrent()) {
           fileDetailAbortsRef.current.delete(filePath);
@@ -282,7 +290,7 @@ export function ChangesCompanionDrawer() {
         }
       }
     },
-    [focusedPaneId, workspaceId],
+    [paneId, t, workspaceId],
   );
 
   const loadChanges = useCallback(async (opts: { silent?: boolean } = {}) => {
@@ -314,22 +322,18 @@ export function ChangesCompanionDrawer() {
       changesAbortRef.current === controller &&
       !controller.signal.aborted;
 
-    if (!silent) {
-      setLoading(true);
-      setError(null);
-    }
+    if (!silent) setLoading(true);
 
     try {
       const res = await apiClient.getWorkspaceGitChanges(workspaceId, {
-        paneId: focusedPaneId || undefined,
+        paneId,
         signal: controller.signal,
       });
       if (!isCurrent()) return;
-      setChanges(res);
-      setError(null);
+      setSnapshot({ scope: changesScope, data: res });
       if (silent) {
         const filesByPath = new Map(res.files.map((item) => [item.path, item]));
-        const preservedExpanded: Record<string, boolean> = {};
+        const preservedExpanded: Record<string, boolean> = Object.create(null);
         for (const [filePath, isOpen] of Object.entries(expandedFilesRef.current)) {
           if (isOpen && filesByPath.has(filePath)) {
             preservedExpanded[filePath] = true;
@@ -337,41 +341,48 @@ export function ChangesCompanionDrawer() {
         }
         setExpandedFiles(preservedExpanded);
 
-        const pathsToRefetch: string[] = [];
+        const pathsToRefetch = new Set<string>();
         for (const [filePath, item] of filesByPath) {
-          if (
-            preservedExpanded[filePath] &&
-            !item.isBinary &&
-            (!item.hunks || item.hunks.length === 0)
-          ) {
-            pathsToRefetch.push(filePath);
+          if (preservedExpanded[filePath] && needsFilePreview(item, res.truncated)) {
+            pathsToRefetch.add(filePath);
           }
         }
-
-        // Preserve still-expanded lazy details during transit so diffs never flash empty;
-        // drop stale entries for removed files or files that now carry fresh inline hunks.
-        setFileDetails((prev) => {
-          const next: Record<string, WorkspaceGitChangeFile> = {};
-          for (const [filePath, detail] of Object.entries(prev)) {
-            const fresh = filesByPath.get(filePath);
-            if (
-              fresh &&
-              preservedExpanded[filePath] &&
-              !fresh.isBinary &&
-              (!fresh.hunks || fresh.hunks.length === 0)
-            ) {
-              next[filePath] = detail;
-            }
+        for (const [path, pending] of fileDetailAbortsRef.current) {
+          if (pathsToRefetch.has(path)) continue;
+          pending.abort();
+          fileDetailAbortsRef.current.delete(path);
+        }
+        setLoadingFiles((prev) => {
+          let next = prev;
+          for (const path of prev) {
+            if (pathsToRefetch.has(path)) continue;
+            if (next === prev) next = new Set(prev);
+            next.delete(path);
           }
           return next;
         });
 
+        // Keep expanded previews in place until their individual requests finish.
+        const keepPending = <T,>(prev: Record<string, T>) => {
+          let next = prev;
+          for (const path of Object.keys(prev)) {
+            if (pathsToRefetch.has(path)) continue;
+            if (next === prev) next = { ...prev };
+            delete next[path];
+          }
+          return next;
+        };
+        setFileDetails(keepPending);
+        setFileErrors(keepPending);
+        setFileTruncated(keepPending);
         for (const filePath of pathsToRefetch) {
           void fetchSingleFileDetail(filePath, { silent: true });
         }
       } else {
         setFileDetails({});
-        if (res.files.length > 0 && res.files.length <= 3 && res.files[0]?.hunks?.length) {
+        setFileErrors({});
+        setFileTruncated({});
+        if (!res.truncated && res.files.length > 0 && res.files.length <= 3 && res.files[0]?.hunks?.length) {
           // Auto-expand first file when there are 1-3 modified files with inline hunks
           setExpandedFiles({ [res.files[0].path]: true });
         } else {
@@ -381,7 +392,7 @@ export function ChangesCompanionDrawer() {
     } catch (err) {
       if (!isCurrent() || isAbortError(err)) return;
       if (!silent || !changesRef.current) {
-        setError(err instanceof Error ? err.message : t('panes.changes.loadError'));
+        setSnapshot({ scope: changesScope, error: err instanceof Error && err.message ? err.message : t('panes.changes.loadError') });
       }
     } finally {
       if (isCurrent()) {
@@ -396,7 +407,7 @@ export function ChangesCompanionDrawer() {
         }
       }
     }
-  }, [abortAllFileDetails, clearAutoRefreshTimer, fetchSingleFileDetail, focusedPaneId, t, workspaceId]);
+  }, [abortAllFileDetails, changesScope, clearAutoRefreshTimer, fetchSingleFileDetail, paneId, t, workspaceId]);
 
   const scheduleAutoRefresh = useCallback(() => {
     if (!mountedRef.current || activeTabRef.current !== 'changes' || !workspaceId) return;
@@ -447,7 +458,10 @@ export function ChangesCompanionDrawer() {
 
   if (!activeWorkspace) return null;
 
-  const selectedTask = tasks.find((item) => item.id === selectedTaskId) ?? openTasks[0] ?? null;
+  const chosenTaskId = taskChoice?.paneId === paneId ? taskChoice?.taskId : undefined;
+  const selectedTask = openTasks.find((task) => task.id === chosenTaskId)
+    ?? openTasks.find((task) => task.id === focusedRuntime?.activeTaskId)
+    ?? openTasks[0];
   const hasReadyTask = openTasks.some((item) => item.status === 'ready');
   const panelProps = {
     id: `${tabId}-${activeTab}-panel`,
@@ -477,8 +491,7 @@ export function ChangesCompanionDrawer() {
     setExpandedFiles((prev) => ({ ...prev, [file.path]: nextOpen }));
     if (
       nextOpen &&
-      !file.isBinary &&
-      (!file.hunks || file.hunks.length === 0) &&
+      needsFilePreview(file, Boolean(changes?.truncated)) &&
       !Object.hasOwn(fileDetails, file.path)
     ) {
       await fetchSingleFileDetail(file.path);
@@ -497,12 +510,11 @@ export function ChangesCompanionDrawer() {
       setExpandedFiles({});
       return;
     }
-    const next: Record<string, boolean> = {};
+    const next: Record<string, boolean> = Object.create(null);
     for (const file of changes.files) {
       next[file.path] = true;
       if (
-        !file.isBinary &&
-        (!file.hunks || file.hunks.length === 0) &&
+        needsFilePreview(file, changes.truncated) &&
         !Object.hasOwn(fileDetails, file.path)
       ) {
         void fetchSingleFileDetail(file.path);
@@ -695,18 +707,20 @@ export function ChangesCompanionDrawer() {
           {/* Context strip: branch + SHA + focused pane scope + totals */}
           <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1 text-[0.6875rem]">
             <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
-              <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-              <span className="font-mono-code truncate font-medium text-[var(--text-primary)]">
-                {changes?.branch ?? activeWorkspace.defaultBranch}
-              </span>
-              {changes?.headSha && (
-                <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
-                  {shortSha(changes.headSha)}
-                </span>
+              {changes && (
+                <>
+                  <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <span className="font-mono-code truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
+                  {changes.headSha && (
+                    <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
+                      {shortSha(changes.headSha)}
+                    </span>
+                  )}
+                </>
               )}
               {focusedConfig && (
                 <span className="truncate text-[0.625rem] text-[var(--text-muted)]">
-                  · {focusedConfig.name}
+                  {changes && '· '}{focusedConfig.name}
                 </span>
               )}
             </div>
@@ -752,16 +766,16 @@ export function ChangesCompanionDrawer() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
-            {loading && !changes ? (
-              <div className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
+            {error ? (
+              <div role="alert" className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+                {error}
+              </div>
+            ) : !changes ? (
+              <div role="status" className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 <span>{t('panes.changes.loading')}</span>
               </div>
-            ) : error ? (
-              <div className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
-                {error}
-              </div>
-            ) : !changes || changes.clean || changes.files.length === 0 ? (
+            ) : changes.clean || changes.files.length === 0 ? (
               <div
                 data-testid="changes-clean-state"
                 className="flex flex-col items-center justify-center px-4 py-12 text-center"
@@ -791,6 +805,9 @@ export function ChangesCompanionDrawer() {
                   fileDetails={fileDetails}
                   expandedFiles={expandedFiles}
                   loadingFiles={loadingFiles}
+                  fileErrors={fileErrors}
+                  fileTruncated={fileTruncated}
+                  onRetryFile={(file) => void fetchSingleFileDetail(file.path)}
                   onToggleFile={(file) => void toggleFileExpand(file)}
                   testIdPrefix="changes-file"
                   showStagedTag
@@ -804,9 +821,9 @@ export function ChangesCompanionDrawer() {
         <div {...panelProps}>
           <WorkspaceFilesPanel
             workspaceId={workspaceId}
-            paneId={focusedConfig?.id}
+            paneId={paneId}
             paneName={focusedConfig?.name}
-            contextPath={focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace.repoPath}
+            contextPath={contextPath}
           />
         </div>
       ) : activeTab === 'commits' ? (
@@ -814,9 +831,9 @@ export function ChangesCompanionDrawer() {
           <WorkspaceCommitsPanel
             workspaceId={workspaceId}
             defaultBranch={activeWorkspace.defaultBranch}
-            paneId={focusedConfig?.id}
+            paneId={paneId}
             paneName={focusedConfig?.name}
-            contextPath={focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace.repoPath}
+            contextPath={contextPath}
           />
         </div>
       ) : (
@@ -834,7 +851,7 @@ export function ChangesCompanionDrawer() {
                   id="companion-gate-task-select"
                   data-testid="companion-gate-task-select"
                   value={selectedTask.id}
-                  onChange={(e) => setSelectedTaskId(e.target.value)}
+                  onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}
                   className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
                 >
                   {openTasks.map((item) => (
@@ -847,6 +864,7 @@ export function ChangesCompanionDrawer() {
               </div>
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <MergeGateCard
+                  key={selectedTask.id}
                   workspaceId={activeWorkspace.id}
                   task={selectedTask}
                   onMerged={() => void refreshActiveWorkspace()}

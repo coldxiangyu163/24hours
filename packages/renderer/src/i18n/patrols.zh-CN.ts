@@ -11,8 +11,8 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   // 4-Stat ROI Ribbon
   'patrols.stats.quietRate': '零 Token 静默率',
   'patrols.stats.ticksQuiet': '{quiet}/{total} 次静默',
-  'patrols.stats.agentWakes': 'Agent 唤醒',
-  'patrols.stats.triggered': '次触发',
+  'patrols.stats.agentWakes': 'Agent 唤醒请求',
+  'patrols.stats.awaitingResult': '{count} 项等待运行结果',
   'patrols.stats.activePatrols': '启用巡检',
   'patrols.stats.enabled': '已启用',
   'patrols.stats.health': '运行健康',
@@ -26,7 +26,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.outcome.quiet': '静默 · 0 tok',
   'patrols.outcome.triggered': '已触发',
   'patrols.outcome.error': '出错',
-  'patrols.outcome.skipped': '跳过 · 去重',
+  'patrols.outcome.skipped': '已跳过',
   'patrols.outcome.never': '尚未运行',
   'patrols.outcome.unknown': '未知',
 
@@ -35,6 +35,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.filter.triggered': '已触发',
   'patrols.filter.quiet': '静默',
   'patrols.filter.error': '异常',
+  'patrols.filter.skipped': '已跳过',
   'patrols.filter.deletedPatrol': '已删除（{id}）',
 
   // Configured Patrols section
@@ -70,6 +71,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.runs.allPatrols': '全部巡检',
   'patrols.runs.emptyNoRuns':
     '尚无巡检运行记录。点击任意巡检的“运行”按钮，即可验证静默与触发检测效果。',
+  'patrols.runs.emptyBeforeSetup': '首次运行后，巡检结果将显示在这里。',
   'patrols.runs.emptyFiltered': '没有符合当前筛选条件的巡检记录。',
   'patrols.runs.resetFilters': '重置筛选',
   'patrols.runs.colTime': '时间',
@@ -78,8 +80,8 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.runs.colDuration': '耗时',
   'patrols.runs.colOutput': '输出摘要',
   'patrols.runs.colInspect': '查看详情',
-  'patrols.runs.exitCodeBadge': '· 退出 {code}',
   'patrols.runs.errorBadge': '· 出错',
+  'patrols.runs.wakeTargetUnavailable': '当时的唤醒目标不可用',
   'patrols.runs.dedupBadge': '= 去重',
   'patrols.runs.dedupTooltip': '与上次检查输出一致 — 已自动去重，零 Token 消耗。',
   'patrols.runs.noOutputDiff': '无输出变化',
@@ -97,6 +99,9 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.inspector.finishedAt': '完成于 {time}',
   'patrols.inspector.closeAria': '关闭巡检输出详情',
   'patrols.inspector.exitCode': '退出码 {code}',
+  'patrols.inspector.httpStatus': 'HTTP {code}',
+  'patrols.inspector.resultCode': '结果码 {code}',
+  'patrols.inspector.skipReason': '跳过原因',
   'patrols.inspector.noHashTooltip': '未记录 SHA-256 哈希',
   'patrols.inspector.dedupMatchTooltip': '与上一次运行哈希一致 — 零 Token 消耗',
   'patrols.inspector.copyHash': '复制哈希',
@@ -112,7 +117,8 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   // Delete Patrol ConfirmDialog
   'patrols.deleteDialog.title': '删除巡检',
   'patrols.deleteDialog.description':
-    '确定要删除巡检“{name}”吗？该巡检的定时检查将立即停止。',
+    '删除“{name}”后，定时检查将停止，其运行历史也会被永久删除。已创建的任务会保留在看板中。',
+  'patrols.deleteDialog.failed': '删除失败。{error}',
   'patrols.deleteDialog.confirm': '删除巡检',
 
   // PatrolModal
@@ -136,6 +142,8 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.modal.namePlaceholder': '例如：生产健康探测',
   'patrols.modal.kindLabel': '巡检类型',
   'patrols.modal.urlLabel': '端点 URL',
+  'patrols.modal.optionalUrlLabel': '端点 URL（可选）',
+  'patrols.modal.issueSourceHint': '优先执行 Shell 命令，其次请求 URL。两者均留空时，检查工作区中尚未确认的告警。',
   'patrols.modal.urlHint':
     '请使用响应体稳定的端点（避免返回实时时间戳或运行计数，否则每次轮询都会触发唤醒）。',
   'patrols.modal.gitStatusNoteBefore': '内置 Git 探测：自动在工作区仓库执行 ',
@@ -152,7 +160,8 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.modal.advancedToggle': '高级选项',
   'patrols.modal.advancedSummaryDedup': '去重窗口：{window}',
   'patrols.modal.targetPaneLabel': '目标窗格',
-  'patrols.modal.targetPaneNone': '无',
+  'patrols.modal.targetAuto': '自动选择顾问窗格（{name}）',
+  'patrols.modal.targetAutoUnavailable': '自动选择（当前没有顾问窗格）',
   'patrols.modal.enabledLabel': '启用巡检',
   'patrols.modal.enabledDesc': '按配置周期自动后台运行',
   'patrols.modal.wakeLabel': '触发时唤醒窗格',
@@ -164,7 +173,11 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.modal.validation.nameRequired': '请输入巡检名称。',
   'patrols.modal.validation.commandRequired': '请输入要执行的探测命令。',
   'patrols.modal.validation.urlRequired': '请输入要轮询的端点 URL。',
-  'patrols.modal.validation.urlInvalid': '端点 URL 需以 http:// 或 https:// 开头。',
+  'patrols.modal.validation.urlInvalid': '请输入包含有效主机名的 http:// 或 https:// 地址。',
+  'patrols.modal.validation.intervalInvalid': '请输入至少 5 秒的整数间隔。',
+  'patrols.modal.validation.dedupInvalid': '请输入非负整数秒数作为去重窗口，填 0 可关闭。',
+  'patrols.modal.saved': '已保存巡检“{name}”',
+  'patrols.modal.saveFailed': '保存巡检失败。{error}',
   'patrols.modal.cancel': '取消',
   'patrols.modal.saving': '保存中…',
   'patrols.modal.savePatrol': '保存巡检',

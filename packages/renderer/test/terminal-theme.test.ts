@@ -127,6 +127,11 @@ it('recolors one mounted terminal and its live search while preserving the hit, 
     const previousSearches = findNext.mock.calls.length;
     await act(() => useAppStore.getState().setThemePreset('catppuccin-mocha'));
     expect(findNext).toHaveBeenCalledTimes(previousSearches);
+    await act(() => root.render(createElement(TerminalView, {
+      paneId, isFocused: true, searchRequestSeq: 2, onFocus: vi.fn(),
+    })));
+    expect(host.querySelector<HTMLInputElement>('[data-testid="terminal-search-input"]')?.value).toBe('NEEDLE');
+    expect(count()).toMatch(/^[1-3]\/3$/);
     expect(terminals).toHaveLength(1);
     expect(loadAddon).toHaveBeenCalledTimes(addonCount);
     expect(subscribe).toHaveBeenCalledTimes(1);

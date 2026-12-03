@@ -15,6 +15,15 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.status.daemonLive': '服务在线',
   'settings.status.daemonReconnecting': '服务重连中',
   'settings.status.daemonOffline': '服务离线',
+  'settings.discardDialogTitle': '放弃未保存的更改？',
+  'settings.discardDialogDesc': '“{section}”中有未保存的更改。放弃后将继续刚才的操作。',
+  'settings.discardDialogConfirm': '放弃更改',
+  'settings.discardDialogCancel': '继续编辑',
+  'settings.saveError': '保存失败，请重试。',
+  'settings.deleteError': '移除失败，请重试。',
+  'settings.requiredField': '请填写此项。',
+  'settings.cachedList': '当前显示上次获取的结果。',
+  'settings.retry': '重试',
 
   // Workspaces Management section
   'settings.workspaces.subtitle': '统一管理本地 Git 工作区，快速切换、重命名、查看运行态或安全移除。',
@@ -64,6 +73,8 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   // General section
   'settings.general.subtitle': '配置界面语言、外观主题、界面字号、终端字号与桌面端行为。',
   'settings.general.appearanceLanguage': '外观与语言',
+  'settings.general.preferencesUnavailable': '无法读取桌面偏好设置。重试后可查看当前设置。',
+  'settings.general.loadingPreferences': '正在读取桌面偏好设置…',
   'settings.general.language': '界面语言',
   'settings.general.languageHint': '选择菜单、设置页与弹窗的界面显示语言。',
   'settings.general.theme': '外观主题',
@@ -124,7 +135,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.general.summaryTraySuspendPaused': '托盘休眠：已暂停',
 
   // Policy & Merge section
-  'settings.policy.subtitle': '配置 Worktree 隔离、合并权限、校验命令与自动循环防护策略。',
+  'settings.policy.subtitle': '配置“{name}”的 Worktree 隔离、合并权限、校验命令与循环防护。',
   'settings.policy.workspaceGit': '工作区与 Git',
   'settings.policy.workspaceName': '工作区名称',
   'settings.policy.defaultBranch': '默认目标分支',
@@ -191,6 +202,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.verifyRemove': '移除',
   'settings.policy.verifyStepPlaceholder': '例如：单元测试',
   'settings.policy.verifyCommandPlaceholder': '例如：pnpm typecheck && pnpm test',
+  'settings.policy.verifyIncomplete': '请填写步骤名称和命令，或移除此步骤。',
+  'settings.policy.verifyConflict': '编辑期间，已保存的校验步骤发生变化。请选择要保留的列表，再保存策略。',
+  'settings.policy.verifyUseLatest': '使用已保存的步骤',
+  'settings.policy.verifyKeepDraft': '保留我编辑的步骤',
+  'settings.policy.integerRange': '请输入 {min} 到 {max} 之间的整数。',
+  'settings.policy.numberRange': '请输入 {min} 到 {max} 之间的数值。',
   'settings.policy.verifyDefaultName': '测试套件',
   'settings.policy.verifyEmpty': '暂未配置校验命令，Agent 将按项目规范自主运行检查。',
   'settings.policy.recommendedVerifyTitle': '检测到该仓库常用校验命令',
@@ -238,21 +255,16 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.deleteDialogDesc':
     '确定要从 24hours 移除“{name}”吗？该工作区下运行中的终端窗格、任务记录与巡检计划将被停止并从服务数据库中移除，磁盘上的 Git 仓库不会被删除。',
   'settings.policy.cancel': '取消',
-  'settings.policy.discardDialogTitle': '放弃未保存的策略更改？',
-  'settings.policy.discardDialogDesc':
-    '当前工作区策略配置有未保存的编辑内容，切换页面或工作区将丢失这些更改。',
-  'settings.policy.discardDialogConfirm': '放弃并离开',
-  'settings.policy.discardDialogCancel': '继续编辑',
 
   // Daemon & Remote section
-  'settings.daemon.subtitle': '将本桌面工作台连接到本机嵌入式服务，或通过局域网 / Tailscale 连接远程 24/7 主机服务。',
+  'settings.daemon.subtitle': '将工作台连接到本机服务，或通过局域网或 Tailscale 连接远程主机。',
   'settings.daemon.connected': '已连接 · WS {status}',
   'settings.daemon.wsConnected': '已连接',
   'settings.daemon.wsReconnecting': '重连中',
   'settings.daemon.wsDisconnected': '已断开',
   'settings.daemon.disconnected': '未连接',
   'settings.daemon.remoteAccessCardTitle': 'Daemon API 端点',
-  'settings.daemon.apiEndpoint': '本机 / 远程 API 基址（仅桌面端与 24h CLI 使用）',
+  'settings.daemon.apiEndpoint': '当前 API 基址',
   'settings.daemon.copyBaseUrl': '复制地址',
   'settings.daemon.copied': '已复制',
   'settings.daemon.copy': '复制',
@@ -267,6 +279,10 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.daemon.tokenPlaceholder': '远程局域网访问令牌',
   'settings.daemon.connect': '连接',
   'settings.daemon.connecting': '连接中...',
+  'settings.daemon.alreadyConnected': '已连接',
+  'settings.daemon.invalidUrl': '请输入 HTTP 或 HTTPS 基址，例如 http://localhost:24042。凭据请填在令牌栏，地址中请省略查询参数和片段。',
+  'settings.daemon.connectionFailed': '连接失败，请检查地址和令牌后重试。',
+  'settings.daemon.newHostToken': '如果此服务需要认证，请填写它的令牌。',
   'settings.daemon.diagPlatform': '运行平台',
   'settings.daemon.diagStoragePty': '存储与 PTY',
   'settings.daemon.diagPidUptime': 'PID / 运行时长',
@@ -274,11 +290,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.daemon.ptyReady': '就绪',
   'settings.daemon.ptyOff': '关闭',
   'settings.daemon.clientElectron': 'Electron 桌面端',
+  'settings.daemon.clientBrowser': '网页浏览器',
 
   // Agent CLIs section
   'settings.adapters.detectedCount': '已检测 {detected}/{total}',
   'settings.adapters.subtitle':
-    '自动扫描 PATH 与用户目录中的本地 Agent CLI，不修改全局配置即可启动交互终端。',
+    '已连接的服务会在其所在主机的 PATH 和用户目录中检测 Agent CLI。',
   'settings.adapters.rescan': '重新扫描',
   'settings.adapters.scanning': '扫描中...',
   'settings.adapters.colRuntime': '运行时',
@@ -289,6 +306,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.adapters.notFound': '未找到',
   'settings.adapters.copied': '已复制',
   'settings.adapters.clickToCopy': '点击复制：{path}',
+  'settings.adapters.loadError': '无法读取 CLI 列表，请重新扫描。',
   'settings.adapters.empty': '暂未注册任何 CLI 适配器，请点击“重新扫描”检测本地环境。',
   'settings.adapters.desc.claude':
     'Anthropic Claude Code 交互式终端 Agent，支持会话级 --settings 钩子隔离。',
@@ -309,7 +327,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   // CLI & Agent Skills installer card
   'settings.cliInstall.title': '24h CLI 与 Agent Skills',
   'settings.cliInstall.subtitle':
-    '托管终端会自动注入 24h；外部全局 CLI 与 Agent Skill 路径仅在此处显式触发时才会更新。',
+    '将 CLI 与 Agent Skills 安装到服务主机 {url}。托管终端已内置 24h。',
   'settings.cliInstall.packagedBadge': '打包版',
   'settings.cliInstall.refresh': '刷新',
   'settings.cliInstall.refreshing': '检测中...',
@@ -344,6 +362,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.cliInstall.action.overwrite': '覆盖...',
   'settings.cliInstall.action.synced': '已同步',
   'settings.cliInstall.conflictTitle': '检测到冲突文件 — 请确认覆盖',
+  'settings.cliInstall.unknownConflict': '服务报告了文件冲突，但未列全冲突路径。请刷新安装状态后重试。',
   'settings.cliInstall.conflictDesc':
     '以下路径已存在文件或指向其他位置的链接，默认不会静默覆盖。确认后将替换为当前版本：',
   'settings.cliInstall.conflictCancel': '取消',
@@ -361,6 +380,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.paneCountPlural': '{count} 个窗格',
   'settings.squad.subtitle': '为 {name} 配置多 CLI 角色分工、标签分组、工作目录与环境变量。',
   'settings.squad.addPane': '添加窗格',
+  'settings.squad.nameRequired': '请输入窗格名称。',
   'settings.squad.colPaneRole': '窗格与角色',
   'settings.squad.colRuntimeModel': '运行时与模型',
   'settings.squad.colScopeGroup': '权限与分组',

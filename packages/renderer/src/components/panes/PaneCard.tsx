@@ -112,7 +112,7 @@ function getPathBasename(rawPath?: string | null): string {
 }
 
 const PANE_ACTION_CLASS =
-  'focus-ring inline-flex shrink-0 cursor-pointer items-center justify-center rounded p-0.5 text-[var(--text-muted)] transition @[9rem]:p-1';
+  'focus-ring inline-flex shrink-0 cursor-pointer items-center justify-center rounded p-0.5 text-[var(--text-muted)] transition disabled:cursor-wait disabled:opacity-50 @[9rem]:p-1';
 
 const DETAIL_QUICK_KEYS = [
   { id: 'enter', label: 'Enter', sequence: '\r', titleKey: 'panes.card.sendEnterTitle' },
@@ -163,6 +163,7 @@ export function PaneCard({
 }: PaneCardProps) {
   const { locale, t } = useI18n();
   const paneAction = useAppStore((s) => s.paneAction);
+  const pendingAction = useAppStore((s) => s.pendingPaneActions[config.id]);
   const toggleMaximizePane = useAppStore((s) => s.toggleMaximizePane);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -194,6 +195,7 @@ export function PaneCard({
   const status: PaneStatus = runtime?.status ?? 'exited';
   const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
   const statusLabel = getPaneStatusLabel(status, locale);
+  const pendingLabel = pendingAction ? t(`panes.card.pending.${pendingAction}`) : undefined;
   const roleLabel = getRoleLabel(config.role, locale);
   const isRunning = status !== 'exited';
   const isReadOnly = config.permissionScope === 'read-only';
@@ -435,12 +437,13 @@ export function PaneCard({
                 )}
 
                 <span
+                  role="status"
                   className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${
                     status === 'exited' ? 'text-[var(--text-faint)]' : statusMeta.textClass
                   }`}
-                  title={headerTooltip}
+                  title={pendingLabel ?? headerTooltip}
                 >
-                  {statusLabel}
+                  {pendingLabel ?? statusLabel}
                 </span>
               </div>
 
@@ -449,6 +452,7 @@ export function PaneCard({
                   <button
                     type="button"
                     data-testid={`pane-start-${config.id}`}
+                    disabled={Boolean(pendingAction)}
                     onClick={(e) => {
                       e.stopPropagation();
                       void paneAction(config.id, 'start');
@@ -463,6 +467,7 @@ export function PaneCard({
                     <button
                       type="button"
                       data-testid={`pane-interrupt-${config.id}`}
+                      disabled={Boolean(pendingAction)}
                       onClick={(e) => {
                         e.stopPropagation();
                         void paneAction(config.id, 'interrupt');
@@ -475,6 +480,7 @@ export function PaneCard({
                     <button
                       type="button"
                       data-testid={`pane-stop-${config.id}`}
+                      disabled={Boolean(pendingAction)}
                       onClick={(e) => {
                         e.stopPropagation();
                         void paneAction(config.id, 'stop');
@@ -490,6 +496,7 @@ export function PaneCard({
                 <button
                   type="button"
                   data-testid={`pane-restart-${config.id}`}
+                  disabled={Boolean(pendingAction)}
                   onClick={(e) => {
                     e.stopPropagation();
                     void paneAction(config.id, 'restart');
@@ -744,15 +751,16 @@ export function PaneCard({
               <button
                 type="button"
                 data-testid={`pane-empty-start-${config.id}`}
+                disabled={Boolean(pendingAction)}
                 title={`${config.name} (${roleLabel}) — ${t('panes.card.startSession')}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   void paneAction(config.id, 'start');
                 }}
-                className="pane-empty-cta focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] pl-3 pr-3.5 py-1.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110"
+                className="pane-empty-cta focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] pl-3 pr-3.5 py-1.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60"
               >
                 <Play className="h-3 w-3 shrink-0 translate-x-[0.5px]" aria-hidden="true" />
-                <span className="truncate">{t('panes.card.startSession')}</span>
+                <span className="truncate">{pendingLabel ?? t('panes.card.startSession')}</span>
               </button>
             </div>
           </div>
@@ -777,14 +785,15 @@ export function PaneCard({
             <button
               type="button"
               data-testid={`pane-stopped-start-${config.id}`}
+              disabled={Boolean(pendingAction)}
               onClick={(e) => {
                 e.stopPropagation();
                 void paneAction(config.id, 'start');
               }}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110"
+              className="focus-ring inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60"
             >
               <Play className="h-2.5 w-2.5" aria-hidden="true" />
-              <span>{t('panes.card.start')}</span>
+              <span>{pendingLabel ?? t('panes.card.start')}</span>
             </button>
           </div>
         )}

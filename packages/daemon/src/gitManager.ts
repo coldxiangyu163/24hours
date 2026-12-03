@@ -97,6 +97,13 @@ export interface MergeActorContext {
   actorPaneId?: string;
 }
 
+interface MergeBranches {
+  repoPath: string;
+  worktreePath: string;
+  sourceBranch: string;
+  targetBranch: string;
+}
+
 interface CompletedGitMerge {
   repoPath: string;
   worktreePath: string;
@@ -2585,12 +2592,7 @@ export class GitManager {
   private async resolveMergeBranches(
     workspace: WorkspaceConfig,
     task: Task,
-  ): Promise<{
-    repoPath: string;
-    worktreePath: string;
-    sourceBranch: string;
-    targetBranch: string;
-  }> {
+  ): Promise<MergeBranches> {
     const repoPath = resolve(workspace.repoPath);
     if (!(await this.isGitRepo(repoPath))) {
       throw new DaemonHttpError(400, 'NOT_A_GIT_REPO', `Not a Git repository: ${repoPath}`);
@@ -2604,13 +2606,21 @@ export class GitManager {
     return { repoPath, worktreePath, sourceBranch, targetBranch };
   }
 
+  private readMergeHeads(
+    { repoPath, worktreePath, sourceBranch, targetBranch }: MergeBranches,
+  ): Promise<[headSha: string, targetSha: string]> {
+    const sourceHead = this.getHeadSha(worktreePath, sourceBranch);
+    const targetHead = sourceBranch === targetBranch ? sourceHead : this.getHeadSha(repoPath, targetBranch);
+    return Promise.all([sourceHead, targetHead]);
+  }
+
   private async detectConflicts(
     repoPath: string,
-    targetBranch: string,
-    sourceBranch: string,
+    targetSha: string,
+    headSha: string,
   ): Promise<ConflictCheckResult> {
     // Git >= 2.38 supports `merge-tree --write-tree` without touching the working tree
-    const res = await this.git(repoPath, ['merge-tree', '--write-tree', targetBranch, sourceBranch]);
+    const res = await this.git(repoPath, ['merge-tree', '--write-tree', targetSha, headSha]);
     if (res.exitCode === 0) {
       return { conflicts: [], indeterminate: false, error: null };
     }
@@ -2808,10 +2818,8 @@ export class GitManager {
     task: Task,
     opts: TaskDiffOptions = {},
   ): Promise<TaskDiffResponse> {
-    const { repoPath, worktreePath, sourceBranch, targetBranch } = await this.resolveMergeBranches(
-      workspace,
-      task,
-    );
+    const branches = await this.resolveMergeBranches(workspace, task);
+    const { repoPath, worktreePath, sourceBranch, targetBranch } = branches;
 
     const validatedFile =
       opts.file !== undefined && opts.file.trim().length > 0
@@ -2820,16 +2828,10 @@ export class GitManager {
     const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES));
     const maxLines = Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES));
 
-    const [headSha, hasUncommittedChanges, mergeBaseRes] = await Promise.all([
-      this.getHeadSha(worktreePath, sourceBranch),
+    const [[headSha, targetSha], hasUncommittedChanges] = await Promise.all([
+      this.readMergeHeads(branches),
       this.hasWorkingTreeChanges(worktreePath),
-      this.git(repoPath, ['merge-base', targetBranch, sourceBranch]),
     ]);
-
-    const baseSha =
-      mergeBaseRes.exitCode === 0 && mergeBaseRes.stdout.trim()
-        ? mergeBaseRes.stdout.trim()
-        : await this.getHeadSha(repoPath, targetBranch);
 
     const generatedAt = new Date().toISOString();
 
@@ -2839,7 +2841,8 @@ export class GitManager {
         workspaceId: workspace.id,
         baseBranch: targetBranch,
         headBranch: sourceBranch,
-        baseSha,
+        baseSha: headSha,
+        targetSha,
         headSha,
         files: [],
         totalAdditions: 0,
@@ -2853,6 +2856,16 @@ export class GitManager {
       };
     }
 
+    const mergeBase = await this.git(repoPath, ['merge-base', targetSha, headSha]);
+    const baseSha = mergeBase.stdout.trim();
+    if (mergeBase.exitCode !== 0 || !baseSha) {
+      throw new DaemonHttpError(
+        409,
+        'GIT_DIFF_FAILED',
+        `Cannot find a merge base for ${targetBranch} and ${headSha}: ${mergeBase.stderr.trim() || 'no common ancestor'}`,
+      );
+    }
+
     const diffArgs = [
       'diff',
       '--no-color',
@@ -2860,8 +2873,10 @@ export class GitManager {
       '--src-prefix=a/',
       '--dst-prefix=b/',
       '--unified=3',
-      `${targetBranch}...${sourceBranch}`,
-      ...(validatedFile ? ['--', validatedFile] : []),
+      baseSha,
+      headSha,
+      '--',
+      ...(validatedFile ? [validatedFile] : []),
     ];
 
     const captured = await this.execGitDiffBounded(repoPath, diffArgs, {
@@ -2887,6 +2902,7 @@ export class GitManager {
       baseBranch: targetBranch,
       headBranch: sourceBranch,
       baseSha,
+      targetSha,
       headSha,
       files,
       totalAdditions,
@@ -3764,10 +3780,10 @@ export class GitManager {
 
   private async collectDiffFiles(
     repoPath: string,
-    targetBranch: string,
-    sourceBranch: string,
+    targetSha: string,
+    headSha: string,
   ): Promise<{ diffStat: string; filesChanged: MergeDiffFile[] }> {
-    const range = `${targetBranch}...${sourceBranch}`;
+    const range = `${targetSha}...${headSha}`;
     const [statRes, numstatRes, statusRes] = await Promise.all([
       this.git(repoPath, ['diff', '--stat', range]),
       this.git(repoPath, ['diff', '--numstat', range]),
@@ -3850,23 +3866,21 @@ export class GitManager {
       };
     }
 
-    const { repoPath, worktreePath, sourceBranch, targetBranch } = await this.resolveMergeBranches(
-      workspace,
-      task,
-    );
+    const branches = await this.resolveMergeBranches(workspace, task);
+    const { repoPath, worktreePath, sourceBranch, targetBranch } = branches;
 
-    const headSha = await this.getHeadSha(worktreePath, sourceBranch);
-    const targetSha = await this.getHeadSha(repoPath, targetBranch);
+    const [headSha, targetSha] = await this.readMergeHeads(branches);
+    const mainChanges = this.hasWorkingTreeChanges(repoPath);
 
     const [hasWorktreeChanges, hasMainRepoChanges, revListRes, ffRes, conflictCheck, diffInfo] =
       await Promise.all([
-        this.hasWorkingTreeChanges(worktreePath),
-        this.hasWorkingTreeChanges(repoPath),
+        worktreePath === repoPath ? mainChanges : this.hasWorkingTreeChanges(worktreePath),
+        mainChanges,
         this.git(repoPath, [
           'rev-list',
           '--left-right',
           '--count',
-          `${targetBranch}...${sourceBranch}`,
+          `${targetSha}...${headSha}`,
         ]),
         this.git(repoPath, ['merge-base', '--is-ancestor', targetSha, headSha]),
         sourceBranch === targetBranch
@@ -3875,10 +3889,10 @@ export class GitManager {
               indeterminate: false,
               error: null,
             })
-          : this.detectConflicts(repoPath, targetBranch, sourceBranch),
+          : this.detectConflicts(repoPath, targetSha, headSha),
         sourceBranch === targetBranch
           ? Promise.resolve({ diffStat: '', filesChanged: [] })
-          : this.collectDiffFiles(repoPath, targetBranch, sourceBranch),
+          : this.collectDiffFiles(repoPath, targetSha, headSha),
       ]);
 
     const conflictFiles = conflictCheck.conflicts;

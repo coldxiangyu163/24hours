@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Alert, MergePreview, PaneRuntimeState, Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import type { Alert, MergePreview, PaneRuntimeState, Task, TaskDetailResponse, TaskDiffResponse, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -218,6 +218,96 @@ describe('task actions', () => {
     expect(query('command-palette')).toBeNull();
     expect(query('new-task-modal')).toBeNull();
     expect(query('task-detail-drawer')).toBe(drawer);
+  });
+
+  it.each(['terminal', 'transfer'] as const)('keeps unsaved review text until the user confirms leaving for %s', async (destination) => {
+    const workspace = makeWorkspace(source.id, true);
+    const task = { ...makeTask('review-draft', workspace.id, 'review'), assignedPaneId: workspace.panes[0]!.id };
+    await act(() => useAppStore.setState({ activeWorkspace: workspace, tasks: [task] }));
+    await click(`task-quick-verdict-${task.id}`);
+    const summary = byId<HTMLTextAreaElement>('review-summary-input');
+    expect(document.activeElement).toBe(summary);
+    await act(() => {
+      Reflect.set(HTMLTextAreaElement.prototype, 'value', 'Keep this review draft', summary);
+      summary.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const leave = async () => {
+      if (destination === 'terminal') await click('drawer-header-jump-pane');
+      else {
+        await click('drawer-overflow-menu');
+        await click('task-transfer-button');
+      }
+    };
+    await leave();
+    expect(query('confirm-dialog')).not.toBeNull();
+    expect(query('transfer-task-modal')).toBeNull();
+    expect(useAppStore.getState().activeView).toBe('board');
+    await click('confirm-dialog-cancel');
+    expect(summary.value).toBe('Keep this review draft');
+    await leave();
+    await click('confirm-dialog-confirm');
+    if (destination === 'terminal') {
+      expect(useAppStore.getState().activeView).toBe('panes');
+      expect(query('task-detail-drawer')).toBeNull();
+    } else {
+      expect(byId('transfer-task-modal').textContent).toContain(task.title);
+      await click('transfer-task-cancel');
+      expect(byId<HTMLTextAreaElement>('review-summary-input').value).toBe('');
+    }
+  });
+
+  it('distinguishes pending, unavailable and loaded activity and retries without closing the task', async () => {
+    const pending = Promise.withResolvers<TaskDetailResponse>();
+    vi.mocked(apiClient.getTaskDetail).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      task: inboxTask, handoffs: [], events: [{
+        id: 'saved', taskId: inboxTask.id, workspaceId: source.id, type: 'comment',
+        actor: 'human', summary: 'Recorded handover notes', createdAt: timestamp,
+      }],
+    });
+    await click(card(inboxTask));
+    await click('drawer-tab-activity');
+    const drawer = byId('task-detail-drawer');
+    expect(drawer.textContent).toContain(translate('en', 'common.loading'));
+    expect(drawer.textContent).not.toContain(translate('en', 'board.drawer.activityEmpty'));
+    await act(() => pending.reject(new Error('Offline')));
+    const error = drawer.querySelector('[role="alert"]');
+    expect(error?.textContent).toContain(translate('en', 'board.drawer.activityFailed'));
+    await act(() => error!.querySelector('button')!.click());
+    expect(drawer.querySelector('ol')?.textContent).toContain('Recorded handover notes');
+    expect(drawer.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('archives only the successful patrol findings and retries only the ones left visible', async () => {
+    const accepted: Task = { ...makeTask('accepted'), source: 'patrol' };
+    const retry: Task = { ...makeTask('retry'), source: 'patrol' };
+    await act(() => useAppStore.setState({ tasks: [accepted, retry] }));
+    vi.mocked(apiClient.updateTask)
+      .mockResolvedValueOnce({ task: { ...accepted, archived: true } })
+      .mockRejectedValueOnce(new Error('Offline'));
+    await click('board-ack-all-patrols');
+    expect(query('patrol-finding-accepted')).toBeNull();
+    expect(query('patrol-finding-retry')).not.toBeNull();
+    expect(useAppStore.getState().pushToast).toHaveBeenCalledWith({
+      title: translate('en', 'board.patrol.ackIncomplete', { count: 1, total: 2 }), tone: 'warning',
+    });
+    await click('board-ack-all-patrols');
+    expect(apiClient.updateTask).toHaveBeenCalledTimes(3);
+    expect(apiClient.updateTask).toHaveBeenLastCalledWith(source.id, retry.id, { archived: true });
+    expect(query('inbox-patrol-section')).toBeNull();
+  });
+
+  it('restores an archived card when dragged from history back to its original lane', async () => {
+    const archived = { ...inboxTask, archived: true };
+    await act(() => useAppStore.setState({ tasks: [archived] }));
+    await click('toggle-done-column');
+    expect(byId('kanban-col-done').contains(byId(card(archived)))).toBe(true);
+    await act(() => {
+      const drop = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(drop, 'dataTransfer', { value: { getData: () => archived.id } });
+      byId('kanban-col-inbox').dispatchEvent(drop);
+    });
+    expect(apiClient.updateTask).toHaveBeenCalledExactlyOnceWith(source.id, archived.id, { status: 'inbox', archived: false });
+    expect(byId('kanban-col-inbox').contains(byId(card(archived)))).toBe(true);
   });
 
   it.each([inboxTask, doneTask])('keeps the $id card body and anchored menu independently operable', async (task) => {
@@ -626,6 +716,61 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
 
     expect(ackSpy).toHaveBeenCalledExactlyOnceWith(advisorTarget.id, bgAlert.id);
     expect(query('alerts-count')).toBeNull();
+  });
+
+  it.each(['inbox', 'patrol', 'review'] as const)('holds the %s handoff across repeated card clicks, board remounts and drawer entry until every recipient settles', async (entry) => {
+    const workspace = makeWorkspace(source.id, true);
+    const advisor = workspace.panes[0]!;
+    const dev = { ...advisor, id: 'p-dev', role: 'dev' as const, name: 'Dev', order: 1 };
+    const reviewers = ['p-rev-a', 'p-rev-b'].map((id, index) => ({
+      ...advisor, id, role: 'review' as const, name: id, order: index + 2,
+    }));
+    const reviewing = entry === 'review';
+    const target: Task = {
+      ...makeTask(`hold-${entry}`, source.id, reviewing ? 'active' : 'inbox'),
+      source: entry === 'patrol' ? 'patrol' : 'manual',
+    };
+    const other = makeTask('independent');
+    const recipients = reviewing ? reviewers.map((reviewer) => reviewer.id) : [advisor.id];
+    const pending = Promise.withResolvers<boolean>();
+    const handoff = vi.fn<typeof initialState.handoffTask>(async (id, request) => {
+      if (id === target.id && request.toPaneId === recipients.at(-1)) return pending.promise;
+      if (id === target.id && reviewing) throw new Error('First reviewer disconnected');
+      return true;
+    });
+    await act(() => useAppStore.setState({
+      activeWorkspace: { ...workspace, panes: [advisor, dev, ...reviewers] },
+      tasks: [target, other], handoffTask: handoff,
+    }));
+    const buttonId = `task-quick-${reviewing ? 'review' : 'dispatch'}-${target.id}`;
+    const button = () => byId<HTMLButtonElement>(buttonId);
+    const sentToTarget = () => handoff.mock.calls.filter(([id]) => id === target.id).map(([, request]) => request.toPaneId);
+    try {
+      await act(() => { button().click(); button().click(); });
+      expect(sentToTarget()).toEqual(recipients);
+      expect(button().disabled).toBe(true);
+      expect(button().getAttribute('aria-busy')).toBe('true');
+      expect(button().textContent).toContain(translate('en', 'board.card.handoffPending'));
+      await click(`task-quick-dispatch-${other.id}`);
+      expect(handoff.mock.calls.filter(([id]) => id === other.id)).toHaveLength(1);
+
+      await act(() => useAppStore.setState({ activeView: 'panes' }));
+      await act(() => useAppStore.setState({ activeView: 'board' }));
+      expect(button().disabled).toBe(true);
+      await click(buttonId);
+      if (entry === 'patrol') await act(() => byId(`patrol-finding-${target.id}`).querySelector('button')!.click());
+      else await click(card(target));
+      const drawerAction = reviewing ? 'task-handoff-review' : 'task-dispatch-dev';
+      expect(byId<HTMLButtonElement>(drawerAction).disabled).toBe(true);
+      await click(drawerAction);
+      expect(sentToTarget()).toEqual(recipients);
+      await click('close-task-drawer');
+    } finally {
+      await act(() => pending.resolve(false));
+    }
+    expect(button().disabled).toBe(false);
+    await click(buttonId);
+    expect(sentToTarget()).toEqual([...recipients, ...recipients]);
   });
 
   it('dispatches quick review to all review panes from both TaskCard and TaskDetailDrawer and renders 1/2 pending until dual consensus', async () => {
@@ -1303,5 +1448,103 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(byId(`task-jump-pane-${unassignedReview.id}`).textContent).toBe('打开终端');
     expect(byId(`task-pane-runtime-${assignedActive.id}-p-dev`).textContent).toContain('等待输入');
     expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).textContent).toContain('已退出');
+  });
+});
+
+describe('reviewing a changing task branch', () => {
+  const task = { ...makeTask('live-branch', source.id, 'ready'), branchName: 'topic' };
+  const firstHead = 'a'.repeat(40);
+  const nextHead = 'b'.repeat(40);
+
+  function preview(headSha: string): MergePreview {
+    return {
+      taskId: task.id, workspaceId: source.id, sourceBranch: task.branchName, targetBranch: 'main',
+      headSha, targetSha: 'c'.repeat(40), worktreePath: '/tmp/live-branch',
+      shaMatchesVerification: false, verificationOptional: false, shaMatchesReview: true, canMerge: false,
+      hasMainRepoChanges: false, hasWorktreeChanges: false, conflictFiles: [],
+      aheadCount: 1, behindCount: 1, canFastForward: false, mergeAuthority: 'human',
+      filesChanged: [{ path: 'feature.ts', insertions: 1, deletions: 0, status: 'A' }], diffStat: '', warnings: [],
+    };
+  }
+
+  function diff(headSha: string): TaskDiffResponse {
+    return {
+      taskId: task.id, workspaceId: source.id, headSha, baseBranch: 'main', headBranch: task.branchName,
+      truncated: false, totalAdditions: 1, totalDeletions: 0, totalFiles: 1, generatedAt: timestamp,
+      files: [{
+        path: 'feature.ts', status: 'added', additions: 1, deletions: 0, isBinary: false,
+        hunks: [{ header: '@@ -0,0 +1 @@', oldStart: 0, oldLines: 0, newStart: 1, newLines: 1,
+          lines: [{ kind: 'add', content: `code for ${headSha}`, newLineNumber: 1 }],
+        }],
+      }],
+    };
+  }
+
+  async function openGate() {
+    await act(() => useAppStore.setState({ tasks: [task] }));
+    await click(card(task));
+  }
+
+  it('requires a fresh unverified override for a new SHA and explains a divergent fast-forward-only merge', async () => {
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValueOnce({ preview: preview(firstHead) })
+      .mockResolvedValue({ preview: preview(nextHead) });
+    await openGate();
+    await click('merge-allow-unverified-checkbox');
+    await click('merge-approve-start');
+    expect(byId('merge-confirm-box').textContent).toContain(firstHead.slice(0, 7));
+    await click('refresh-merge-preview');
+    expect(query('merge-confirm-box')).toBeNull();
+    expect(byId('merge-head-sha').textContent).toBe(nextHead.slice(0, 7));
+    expect(byId('merge-allow-unverified-checkbox').getAttribute('aria-checked')).toBe('false');
+    expect(byId<HTMLButtonElement>('merge-approve-start').disabled).toBe(true);
+
+    await click('merge-allow-unverified-checkbox');
+    const options = Array.from(byId('merge-gate-footer').querySelectorAll('button'))
+      .find((button) => button.textContent?.includes(translate('en', 'board.merge.options.button')))!;
+    await act(() => options.click());
+    const strategy = document.getElementById('task-merge-strategy') as HTMLSelectElement;
+    await act(() => {
+      strategy.value = 'ff-only';
+      strategy.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(byId<HTMLButtonElement>('merge-approve-start').disabled).toBe(true);
+    expect(byId('merge-blocker-hint').textContent).toBe(translate('en', 'board.merge.blocker.fastForward'));
+    await act(() => {
+      strategy.value = 'squash';
+      strategy.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click('merge-approve-start');
+    expect(byId('merge-confirm-box').textContent).toContain(nextHead.slice(0, 7));
+  });
+
+  it.each(['full', 'single file'] as const)('ignores delayed %s diffs when the same file has been refreshed to another revision', async (request) => {
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValueOnce({ preview: preview(firstHead) })
+      .mockResolvedValue({ preview: preview(nextHead) });
+    const outdated = Promise.withResolvers<TaskDiffResponse>();
+    const load = vi.spyOn(apiClient, 'getTaskDiff');
+    if (request === 'single file') load.mockResolvedValueOnce({ ...diff(firstHead), truncated: true, files: [] });
+    load.mockReturnValueOnce(outdated.promise).mockResolvedValue(diff(nextHead));
+    await openGate();
+    await click('diff-file-toggle-0');
+    await click('refresh-merge-preview');
+    await click('diff-file-toggle-0');
+    expect(byId('diff-viewer').textContent).toContain(`code for ${nextHead}`);
+    await act(() => outdated.resolve(diff(firstHead)));
+    expect(byId('diff-viewer').textContent).toContain(`code for ${nextHead}`);
+    expect(byId('diff-viewer').textContent).not.toContain(`code for ${firstHead}`);
+  });
+
+  it.each(['source', 'target'])('refreshes before showing a patch for a newer %s branch SHA', async (changed) => {
+    const next = changed === 'source' ? preview(nextHead) : { ...preview(firstHead), targetSha: 'd'.repeat(40) };
+    const load = vi.spyOn(apiClient, 'getMergePreview').mockResolvedValueOnce({ preview: preview(firstHead) })
+      .mockResolvedValue({ preview: next });
+    vi.spyOn(apiClient, 'getTaskDiff').mockResolvedValue({ ...diff(next.headSha), targetSha: next.targetSha });
+    await openGate();
+    await click('diff-file-toggle-0');
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(byId('merge-head-sha').textContent).toBe(next.headSha.slice(0, 7));
+    expect(query('diff-viewer')).toBeNull();
+    await click('diff-file-toggle-0');
+    expect(byId('diff-viewer').textContent).toContain(`code for ${next.headSha}`);
   });
 });

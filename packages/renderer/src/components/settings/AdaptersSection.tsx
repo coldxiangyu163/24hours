@@ -160,6 +160,8 @@ export function AdaptersSection() {
   const { t } = useI18n();
   const adapters = useAppStore((s) => s.adapters);
   const adaptersLoading = useAppStore((s) => s.adaptersLoading);
+  const adaptersError = useAppStore((s) => s.adaptersError);
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
   const fetchAdapters = useAppStore((s) => s.fetchAdapters);
 
   const detectedCount = adapters.filter((a) => a.detected).length;
@@ -184,12 +186,14 @@ export function AdaptersSection() {
             <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
               {t('settings.tab.adapters')}
             </h3>
+            {(adapters.length > 0 || (!adaptersLoading && !adaptersError)) && (
             <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.adapters.detectedCount', {
                 detected: detectedCount,
                 total: adapters.length,
               })}
             </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
             {t('settings.adapters.subtitle')}
@@ -212,6 +216,13 @@ export function AdaptersSection() {
         </button>
       </div>
 
+      {adaptersError && (
+        <div role="alert" className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-[var(--text-primary)]">
+          <p className="font-medium">{t('settings.adapters.loadError')}</p>
+          <p className="[overflow-wrap:anywhere]">{adaptersError} {adapters.length > 0 && t('settings.cachedList')}</p>
+        </div>
+      )}
+
       <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] @[43rem]:grid @[43rem]:grid-cols-[minmax(0,1.45fr)_4.75rem_minmax(0,1fr)_14.25rem] @[43rem]:gap-3">
           <span className="pl-[1.125rem]">{t('settings.adapters.colRuntime')}</span>
@@ -224,14 +235,14 @@ export function AdaptersSection() {
           <AdapterRow key={adapter.id} adapter={adapter} />
         ))}
 
-        {sortedAdapters.length === 0 && (
-          <div className="px-4 py-6 text-center text-xs text-[var(--text-muted)]">
-            {t('settings.adapters.empty')}
+        {sortedAdapters.length === 0 && (adaptersLoading || !adaptersError) && (
+          <div role="status" className="px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+            {adaptersLoading ? t('settings.adapters.scanning') : t('settings.adapters.empty')}
           </div>
         )}
       </div>
 
-      <CliInstallCard />
+      <CliInstallCard key={daemonUrl} />
     </section>
   );
 }

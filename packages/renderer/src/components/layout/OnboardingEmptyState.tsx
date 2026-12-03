@@ -1,6 +1,48 @@
+import { FolderSync, LoaderCircle } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useAppStore } from '../../store/appStore';
 import { BrandIcon } from '../common/BrandIcon';
 import { WorkspaceCreatorForm } from './NewWorkspaceModal';
+
+export function WorkspaceLanding() {
+  const { t } = useI18n();
+  const loading = useAppStore((s) => s.loadingWorkspaces || s.loadingSnapshot);
+  const error = useAppStore((s) => s.workspaceListError);
+  const hasWorkspaces = useAppStore((s) => s.workspaces.length > 0);
+  const fetchWorkspaces = useAppStore((s) => s.fetchWorkspaces);
+  const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+
+  if (loading) {
+    return (
+      <div role="status" className="m-auto flex items-center gap-2 p-5 text-sm text-[var(--text-secondary)]">
+        <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+        {t('workspaceLoad.loading')}
+      </div>
+    );
+  }
+
+  if (error || hasWorkspaces) {
+    return (
+      <section className="m-auto w-full max-w-sm p-6">
+        <FolderSync aria-hidden="true" className="mb-3 size-6 text-[var(--text-muted)]" />
+        <div role="alert">
+          <h2 className="text-base font-semibold">{t('workspaceLoad.title')}</h2>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">{t(error ?? 'workspaceLoad.selectAgain')}</p>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={() => void fetchWorkspaces()} className="focus-ring rounded-md bg-[var(--accent)] px-3 py-2 text-xs font-medium text-white">
+            {t('workspaceLoad.retry')}
+          </button>
+          <button type="button" onClick={() => openSettingsTab('daemon')} className="focus-ring rounded-md border border-[var(--border-default)] px-3 py-2 text-xs font-medium hover:bg-[var(--bg-elevated)]">
+            {t('workspaceLoad.settings')}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return <OnboardingEmptyState />;
+}
 
 export function OnboardingEmptyState() {
   const { t } = useI18n();

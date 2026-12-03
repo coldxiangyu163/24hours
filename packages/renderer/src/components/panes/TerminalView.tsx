@@ -1202,8 +1202,12 @@ export function TerminalView({
     const term = termRef.current;
     if (!term) return;
     term.options.theme = getThemePreset(themePreset).xtermTheme;
-    refreshSearchDecorations(term);
   }, [themePreset]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (term && searchOpen) refreshSearchDecorations(term);
+  }, [searchOpen, themePreset]);
 
   // Reactively apply terminalFontSize zoom without recreating PTY terminal
   useEffect(() => {
@@ -1425,6 +1429,9 @@ export function TerminalView({
         data-testid={`terminal-pane-${paneId}`}
         data-grid-overflow={gridOverflows ? 'true' : undefined}
         onMouseDown={onFocus}
+        onFocus={() => {
+          if (isPaneVisible && !isFocused) onFocus();
+        }}
         onPointerDown={handleTerminalPointerDown}
         style={{ fontSize: terminalFontSize }}
         className={`h-full w-full bg-[var(--bg-terminal)] ${
@@ -1451,6 +1458,12 @@ export function TerminalView({
         <div
           data-testid="terminal-search-bar"
           onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || isImeComposingEvent(event.nativeEvent)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeSearch();
+          }}
           className="absolute top-2 right-2 z-20 flex max-h-[calc(100%-1rem)] w-max max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs @max-[9rem]/terminal:inset-x-0.5 @max-[9rem]/terminal:w-auto @max-[9rem]/terminal:max-w-none @max-[9rem]/terminal:px-0.5"
         >
           <div className="flex min-w-[min(5rem,100%)] flex-1 basis-28 items-center sm:basis-36 @max-[9rem]/terminal:basis-full">
@@ -1465,16 +1478,14 @@ export function TerminalView({
                 runSearch('next', next, caseSensitive, true);
               }}
               onKeyDown={(e) => {
+                if (isImeComposingEvent(e.nativeEvent)) return;
                 const searchMod = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey || e.metaKey;
                 if (searchMod && !e.altKey && e.key.toLowerCase() === 'f') {
                   e.preventDefault();
                   searchInputRef.current?.select();
                   return;
                 }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  closeSearch();
-                } else if (e.key === 'Enter') {
+                if (e.key === 'Enter') {
                   e.preventDefault();
                   runSearch(e.shiftKey ? 'prev' : 'next');
                 }

@@ -321,6 +321,7 @@ export function CommandPalette({
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
   const jumpToNextAttentionItem = useAppStore((s) => s.jumpToNextAttentionItem);
   const paneAction = useAppStore((s) => s.paneAction);
+  const pendingPaneActions = useAppStore((s) => s.pendingPaneActions);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
@@ -652,6 +653,7 @@ export function CommandPalette({
       }
 
       for (const pane of orderedPanes) {
+        if (pendingPaneActions[pane.id]) continue;
         const rt = panes.find((p) => p.paneId === pane.id);
         const status = rt?.status ?? 'exited';
         const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
@@ -793,6 +795,7 @@ export function CommandPalette({
     jumpToWorkspacePane,
     jumpToNextAttentionItem,
     paneAction,
+    pendingPaneActions,
     toggleTheme,
     setThemePreset,
     toggleRailCollapsed,

@@ -54,9 +54,9 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
 
   // format.ts — Patrol outcomes
   'fmt.patrolOutcome.quiet': '静默 · 0 token',
-  'fmt.patrolOutcome.triggered': '已触发 · 唤醒 Agent',
+  'fmt.patrolOutcome.triggered': '已触发',
   'fmt.patrolOutcome.error': '异常',
-  'fmt.patrolOutcome.skipped': '跳过 · 去重',
+  'fmt.patrolOutcome.skipped': '已跳过',
   'fmt.patrolOutcome.never': '尚未运行',
 
   // format.ts — Relative time
@@ -182,8 +182,8 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.patrol.deletedTitle': '巡检已删除',
   'toast.patrol.deleteFailed': '删除巡检失败',
   'toast.patrol.runQuiet': '巡检静默（0 token）',
-  'toast.patrol.runTriggered': '巡检已触发 — 已唤醒 Agent',
-  'toast.patrol.runSkipped': '巡检已跳过（去重）',
+  'toast.patrol.runTriggered': '巡检已触发',
+  'toast.patrol.runSkipped': '巡检已跳过',
   'toast.patrol.runError': '巡检运行异常',
   'toast.patrol.runOutcome': '巡检结果：{outcome}',
   'toast.patrol.runFailed': '运行巡检失败',

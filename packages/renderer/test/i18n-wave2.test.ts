@@ -394,12 +394,12 @@ describe('Wave 2 localized format.ts helpers, routing hints & CopyButton', () =>
 
     expect(getPatrolOutcomeMeta('quiet', 'en').label).toBe('quiet · 0 tokens');
     expect(getPatrolOutcomeMeta('quiet', 'zh-CN').label).toBe('静默 · 0 token');
-    expect(getPatrolOutcomeMeta('triggered', 'en').label).toBe('triggered · woke agent');
-    expect(getPatrolOutcomeMeta('triggered', 'zh-CN').label).toBe('已触发 · 唤醒 Agent');
+    expect(getPatrolOutcomeMeta('triggered', 'en').label).toBe('triggered');
+    expect(getPatrolOutcomeMeta('triggered', 'zh-CN').label).toBe('已触发');
     expect(getPatrolOutcomeMeta('error', 'en').label).toBe('error');
     expect(getPatrolOutcomeMeta('error', 'zh-CN').label).toBe('异常');
-    expect(getPatrolOutcomeMeta('skipped', 'en').label).toBe('skipped · dedup');
-    expect(getPatrolOutcomeMeta('skipped', 'zh-CN').label).toBe('跳过 · 去重');
+    expect(getPatrolOutcomeMeta('skipped', 'en').label).toBe('skipped');
+    expect(getPatrolOutcomeMeta('skipped', 'zh-CN').label).toBe('已跳过');
     expect(getPatrolOutcomeMeta(undefined, 'en').label).toBe('never run');
     expect(getPatrolOutcomeMeta(undefined, 'zh-CN').label).toBe('尚未运行');
   });

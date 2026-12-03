@@ -166,8 +166,12 @@ export class DaemonApiClient {
 
   // --- Workspaces ---
 
-  listWorkspaces(): Promise<ListWorkspacesResponse> {
-    return this.request<ListWorkspacesResponse>(API_ROUTES.WORKSPACES);
+  async listWorkspaces(): Promise<ListWorkspacesResponse> {
+    const result = await this.request<ListWorkspacesResponse>(API_ROUTES.WORKSPACES, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!Array.isArray(result?.workspaces)) throw new Error('Invalid daemon workspace list');
+    return result;
   }
 
   inspectRepo(repoPath: string): Promise<InspectRepoResponse> {

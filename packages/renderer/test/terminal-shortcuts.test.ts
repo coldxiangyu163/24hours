@@ -628,6 +628,28 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
     await vi.waitFor(() => expect(pasteSpy).toHaveBeenCalledWith('pasted text'));
   });
 
+  it('follows keyboard focus into the comparison terminal and keeps IME candidate keys in search', async () => {
+    const sendInput = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
+    await act(async () => { root.render(createElement(App)); });
+    await act(() => useAppStore.getState().setSplitComparePaneId(paneReview.id));
+    const input = item(`terminal-pane-${paneReview.id}`).querySelector('textarea')!;
+    await act(() => input.focus());
+    expect(useAppStore.getState().focusedPaneId).toBe(paneReview.id);
+
+    await dispatchKey(input, 'keydown', 'f', { ctrlKey: true });
+    const search = item('terminal-search-input');
+    expect((await dispatchKey(search, 'keydown', 'Enter', { isComposing: true })).defaultPrevented).toBe(false);
+    expect((await dispatchKey(search, 'keydown', 'Escape', { keyCode: 229 })).defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(search);
+
+    const caseToggle = item('terminal-search-case');
+    caseToggle.focus();
+    await dispatchKey(caseToggle, 'keydown', 'Escape');
+    expect(host.contains(search)).toBe(false);
+    expect(document.activeElement).toBe(input);
+    expect(sendInput).not.toHaveBeenCalled();
+  });
+
   it('does not trigger global navigation shortcuts while a blocking modal is open or during IME composition', async () => {
     await act(async () => {
       root.render(createElement(App));
