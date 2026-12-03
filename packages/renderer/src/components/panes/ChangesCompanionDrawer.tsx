@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +29,7 @@ import { wsClient } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import { MergeGateCard } from '../board/MergeGateCard';
 import {
   COMPANION_AUTO_REFRESH_COALESCE_MS,
@@ -115,9 +117,13 @@ const COMPANION_TABS = [
   { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: GitMerge },
 ] as const;
 
-const HEADER_ACTION_CLASS = 'inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
+const HEADER_ACTION_CLASS = 'focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
 
-export function ChangesCompanionDrawer() {
+export interface ChangesCompanionDrawerProps {
+  isViewVisible?: boolean;
+}
+
+export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanionDrawerProps) {
   const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const panes = useAppStore((s) => s.panes);
@@ -137,6 +143,9 @@ export function ChangesCompanionDrawer() {
   const changesScope = useMemo(() => JSON.stringify([workspaceId, paneId, contextPath]), [workspaceId, paneId, contextPath]);
 
   const tabId = useId();
+  const asideRef = useRef<HTMLElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const wasOverlayVisibleRef = useRef(false);
   const [snapshot, setSnapshot] = useState<{
     scope: string;
     data?: WorkspaceGitChangesResponse;
@@ -456,6 +465,42 @@ export function ChangesCompanionDrawer() {
     };
   }, [activeTab, clearAutoRefreshTimer, scheduleAutoRefresh, workspaceId]);
 
+  useLayoutEffect(() => {
+    const overlayVisible = isOverlayViewport && isViewVisible;
+    if (!overlayVisible) {
+      wasOverlayVisibleRef.current = false;
+      return;
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const alreadyInsideDrawer = Boolean(activeEl && asideRef.current?.contains(activeEl));
+    const onInactiveTab =
+      activeEl instanceof HTMLElement &&
+      Boolean(tabListRef.current?.contains(activeEl)) &&
+      activeEl.getAttribute('role') === 'tab' &&
+      activeEl.getAttribute('aria-selected') !== 'true';
+    if (!wasOverlayVisibleRef.current || !alreadyInsideDrawer || onInactiveTab) {
+      wasOverlayVisibleRef.current = true;
+      const selectedTab = tabListRef.current?.querySelector<HTMLButtonElement>(
+        '[role="tab"][aria-selected="true"]',
+      );
+      selectedTab?.focus({ preventScroll: true });
+    }
+  }, [isOverlayViewport, isViewVisible, activeTab]);
+
+  const handleAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (
+      isOverlayViewport &&
+      isViewVisible &&
+      event.key === 'Escape' &&
+      !event.defaultPrevented &&
+      !isImeComposingEvent(event.nativeEvent)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      setChangesDrawerOpen(false);
+    }
+  };
+
   if (!activeWorkspace) return null;
 
   const chosenTaskId = taskChoice?.paneId === paneId ? taskChoice?.taskId : undefined;
@@ -598,10 +643,12 @@ export function ChangesCompanionDrawer() {
 
   return (
     <aside
+      ref={asideRef}
       id="changes-companion-drawer"
       data-testid="changes-companion-drawer"
       data-overlay={isOverlayViewport ? 'true' : 'false'}
       aria-label={t('companion.ariaLabel')}
+      onKeyDown={handleAsideKeyDown}
       style={isOverlayViewport ? undefined : { width: `${effectiveDrawerWidth}px` }}
       className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:relative xl:inset-auto xl:z-auto xl:h-full xl:shrink-0 xl:border-l xl:border-[var(--border-subtle)]"
     >
@@ -629,6 +676,7 @@ export function ChangesCompanionDrawer() {
         className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3"
       >
         <div
+          ref={tabListRef}
           role="tablist"
           aria-label={t('companion.ariaLabel')}
           className="flex min-w-0 flex-wrap items-center gap-x-3.5 self-stretch"
@@ -645,7 +693,7 @@ export function ChangesCompanionDrawer() {
               tabIndex={activeTab === id ? 0 : -1}
               onClick={() => openCompanionDrawer(id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
-              className={`relative inline-flex min-h-[1.8125rem] min-w-0 max-w-full cursor-pointer items-center gap-1 text-left text-[0.6875rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${
+              className={`focus-ring relative inline-flex min-h-[1.8125rem] min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-t-sm text-left text-[0.6875rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${
                 activeTab === id
                   ? 'text-[var(--text-primary)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'

@@ -1,0 +1,707 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AlertEvent,
+  PaneConfig,
+  PaneRuntimeState,
+  Task,
+  WorkspaceConfig,
+} from '@24hours/shared';
+import { App } from '../src/App';
+import { apiClient } from '../src/api/client';
+import { wsClient } from '../src/api/ws';
+import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
+import { getFocusableElements } from '../src/components/common/overlayStack';
+import { CommandPalette } from '../src/components/layout/CommandPalette';
+import { PanesView } from '../src/components/panes/PanesView';
+import {
+  DEFAULT_SPLIT_RATIOS,
+  loadWorkspaceSplitRatios,
+} from '../src/components/panes/splitLayout';
+import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
+
+vi.hoisted(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+});
+
+const TS = '2026-06-01T00:00:00.000Z';
+
+function makePane(
+  id: string,
+  name: string,
+  role: PaneConfig['role'],
+  order: number,
+  tab?: string,
+): PaneConfig {
+  return {
+    id,
+    workspaceId: 'ws-a11y',
+    name,
+    role,
+    adapterId: 'shell',
+    permissionScope: 'workspace-write',
+    autoRestart: false,
+    persistent: true,
+    order,
+    ...(tab ? { tab } : {}),
+  };
+}
+
+function makeRuntime(pane: PaneConfig): PaneRuntimeState {
+  return {
+    paneId: pane.id,
+    workspaceId: pane.workspaceId,
+    name: pane.name,
+    role: pane.role,
+    adapterId: pane.adapterId,
+    status: 'idle',
+    statusSource: 'manual',
+    cwd: '/repo/a11y',
+    pid: 100 + pane.order,
+    cols: 80,
+    rows: 24,
+    restartCount: 0,
+    stalled: false,
+  };
+}
+
+function makeWorkspace(panes: PaneConfig[]): WorkspaceConfig {
+  return {
+    id: 'ws-a11y',
+    name: 'A11y Workspace',
+    repoPath: '/repo/a11y',
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 3,
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    panes,
+    patrols: [],
+    autoStartPanes: false,
+    createdAt: TS,
+    updatedAt: TS,
+  };
+}
+
+function makeTask(id = 'task-a11y-1'): Task {
+  return {
+    id,
+    workspaceId: 'ws-a11y',
+    seq: 7,
+    title: 'Keyboard focus task',
+    description: 'Ensure accessible focus flow',
+    status: 'active',
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 3,
+    createdAt: TS,
+    updatedAt: TS,
+  };
+}
+
+function makeAlert(id: string, extra: Partial<AlertEvent> = {}): AlertEvent {
+  return {
+    id,
+    workspaceId: 'ws-a11y',
+    kind: 'pane_blocked',
+    severity: 'warning',
+    title: `Alert ${id}`,
+    message: `Details for ${id}`,
+    acknowledged: false,
+    createdAt: TS,
+    ...extra,
+  };
+}
+
+function stubMatchMedia(matcher: (query: string) => boolean) {
+  vi.stubGlobal('matchMedia', (media: string) =>
+    Object.assign(new EventTarget(), {
+      media,
+      matches: matcher(media),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }),
+  );
+}
+
+function pressKey(
+  target: EventTarget,
+  key: string,
+  init: KeyboardEventInit & { keyCode?: number } = {},
+) {
+  const { keyCode, ...rest } = init;
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...rest,
+  });
+  if (typeof keyCode === 'number') {
+    Object.defineProperty(event, 'keyCode', { value: keyCode });
+  }
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+describe('P2 keyboard focus & accessibility flows', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const hadScrollIntoView = Boolean(Element.prototype.scrollIntoView);
+
+  function byTestId<T extends HTMLElement = HTMLElement>(testId: string): T {
+    const el = host.querySelector<T>(`[data-testid="${testId}"]`);
+    if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
+    return el;
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    if (!hadScrollIntoView) {
+      Element.prototype.scrollIntoView = vi.fn();
+    }
+    vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
+    vi.spyOn(wsClient, 'subscribeWorkspace').mockImplementation(() => {});
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({
+      task: makeTask(),
+      events: [],
+      handoffs: [],
+    });
+    vi.spyOn(apiClient, 'getMergePreview').mockRejectedValue(new Error('offline stub'));
+    vi.spyOn(apiClient, 'listWorkspaceFiles').mockResolvedValue({
+      workspaceId: 'ws-a11y',
+      rootPath: '/repo/a11y',
+      path: '',
+      entries: [],
+      truncated: false,
+      generatedAt: TS,
+    });
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockResolvedValue({
+      workspaceId: 'ws-a11y',
+      cwd: '/repo/a11y',
+      branch: 'main',
+      headSha: 'abc1234',
+      clean: true,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      truncated: false,
+      generatedAt: TS,
+    });
+    vi.spyOn(apiClient, 'getWorkspaceGitCommits').mockResolvedValue({
+      workspaceId: 'ws-a11y',
+      cwd: '/repo/a11y',
+      scope: 'head',
+      branch: 'main',
+      headSha: 'abc1234000000000000000000000000000000000',
+      commits: [],
+      hasMore: false,
+      generatedAt: TS,
+    });
+    resetWorkspaceSync();
+    localStorage.clear();
+    host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    useAppStore.setState(useAppStore.getInitialState(), true);
+    localStorage.clear();
+    if (!hadScrollIntoView) {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('1) AlertsPopover moves focus inside on open, restores desktop/mobile trigger on Esc/Close, and preserves target focus on jump', async () => {
+    const dev = makePane('p-dev', 'Dev', 'dev', 0);
+    const ws = makeWorkspace([dev]);
+    const task = makeTask('task-alert-jump');
+    const taskAlert = makeAlert('alert-task', { taskId: task.id });
+    const paneAlert = makeAlert('alert-pane', { paneId: dev.id });
+
+    useAppStore.setState(
+      {
+        ...useAppStore.getInitialState(),
+        locale: 'en',
+        activeView: 'panes',
+        activeWorkspaceId: ws.id,
+        activeWorkspace: ws,
+        workspaces: [ws],
+        panes: [makeRuntime(dev)],
+        tasks: [task],
+        alerts: [taskAlert, paneAlert],
+        focusedPaneId: dev.id,
+        fetchHealth: vi.fn().mockResolvedValue(undefined),
+        fetchAdapters: vi.fn().mockResolvedValue(undefined),
+        fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
+      },
+      true,
+    );
+
+    // Desktop viewport: focus enters popover, Esc & Close restore alerts-button, task jump preserves TaskDetailDrawer focus
+    stubMatchMedia((q) => q === '(min-width: 48rem)');
+    await act(async () => {
+      root.render(createElement(App));
+    });
+
+    const alertsButton = byTestId('alerts-button');
+    act(() => {
+      alertsButton.focus();
+      alertsButton.click();
+    });
+
+    const popover = byTestId('alerts-popover');
+    expect(popover.contains(document.activeElement)).toBe(true);
+    const popoverFocusables = getFocusableElements(popover);
+    expect(popoverFocusables[0]).toBe(document.activeElement);
+    expect(popoverFocusables).toContain(byTestId('alerts-filter-unread'));
+    expect(popoverFocusables).toContain(byTestId(`alert-open-task-${taskAlert.id}`));
+
+    pressKey(document.activeElement!, 'Escape');
+    expect(host.querySelector('[data-testid="alerts-popover"]')).toBeNull();
+    expect(document.activeElement).toBe(alertsButton);
+
+    // Close button also restores focus to alerts-button
+    act(() => {
+      alertsButton.click();
+    });
+    expect(byTestId('alerts-popover').contains(document.activeElement)).toBe(true);
+    act(() => {
+      byTestId('alerts-close-button').click();
+    });
+    expect(host.querySelector('[data-testid="alerts-popover"]')).toBeNull();
+    expect(document.activeElement).toBe(alertsButton);
+
+    // Clicking an alert task jump preserves focus inside the target TaskDetailDrawer (never yanked back to alerts-button)
+    act(() => {
+      alertsButton.click();
+    });
+    await act(async () => {
+      byTestId(`alert-open-task-${taskAlert.id}`).click();
+    });
+    expect(host.querySelector('[data-testid="alerts-popover"]')).toBeNull();
+    expect(useAppStore.getState()).toMatchObject({
+      activeView: 'board',
+      selectedTaskId: task.id,
+    });
+    expect(document.activeElement).not.toBe(alertsButton);
+    expect(byTestId('task-detail-drawer').contains(document.activeElement)).toBe(true);
+
+    // Narrow viewport (390px): open via mobile drawer -> focus enters popover -> Esc restores mobile-nav-toggle
+    act(() => root.unmount());
+    useAppStore.setState({ activeView: 'panes', selectedTaskId: null, alertsPopoverOpen: false });
+    stubMatchMedia((q) => q === '(max-width: 639px)' || q === '(width < 80rem)');
+    root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(App));
+    });
+
+    const mobileNavToggle = byTestId('mobile-nav-toggle');
+    act(() => {
+      mobileNavToggle.focus();
+      mobileNavToggle.click();
+    });
+    act(() => {
+      byTestId('alerts-button').click();
+    });
+
+    const mobilePopover = byTestId('alerts-popover');
+    expect(mobilePopover.contains(document.activeElement)).toBe(true);
+
+    pressKey(document.activeElement!, 'Escape');
+    expect(host.querySelector('[data-testid="alerts-popover"]')).toBeNull();
+    expect(document.activeElement).toBe(mobileNavToggle);
+
+    // Clicking an alert pane jump on narrow viewport does NOT yank focus back to mobile-nav-toggle
+    act(() => {
+      mobileNavToggle.click();
+    });
+    act(() => {
+      byTestId('alerts-button').click();
+    });
+    await act(async () => {
+      byTestId(`alert-open-pane-${paneAlert.id}`).click();
+    });
+    expect(host.querySelector('[data-testid="alerts-popover"]')).toBeNull();
+    expect(document.activeElement).not.toBe(mobileNavToggle);
+    expect(byTestId(`pane-slot-${dev.id}`).contains(document.activeElement)).toBe(true);
+  });
+
+  it('2) CommandPalette implements ARIA combobox/listbox/option, polite zero-match live announcements, and IME Enter guard', async () => {
+    const dev = makePane('p-dev', 'Dev', 'dev', 0);
+    const ws = makeWorkspace([dev]);
+    const onClose = vi.fn();
+    const onNewTask = vi.fn();
+    const onNewPatrol = vi.fn();
+
+    useAppStore.setState(
+      {
+        ...useAppStore.getInitialState(),
+        locale: 'en',
+        activeView: 'panes',
+        activeWorkspaceId: ws.id,
+        activeWorkspace: ws,
+        workspaces: [ws],
+        panes: [makeRuntime(dev)],
+        focusedPaneId: dev.id,
+      },
+      true,
+    );
+
+    stubMatchMedia((q) => q === '(min-width: 48rem)');
+    await act(async () => {
+      root.render(
+        createElement(CommandPalette, {
+          open: true,
+          onClose,
+          onNewTask,
+          onNewPatrol,
+        }),
+      );
+    });
+
+    const input = byTestId<HTMLInputElement>('command-palette-input');
+    const listboxId = input.getAttribute('aria-controls');
+    expect(input.getAttribute('role')).toBe('combobox');
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+    expect(input.getAttribute('aria-autocomplete')).toBe('list');
+    expect(listboxId).toBeTruthy();
+
+    const listbox = document.getElementById(listboxId!);
+    expect(listbox?.getAttribute('role')).toBe('listbox');
+
+    const options = Array.from(listbox!.querySelectorAll<HTMLElement>('[role="option"]'));
+    expect(options.length).toBeGreaterThan(2);
+    expect(new Set(options.map((opt) => opt.id)).size).toBe(options.length);
+    expect(input.getAttribute('aria-activedescendant')).toBe(options[0]!.id);
+    expect(options[0]!.getAttribute('aria-selected')).toBe('true');
+    expect(options[1]!.getAttribute('aria-selected')).toBe('false');
+
+    // Filter to a deterministic command ("New Task") and verify IME Enter never executes it
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, 'New');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const filteredOptions = Array.from(listbox!.querySelectorAll<HTMLElement>('[role="option"]'));
+    expect(filteredOptions.length).toBeGreaterThanOrEqual(2);
+    const newTaskIdx = filteredOptions.findIndex(
+      (opt) => opt.dataset.testid === 'command-item-action-new-task',
+    );
+    expect(newTaskIdx).toBeGreaterThanOrEqual(0);
+
+    // Move selection with ArrowDown / ArrowUp onto "New Task"
+    for (let i = 0; i < newTaskIdx + 1; i += 1) {
+      pressKey(input, 'ArrowDown');
+    }
+    pressKey(input, 'ArrowUp');
+    const highlightedId = input.getAttribute('aria-activedescendant');
+    expect(highlightedId).toBe(filteredOptions[newTaskIdx]!.id);
+    expect(document.getElementById(highlightedId!)?.getAttribute('aria-selected')).toBe('true');
+
+    // IME confirmation events (isComposing, keyCode 229, and active composition session) MUST NOT run command
+    pressKey(input, 'Enter', { isComposing: true });
+    pressKey(input, 'Enter', { keyCode: 229 });
+    act(() => {
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    });
+    pressKey(input, 'Enter');
+    act(() => {
+      input.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    });
+    expect(onNewTask).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Real Enter executes the exact active option referenced by aria-activedescendant
+    pressKey(input, 'Enter');
+    expect(onNewTask).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Query with 0 matches announces count via aria-live="polite" and clears aria-activedescendant
+    act(() => {
+      setter.call(input, 'zzzz-unmatched-query-999');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const status = byTestId('command-palette-status');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.textContent).toContain('0 commands');
+    expect(input.getAttribute('aria-activedescendant')).toBeNull();
+  });
+
+  it('3) Narrow-viewport companion drawer moves focus to active visible tab on Ctrl+Shift+E and restores focus back to terminal on close', async () => {
+    const dev = makePane('p-dev', 'Dev', 'dev', 0);
+    const ws = makeWorkspace([dev]);
+
+    useAppStore.setState(
+      {
+        ...useAppStore.getInitialState(),
+        locale: 'en',
+        activeView: 'panes',
+        activeWorkspaceId: ws.id,
+        activeWorkspace: ws,
+        workspaces: [ws],
+        panes: [makeRuntime(dev)],
+        focusedPaneId: dev.id,
+        changesDrawerOpen: false,
+        fetchHealth: vi.fn().mockResolvedValue(undefined),
+        fetchAdapters: vi.fn().mockResolvedValue(undefined),
+        fetchWorkspaces: vi.fn().mockResolvedValue(undefined),
+      },
+      true,
+    );
+
+    stubMatchMedia((q) => q === '(max-width: 639px)' || q === '(width < 80rem)');
+    await act(async () => {
+      root.render(createElement(App));
+    });
+
+    const paneSlot = byTestId(`pane-slot-${dev.id}`);
+    const terminalTarget = paneSlot.querySelector<HTMLTextAreaElement>(
+      'textarea.xterm-helper-textarea',
+    );
+    expect(terminalTarget).toBeTruthy();
+    act(() => {
+      terminalTarget!.focus();
+    });
+    expect(document.activeElement).toBe(terminalTarget);
+
+    // Open Files companion drawer from terminal via Ctrl+Shift+E
+    pressKey(terminalTarget!, 'E', { ctrlKey: true, shiftKey: true });
+    expect(byTestId('changes-companion-drawer').dataset.overlay).toBe('true');
+    expect(document.activeElement).toBe(byTestId('changes-tab-files'));
+
+    // Navigate tabs with ArrowRight / End / Home / ArrowLeft
+    pressKey(document.activeElement!, 'ArrowRight');
+    expect(document.activeElement).toBe(byTestId('changes-tab-commits'));
+    pressKey(document.activeElement!, 'End');
+    expect(document.activeElement).toBe(byTestId('changes-tab-task-gate'));
+    pressKey(document.activeElement!, 'Home');
+    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    pressKey(document.activeElement!, 'ArrowLeft');
+    expect(document.activeElement).toBe(byTestId('changes-tab-task-gate'));
+
+    // Close overlay drawer via Escape -> focus restores back to xterm textarea for continued typing
+    pressKey(document.activeElement!, 'Escape');
+    expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
+    expect(document.activeElement).toBe(terminalTarget);
+
+    // Reopen via Ctrl+Shift+D and close via Ctrl+Shift+D toggle -> focus restores back to terminal
+    pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
+    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
+    expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
+    expect(document.activeElement).toBe(terminalTarget);
+  });
+
+  it('4) PanesView split dividers support Tab focus, ARIA value attributes, arrow resizing, Home/End/0/dblclick reset, and workspace persistence', async () => {
+    const dev = makePane('p-dev', 'Dev', 'dev', 0, 'Main');
+    const rev = makePane('p-rev', 'Review', 'review', 1, 'Main');
+    const adv = makePane('p-adv', 'Advisor', 'advisor', 2, 'Main');
+    const ws = makeWorkspace([dev, rev, adv]);
+
+    useAppStore.setState(
+      {
+        ...useAppStore.getInitialState(),
+        locale: 'en',
+        activeView: 'panes',
+        paneLayout: 'autopilot',
+        activeWorkspaceId: ws.id,
+        activeWorkspace: ws,
+        workspaces: [ws],
+        panes: [makeRuntime(dev), makeRuntime(rev), makeRuntime(adv)],
+        activeWorkspaceTabId: 'group:Main',
+        focusedPaneId: dev.id,
+      },
+      true,
+    );
+
+    stubMatchMedia((q) => q === '(min-width: 48rem)');
+    await act(async () => {
+      root.render(createElement(PanesView, { isVisible: true }));
+    });
+
+    const colDivider = byTestId('split-divider-autopilot-col');
+    const rowDivider = byTestId('split-divider-autopilot-right-row');
+
+    expect(colDivider.tabIndex).toBe(0);
+    expect(colDivider.getAttribute('role')).toBe('separator');
+    expect(colDivider.getAttribute('aria-orientation')).toBe('vertical');
+    expect(colDivider.getAttribute('aria-label')).toBe('Resize pane columns');
+    expect(colDivider.getAttribute('aria-valuemin')).toBe('20');
+    expect(colDivider.getAttribute('aria-valuemax')).toBe('80');
+    expect(colDivider.getAttribute('aria-valuenow')).toBe('58');
+    expect(colDivider.getAttribute('aria-valuetext')).toBe('Left 58% / Right 42%');
+
+    expect(rowDivider.tabIndex).toBe(0);
+    expect(rowDivider.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(rowDivider.getAttribute('aria-label')).toBe('Resize pane rows');
+    expect(rowDivider.getAttribute('aria-valuenow')).toBe('50');
+    expect(rowDivider.getAttribute('aria-valuetext')).toBe('Top 50% / Bottom 50%');
+
+    // ArrowRight & Shift+ArrowLeft resize vertical divider; Ctrl+ArrowRight is ignored
+    act(() => colDivider.focus());
+    pressKey(colDivider, 'ArrowRight', { ctrlKey: true });
+    expect(colDivider.getAttribute('aria-valuenow')).toBe('58');
+
+    pressKey(colDivider, 'ArrowRight');
+    expect(colDivider.getAttribute('aria-valuenow')).toBe('63');
+    expect(colDivider.getAttribute('aria-valuetext')).toBe('Left 63% / Right 37%');
+    expect(byTestId(`pane-slot-${dev.id}`).style.width).toBe('63%');
+    expect(loadWorkspaceSplitRatios(ws.id).autopilotCol).toBeCloseTo(0.63, 4);
+
+    // ArrowDown resizes horizontal divider and persists
+    act(() => rowDivider.focus());
+    pressKey(rowDivider, 'ArrowDown');
+    expect(rowDivider.getAttribute('aria-valuenow')).toBe('55');
+    expect(rowDivider.getAttribute('aria-valuetext')).toBe('Top 55% / Bottom 45%');
+    expect(byTestId(`pane-slot-${rev.id}`).style.height).toBe('55%');
+    expect(loadWorkspaceSplitRatios(ws.id).autopilotRightRow).toBeCloseTo(0.55, 4);
+
+    // Reopening workspace (remounting PanesView) preserves saved ratios
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(PanesView, { isVisible: true }));
+    });
+    expect(byTestId('split-divider-autopilot-col').getAttribute('aria-valuenow')).toBe('63');
+    expect(byTestId('split-divider-autopilot-right-row').getAttribute('aria-valuenow')).toBe('55');
+
+    // Home, End, 0, and double-click each reset divider back to default ratio
+    const remountedCol = byTestId('split-divider-autopilot-col');
+    pressKey(remountedCol, 'Home');
+    expect(remountedCol.getAttribute('aria-valuenow')).toBe(
+      String(Math.round(DEFAULT_SPLIT_RATIOS.autopilotCol * 100)),
+    );
+
+    pressKey(remountedCol, 'ArrowLeft');
+    expect(remountedCol.getAttribute('aria-valuenow')).toBe('53');
+    pressKey(remountedCol, 'End');
+    expect(remountedCol.getAttribute('aria-valuenow')).toBe('58');
+
+    pressKey(remountedCol, 'ArrowRight');
+    expect(remountedCol.getAttribute('aria-valuenow')).toBe('63');
+    pressKey(remountedCol, '0');
+    expect(remountedCol.getAttribute('aria-valuenow')).toBe('58');
+
+    const remountedRow = byTestId('split-divider-autopilot-right-row');
+    act(() => {
+      remountedRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(remountedRow.getAttribute('aria-valuenow')).toBe('50');
+    expect(loadWorkspaceSplitRatios(ws.id).autopilotRightRow).toBeCloseTo(0.5, 4);
+  });
+
+  it('5) TaskDetailDrawer links overview/changes/activity tabs and panels with roving tabindex and Arrow/Home/End navigation', async () => {
+    const dev = makePane('p-dev', 'Dev', 'dev', 0);
+    const ws = makeWorkspace([dev]);
+    const task = makeTask('task-tabs');
+
+    useAppStore.setState(
+      {
+        ...useAppStore.getInitialState(),
+        locale: 'en',
+        activeView: 'board',
+        activeWorkspaceId: ws.id,
+        activeWorkspace: ws,
+        workspaces: [ws],
+        panes: [makeRuntime(dev)],
+        tasks: [task],
+      },
+      true,
+    );
+
+    stubMatchMedia((q) => q === '(min-width: 48rem)');
+    await act(async () => {
+      root.render(
+        createElement(TaskDetailDrawer, {
+          task,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const drawer = byTestId('task-detail-drawer');
+    const tablist = drawer.querySelector<HTMLElement>('[role="tablist"]');
+    expect(tablist).toBeTruthy();
+
+    const overviewTab = byTestId<HTMLButtonElement>('drawer-tab-overview');
+    const changesTab = byTestId<HTMLButtonElement>('drawer-tab-changes');
+    const activityTab = byTestId<HTMLButtonElement>('drawer-tab-activity');
+    const tabs = [overviewTab, changesTab, activityTab];
+
+    const assertTabPanelLinkage = (selectedTab: HTMLButtonElement) => {
+      for (const tab of tabs) {
+        const isSelected = tab === selectedTab;
+        expect(tab.getAttribute('role')).toBe('tab');
+        expect(tab.getAttribute('aria-selected')).toBe(String(isSelected));
+        expect(tab.tabIndex).toBe(isSelected ? 0 : -1);
+        const panelId = tab.getAttribute('aria-controls');
+        expect(panelId).toBeTruthy();
+        const panel = document.getElementById(panelId!);
+        expect(panel?.getAttribute('role')).toBe('tabpanel');
+        expect(panel?.getAttribute('aria-labelledby')).toBe(tab.id);
+        expect(panel?.hidden).toBe(!isSelected);
+        if (isSelected) {
+          expect(panel?.tabIndex).toBe(0);
+        }
+      }
+    };
+
+    assertTabPanelLinkage(overviewTab);
+
+    // Roving tabIndex ensures Tab from selected tab enters the active tabpanel directly
+    const focusables = getFocusableElements(drawer);
+    const overviewIdx = focusables.indexOf(overviewTab);
+    expect(overviewIdx).toBeGreaterThan(-1);
+    expect(focusables[overviewIdx + 1]).toBe(byTestId('drawer-panel-overview'));
+
+    // ArrowRight / ArrowLeft / Home / End navigation
+    act(() => overviewTab.focus());
+    pressKey(overviewTab, 'ArrowRight');
+    expect(document.activeElement).toBe(changesTab);
+    assertTabPanelLinkage(changesTab);
+
+    pressKey(changesTab, 'ArrowRight');
+    expect(document.activeElement).toBe(activityTab);
+    assertTabPanelLinkage(activityTab);
+
+    // Wrap around ArrowRight -> overview
+    pressKey(activityTab, 'ArrowRight');
+    expect(document.activeElement).toBe(overviewTab);
+    assertTabPanelLinkage(overviewTab);
+
+    // Wrap around ArrowLeft -> activity
+    pressKey(overviewTab, 'ArrowLeft');
+    expect(document.activeElement).toBe(activityTab);
+    assertTabPanelLinkage(activityTab);
+
+    // Home -> overview, End -> activity
+    pressKey(activityTab, 'Home');
+    expect(document.activeElement).toBe(overviewTab);
+    assertTabPanelLinkage(overviewTab);
+
+    pressKey(overviewTab, 'End');
+    expect(document.activeElement).toBe(activityTab);
+    assertTabPanelLinkage(activityTab);
+  });
+});

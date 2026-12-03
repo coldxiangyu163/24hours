@@ -26,7 +26,11 @@ export const PANES_EN = {
   'panes.empty.description':
     'Add interactive Dev, Review, or Advisor panes in Runtimes & Config.',
   'panes.empty.configureSquad': 'Configure Squad',
-  'panes.divider.resizeTitle': 'Drag to resize · Double-click to reset',
+  'panes.divider.resizeTitle': 'Drag or use arrow keys to resize · Double-click or press 0 to reset',
+  'panes.divider.verticalAriaLabel': 'Resize pane columns',
+  'panes.divider.horizontalAriaLabel': 'Resize pane rows',
+  'panes.divider.verticalValueText': 'Left {first}% / Right {second}%',
+  'panes.divider.horizontalValueText': 'Top {first}% / Bottom {second}%',
 
   // PaneCard — Header, badges & controls
   'panes.card.draftShieldTitle':

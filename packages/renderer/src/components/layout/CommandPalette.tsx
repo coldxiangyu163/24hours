@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Columns2,
@@ -340,6 +340,8 @@ export function CommandPalette({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const imeComposingRef = useRef(false);
+  const listboxId = useId();
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
@@ -822,8 +824,13 @@ export function CommandPalette({
       .map((entry) => entry.item);
   }, [items, query]);
 
+  const activeIndex =
+    filtered.length > 0 ? Math.min(Math.max(selectedIndex, 0), filtered.length - 1) : -1;
+  const activeOptionId = activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined;
+
   useEffect(() => {
     if (!open) return;
+    imeComposingRef.current = false;
     setQuery('');
     setSelectedIndex(0);
   }, [open]);
@@ -833,12 +840,12 @@ export function CommandPalette({
   }, [query]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || activeIndex < 0) return;
     const activeEl = listRef.current?.querySelector<HTMLElement>(
-      `[data-palette-index="${selectedIndex}"]`,
+      `[data-palette-index="${activeIndex}"]`,
     );
     activeEl?.scrollIntoView({ block: 'nearest' });
-  }, [open, selectedIndex]);
+  }, [open, activeIndex]);
 
   if (!open) return null;
 
@@ -864,24 +871,43 @@ export function CommandPalette({
         <input
           ref={inputRef}
           type="text"
+          role="combobox"
           data-testid="command-palette-input"
+          aria-label={t('palette.title')}
+          aria-autocomplete="list"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onCompositionStart={() => {
+            imeComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            imeComposingRef.current = false;
+          }}
           onKeyDown={(e) => {
-            if (isImeComposingEvent(e.nativeEvent)) return;
+            if (imeComposingRef.current || isImeComposingEvent(e.nativeEvent)) return;
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               if (filtered.length > 0) {
-                setSelectedIndex((idx) => (idx + 1) % filtered.length);
+                setSelectedIndex((idx) => (Math.min(Math.max(idx, 0), filtered.length - 1) + 1) % filtered.length);
               }
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
               if (filtered.length > 0) {
-                setSelectedIndex((idx) => (idx - 1 + filtered.length) % filtered.length);
+                setSelectedIndex(
+                  (idx) =>
+                    (Math.min(Math.max(idx, 0), filtered.length - 1) - 1 + filtered.length) %
+                    filtered.length,
+                );
               }
             } else if (e.key === 'Enter') {
               e.preventDefault();
-              executeItem(filtered[selectedIndex]);
+              if (activeIndex >= 0) {
+                executeItem(filtered[activeIndex]);
+              }
             }
           }}
           placeholder={t('palette.placeholder')}
@@ -890,7 +916,10 @@ export function CommandPalette({
         {query && (
           <button
             type="button"
-            onClick={() => setQuery('')}
+            onClick={() => {
+              setQuery('');
+              inputRef.current?.focus();
+            }}
             className="focus-ring rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             aria-label={t('palette.clearSearch')}
           >
@@ -902,7 +931,13 @@ export function CommandPalette({
         </kbd>
       </div>
 
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div
+          ref={listRef}
+          id={listboxId}
+          role="listbox"
+          aria-label={t('palette.title')}
+          className="min-h-0 flex-1 overflow-y-auto p-1.5"
+        >
           {filtered.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
               {t('palette.noMatches', { query })}
@@ -910,14 +945,15 @@ export function CommandPalette({
           ) : (
             filtered.map((item, idx) => {
               const Icon = item.icon;
-              const isSelected = idx === selectedIndex;
+              const isSelected = idx === activeIndex;
               const prevCategory = idx > 0 ? filtered[idx - 1].category : null;
               const showCategory = item.category !== prevCategory;
 
               return (
-                <div key={item.id}>
+                <div key={item.id} role="presentation">
                   {showCategory && (
                     <div
+                      role="presentation"
                       className={`px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
                         idx === 0 ? 'pt-1' : 'pt-2.5'
                       }`}
@@ -927,9 +963,13 @@ export function CommandPalette({
                   )}
                   <button
                     type="button"
+                    id={`${listboxId}-option-${idx}`}
+                    role="option"
+                    aria-selected={isSelected}
                     data-palette-index={idx}
                     data-testid={`command-item-${item.id}`}
                     onMouseEnter={() => setSelectedIndex(idx)}
+                    onFocus={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
                     className={`focus-ring-inset relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
                       isSelected
@@ -1001,8 +1041,17 @@ export function CommandPalette({
               <span>{t('common.close')}</span>
             </span>
           </div>
-          <span className="font-mono-code tabular-nums">
+          <span
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="command-palette-status"
+            className="font-mono-code tabular-nums"
+          >
             {t('palette.commandCount', { count: filtered.length })}
+            {filtered.length === 0 && query.trim() && (
+              <span className="sr-only"> {t('palette.noMatches', { query })}</span>
+            )}
           </span>
         </div>
     </ModalShell>

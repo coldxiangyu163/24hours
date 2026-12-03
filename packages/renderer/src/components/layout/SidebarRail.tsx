@@ -354,6 +354,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     const opener = document.activeElement;
     drawerCloseRef.current?.focus();
     return () => {
+      if (useAppStore.getState().alertsPopoverOpen) return;
       const focused = document.activeElement;
       if (opener instanceof HTMLElement && (focused === document.body || drawer?.contains(focused))) {
         opener.focus();
@@ -1363,6 +1364,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               data-testid="alerts-button"
               aria-haspopup="dialog"
               aria-expanded={alertsPopoverOpen}
+              aria-controls={alertsPopoverOpen ? 'alerts-popover-dialog' : undefined}
               onClick={() => {
                 setAlertsPopoverOpen(!alertsPopoverOpen);
                 closeDrawer();
