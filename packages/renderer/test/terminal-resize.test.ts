@@ -1192,11 +1192,24 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
     view.frame();
     expect(view.sendResize).toHaveBeenCalledTimes(countBeforeHiddenResize);
 
-    // 5. Post-mount explicit pointerdown and false->true isFocused transition claim once
+    // 5. Passive isFocused false->true (without explicitPaneFocus) MUST NOT claim, while explicit focusPane/pointerdown DO claim
+    const prevExplicitFocus = useAppStore.getState().explicitPaneFocus;
     view.render({ isPaneVisible: true, isFocused: false });
     view.frame();
     view.frame();
+    const callsBeforePassiveFocus = view.sendResize.mock.calls.length;
     view.render({ isFocused: true });
+    view.frame();
+    expect(
+      view.sendResize.mock.calls
+        .slice(callsBeforePassiveFocus)
+        .some((args) => Boolean((args[3] as { claim?: boolean } | undefined)?.claim)),
+    ).toBe(false);
+
+    // Explicit focusPane increments explicitPaneFocus -> claims ownership cleanly
+    act(() => {
+      useAppStore.getState().focusPane(paneId, false);
+    });
     view.frame();
     expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
 
@@ -1208,6 +1221,9 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
     view.frame();
     expect(view.sendResize).toHaveBeenCalledTimes(beforePointerDown + 1);
     expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
+    act(() => {
+      useAppStore.setState({ explicitPaneFocus: prevExplicitFocus });
+    });
   } finally {
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth });
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: prevHeight });
@@ -1384,4 +1400,177 @@ it('renders header Fit button when container diverges from authoritative PTY siz
     );
   });
   expect(host.querySelector(`[data-testid="pane-fit-${paneId}"]`)).toBeNull();
+});
+
+it('never claims on passive selectWorkspaceTab switching even when isFocused flips false->true, while claiming on focusPane, jumpToPane, and toggleMaximizePane', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const prevBridge = window.twentyFourHours;
+  window.twentyFourHours = { ...prevBridge, isElectron: true, platform: 'linux' };
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+
+  let frameId = 0;
+  let frameTime = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+    frames.set(++frameId, cb);
+    return frameId;
+  });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+    frames.delete(id);
+  });
+  const flushFrames = (elapsed = 16) =>
+    act(() => {
+      frameTime += elapsed;
+      for (const [id, cb] of [...frames]) {
+        if (frames.delete(id)) cb(frameTime);
+      }
+    });
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+  }));
+  vi.spyOn(Terminal.prototype, 'open').mockImplementation((container) => {
+    Object.defineProperties(container, {
+      offsetWidth: { get: () => 600 },
+      offsetHeight: { get: () => 500 },
+    });
+  });
+  vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockImplementation(() => ({ cols: 72, rows: 35 }));
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    () =>
+      ({ width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect,
+  );
+  const sendResize = vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+  const setPaneVisibility = vi.spyOn(wsClient, 'setPaneVisibility').mockReturnValue(true);
+  vi.spyOn(wsClient, 'subscribePane').mockImplementation(() => () => {});
+
+  const ws: WorkspaceConfig = {
+    id: 'ws-tab-claim',
+    name: 'Tab Switch Claim Test',
+    repoPath: '/tmp/tab-switch-claim',
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    panes: [
+      { id: 'p-main', workspaceId: 'ws-tab-claim', name: 'Main', role: 'dev', adapterId: 'shell', tab: 'Main', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
+      { id: 'p-rev', workspaceId: 'ws-tab-claim', name: 'Review', role: 'review', adapterId: 'shell', tab: 'Review', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 1 },
+    ],
+    patrols: [],
+    autoStartPanes: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const prevState = useAppStore.getState();
+  // Seed pre-existing explicitPaneFocus to prove fresh mount never replays stale signals
+  useAppStore.setState({
+    activeView: 'panes',
+    activeWorkspaceId: ws.id,
+    activeWorkspace: ws,
+    workspaces: [ws],
+    activeWorkspaceTabId: 'group:Main',
+    focusedPaneId: 'p-main',
+    explicitPaneFocus: { paneId: 'p-main', seq: 99 },
+    maximizedPaneId: null,
+    splitComparePaneId: null,
+    changesDrawerOpen: false,
+    panes: ws.panes.map((p, idx) => ({
+      paneId: p.id,
+      workspaceId: ws.id,
+      name: p.name,
+      role: p.role,
+      adapterId: p.adapterId,
+      status: 'idle',
+      statusSource: 'manual',
+      pid: 300 + idx,
+      cwd: ws.repoPath,
+      cols: 45,
+      rows: 29,
+      restartCount: 0,
+      stalled: false,
+    })),
+  });
+
+  disposeFixture = () => {
+    act(() => root.unmount());
+    host.remove();
+    window.twentyFourHours = prevBridge;
+    useAppStore.setState({
+      activeView: prevState.activeView,
+      activeWorkspaceId: prevState.activeWorkspaceId,
+      activeWorkspace: prevState.activeWorkspace,
+      workspaces: prevState.workspaces,
+      activeWorkspaceTabId: prevState.activeWorkspaceTabId,
+      focusedPaneId: prevState.focusedPaneId,
+      explicitPaneFocus: prevState.explicitPaneFocus,
+      maximizedPaneId: prevState.maximizedPaneId,
+      panes: prevState.panes,
+    });
+  };
+
+  act(() => root.render(createElement(PanesView, { isVisible: true })));
+  flushFrames();
+  flushFrames();
+  flushFrames(160);
+  expect(sendResize.mock.calls).toEqual([['p-main', 72, 35]]);
+
+  // Switch Review -> Main via real selectWorkspaceTab (flips focusedPaneId & isFocused false->true on p-main): ZERO claim
+  act(() => {
+    useAppStore.getState().selectWorkspaceTab('group:Review');
+  });
+  flushFrames();
+  flushFrames();
+  flushFrames(160);
+  expect(useAppStore.getState().focusedPaneId).toBe('p-rev');
+
+  act(() => {
+    useAppStore.getState().selectWorkspaceTab('group:Main');
+  });
+  flushFrames();
+  flushFrames();
+  flushFrames(160);
+  expect(useAppStore.getState().focusedPaneId).toBe('p-main');
+  expect(
+    sendResize.mock.calls.some((args) => Boolean((args[3] as { claim?: boolean } | undefined)?.claim)),
+  ).toBe(false);
+  expect(
+    setPaneVisibility.mock.calls.some(
+      (args) => Boolean((args[2] as { claim?: boolean } | undefined)?.claim),
+    ),
+  ).toBe(false);
+
+  // Explicit focusPane, jumpToPane, and toggleMaximizePane DO emit claim: true
+  sendResize.mockClear();
+  act(() => {
+    useAppStore.getState().focusPane('p-main', false);
+  });
+  flushFrames();
+  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
+
+  sendResize.mockClear();
+  act(() => {
+    useAppStore.getState().jumpToPane('p-main');
+  });
+  flushFrames();
+  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
+
+  sendResize.mockClear();
+  act(() => {
+    useAppStore.getState().toggleMaximizePane('p-main');
+  });
+  flushFrames();
+  flushFrames();
+  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
 });

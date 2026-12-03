@@ -230,10 +230,6 @@ export function TerminalView({
     paneId,
     seq: fitClaimRequestSeq,
   });
-  const prevFocusContextRef = useRef<{ paneId: string; isFocused: boolean }>({
-    paneId,
-    isFocused,
-  });
   const gridOverflowsRef = useRef<boolean>(false);
   const outerPinnedToBottomRef = useRef<boolean>(true);
   const dragDepthRef = useRef<number>(0);
@@ -252,6 +248,11 @@ export function TerminalView({
   const themePreset = useAppStore((s) => s.themePreset);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
   const terminalRenderer = useAppStore((s) => s.terminalRenderer ?? DEFAULT_TERMINAL_RENDERER);
+  const explicitPaneFocus = useAppStore((s) => s.explicitPaneFocus);
+  const prevExplicitFocusSeqRef = useRef<{ paneId: string; seq: number }>({
+    paneId,
+    seq: explicitPaneFocus?.seq ?? 0,
+  });
   const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
   const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
@@ -1275,19 +1276,35 @@ export function TerminalView({
     }
   }, [paneId, fitClaimRequestSeq]);
 
-  // Focus terminal when focused externally (e.g. clicking top status pill or switching panes).
+  // Claim ownership ONLY on explicit pane focus actions (focusPane / jumpToPane / toggleMaximizePane),
+  // never on passive workspace tab switches (selectWorkspaceTab) or mount/history replay.
   useEffect(() => {
-    const prev = prevFocusContextRef.current;
-    const transitionedToFocused = prev.paneId === paneId && !prev.isFocused && isFocused;
-    prevFocusContextRef.current = { paneId, isFocused };
-    if (isFocused && isPaneVisible && termRef.current && !searchOpen) {
-      termRef.current.focus();
-      if (transitionedToFocused && hasSubscribedRef.current && effectivelyVisibleRef.current) {
-        pendingClaimRef.current = true;
-      }
+    const currentSeq = explicitPaneFocus?.seq ?? 0;
+    const prev = prevExplicitFocusSeqRef.current;
+    const triggered =
+      prev.paneId === paneId &&
+      explicitPaneFocus !== null &&
+      explicitPaneFocus.paneId === paneId &&
+      currentSeq > prev.seq;
+    prevExplicitFocusSeqRef.current = { paneId, seq: currentSeq };
+    if (
+      triggered &&
+      hasSubscribedRef.current &&
+      effectivelyVisibleRef.current &&
+      !isLayoutDraggingRef.current
+    ) {
+      pendingClaimRef.current = true;
       scheduleFitRef.current?.();
     }
-  }, [paneId, isFocused, isPaneVisible, searchOpen]);
+  }, [paneId, explicitPaneFocus]);
+
+  // Passive focus & local fit when terminal receives focus (e.g. tab switches or shortcuts).
+  useEffect(() => {
+    if (isFocused && isPaneVisible && termRef.current && !searchOpen) {
+      termRef.current.focus();
+      scheduleFitRef.current?.();
+    }
+  }, [isFocused, isPaneVisible, searchOpen]);
 
   useEffect(() => {
     const container = containerRef.current;
