@@ -86,6 +86,7 @@ export const PATROLS_EN = {
     'Output matched immediately prior check — deduplicated so 0 LLM tokens were spent.',
   'patrols.runs.noOutputDiff': 'No output diff',
   'patrols.runs.inspectAria': 'Inspect output for {name}',
+  'patrols.runs.inspectRowAria': 'Inspect {name} run ({outcome}, {time})',
   'patrols.runs.inspectOutputTitle': 'Inspect run output',
   'patrols.runs.inspectDetailsTitle': 'Inspect run details (no output diff)',
   'patrols.runs.openTask': 'Task #{seq}',
@@ -188,4 +189,13 @@ export const PATROLS_EN = {
   'patrols.modal.saving': 'Saving…',
   'patrols.modal.savePatrol': 'Save Patrol',
   'patrols.modal.createPatrol': 'Create Patrol',
+  'patrols.modal.discardDialog.keepEditing': 'Keep editing',
+  'patrols.modal.discardCloseDialog.title': 'Discard unsaved patrol changes?',
+  'patrols.modal.discardCloseDialog.desc':
+    'You have edited this patrol form. Closing now will discard your unsaved changes.',
+  'patrols.modal.discardCloseDialog.confirm': 'Discard & close',
+  'patrols.modal.discardPresetDialog.title': 'Replace edits with preset?',
+  'patrols.modal.discardPresetDialog.desc':
+    'Switching to “{preset}” will overwrite your manual changes in this patrol form.',
+  'patrols.modal.discardPresetDialog.confirm': 'Discard & apply preset',
 } as const;

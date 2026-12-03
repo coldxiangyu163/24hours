@@ -366,6 +366,8 @@ export type GitChangeFileStatus =
   | 'untracked'
   | 'conflicted';
 
+export type GitChangePreviewTruncatedReason = 'line_limit' | 'size_limit';
+
 export interface WorkspaceGitChangeFile {
   path: string;
   oldPath?: string;
@@ -378,6 +380,12 @@ export interface WorkspaceGitChangeFile {
   deletions: number;
   isBinary: boolean;
   hunks?: DiffHunk[];
+  previewTruncated?: boolean;
+  previewTruncatedReason?: GitChangePreviewTruncatedReason;
+  previewLines?: number;
+  totalLines?: number;
+  previewByteLimit?: number;
+  fileSizeBytes?: number;
 }
 
 export interface WorkspaceGitChangesResponse {
@@ -488,6 +496,7 @@ export interface WorkspaceFileContentQuery {
   path: string;
   paneId?: string;
   maxBytes?: number;
+  offsetBytes?: number;
 }
 
 export interface WorkspaceFileContentResponse {
@@ -501,6 +510,8 @@ export interface WorkspaceFileContentResponse {
   isBinary: boolean;
   content: string | null;
   truncated: boolean;
+  offsetBytes?: number;
+  nextOffsetBytes?: number;
   lineCount?: number;
   generatedAt: string;
 }
@@ -536,6 +547,7 @@ export interface WorkspaceSnapshotResponse {
   panes: PaneRuntimeState[];
   tasks: Task[];
   handoffs: HandoffEvent[];
+  handoffTotal?: number;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   alerts: Alert[];
@@ -730,6 +742,8 @@ export interface CreateHandoffResponse {
 
 export interface ListHandoffsResponse {
   handoffs: HandoffEvent[];
+  total?: number;
+  hasMore?: boolean;
 }
 
 export interface VerifyTaskResponse {

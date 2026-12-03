@@ -515,6 +515,7 @@ export async function startDaemonServer(
       type: 'handoff:created',
       workspaceId,
       handoff,
+      total: store.countHandoffs(workspaceId),
       ts: new Date().toISOString(),
     });
   };
@@ -1085,6 +1086,7 @@ export async function startDaemonServer(
               includeArchived: url.searchParams.get('includeArchived') === 'true',
             }),
             handoffs: store.listHandoffs(workspaceId, { limit: 100 }),
+            handoffTotal: store.countHandoffs(workspaceId),
             patrols: store.listPatrols(workspaceId),
             recentPatrolRuns: store.listPatrolRuns(workspaceId, 50),
             alerts: store.listAlerts(workspaceId, { limit: 100 }),
@@ -1378,8 +1380,16 @@ export async function startDaemonServer(
           }
           return;
         }
+        const rawOffsetBytes = url.searchParams.get('offsetBytes');
+        const offsetBytes =
+          rawOffsetBytes !== null && rawOffsetBytes !== '' ? Number(rawOffsetBytes) : undefined;
         const response = isFileContent
-          ? await readWorkspaceFileContent(scope, path, Number(url.searchParams.get('maxBytes')))
+          ? await readWorkspaceFileContent(
+              scope,
+              path,
+              Number(url.searchParams.get('maxBytes')),
+              offsetBytes,
+            )
           : await listWorkspaceFiles(scope, path, Number(url.searchParams.get('maxEntries')));
         sendJson(res, 200, response, corsHeaders);
         return;
@@ -1969,11 +1979,29 @@ export async function startDaemonServer(
         const rawTaskId = url.searchParams.get('taskId') ?? undefined;
         const taskId = rawTaskId ? (store.resolveTask(workspaceId, rawTaskId)?.id ?? rawTaskId) : undefined;
         const limitParam = url.searchParams.get('limit');
-        const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+        const parsedLimit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+        const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
+        const beforeId = url.searchParams.get('beforeId')?.trim() || undefined;
+        const total = store.countHandoffs(workspaceId, { taskId });
+        if (beforeId) {
+          const rows = store.listHandoffs(workspaceId, { taskId, limit: limit + 1, beforeId });
+          const hasMore = rows.length > limit;
+          sendJson(
+            res,
+            200,
+            { handoffs: hasMore ? rows.slice(0, limit) : rows, total, hasMore },
+            corsHeaders,
+          );
+          return;
+        }
+        const offsetParam = url.searchParams.get('offset');
+        const parsedOffset = offsetParam ? Number.parseInt(offsetParam, 10) : 0;
+        const offset = Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
+        const handoffs = store.listHandoffs(workspaceId, { taskId, limit, offset });
         sendJson(
           res,
           200,
-          { handoffs: store.listHandoffs(workspaceId, { taskId, limit }) },
+          { handoffs, total, hasMore: offset + handoffs.length < total },
           corsHeaders,
         );
         return;

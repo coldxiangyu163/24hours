@@ -23,6 +23,15 @@ const FOCUSABLE_SELECTOR = [
 
 const overlayStack: OverlayStackEntry[] = [];
 let windowListenerAttached = false;
+let windowImeComposing = false;
+
+function onWindowCompositionStart(): void {
+  windowImeComposing = true;
+}
+
+function onWindowCompositionEnd(): void {
+  windowImeComposing = false;
+}
 
 function isElementVisible(el: HTMLElement): boolean {
   return el.checkVisibility?.({ visibilityProperty: true }) !== false;
@@ -97,7 +106,7 @@ export function trapFocusWithin(
 
 function onWindowKeyDown(event: KeyboardEvent): void {
   if (overlayStack.length === 0) return;
-  if (isImeComposingEvent(event)) return;
+  if (isImeComposingEvent(event) || windowImeComposing) return;
 
   const top = overlayStack[overlayStack.length - 1]!;
 
@@ -124,9 +133,14 @@ function syncWindowListener(): void {
   if (typeof window === 'undefined') return;
   if (overlayStack.length > 0 && !windowListenerAttached) {
     window.addEventListener('keydown', onWindowKeyDown);
+    window.addEventListener('compositionstart', onWindowCompositionStart, true);
+    window.addEventListener('compositionend', onWindowCompositionEnd, true);
     windowListenerAttached = true;
   } else if (overlayStack.length === 0 && windowListenerAttached) {
     window.removeEventListener('keydown', onWindowKeyDown);
+    window.removeEventListener('compositionstart', onWindowCompositionStart, true);
+    window.removeEventListener('compositionend', onWindowCompositionEnd, true);
+    windowImeComposing = false;
     windowListenerAttached = false;
   }
 }

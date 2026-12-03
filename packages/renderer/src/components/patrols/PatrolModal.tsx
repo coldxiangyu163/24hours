@@ -22,11 +22,43 @@ import { useAppStore } from '../../store/appStore';
 import { formatInterval, formatPaneWithRole, getPatrolKindLabel } from '../../utils/format';
 import { ModalShell } from '../common/ModalShell';
 import { Switch } from '../common/Switch';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
 
 interface PatrolModalProps {
   open: boolean;
   editingPatrol?: PatrolConfig | null;
+  focusPresetsInitially?: boolean;
   onClose: () => void;
+}
+
+interface PatrolFormSnapshot {
+  name: string;
+  kind: PatrolKind;
+  intervalInput: string;
+  dedupInput: string;
+  command: string;
+  url: string;
+  targetPaneId: string;
+  createTaskOnTrigger: boolean;
+  wakePaneOnTrigger: boolean;
+  promptTemplate: string;
+  enabled: boolean;
+}
+
+function arePatrolSnapshotsEqual(a: PatrolFormSnapshot, b: PatrolFormSnapshot): boolean {
+  return (
+    a.name === b.name &&
+    a.kind === b.kind &&
+    a.intervalInput === b.intervalInput &&
+    a.dedupInput === b.dedupInput &&
+    a.command === b.command &&
+    a.url === b.url &&
+    a.targetPaneId === b.targetPaneId &&
+    a.createTaskOnTrigger === b.createTaskOnTrigger &&
+    a.wakePaneOnTrigger === b.wakePaneOnTrigger &&
+    a.promptTemplate === b.promptTemplate &&
+    a.enabled === b.enabled
+  );
 }
 
 const PATROL_KINDS: PatrolKind[] = ['command', 'http_poll', 'git_status', 'issue_poll'];
@@ -100,7 +132,12 @@ const STARTER_PRESETS: StarterPreset[] = [
   },
 ];
 
-export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) {
+export function PatrolModal({
+  open,
+  editingPatrol,
+  focusPresetsInitially = false,
+  onClose,
+}: PatrolModalProps) {
   const workspace = useAppStore((s) => s.activeWorkspace);
   if (!open || !workspace || (editingPatrol && editingPatrol.workspaceId !== workspace.id)) return null;
   return (
@@ -108,13 +145,17 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
       key={`${workspace.id}/${editingPatrol?.id ?? 'new'}`}
       workspace={workspace}
       editingPatrol={editingPatrol}
+      focusPresetsInitially={focusPresetsInitially}
       onClose={onClose}
     />
   );
 }
 
 function PatrolForm({
-  workspace, editingPatrol, onClose,
+  workspace,
+  editingPatrol,
+  focusPresetsInitially = false,
+  onClose,
 }: Omit<PatrolModalProps, 'open'> & { workspace: WorkspaceConfig }) {
   const { locale, t } = useI18n();
   const createPatrol = useAppStore((s) => s.createPatrol);
@@ -124,6 +165,23 @@ function PatrolForm({
   const panes = workspace.panes;
   const advisor = panes.find((pane) => pane.role === 'advisor');
   const defaultTarget = advisor?.id ?? panes[0]?.id ?? '';
+  const initialTargetPaneId = editingPatrol ? editingPatrol.targetPaneId ?? '' : defaultTarget;
+  const initialSelectedTarget = panes.some((pane) => pane.id === initialTargetPaneId)
+    ? initialTargetPaneId
+    : '';
+  const [baselineSnapshot, setBaselineSnapshot] = useState<PatrolFormSnapshot>(() => ({
+    name: editingPatrol?.name ?? '',
+    kind: editingPatrol?.kind ?? 'command',
+    intervalInput: String(editingPatrol?.intervalSeconds ?? 300),
+    dedupInput: String(editingPatrol?.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS),
+    command: editingPatrol?.command ?? '',
+    url: editingPatrol?.url ?? '',
+    targetPaneId: initialSelectedTarget,
+    createTaskOnTrigger: editingPatrol?.createTaskOnTrigger ?? true,
+    wakePaneOnTrigger: editingPatrol?.wakePaneOnTrigger ?? true,
+    promptTemplate: editingPatrol?.promptTemplate ?? '',
+    enabled: editingPatrol?.enabled ?? true,
+  }));
 
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [name, setName] = useState(editingPatrol?.name ?? '');
@@ -132,7 +190,7 @@ function PatrolForm({
   const [dedupInput, setDedupInput] = useState(String(editingPatrol?.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS));
   const [command, setCommand] = useState(editingPatrol?.command ?? '');
   const [url, setUrl] = useState(editingPatrol?.url ?? '');
-  const [targetPaneId, setTargetPaneId] = useState(editingPatrol ? editingPatrol.targetPaneId ?? '' : defaultTarget);
+  const [targetPaneId, setTargetPaneId] = useState(initialTargetPaneId);
   const [createTaskOnTrigger, setCreateTaskOnTrigger] = useState(editingPatrol?.createTaskOnTrigger ?? true);
   const [wakePaneOnTrigger, setWakePaneOnTrigger] = useState(editingPatrol?.wakePaneOnTrigger ?? true);
   const [promptTemplate, setPromptTemplate] = useState(editingPatrol?.promptTemplate ?? '');
@@ -140,11 +198,31 @@ function PatrolForm({
   const [validationError, setValidationError] = useState<{ field?: string; message: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [pendingDiscard, setPendingDiscard] = useState<
+    | { kind: 'close' }
+    | { kind: 'preset'; presetId: string }
+    | null
+  >(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const firstPresetRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const intervalSeconds = Number(intervalInput);
   const dedupWindowSeconds = Number(dedupInput);
   const selectedTarget = panes.some((pane) => pane.id === targetPaneId) ? targetPaneId : '';
+  const currentSnapshot: PatrolFormSnapshot = {
+    name,
+    kind,
+    intervalInput,
+    dedupInput,
+    command,
+    url,
+    targetPaneId: selectedTarget,
+    createTaskOnTrigger,
+    wakePaneOnTrigger,
+    promptTemplate,
+    enabled,
+  };
+  const hasManualEdits = !arePatrolSnapshotsEqual(currentSnapshot, baselineSnapshot);
 
   useEffect(() => {
     if (!validationError?.field) return;
@@ -164,19 +242,61 @@ function PatrolForm({
     };
   };
 
-  const applyPreset = (presetId: string) => {
+  const applyPresetNow = (presetId: string) => {
     const preset = STARTER_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
+    const nextName = t(preset.labelKey);
+    const nextInterval = String(preset.intervalSeconds);
+    const nextCommand = preset.command ?? '';
+    const nextUrl = preset.url ?? '';
+    const nextPrompt = t(preset.promptKey);
     setSelectedPresetId(preset.id);
     setValidationError(null);
-    setName(t(preset.labelKey));
+    setName(nextName);
     setKind(preset.kind);
-    setIntervalInput(String(preset.intervalSeconds));
-    setCommand(preset.command ?? '');
-    setUrl(preset.url ?? '');
+    setIntervalInput(nextInterval);
+    setCommand(nextCommand);
+    setUrl(nextUrl);
     setCreateTaskOnTrigger(preset.createTaskOnTrigger);
     setWakePaneOnTrigger(preset.wakePaneOnTrigger);
-    setPromptTemplate(t(preset.promptKey));
+    setPromptTemplate(nextPrompt);
+    setBaselineSnapshot({
+      name: nextName,
+      kind: preset.kind,
+      intervalInput: nextInterval,
+      dedupInput,
+      command: nextCommand,
+      url: nextUrl,
+      targetPaneId: selectedTarget,
+      createTaskOnTrigger: preset.createTaskOnTrigger,
+      wakePaneOnTrigger: preset.wakePaneOnTrigger,
+      promptTemplate: nextPrompt,
+      enabled,
+    });
+  };
+
+  const handleSelectPreset = (presetId: string) => {
+    if (submitting) return;
+    if (hasManualEdits) {
+      setPendingDiscard({ kind: 'preset', presetId });
+      return;
+    }
+    applyPresetNow(presetId);
+  };
+
+  const handleBeforeClose = () => {
+    if (submitting) return false;
+    if (hasManualEdits) {
+      setPendingDiscard({ kind: 'close' });
+      return false;
+    }
+    return true;
+  };
+
+  const requestCloseForm = () => {
+    if (handleBeforeClose()) {
+      onClose();
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -271,18 +391,28 @@ function PatrolForm({
         : formatInterval(dedupWindowSeconds)
       : '—';
 
+  const pendingPresetLabel =
+    pendingDiscard?.kind === 'preset'
+      ? (() => {
+          const target = STARTER_PRESETS.find((p) => p.id === pendingDiscard.presetId);
+          return target ? t(target.labelKey) : '';
+        })()
+      : '';
+
   return (
-    <ModalShell
-      open
-      ariaBusy={submitting}
-      onClose={onClose}
-      closeDisabled={submitting}
-      initialFocusRef={nameInputRef}
-      testId="patrol-modal"
-      ariaLabelledBy="patrol-modal-title"
-      backdropClassName="z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-      panelClassName="@container flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
-    >
+    <>
+      <ModalShell
+        open
+        ariaBusy={submitting}
+        onClose={onClose}
+        onBeforeClose={handleBeforeClose}
+        closeDisabled={submitting}
+        initialFocusRef={focusPresetsInitially && !editingPatrol ? firstPresetRef : nameInputRef}
+        testId="patrol-modal"
+        ariaLabelledBy="patrol-modal-title"
+        backdropClassName="z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+        panelClassName="@container flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
+      >
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
         <div className="flex min-w-0 items-center gap-2">
@@ -297,7 +427,7 @@ function PatrolForm({
         <button
           type="button"
           disabled={submitting}
-          onClick={onClose}
+          onClick={requestCloseForm}
           aria-label={t('patrols.modal.closeAria')}
           className="focus-ring shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
         >
@@ -315,16 +445,17 @@ function PatrolForm({
                 <span>{t('patrols.modal.starterPresets')}</span>
               </div>
               <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2">
-                {STARTER_PRESETS.map((preset) => {
+                {STARTER_PRESETS.map((preset, index) => {
                   const Icon = preset.icon;
                   const isSelected = selectedPresetId === preset.id;
                   return (
                     <button
                       key={preset.id}
+                      ref={index === 0 ? firstPresetRef : undefined}
                       type="button"
                       data-testid={`patrol-preset-${preset.id}`}
                       aria-pressed={isSelected}
-                      onClick={() => applyPreset(preset.id)}
+                      onClick={() => handleSelectPreset(preset.id)}
                       className={`focus-ring group flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition ${
                         isSelected
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
@@ -751,8 +882,9 @@ function PatrolForm({
           <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
+              data-testid="patrol-cancel-button"
               disabled={submitting}
-              onClick={onClose}
+              onClick={requestCloseForm}
               className="focus-ring inline-flex h-8 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               {t('patrols.modal.cancel')}
@@ -775,6 +907,39 @@ function PatrolForm({
           </div>
         </div>
       </form>
-    </ModalShell>
+      </ModalShell>
+
+      <ConfirmDialog
+        open={pendingDiscard !== null}
+        manageFocus
+        title={
+          pendingDiscard?.kind === 'preset'
+            ? t('patrols.modal.discardPresetDialog.title')
+            : t('patrols.modal.discardCloseDialog.title')
+        }
+        description={
+          pendingDiscard?.kind === 'preset'
+            ? t('patrols.modal.discardPresetDialog.desc', { preset: pendingPresetLabel })
+            : t('patrols.modal.discardCloseDialog.desc')
+        }
+        confirmLabel={
+          pendingDiscard?.kind === 'preset'
+            ? t('patrols.modal.discardPresetDialog.confirm')
+            : t('patrols.modal.discardCloseDialog.confirm')
+        }
+        cancelLabel={t('patrols.modal.discardDialog.keepEditing')}
+        onConfirm={() => {
+          const action = pendingDiscard;
+          setPendingDiscard(null);
+          if (!action) return;
+          if (action.kind === 'close') {
+            onClose();
+          } else {
+            applyPresetNow(action.presetId);
+          }
+        }}
+        onCancel={() => setPendingDiscard(null)}
+      />
+    </>
   );
 }

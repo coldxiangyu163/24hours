@@ -744,4 +744,169 @@ describe('workspace file HTTP routes', () => {
       }
     }
   });
+
+  it('supports bounded offsetBytes continuation across UTF-8 & CRLF boundaries up to EOF while keeping path safety', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const outsideRoot = mkdtempSync(join(tmpdir(), '24hf-out-'));
+    fixtures.push(outsideRoot);
+    writeFileSync(join(outsideRoot, 'secret.txt'), 'OUTSIDE_OFFSET_SECRET\n', 'utf8');
+
+    // Build a ~165 KiB untracked text file with multibyte UTF-8 characters straddling 128 KiB and a distinct EOF marker
+    const prefix = 'a'.repeat(131_070); // byte 131070..131072 splits 3-byte '汉' across 131072!
+    const middle = '汉\r\n' + '中文日志行-0123456789\r\n'.repeat(1050);
+    const tailMarker = 'EOF_MARKER_165KB_COMPLETE\n';
+    const fullContent = prefix + middle + tailMarker;
+    const totalBytes = Buffer.byteLength(fullContent, 'utf8');
+    expect(totalBytes).toBeGreaterThan(160_000);
+    writeFileSync(join(repoPath, 'large-untracked.log'), fullContent, 'utf8');
+
+    const chunk1 = await read(daemon, workspace.id, {
+      path: 'large-untracked.log',
+      maxBytes: String(128 * 1024),
+    });
+    expect(chunk1.isBinary).toBe(false);
+    expect(chunk1.truncated).toBe(true);
+    expect(chunk1.sizeBytes).toBe(totalBytes);
+    expect(chunk1.offsetBytes).toBe(0);
+    expect(chunk1.nextOffsetBytes).toBe(131_070);
+    expect(chunk1.content).not.toContain('EOF_MARKER_165KB_COMPLETE');
+
+    const chunk2 = await read(daemon, workspace.id, {
+      path: 'large-untracked.log',
+      maxBytes: String(256 * 1024),
+      offsetBytes: String(chunk1.nextOffsetBytes),
+    });
+    expect(chunk2.isBinary).toBe(false);
+    expect(chunk2.truncated).toBe(false);
+    expect(chunk2.offsetBytes).toBe(131_070);
+    expect(chunk2.nextOffsetBytes).toBe(totalBytes);
+    expect(chunk2.content).toContain('EOF_MARKER_165KB_COMPLETE');
+    expect((chunk1.content ?? '') + (chunk2.content ?? '')).toBe(fullContent);
+
+    // Path traversal & escaping symlink remain blocked even with offsetBytes
+    await expectError(
+      get(daemon, API_ROUTES.workspaceFileContent(workspace.id), {
+        path: '../secret.txt',
+        offsetBytes: '0',
+        maxBytes: '1024',
+      }),
+      400,
+      'INVALID_PATH',
+    );
+    if (process.platform !== 'win32') {
+      symlinkSync(join(outsideRoot, 'secret.txt'), join(repoPath, 'escape-offset-link.txt'));
+      await expectError(
+        get(daemon, API_ROUTES.workspaceFileContent(workspace.id), {
+          path: 'escape-offset-link.txt',
+          offsetBytes: '0',
+          maxBytes: '1024',
+        }),
+        403,
+        'PATH_OUTSIDE_WORKSPACE',
+      );
+    }
+  });
+
+  it('reconstructs >128 KiB UTF-8 BOM files bit-for-bit across multibyte Chinese, embedded FEFF, and CRLF chunk seams', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    const limit = 128 * 1024; // 131,072
+
+    // Case A: UTF-8 BOM at offset 0 + 3-byte Chinese '汉' straddling 128 KiB (bytes 131071..131073)
+    // plus an embedded U+FEFF right after '汉' and another U+FEFF at a continuation chunk start.
+    const caseABuf = Buffer.concat([
+      bom,
+      Buffer.from('a'.repeat(limit - 4), 'utf8'), // total 131,071 bytes before '汉'
+      Buffer.from('汉\uFEFF中文CSV,字段二\r\n', 'utf8'),
+      Buffer.from('行记录,测试数据-0123456789\r\n'.repeat(1_200), 'utf8'),
+      Buffer.from('BOM_MULTIBYTE_EOF_OK\r\n', 'utf8'),
+    ]);
+    writeFileSync(join(repoPath, 'bom-multibyte.csv'), caseABuf);
+
+    const chunkA1 = await read(daemon, workspace.id, {
+      path: 'bom-multibyte.csv',
+      maxBytes: String(limit),
+    });
+    expect(chunkA1.isBinary).toBe(false);
+    expect(chunkA1.truncated).toBe(true);
+    expect(chunkA1.offsetBytes).toBe(0);
+    // Exact byte alignment: 3 (BOM) + (131072 - 4) = 131,071 — NOT 131,074!
+    expect(chunkA1.nextOffsetBytes).toBe(limit - 1);
+    expect(chunkA1.content?.startsWith('\uFEFF')).toBe(true);
+
+    const chunkA2 = await read(daemon, workspace.id, {
+      path: 'bom-multibyte.csv',
+      maxBytes: String(256 * 1024),
+      offsetBytes: String(chunkA1.nextOffsetBytes),
+    });
+    expect(chunkA2.isBinary).toBe(false);
+    expect(chunkA2.truncated).toBe(false);
+    expect(chunkA2.offsetBytes).toBe(limit - 1);
+    expect(chunkA2.nextOffsetBytes).toBe(caseABuf.length);
+    expect(chunkA2.content?.startsWith('汉\uFEFF中文CSV,字段二\r\n')).toBe(true);
+    expect(chunkA2.content).toContain('BOM_MULTIBYTE_EOF_OK');
+    expect(Buffer.from((chunkA1.content ?? '') + (chunkA2.content ?? ''), 'utf8').equals(caseABuf)).toBe(true);
+
+    // Case B: UTF-8 BOM at offset 0 + CRLF (\r at byte 131071, \n at byte 131072)
+    // plus continuation chunk starting directly with U+FEFF after CRLF.
+    const caseBBuf = Buffer.concat([
+      bom,
+      Buffer.from('b'.repeat(limit - 4), 'utf8'), // bytes 0..131070 (131,071 bytes)
+      Buffer.from('\r\n\uFEFF后续中文段\r\n', 'utf8'), // \r at 131071, \n at 131072
+      Buffer.from('CRLF_LINE_PAYLOAD_中文\r\n'.repeat(1_000), 'utf8'),
+      Buffer.from('BOM_CRLF_EOF_OK\r\n', 'utf8'),
+    ]);
+    writeFileSync(join(repoPath, 'bom-crlf.csv'), caseBBuf);
+
+    const chunkB1 = await read(daemon, workspace.id, {
+      path: 'bom-crlf.csv',
+      maxBytes: String(limit),
+    });
+    expect(chunkB1.isBinary).toBe(false);
+    expect(chunkB1.truncated).toBe(true);
+    expect(chunkB1.nextOffsetBytes).toBe(limit - 1);
+    expect(chunkB1.content?.endsWith('\r')).toBe(false);
+
+    const chunkB2 = await read(daemon, workspace.id, {
+      path: 'bom-crlf.csv',
+      maxBytes: String(256 * 1024),
+      offsetBytes: String(chunkB1.nextOffsetBytes),
+    });
+    expect(chunkB2.isBinary).toBe(false);
+    expect(chunkB2.truncated).toBe(false);
+    expect(chunkB2.content?.startsWith('\r\n\uFEFF后续中文段\r\n')).toBe(true);
+    expect(Buffer.from((chunkB1.content ?? '') + (chunkB2.content ?? ''), 'utf8').equals(caseBBuf)).toBe(true);
+
+    // Case C: Multi-chunk (>300 KiB) BOM CSV loop with U+FEFF at exact continuation boundary (offset 131072)
+    const caseCBuf = Buffer.concat([
+      bom,
+      Buffer.from('c'.repeat(limit - 3), 'utf8'), // exact 131,072 bytes
+      bom, // starts continuation chunk at offset 131,072 — must NOT be stripped by TextDecoder!
+      Buffer.from('第二块开头含FEFF与中文\r\n'.repeat(6_000), 'utf8'),
+      Buffer.from('BOM_MULTI_CHUNK_EOF_OK\r\n', 'utf8'),
+    ]);
+    writeFileSync(join(repoPath, 'bom-multi-seam.csv'), caseCBuf);
+
+    let cursor = 0;
+    let assembled = '';
+    let chunks = 0;
+    while (true) {
+      const part = await read(daemon, workspace.id, {
+        path: 'bom-multi-seam.csv',
+        maxBytes: String(limit),
+        ...(cursor > 0 ? { offsetBytes: String(cursor) } : {}),
+      });
+      expect(part.isBinary).toBe(false);
+      expect(part.content).not.toBeNull();
+      expect(part.nextOffsetBytes).toBeGreaterThan(cursor);
+      assembled += part.content ?? '';
+      cursor = part.nextOffsetBytes!;
+      chunks++;
+      if (!part.truncated) break;
+      expect(chunks).toBeLessThan(10);
+    }
+    expect(chunks).toBeGreaterThanOrEqual(3);
+    expect(cursor).toBe(caseCBuf.length);
+    expect(Buffer.from(assembled, 'utf8').equals(caseCBuf)).toBe(true);
+  });
 });

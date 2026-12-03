@@ -107,7 +107,9 @@ function removeFileEntry<T>(entries: Record<string, T>, path: string): Record<st
 }
 
 function needsFilePreview(file: WorkspaceGitChangeFile, truncated: boolean): boolean {
-  return !file.isBinary && (truncated || !file.hunks?.length);
+  if (file.isBinary) return false;
+  if (file.previewTruncatedReason === 'size_limit') return false;
+  return truncated || !file.hunks?.length;
 }
 
 const COMPANION_TABS = [
@@ -161,6 +163,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
   const [fileTruncated, setFileTruncated] = useState<Record<string, boolean>>({});
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
   const [wrapLines, setWrapLines] = useState(false);
+  const [pendingFileOpen, setPendingFileOpen] = useState<{ path: string; scope: string; seq: number } | null>(null);
   const [taskChoice, setTaskChoice] = useState<{ taskId: string; paneId?: string } | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [isOverlayViewport, setIsOverlayViewport] = useState<boolean>(() =>
@@ -857,6 +860,14 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                   fileTruncated={fileTruncated}
                   onRetryFile={(file) => void fetchSingleFileDetail(file.path)}
                   onToggleFile={(file) => void toggleFileExpand(file)}
+                  onOpenFile={(file) => {
+                    setPendingFileOpen((prev) => ({
+                      path: file.path,
+                      scope: changesScope,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }));
+                    openCompanionDrawer('files');
+                  }}
                   testIdPrefix="changes-file"
                   showStagedTag
                   wrapLines={wrapLines}
@@ -872,6 +883,14 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
             paneId={paneId}
             paneName={focusedConfig?.name}
             contextPath={contextPath}
+            initialFileOpen={
+              pendingFileOpen && pendingFileOpen.scope === changesScope
+                ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
+                : null
+            }
+            onInitialFileOpenConsumed={(seq) => {
+              setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
+            }}
           />
         </div>
       ) : activeTab === 'commits' ? (

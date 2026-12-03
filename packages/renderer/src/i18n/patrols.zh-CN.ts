@@ -86,6 +86,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.runs.dedupTooltip': '与上次检查输出一致 — 已自动去重，零 Token 消耗。',
   'patrols.runs.noOutputDiff': '无输出变化',
   'patrols.runs.inspectAria': '查看 {name} 的运行输出',
+  'patrols.runs.inspectRowAria': '查看 {name} 的运行详情（{outcome}，{time}）',
   'patrols.runs.inspectOutputTitle': '查看运行输出',
   'patrols.runs.inspectDetailsTitle': '查看运行详情（无输出变化）',
   'patrols.runs.openTask': '任务 #{seq}',
@@ -182,4 +183,13 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.modal.saving': '保存中…',
   'patrols.modal.savePatrol': '保存巡检',
   'patrols.modal.createPatrol': '创建巡检',
+  'patrols.modal.discardDialog.keepEditing': '继续编辑',
+  'patrols.modal.discardCloseDialog.title': '放弃未保存的巡检修改？',
+  'patrols.modal.discardCloseDialog.desc':
+    '当前巡检表单包含手动修改，直接关闭将丢失已输入内容。',
+  'patrols.modal.discardCloseDialog.confirm': '放弃并关闭',
+  'patrols.modal.discardPresetDialog.title': '放弃修改并切换预设？',
+  'patrols.modal.discardPresetDialog.desc':
+    '切换到“{preset}”会覆盖你当前在表单中的手动修改。',
+  'patrols.modal.discardPresetDialog.confirm': '放弃并切换预设',
 };

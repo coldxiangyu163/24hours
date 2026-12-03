@@ -128,6 +128,7 @@ export interface WsHandoffCreatedEvent {
   type: 'handoff:created';
   workspaceId: string;
   handoff: HandoffEvent;
+  total?: number;
   ts: string;
 }
 
