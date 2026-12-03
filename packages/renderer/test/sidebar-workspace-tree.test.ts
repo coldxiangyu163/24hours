@@ -270,4 +270,126 @@ describe('sidebar workspace tree', () => {
     expect(item('workspace-option-beta').getAttribute('aria-label')).toContain('1/1 active');
     expect(item('live-agent-beta-dev').textContent).toContain('Working');
   });
+
+  it('keeps fixed right-column status+duration semantics and shows #seq, statusDetail summary, and full tooltip', () => {
+    const now = Date.now();
+    const alphaWithReview: WorkspaceConfig = {
+      ...alpha,
+      panes: [
+        ...alpha.panes,
+        {
+          id: 'alpha-rev',
+          workspaceId: 'alpha',
+          name: 'Review A',
+          role: 'review',
+          adapterId: 'shell',
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    };
+
+    useAppStore.setState({
+      activeWorkspace: alphaWithReview,
+      workspaces: [alphaWithReview, beta, gamma],
+      panes: [
+        {
+          paneId: 'alpha-dev',
+          workspaceId: 'alpha',
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          status: 'working',
+          statusSource: 'hook',
+          activeTaskId: 't-52',
+          cols: 100,
+          rows: 30,
+          restartCount: 0,
+          stalled: false,
+        },
+        {
+          paneId: 'alpha-rev',
+          workspaceId: 'alpha',
+          name: 'Review A',
+          role: 'review',
+          adapterId: 'shell',
+          status: 'waiting_input',
+          statusSource: 'hook',
+          activeTaskId: 't-52',
+          statusDetail: 'Confirm R1 findings before approving',
+          cols: 100,
+          rows: 30,
+          restartCount: 0,
+          stalled: false,
+        },
+      ],
+      tasks: [
+        {
+          id: 't-52',
+          workspaceId: 'alpha',
+          seq: 52,
+          title: 'Pane controls and live state',
+          description: '',
+          status: 'review',
+          priority: 'high',
+          source: 'cli',
+          labels: [],
+          archived: false,
+          reviewRound: 0,
+          maxReviewRounds: 2,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      paneStatusSince: {
+        'alpha-dev': now - 3 * 60_000,
+        'alpha-rev': now - 2 * 60_000,
+      },
+    });
+
+    render();
+
+    // Right column consistently keeps BOTH status label and duration (never swaps status out for duration)
+    expect(item('live-agent-status-alpha-dev').textContent).toBe('Working');
+    expect(item('live-agent-duration-alpha-dev').textContent).toBe('3m');
+    expect(item('live-agent-task-alpha-dev').textContent).toBe('#52');
+    expect(item('live-agent-detail-alpha-dev').textContent).toBe('Pane controls and live state');
+    expect(item('live-agent-alpha-dev').title).toContain('Working · 3m');
+    expect(item('live-agent-alpha-dev').title).toContain('#52 Pane controls and live state');
+
+    // Background Review A surfaces #52, waiting_input + 2m, statusDetail summary, and full tooltip
+    expect(item('live-agent-status-alpha-rev').textContent).toBe('Waiting Input');
+    expect(item('live-agent-duration-alpha-rev').textContent).toBe('2m');
+    expect(item('live-agent-task-alpha-rev').textContent).toBe('#52');
+    expect(item('live-agent-detail-alpha-rev').textContent).toBe('Confirm R1 findings before approving');
+    expect(item('live-agent-alpha-rev').title).toContain('#52 Pane controls and live state');
+    expect(item('live-agent-alpha-rev').title).toContain('Confirm R1 findings before approving');
+
+    // Transitioning to idle cleanly swaps to Idle without stale duration
+    act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId: 'alpha',
+        paneId: 'alpha-dev',
+        state: {
+          paneId: 'alpha-dev',
+          workspaceId: 'alpha',
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          status: 'idle',
+          statusSource: 'hook',
+          cols: 100,
+          rows: 30,
+          restartCount: 0,
+          stalled: false,
+        },
+        ts: new Date().toISOString(),
+      });
+    });
+    expect(item('live-agent-status-alpha-dev').textContent).toBe('Idle');
+    expect(host.querySelector('[data-testid="live-agent-duration-alpha-dev"]')).toBeNull();
+  });
 });

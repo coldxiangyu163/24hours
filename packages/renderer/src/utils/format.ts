@@ -502,6 +502,17 @@ export function formatDurationMs(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+/** Formats elapsed time since `sinceMs` into compact minute/hour tokens (`1m`, `2h`) once >= 60s. */
+export function formatCompactDuration(sinceMs: number | undefined, nowMs: number): string | null {
+  if (!sinceMs) return null;
+  const elapsedSec = Math.floor((nowMs - sinceMs) / 1000);
+  if (elapsedSec < 60) return null;
+  const mins = Math.floor(elapsedSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h`;
+}
+
 export function shortSha(sha?: string): string {
   if (!sha) return '—';
   return sha.slice(0, 7);

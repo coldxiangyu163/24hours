@@ -58,6 +58,15 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.card.startSession': '启动会话',
   'panes.card.unseenDoneBadge': '完成',
   'panes.card.unseenDoneTitle': '后台已完成 — 聚焦窗格自动消点',
+  'panes.card.waitingInputFallback': '等待输入',
+  'panes.card.blockedFallback': '终端已阻塞 — 需要处理',
+  'panes.card.expandStatusDetail': '展开详情',
+  'panes.card.collapseStatusDetail': '收起详情',
+  'panes.card.focusInput': '聚焦',
+  'panes.card.focusInputTitle': '聚焦终端输入框',
+  'panes.card.sendEnterTitle': '向终端发送 Enter（\\r）',
+  'panes.card.sendEscTitle': '向终端发送 Esc（\\x1b）',
+  'panes.card.sendCtrlCTitle': '向终端发送 Ctrl+C（\\x03）中断',
   'panes.tab.unseenDoneTitle': '包含未读完成窗格',
 
   // TerminalView — Search bar & scroll overlay

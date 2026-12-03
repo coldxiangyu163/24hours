@@ -184,6 +184,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
+  const paneStatusSince = useAppStore((s) => s.paneStatusSince);
   const tasks = useAppStore((s) => s.tasks);
   const handoffs = useAppStore((s) => s.handoffs);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
@@ -228,6 +229,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   }, [quickDraft]);
 
   const [filterOpen, setFilterOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [search, setSearch] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
 
@@ -1088,6 +1098,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         reviewMode={activeWorkspace.reviewMode}
                         activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
                         panes={activeWorkspace.panes}
+                        paneRuntimes={panes}
+                        paneStatusSince={paneStatusSince}
+                        nowMs={nowMs}
                         isSelected={selectedTaskId === task.id}
                         isDragging={draggingTaskId === task.id}
                         hasDevPane={Boolean(intakePane)}
@@ -1301,6 +1314,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                               reviewMode={activeWorkspace.reviewMode}
                               activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
                               panes={activeWorkspace.panes}
+                              paneRuntimes={panes}
+                              paneStatusSince={paneStatusSince}
+                              nowMs={nowMs}
                               isSelected={selectedTaskId === task.id}
                               isDragging={draggingTaskId === task.id}
                               hasDevPane={Boolean(devPane)}

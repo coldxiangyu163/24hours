@@ -613,6 +613,135 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         vi.stubGlobal('requestAnimationFrame', originalRaf);
       }
     });
+
+    it('expands/collapses PaneCard waiting_input & blocked banners in place and dispatches focus/Enter/Esc/Ctrl+C only on explicit click', async () => {
+      const sendInputSpy = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
+      const onFocus = vi.fn();
+      const longDetail =
+        'Confirm destructive rebase onto origin/main — verify commit range before continuing\nLine 2 extra context that must not be clipped when expanded.';
+      const waitingRuntime: PaneRuntimeState = {
+        ...runtimeDevExited,
+        status: 'waiting_input',
+        pid: 4321,
+        exitCode: null,
+        statusDetail: longDetail,
+      };
+
+      await act(async () => {
+        root.render(
+          createElement(PaneCard, {
+            config: paneDev,
+            runtime: waitingRuntime,
+            workspaceRepoPath: workspaceA.repoPath,
+            draftWaitMs: 15_000,
+            isFocused: true,
+            isMaximized: false,
+            onFocus,
+          }),
+        );
+      });
+
+      // Default collapsed state locks strict single-row 1.5rem height (h-[var(--pane-status-detail-h)]) and hides action buttons below 22rem so narrow splits keep terminal height & full toggle
+      const banner = byId(`pane-status-detail-${paneDev.id}`);
+      const detailText = byId(`pane-status-detail-text-${paneDev.id}`);
+      const toggle = byId<HTMLButtonElement>(`pane-status-detail-toggle-${paneDev.id}`);
+      const actions = byId(`pane-detail-actions-${paneDev.id}`);
+      expect(banner.getAttribute('data-expanded')).toBe('false');
+      expect(banner.style.getPropertyValue('--pane-status-detail-h')).toBe('1.5rem');
+      expect(banner.className).toContain('h-[var(--pane-status-detail-h)]');
+      expect(banner.className).toContain('flex-row');
+      expect(banner.className).not.toContain('overflow-y-auto');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.className).toContain('flex-1');
+      expect(toggle.className).toContain('min-w-0');
+      expect(actions.className).toContain('hidden');
+      expect(actions.className).toContain('@[22rem]:flex');
+      expect(actions.className).toContain('flex-nowrap');
+      expect(host.querySelector(`[data-testid="pane-status-detail-spacer-${paneDev.id}"]`)).toBeNull();
+      expect(byId(`pane-detail-key-esc-${paneDev.id}`).className).toContain('max-w-full');
+      expect(byId(`pane-detail-key-ctrlc-${paneDev.id}`).className).toContain('max-w-full');
+      expect(detailText.className).toContain('truncate');
+      expect(sendInputSpy).not.toHaveBeenCalled();
+
+      // Clicking toggle switches to bounded scrollable overlay (max-h-full overflow-y-auto) showing full detail + wrapped quick buttons at any split width
+      await act(async () => {
+        toggle.click();
+      });
+      expect(banner.getAttribute('data-expanded')).toBe('true');
+      expect(banner.style.getPropertyValue('--pane-status-detail-h')).toBe('');
+      expect(banner.className).toContain('absolute');
+      expect(banner.className).toContain('max-h-full');
+      expect(banner.className).toContain('overflow-y-auto');
+      expect(banner.className).toContain('bg-[var(--bg-surface)]');
+      expect(byId(`pane-status-detail-spacer-${paneDev.id}`).style.height).toBe('1.5rem');
+      expect(actions.className).not.toContain('hidden');
+      expect(actions.className).toContain('flex-wrap');
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(detailText.textContent).toBe(longDetail);
+      expect(detailText.className).toContain('whitespace-pre-wrap');
+      expect(detailText.className).not.toContain('truncate');
+
+      // Clicking quick actions inside expanded overlay works without closing it prematurely
+      await act(async () => {
+        byId<HTMLButtonElement>(`pane-detail-key-ctrlc-${paneDev.id}`).click();
+      });
+      expect(sendInputSpy).toHaveBeenLastCalledWith(paneDev.id, '\x03', true);
+      expect(banner.getAttribute('data-expanded')).toBe('true');
+      sendInputSpy.mockClear();
+
+      // Clicking the strip container itself collapses back cleanly to the 1.5rem row
+      await act(async () => {
+        banner.click();
+      });
+      expect(banner.getAttribute('data-expanded')).toBe('false');
+      expect(banner.style.getPropertyValue('--pane-status-detail-h')).toBe('1.5rem');
+      expect(banner.className).toContain('h-[var(--pane-status-detail-h)]');
+      expect(host.querySelector(`[data-testid="pane-status-detail-spacer-${paneDev.id}"]`)).toBeNull();
+
+      // Quick action buttons stopPropagation (keep collapsed state) and invoke exact PTY inputs + terminal focus
+      await act(async () => {
+        byId<HTMLButtonElement>(`pane-detail-key-enter-${paneDev.id}`).click();
+        byId<HTMLButtonElement>(`pane-detail-key-esc-${paneDev.id}`).click();
+        byId<HTMLButtonElement>(`pane-detail-key-ctrlc-${paneDev.id}`).click();
+      });
+      expect(sendInputSpy).toHaveBeenNthCalledWith(1, paneDev.id, '\r', true);
+      expect(sendInputSpy).toHaveBeenNthCalledWith(2, paneDev.id, '\x1b', true);
+      expect(sendInputSpy).toHaveBeenNthCalledWith(3, paneDev.id, '\x03', true);
+      expect(banner.getAttribute('data-expanded')).toBe('false');
+
+      // Focus button triggers onFocus and focuses the internal xterm helper textarea
+      const termHost = byId(`terminal-pane-${paneDev.id}`);
+      let focusTarget = termHost.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea');
+      if (!focusTarget) {
+        focusTarget = document.createElement('textarea');
+        focusTarget.className = 'xterm-helper-textarea';
+        termHost.appendChild(focusTarget);
+      }
+      await act(async () => {
+        byId<HTMLButtonElement>(`pane-detail-focus-${paneDev.id}`).click();
+      });
+      expect(onFocus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(focusTarget);
+      expect(banner.getAttribute('data-expanded')).toBe('false');
+
+      // Blocked without detail renders zh-CN fallback banner + localized Focus label
+      await act(async () => {
+        useAppStore.setState({ locale: 'zh-CN' });
+        root.render(
+          createElement(PaneCard, {
+            config: paneDev,
+            runtime: { ...waitingRuntime, status: 'blocked', statusDetail: undefined },
+            workspaceRepoPath: workspaceA.repoPath,
+            draftWaitMs: 15_000,
+            isFocused: false,
+            isMaximized: false,
+            onFocus,
+          }),
+        );
+      });
+      expect(byId(`pane-status-detail-text-${paneDev.id}`).textContent).toContain('终端已阻塞');
+      expect(byId(`pane-detail-focus-${paneDev.id}`).textContent).toBe('聚焦');
+    });
   });
 
   describe('4. Form micro-interactions & zh-CN adapter preset mapping', () => {

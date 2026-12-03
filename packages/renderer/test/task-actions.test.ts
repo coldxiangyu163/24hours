@@ -2,11 +2,12 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Alert, MergePreview, Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import type { Alert, MergePreview, PaneRuntimeState, Task, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
 import { translate } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
@@ -1141,5 +1142,166 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       act(() => gateRoot.unmount());
       gateHost.remove();
     }
+  });
+
+  it('passes live pane runtimes & durations from BoardView to active/review TaskCards and distinguishes assigned vs unassigned jump buttons', async () => {
+    const now = Date.now();
+    const squadWorkspace: WorkspaceConfig = {
+      ...source,
+      reviewMode: 'advisor_synthesizes',
+      panes: [
+        { id: 'p-dev', workspaceId: source.id, role: 'dev', name: 'Dev', order: 0, adapterId: 'omp', permissionScope: 'workspace-write', autoRestart: false, persistent: true },
+        { id: 'p-rev-a', workspaceId: source.id, role: 'review', name: 'Review A', order: 1, adapterId: 'omp', permissionScope: 'read-only', autoRestart: false, persistent: true },
+        { id: 'p-rev-b', workspaceId: source.id, role: 'review', name: 'Review B', order: 2, adapterId: 'agy', permissionScope: 'read-only', autoRestart: false, persistent: true },
+      ],
+    };
+    const assignedActive: Task = {
+      ...makeTask('t-assigned-active', source.id, 'active'),
+      seq: 21,
+      assignedPaneId: 'p-dev',
+    };
+    const unassignedReview: Task = {
+      ...makeTask('t-unassigned-rev', source.id, 'review'),
+      seq: 22,
+    };
+    const unrelatedUnassignedReview: Task = {
+      ...makeTask('t-unassigned-rev-idle', source.id, 'review'),
+      seq: 24,
+    };
+    const finishedTask: Task = {
+      ...makeTask('t-done-live', source.id, 'done'),
+      seq: 23,
+      assignedPaneId: 'p-dev',
+    };
+
+    const runtimes: PaneRuntimeState[] = [
+      {
+        paneId: 'p-dev',
+        workspaceId: source.id,
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'omp',
+        status: 'working',
+        statusSource: 'hook',
+        activeTaskId: assignedActive.id,
+        cols: 100,
+        rows: 30,
+        restartCount: 0,
+        stalled: false,
+      },
+      {
+        paneId: 'p-rev-a',
+        workspaceId: source.id,
+        name: 'Review A',
+        role: 'review',
+        adapterId: 'omp',
+        status: 'blocked',
+        statusSource: 'hook',
+        statusDetail: 'Permission prompt',
+        activeTaskId: unassignedReview.id,
+        cols: 100,
+        rows: 30,
+        restartCount: 0,
+        stalled: false,
+      },
+      {
+        paneId: 'p-rev-b',
+        workspaceId: source.id,
+        name: 'Review B',
+        role: 'review',
+        adapterId: 'agy',
+        status: 'working',
+        statusSource: 'osc',
+        activeTaskId: unassignedReview.id,
+        cols: 100,
+        rows: 30,
+        restartCount: 0,
+        stalled: false,
+      },
+    ];
+
+    const jumpSpy = vi.fn();
+    await act(() =>
+      useAppStore.setState({
+        activeWorkspace: squadWorkspace,
+        workspaces: [squadWorkspace, advisorTarget, queueTarget],
+        tasks: [assignedActive, unassignedReview, unrelatedUnassignedReview, finishedTask],
+        panes: runtimes,
+        paneStatusSince: {
+          'p-dev': now - 3 * 60_000 - 15_000,
+          'p-rev-b': now - 2 * 60_000 - 15_000,
+        },
+        jumpToPane: jumpSpy,
+      }),
+    );
+
+    // 1. Assigned active card displays live Dev Working + 3m runtime pill and explicit assigned Dev jump button
+    const activeRuntimePill = byId(`task-pane-runtime-${assignedActive.id}-p-dev`);
+    expect(activeRuntimePill.textContent).toContain('Dev');
+    expect(activeRuntimePill.textContent).toContain('Working');
+    expect(byId(`task-pane-runtime-duration-${assignedActive.id}-p-dev`).textContent).toBe('3m');
+    const assignedJump = byId(`task-jump-pane-${assignedActive.id}`);
+    expect(assignedJump.getAttribute('data-assigned')).toBe('true');
+    expect(assignedJump.textContent).toBe('Dev');
+
+    // 2. Unassigned review card bound via activeTaskId surfaces Review A/B, while an unrelated unassigned review card does NOT inherit blocked Review A
+    const revPills = byId(`task-live-runtimes-${unassignedReview.id}`);
+    expect(revPills.textContent).toContain('Review A');
+    expect(revPills.textContent).toContain('Blocked');
+    expect(revPills.textContent).toContain('Review B');
+    expect(byId(`task-pane-runtime-duration-${unassignedReview.id}-p-rev-b`).textContent).toBe('2m');
+    expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).getAttribute('title')).toContain('Permission prompt');
+
+    expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
+    const unrelatedJump = byId(`task-jump-pane-${unrelatedUnassignedReview.id}`);
+    expect(unrelatedJump.getAttribute('data-assigned')).toBe('false');
+    expect(unrelatedJump.textContent).toBe('Terminal');
+
+    // Even when a role-matched Review A pane is blocked with NO activeTaskId, unassigned review cards must not borrow Review A's status via resolveTaskTargetPane
+    await act(() =>
+      useAppStore.setState({
+        panes: [
+          { ...runtimes[0]!, activeTaskId: undefined },
+          { ...runtimes[1]!, activeTaskId: undefined },
+        ],
+      }),
+    );
+    expect(byId(`task-pane-runtime-${assignedActive.id}-p-dev`).textContent).toContain('Working');
+    expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
+    expect(resolveTaskTargetPane(unrelatedUnassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
+    await act(() =>
+      useAppStore.setState({
+        panes: runtimes,
+      }),
+    );
+
+    const unassignedJump = byId(`task-jump-pane-${unassignedReview.id}`);
+    expect(unassignedJump.getAttribute('data-assigned')).toBe('false');
+    expect(unassignedJump.textContent).toBe('Terminal');
+    expect(unassignedJump.textContent).not.toContain('Rev');
+    expect(unassignedJump.getAttribute('title')).toContain('Unassigned');
+    expect(resolveTaskTargetPane(unassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
+
+    await act(() => unassignedJump.click());
+    expect(jumpSpy).toHaveBeenCalledWith('p-rev-a');
+
+    // Expand Done section -> Done card renders quietly with zero live runtime pills
+    await click('toggle-done-column');
+    expect(byId(`task-card-${finishedTask.id}`)).toBeTruthy();
+    expect(query(`task-live-runtimes-${finishedTask.id}`)).toBeNull();
+
+    // Verify zh-CN unassigned label & live waiting_input/exited states
+    await act(() =>
+      useAppStore.setState({
+        locale: 'zh-CN',
+        panes: [
+          { ...runtimes[0]!, status: 'waiting_input', statusDetail: 'Confirm?' },
+          { ...runtimes[1]!, status: 'exited', exitCode: 1 },
+        ],
+      }),
+    );
+    expect(byId(`task-jump-pane-${unassignedReview.id}`).textContent).toBe('打开终端');
+    expect(byId(`task-pane-runtime-${assignedActive.id}-p-dev`).textContent).toContain('等待输入');
+    expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).textContent).toContain('已退出');
   });
 });
