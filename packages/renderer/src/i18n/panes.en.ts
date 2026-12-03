@@ -67,6 +67,8 @@ export const PANES_EN = {
   'panes.card.sendEnterTitle': 'Send Enter (\\r) to terminal',
   'panes.card.sendEscTitle': 'Send Esc (\\x1b) to terminal',
   'panes.card.sendCtrlCTitle': 'Send Ctrl+C (\\x03) to terminal',
+  'panes.card.fitSize': '{cols}×{rows} · Fit',
+  'panes.card.fitSizeTitle': 'Fit PTY dimensions to this split ({cols}×{rows})',
   'panes.tab.unseenDoneTitle': 'Has unseen completed pane',
 
   // TerminalView — Search bar & scroll overlay

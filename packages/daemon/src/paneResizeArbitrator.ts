@@ -27,8 +27,8 @@ function hasValidSize(
  * Only the single active visible owner drives the underlying PTY grid dimensions:
  * - Background/inactive clients (`active: false`) never trigger PTY resizes.
  * - A second active client with different dimensions records its viewport without fighting the
- *   current active owner; ownership transfers cleanly when the human types in that client
- *   (`pty:input`) or when the current owner becomes inactive, unsubscribes, or disconnects.
+ *   current active owner; ownership transfers cleanly on explicit `claim: true` resize/visibility,
+ *   human typing (`pty:input`), or when the current owner becomes inactive, unsubscribes, or disconnects.
  * - Single-client and legacy messages without `active` remain 100% backwards compatible.
  */
 export class PaneResizeArbitrator {
@@ -86,6 +86,7 @@ export class PaneResizeArbitrator {
     cols: number,
     rows: number,
     active = true,
+    claim = false,
   ): ArbitratedPtySize | null {
     const state = this.getOrCreatePane(paneId);
     const entry = this.getOrCreateClient(state, clientId, active);
@@ -104,9 +105,9 @@ export class PaneResizeArbitrator {
     if (state.activeOwnerId === clientId) {
       return { cols, rows };
     }
-    if (!this.hasActiveOwner(state)) {
+    if ((!this.hasActiveOwner(state) || claim) && hasValidSize(entry)) {
       state.activeOwnerId = clientId;
-      return { cols, rows };
+      return { cols: entry.cols, rows: entry.rows };
     }
     return null;
   }
@@ -117,6 +118,7 @@ export class PaneResizeArbitrator {
     active: boolean,
     cols?: number,
     rows?: number,
+    claim = false,
   ): ArbitratedPtySize | null {
     const state = this.getOrCreatePane(paneId);
     const entry = this.getOrCreateClient(state, clientId, active);
@@ -140,7 +142,7 @@ export class PaneResizeArbitrator {
         ? { cols: entry.cols, rows: entry.rows }
         : null;
     }
-    if (!this.hasActiveOwner(state) && hasValidSize(entry)) {
+    if ((!this.hasActiveOwner(state) || claim) && hasValidSize(entry)) {
       state.activeOwnerId = clientId;
       return { cols: entry.cols, rows: entry.rows };
     }

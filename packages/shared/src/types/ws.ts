@@ -31,6 +31,8 @@ export interface WsPtyResizeMessage {
   rows: number;
   /** Defaults to true; false records a background viewport without driving the PTY size. */
   active?: boolean;
+  /** Defaults to false; true indicates explicit human intent to claim PTY dimension ownership. */
+  claim?: boolean;
 }
 
 export interface WsPtyVisibilityMessage {
@@ -39,6 +41,8 @@ export interface WsPtyVisibilityMessage {
   active: boolean;
   cols?: number;
   rows?: number;
+  /** Defaults to false; true claims PTY dimension ownership alongside active cols/rows. */
+  claim?: boolean;
 }
 
 export interface WsPtySubscribeMessage {

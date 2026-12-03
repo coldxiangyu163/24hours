@@ -122,7 +122,10 @@ export class DaemonWsClient {
 
   private subscribedWorkspaceId: string | null = null;
   private ptyListeners = new Map<string, Set<PtyDataListener>>();
-  private desiredSizeByPane = new Map<string, PtySize & { sentGeneration: number | null }>();
+  private desiredSizeByPane = new Map<
+    string,
+    PtySize & { sentGeneration: number | null; claimPending?: boolean }
+  >();
   private paneVisibility = new Map<string, boolean>();
   private resyncInFlight = new Set<string>();
   private resizeGeneration = 0;
@@ -279,14 +282,20 @@ export class DaemonWsClient {
   setPaneVisibility(
     paneId: string,
     active: boolean,
-    options?: { send?: boolean; size?: PtySize },
+    options?: { send?: boolean; size?: PtySize; claim?: boolean },
   ): boolean {
     this.paneVisibility.set(paneId, active);
     const size = options?.size;
     const validSize = size && isValidPtySize(size.cols, size.rows) ? size : undefined;
-    let trackedSize: (PtySize & { sentGeneration: number | null }) | undefined;
+    const claim = options?.claim === true;
+    let trackedSize: (PtySize & { sentGeneration: number | null; claimPending?: boolean }) | undefined;
     if (active && validSize) {
-      trackedSize = { cols: validSize.cols, rows: validSize.rows, sentGeneration: null };
+      trackedSize = {
+        cols: validSize.cols,
+        rows: validSize.rows,
+        sentGeneration: null,
+        ...(claim ? { claimPending: true } : {}),
+      };
       this.desiredSizeByPane.set(paneId, trackedSize);
     }
     if (options?.send === false || this.ptyStreamingPaused || !this.ptyListeners.has(paneId)) {
@@ -297,9 +306,11 @@ export class DaemonWsClient {
       paneId,
       active,
       ...(validSize ? { cols: validSize.cols, rows: validSize.rows } : {}),
+      ...(claim ? { claim: true } : {}),
     });
     if (sent && trackedSize) {
       trackedSize.sentGeneration = this.resizeGeneration;
+      trackedSize.claimPending = false;
     }
     return sent;
   }
@@ -317,13 +328,36 @@ export class DaemonWsClient {
     this.send({ type: 'pty:input', paneId, data, fromHuman });
   }
 
-  sendResize(paneId: string, cols: number, rows: number): boolean {
+  sendResize(
+    paneId: string,
+    cols: number,
+    rows: number,
+    options?: { claim?: boolean },
+  ): boolean {
     if (!isValidPtySize(cols, rows)) return false;
     if (this.paneVisibility.get(paneId) === false) return false;
-    const size: PtySize & { sentGeneration: number | null } = { cols, rows, sentGeneration: null };
+    const claim = options?.claim === true;
+    const size: PtySize & { sentGeneration: number | null; claimPending?: boolean } = {
+      cols,
+      rows,
+      sentGeneration: null,
+      ...(claim ? { claimPending: true } : {}),
+    };
     this.desiredSizeByPane.set(paneId, size);
-    if (this.ptyStreamingPaused || !this.send({ type: 'pty:resize', paneId, cols, rows })) return false;
+    if (
+      this.ptyStreamingPaused ||
+      !this.send({
+        type: 'pty:resize',
+        paneId,
+        cols,
+        rows,
+        ...(claim ? { claim: true } : {}),
+      })
+    ) {
+      return false;
+    }
     size.sentGeneration = this.resizeGeneration;
+    size.claimPending = false;
     return true;
   }
 
@@ -337,10 +371,21 @@ export class DaemonWsClient {
     const isActive = this.paneVisibility.get(paneId) !== false;
     if (isActive) {
       const size = this.desiredSizeByPane.get(paneId);
-      if (size && size.sentGeneration !== this.resizeGeneration) {
-        const { cols, rows } = size;
-        if (!this.send({ type: 'pty:resize', paneId, cols, rows })) return false;
+      if (size && (size.sentGeneration !== this.resizeGeneration || size.claimPending)) {
+        const { cols, rows, claimPending } = size;
+        if (
+          !this.send({
+            type: 'pty:resize',
+            paneId,
+            cols,
+            rows,
+            ...(claimPending ? { claim: true } : {}),
+          })
+        ) {
+          return false;
+        }
         size.sentGeneration = this.resizeGeneration;
+        size.claimPending = false;
       }
     }
     return this.send({

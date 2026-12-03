@@ -5,9 +5,14 @@ import { Terminal } from '@xterm/xterm';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { wsClient } from '../src/api/ws';
+import { DaemonWsClient, wsClient } from '../src/api/ws';
+import { PaneCard } from '../src/components/panes/PaneCard';
 import { PanesView } from '../src/components/panes/PanesView';
-import { TerminalView, type TerminalViewProps } from '../src/components/panes/TerminalView';
+import {
+  TerminalView,
+  getFitMismatchSize,
+  type TerminalViewProps,
+} from '../src/components/panes/TerminalView';
 import { useAppStore } from '../src/store/appStore';
 
 const webgl = vi.hoisted(() => {
@@ -1043,14 +1048,340 @@ it.each(['pointerup', 'pointercancel'] as const)(
     expect(leftSlot.style.width).toBe('32%');
     expect(sendResize).toHaveBeenCalledTimes(baselineCalls);
 
-    // Release drag (pointerup / pointercancel): commits ONE fit/resize per visible pane
+    // Release drag: pointerup commits WITH claim:true, while pointercancel settles passively without stealing ownership
     act(() => {
       window.dispatchEvent(new MouseEvent(releaseEvent, { bubbles: true }));
     });
     flushFrames();
     flushFrames();
     expect(sendResize).toHaveBeenCalledTimes(baselineCalls + 2);
-    expect(sendResize).toHaveBeenCalledWith('p-left', 40, 24);
-    expect(sendResize).toHaveBeenCalledWith('p-right', 40, 24);
+    if (releaseEvent === 'pointerup') {
+      expect(sendResize).toHaveBeenCalledWith('p-left', 40, 24, { claim: true });
+      expect(sendResize).toHaveBeenCalledWith('p-right', 40, 24, { claim: true });
+
+      // Double-click divider reset also commits with claim: true
+      grid = { cols: 50, rows: 24 };
+      act(() => {
+        divider.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      });
+      flushFrames();
+      flushFrames();
+      expect(sendResize).toHaveBeenCalledWith('p-left', 50, 24, { claim: true });
+      expect(sendResize).toHaveBeenCalledWith('p-right', 50, 24, { claim: true });
+
+      // Switching tabs keeps committedResizeSeq untouched and emits ZERO claim: true
+      const callsBeforeTabSwitch = sendResize.mock.calls.length;
+      act(() => {
+        useAppStore.setState({ activeWorkspaceTabId: 'group:Review' });
+      });
+      flushFrames();
+      act(() => {
+        useAppStore.setState({ activeWorkspaceTabId: 'group:Main' });
+      });
+      flushFrames();
+      flushFrames();
+      const postSwitchCalls = sendResize.mock.calls.slice(callsBeforeTabSwitch);
+      expect(postSwitchCalls.some((args) => Boolean((args[3] as { claim?: boolean } | undefined)?.claim))).toBe(false);
+    } else {
+      expect(sendResize).toHaveBeenCalledWith('p-left', 40, 24);
+      expect(sendResize).toHaveBeenCalledWith('p-right', 40, 24);
+    }
   },
 );
+
+it('always sends claim=true in DaemonWsClient even when desiredSize matches the last grid', () => {
+  const sent: string[] = [];
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    send(payload: string) {
+      sent.push(payload);
+    }
+    close() {}
+  }
+  vi.stubGlobal('WebSocket', FakeSocket);
+
+  const client = new DaemonWsClient();
+  client.connect('http://127.0.0.1:24042');
+  expect(client.sendResize(paneId, 100, 30)).toBe(true);
+  expect(client.sendResize(paneId, 100, 30, { claim: true })).toBe(true);
+  expect(client.setPaneVisibility(paneId, true, { size: { cols: 100, rows: 30 }, claim: true })).toBe(false);
+  client.subscribePane(paneId, () => {});
+  expect(client.setPaneVisibility(paneId, true, { size: { cols: 100, rows: 30 }, claim: true })).toBe(true);
+
+  const parsed = sent.map((raw) => JSON.parse(raw));
+  expect(parsed[0]).toEqual({ type: 'pty:resize', paneId, cols: 100, rows: 30 });
+  expect(parsed[1]).toEqual({ type: 'pty:resize', paneId, cols: 100, rows: 30, claim: true });
+  expect(parsed.at(-1)).toEqual({ type: 'pty:visibility', paneId, active: true, cols: 100, rows: 30, claim: true });
+  client.disconnect();
+});
+
+it('keeps mount/blur/tab-return passive while claiming on window focus, debounced window resize, terminal pointerdown, and post-mount focus change', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const prevWidth = window.innerWidth;
+  const prevHeight = window.innerHeight;
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1200 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 800 });
+
+  try {
+    // 1. Mounting silently with isFocused=true and firing early window focus BEFORE subscribe settles must stay passive
+    const view = mountTerminal({ isFocused: true, isPaneVisible: true });
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    view.frame();
+    view.frame();
+    view.frame(150);
+    expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+
+    // 2. window.blur never releases or sends resize; returning from hidden tab stays passive
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      view.render({ isPaneVisible: false });
+      view.render({ isPaneVisible: true });
+    });
+    view.frame();
+    view.frame();
+    expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+    // 3. Settled post-mount window.focus claims ONLY when visible (even with unchanged cols/rows)
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    view.frame();
+    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 100, 30, { claim: true });
+
+    const countBeforeHiddenFocus = view.sendResize.mock.calls.length;
+    view.render({ isPaneVisible: false });
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    view.frame();
+    expect(view.sendResize).toHaveBeenCalledTimes(countBeforeHiddenFocus);
+
+    // 4. Actual window.innerWidth change debounces 120ms and claims only when visible
+    view.render({ isPaneVisible: true });
+    view.frame();
+    view.frame();
+    const countBeforeResize = view.sendResize.mock.calls.length;
+    window.innerWidth = 960;
+    view.setGrid(88, 28);
+    act(() => {
+      view.resizeWindow();
+    });
+    vi.advanceTimersByTime(100);
+    view.frame();
+    expect(view.sendResize).toHaveBeenCalledWith(paneId, 88, 28);
+    expect(view.sendResize).not.toHaveBeenCalledWith(paneId, 88, 28, { claim: true });
+    vi.advanceTimersByTime(25);
+    view.frame();
+    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
+
+    // Hidden pane ignores window resize claim debounce
+    const countBeforeHiddenResize = view.sendResize.mock.calls.length;
+    view.render({ isPaneVisible: false });
+    window.innerWidth = 840;
+    act(() => {
+      view.resizeWindow();
+    });
+    vi.advanceTimersByTime(150);
+    view.frame();
+    expect(view.sendResize).toHaveBeenCalledTimes(countBeforeHiddenResize);
+
+    // 5. Post-mount explicit pointerdown and false->true isFocused transition claim once
+    view.render({ isPaneVisible: true, isFocused: false });
+    view.frame();
+    view.frame();
+    view.render({ isFocused: true });
+    view.frame();
+    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
+
+    const beforePointerDown = view.sendResize.mock.calls.length;
+    const termEl = document.querySelector(`[data-testid="terminal-pane-${paneId}"]`)!;
+    act(() => {
+      termEl.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    });
+    view.frame();
+    expect(view.sendResize).toHaveBeenCalledTimes(beforePointerDown + 1);
+    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: prevHeight });
+  }
+});
+
+it('renders header Fit button when container diverges from authoritative PTY size (>=4 cols or >=2 rows), claims on click, and hides on sync', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const prevBridge = window.twentyFourHours;
+  window.twentyFourHours = { ...prevBridge, isElectron: true, platform: 'linux' };
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+
+  let frameId = 0;
+  let frameTime = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+    frames.set(++frameId, cb);
+    return frameId;
+  });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+    frames.delete(id);
+  });
+  const settle = () => {
+    for (const elapsed of [16, 16, 150]) {
+      act(() => {
+        frameTime += elapsed;
+        for (const [id, cb] of [...frames]) {
+          if (frames.delete(id)) cb(frameTime);
+        }
+      });
+    }
+  };
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+  }));
+  let localGrid = { cols: 89, rows: 27 };
+  vi.spyOn(Terminal.prototype, 'open').mockImplementation((container) => {
+    Object.defineProperties(container, {
+      offsetWidth: { get: () => 500 },
+      offsetHeight: { get: () => 300 },
+    });
+  });
+  vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockImplementation(() => ({ ...localGrid }));
+  const sendResize = vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+  vi.spyOn(wsClient, 'setPaneVisibility').mockReturnValue(true);
+  vi.spyOn(wsClient, 'subscribePane').mockImplementation(() => () => {});
+
+  const paneCfg = {
+    id: paneId,
+    workspaceId: 'test',
+    name: 'Dev',
+    role: 'dev' as const,
+    adapterId: 'shell',
+    permissionScope: 'workspace-write' as const,
+    autoRestart: false,
+    persistent: false,
+    order: 0,
+  };
+  const onFocus = vi.fn();
+  const prevState = useAppStore.getState();
+  useAppStore.setState({
+    locale: 'en',
+    panes: [{ ...runtime, cols: 161, rows: 35, status: 'working' }],
+    tasks: [],
+    unseenCompletedPaneIds: [],
+  });
+
+  disposeFixture = () => {
+    act(() => root.unmount());
+    host.remove();
+    window.twentyFourHours = prevBridge;
+    useAppStore.setState({
+      locale: prevState.locale,
+      panes: prevState.panes,
+      tasks: prevState.tasks,
+      unseenCompletedPaneIds: prevState.unseenCompletedPaneIds,
+    });
+  };
+
+  // Pure threshold checks
+  expect(getFitMismatchSize({ cols: 89, rows: 27 }, { cols: 92, rows: 28 }, true)).toBeNull();
+  expect(getFitMismatchSize({ cols: 89, rows: 27 }, { cols: 93, rows: 27 }, true)).toEqual({ cols: 89, rows: 27 });
+  expect(getFitMismatchSize({ cols: 89, rows: 27 }, { cols: 89, rows: 29 }, true)).toEqual({ cols: 89, rows: 27 });
+  expect(getFitMismatchSize({ cols: 89, rows: 27 }, { cols: 161, rows: 35 }, false)).toBeNull();
+
+  act(() => {
+    root.render(
+      createElement(PaneCard, {
+        config: paneCfg,
+        runtime: { ...runtime, cols: 161, rows: 35, status: 'working' },
+        workspaceRepoPath: '/test',
+        draftWaitMs: 15_000,
+        isFocused: false,
+        isMaximized: false,
+        onFocus,
+      }),
+    );
+  });
+  settle();
+
+  // Mismatch triggers visible Fit button without stealing during mount
+  expect(sendResize).toHaveBeenLastCalledWith(paneId, 89, 27);
+  const fitBtn = host.querySelector<HTMLButtonElement>(`[data-testid="pane-fit-${paneId}"]`)!;
+  expect(fitBtn).toBeTruthy();
+  expect(fitBtn.className).toContain('tabular-nums');
+  expect(fitBtn.textContent).toBe('89×27 · Fit');
+
+  // Verify zh-CN localized text & click triggers claim=true + focus
+  act(() => {
+    useAppStore.setState({ locale: 'zh-CN' });
+  });
+  expect(fitBtn.textContent).toBe('89×27 · 适配');
+
+  act(() => {
+    fitBtn.click();
+  });
+  settle();
+  expect(onFocus).toHaveBeenCalledTimes(1);
+  expect(sendResize).toHaveBeenLastCalledWith(paneId, 89, 27, { claim: true });
+
+  // Once daemon broadcasts synchronized dimensions matching local grid, Fit button disappears automatically
+  act(() => {
+    useAppStore.setState({
+      panes: [{ ...runtime, cols: 89, rows: 27, status: 'working' }],
+    });
+  });
+  expect(host.querySelector(`[data-testid="pane-fit-${paneId}"]`)).toBeNull();
+
+  // If authoritative drifts again (>=2 rows) then pane exits, Fit button hides when exited
+  localGrid = { cols: 89, rows: 25 };
+  act(() => {
+    useAppStore.setState({
+      panes: [{ ...runtime, cols: 89, rows: 27, status: 'working' }],
+    });
+    root.render(
+      createElement(PaneCard, {
+        config: paneCfg,
+        runtime: { ...runtime, cols: 89, rows: 27, status: 'working' },
+        workspaceRepoPath: '/test',
+        draftWaitMs: 15_000,
+        isFocused: true,
+        isMaximized: false,
+        onFocus,
+      }),
+    );
+  });
+  settle();
+  expect(host.querySelector(`[data-testid="pane-fit-${paneId}"]`)?.textContent).toBe('89×25 · 适配');
+
+  act(() => {
+    useAppStore.setState({
+      panes: [{ ...runtime, cols: 89, rows: 27, status: 'exited' }],
+    });
+    root.render(
+      createElement(PaneCard, {
+        config: paneCfg,
+        runtime: { ...runtime, cols: 89, rows: 27, status: 'exited' },
+        workspaceRepoPath: '/test',
+        draftWaitMs: 15_000,
+        isFocused: true,
+        isMaximized: false,
+        onFocus,
+      }),
+    );
+  });
+  expect(host.querySelector(`[data-testid="pane-fit-${paneId}"]`)).toBeNull();
+});

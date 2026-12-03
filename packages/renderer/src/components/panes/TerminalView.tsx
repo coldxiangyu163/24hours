@@ -105,6 +105,30 @@ export { DEFAULT_TERMINAL_FONT_FAMILY, WINDOWS_TERMINAL_FONT_FAMILY, resolveTerm
 
 const FIRST_FIT_STABLE_MS = 150;
 const FIRST_FIT_LIMIT_MS = 600;
+const FIT_MISMATCH_COL_THRESHOLD = 4;
+const FIT_MISMATCH_ROW_THRESHOLD = 2;
+const WINDOW_RESIZE_CLAIM_DEBOUNCE_MS = 120;
+
+export function getFitMismatchSize(
+  localSize: PtySize | null,
+  authoritativeSize: PtySize | null,
+  paneRunning: boolean,
+): PtySize | null {
+  if (!paneRunning || !localSize || !authoritativeSize) return null;
+  if (
+    Math.abs(localSize.cols - authoritativeSize.cols) >= FIT_MISMATCH_COL_THRESHOLD ||
+    Math.abs(localSize.rows - authoritativeSize.rows) >= FIT_MISMATCH_ROW_THRESHOLD
+  ) {
+    return { cols: localSize.cols, rows: localSize.rows };
+  }
+  return null;
+}
+
+function sendPaneResize(paneId: string, cols: number, rows: number, claim: boolean): boolean {
+  return claim
+    ? wsClient.sendResize(paneId, cols, rows, { claim: true })
+    : wsClient.sendResize(paneId, cols, rows);
+}
 
 export interface ShouldAttachWebglContext {
   isPaneVisible: boolean;
@@ -159,10 +183,13 @@ export interface TerminalViewProps {
   isFocused: boolean;
   isPaneVisible?: boolean;
   layoutKey?: string;
+  committedResizeSeq?: number;
+  fitClaimRequestSeq?: number;
   isLayoutDragging?: boolean;
   searchRequestSeq?: number;
   onFocus: () => void;
   onOutputPresenceChange?: (hasOutput: boolean) => void;
+  onFitMismatchChange?: (fitSize: PtySize | null) => void;
 }
 
 export function TerminalView({
@@ -170,10 +197,13 @@ export function TerminalView({
   isFocused,
   isPaneVisible = true,
   layoutKey,
+  committedResizeSeq = 0,
+  fitClaimRequestSeq = 0,
   isLayoutDragging = false,
   searchRequestSeq = 0,
   onFocus,
   onOutputPresenceChange,
+  onFitMismatchChange,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -189,6 +219,21 @@ export function TerminalView({
   const lastSizeRef = useRef<PtySize | null>(null);
   const lastContainerSizeRef = useRef<PtySize | null>(null);
   const authoritativeSizeRef = useRef<PtySize | null>(null);
+  const hasSubscribedRef = useRef<boolean>(false);
+  const pendingClaimRef = useRef<boolean>(false);
+  const lastReportedMismatchKeyRef = useRef<string>('');
+  const prevCommittedResizeRef = useRef<{ paneId: string; seq: number }>({
+    paneId,
+    seq: committedResizeSeq,
+  });
+  const prevFitClaimRef = useRef<{ paneId: string; seq: number }>({
+    paneId,
+    seq: fitClaimRequestSeq,
+  });
+  const prevFocusContextRef = useRef<{ paneId: string; isFocused: boolean }>({
+    paneId,
+    isFocused,
+  });
   const gridOverflowsRef = useRef<boolean>(false);
   const outerPinnedToBottomRef = useRef<boolean>(true);
   const dragDepthRef = useRef<number>(0);
@@ -196,6 +241,9 @@ export function TerminalView({
   const hasOutputRef = useRef<boolean>(wsClient.getCachedPaneChars(paneId) > 0);
   const notifyOutputPresence = useEffectEvent((hasOutput: boolean) => {
     onOutputPresenceChange?.(hasOutput);
+  });
+  const notifyFitMismatch = useEffectEvent((fitSize: PtySize | null) => {
+    onFitMismatchChange?.(fitSize);
   });
 
   const [isFileDragOver, setIsFileDragOver] = useState<boolean>(false);
@@ -207,6 +255,8 @@ export function TerminalView({
   const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
   const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
+  const paneRunningRef = useRef<boolean>(paneRunning);
+  paneRunningRef.current = paneRunning;
   const previousPaneRef = useRef<{ pid: number | null; status: string | null; running: boolean } | null>(null);
 
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
@@ -543,6 +593,18 @@ export function TerminalView({
       }
     };
 
+    const syncFitMismatch = () => {
+      const next = getFitMismatchSize(
+        lastContainerSizeRef.current,
+        authoritativeSizeRef.current,
+        paneRunningRef.current,
+      );
+      const nextKey = next ? `${next.cols}x${next.rows}` : '';
+      if (nextKey !== lastReportedMismatchKeyRef.current) {
+        lastReportedMismatchKeyRef.current = nextKey;
+        notifyFitMismatch(next);
+      }
+    };
     const syncAuthoritativeGrid = () => {
       if (cancelled || replayParsing) return;
       const target = authoritativeSizeRef.current;
@@ -551,11 +613,13 @@ export function TerminalView({
     };
     const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
       const pane = state.panes.find((entry) => entry.paneId === paneId);
+      paneRunningRef.current = Boolean(pane && pane.status !== 'exited');
       authoritativeSizeRef.current =
         pane && isValidPtySize(pane.cols, pane.rows)
           ? { cols: pane.cols, rows: pane.rows }
           : null;
       syncAuthoritativeGrid();
+      syncFitMismatch();
     };
     applyAuthoritativeFromStore(initialState);
     const unsubscribeStore = useAppStore.subscribe(applyAuthoritativeFromStore);
@@ -585,6 +649,7 @@ export function TerminalView({
           term.refresh(0, term.rows - 1);
         }
         syncGridOverflow();
+        syncFitMismatch();
         return size;
       } catch {
         // ignore layout race
@@ -644,6 +709,13 @@ export function TerminalView({
 
     let pendingRaf: number | null = null;
     let resizeTimer: number | null = null;
+    let windowClaimTimer: number | null = null;
+    const clearWindowClaimTimer = () => {
+      if (windowClaimTimer !== null) {
+        window.clearTimeout(windowClaimTimer);
+        windowClaimTimer = null;
+      }
+    };
     let waitForLayout = false;
     let needsVisibilityRestore = false;
     let firstFitDeadline: number | null = null;
@@ -662,16 +734,23 @@ export function TerminalView({
       const size = doFit();
       if (unsubscribePty) {
         const lastSize = lastSizeRef.current;
+        const shouldClaim = pendingClaimRef.current;
         if (size) {
           const sizeChanged =
+            shouldClaim ||
             resizePending ||
             !lastSize ||
             size.cols !== lastSize.cols ||
             size.rows !== lastSize.rows;
           if (sizeChanged) {
+            pendingClaimRef.current = false;
             // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
-            resizePending = !wsClient.sendResize(paneId, size.cols, size.rows);
-            if (!resizePending) lastSizeRef.current = size;
+            resizePending = !sendPaneResize(paneId, size.cols, size.rows, shouldClaim);
+            if (!resizePending) {
+              lastSizeRef.current = size;
+            } else if (shouldClaim) {
+              pendingClaimRef.current = true;
+            }
             if (needsVisibilityRestore) {
               needsVisibilityRestore = false;
               if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
@@ -705,10 +784,13 @@ export function TerminalView({
         return;
       }
 
-      // If the socket is unavailable, the desired size will be sent before subscribing on open.
-      wsClient.sendResize(paneId, size.cols, size.rows);
+      // Initial mount/subscribe remains passive unless user explicitly requested a fit claim beforehand.
+      const claimBeforeSubscribe = pendingClaimRef.current;
+      pendingClaimRef.current = false;
+      sendPaneResize(paneId, size.cols, size.rows, claimBeforeSubscribe);
       lastSizeRef.current = size;
       const generation = ++subscriptionGeneration;
+      hasSubscribedRef.current = true;
       unsubscribePty = wsClient.subscribePane(paneId, (chunk, _seq, isReplay, replaySize) => {
         if (generation !== subscriptionGeneration || cancelled) return;
         if (isReplay) {
@@ -729,6 +811,7 @@ export function TerminalView({
     const cancelPendingResize = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      clearWindowClaimTimer();
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
@@ -736,6 +819,8 @@ export function TerminalView({
     const pauseForHide = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      clearWindowClaimTimer();
+      pendingClaimRef.current = false;
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
@@ -749,6 +834,9 @@ export function TerminalView({
     const stopStreaming = () => {
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      clearWindowClaimTimer();
+      hasSubscribedRef.current = false;
+      pendingClaimRef.current = false;
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
@@ -794,8 +882,53 @@ export function TerminalView({
       fitWithFreshMetrics();
     };
     bindDpr();
-    const onWindowResize = () => scheduleFit();
+    const lastWindowSize = {
+      width: typeof window !== 'undefined' ? window.innerWidth : 0,
+      height: typeof window !== 'undefined' ? window.innerHeight : 0,
+    };
+    const onWindowResize = () => {
+      scheduleFit();
+      const nextWidth = typeof window !== 'undefined' ? window.innerWidth : 0;
+      const nextHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
+      if (nextWidth === lastWindowSize.width && nextHeight === lastWindowSize.height) {
+        return;
+      }
+      lastWindowSize.width = nextWidth;
+      lastWindowSize.height = nextHeight;
+      if (cancelled || !effectivelyVisibleRef.current || !hasSubscribedRef.current) {
+        clearWindowClaimTimer();
+        return;
+      }
+      clearWindowClaimTimer();
+      windowClaimTimer = window.setTimeout(() => {
+        windowClaimTimer = null;
+        if (
+          cancelled ||
+          !effectivelyVisibleRef.current ||
+          !hasSubscribedRef.current ||
+          isLayoutDraggingRef.current
+        ) {
+          return;
+        }
+        pendingClaimRef.current = true;
+        scheduleFit();
+      }, WINDOW_RESIZE_CLAIM_DEBOUNCE_MS);
+    };
+    const onWindowFocus = () => {
+      if (
+        cancelled ||
+        !effectivelyVisibleRef.current ||
+        !hasSubscribedRef.current ||
+        !unsubscribePty ||
+        replayParsing
+      ) {
+        return;
+      }
+      pendingClaimRef.current = true;
+      scheduleFit();
+    };
     window.addEventListener?.('resize', onWindowResize);
+    window.addEventListener?.('focus', onWindowFocus);
 
     // Cross-platform terminal keyboard shortcuts
     const isMac = isMacPlatform();
@@ -922,7 +1055,13 @@ export function TerminalView({
       fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
+      window.removeEventListener?.('focus', onWindowFocus);
+      clearWindowClaimTimer();
       container.removeEventListener('scroll', onContainerScroll);
+      if (lastReportedMismatchKeyRef.current !== '') {
+        lastReportedMismatchKeyRef.current = '';
+        notifyFitMismatch(null);
+      }
       scheduleFitRef.current = null;
       cancelPendingResizeRef.current = null;
       pauseForHideRef.current = null;
@@ -1108,13 +1247,47 @@ export function TerminalView({
     }
   }, [gridOverflows]);
 
-  // Focus terminal when focused externally (e.g. clicking top status pill)
+  // Claim ownership when a user commits a split divider resize (pointerup or double-click reset).
   useEffect(() => {
-    if (isFocused && isPaneVisible && termRef.current && !searchOpen) {
-      termRef.current.focus();
+    const prev = prevCommittedResizeRef.current;
+    const committed = prev.paneId === paneId && committedResizeSeq > prev.seq;
+    prevCommittedResizeRef.current = { paneId, seq: committedResizeSeq };
+    if (
+      committed &&
+      effectivelyVisibleRef.current &&
+      hasSubscribedRef.current &&
+      !isLayoutDraggingRef.current
+    ) {
+      pendingClaimRef.current = true;
+      scheduleFitRef.current?.(true);
+    }
+  }, [paneId, committedResizeSeq]);
+
+  // Claim ownership when the user explicitly clicks the Fit control in the pane header.
+  useEffect(() => {
+    const prev = prevFitClaimRef.current;
+    const requested = prev.paneId === paneId && fitClaimRequestSeq > prev.seq;
+    prevFitClaimRef.current = { paneId, seq: fitClaimRequestSeq };
+    if (requested && effectivelyVisibleRef.current) {
+      pendingClaimRef.current = true;
+      termRef.current?.focus();
       scheduleFitRef.current?.();
     }
-  }, [isFocused, isPaneVisible, searchOpen]);
+  }, [paneId, fitClaimRequestSeq]);
+
+  // Focus terminal when focused externally (e.g. clicking top status pill or switching panes).
+  useEffect(() => {
+    const prev = prevFocusContextRef.current;
+    const transitionedToFocused = prev.paneId === paneId && !prev.isFocused && isFocused;
+    prevFocusContextRef.current = { paneId, isFocused };
+    if (isFocused && isPaneVisible && termRef.current && !searchOpen) {
+      termRef.current.focus();
+      if (transitionedToFocused && hasSubscribedRef.current && effectivelyVisibleRef.current) {
+        pendingClaimRef.current = true;
+      }
+      scheduleFitRef.current?.();
+    }
+  }, [paneId, isFocused, isPaneVisible, searchOpen]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -1196,6 +1369,14 @@ export function TerminalView({
     [injectAttachmentPaths, paneId],
   );
 
+  const handleTerminalPointerDown = useCallback(() => {
+    if (!effectivelyVisibleRef.current || !hasSubscribedRef.current || isLayoutDraggingRef.current) {
+      return;
+    }
+    pendingClaimRef.current = true;
+    scheduleFitRef.current?.();
+  }, []);
+
   const matchLabel = !searchQuery
     ? ''
     : searchMatch.count > 0 && searchMatch.index >= 0
@@ -1215,6 +1396,7 @@ export function TerminalView({
         data-testid={`terminal-pane-${paneId}`}
         data-grid-overflow={gridOverflows ? 'true' : undefined}
         onMouseDown={onFocus}
+        onPointerDown={handleTerminalPointerDown}
         style={{ fontSize: terminalFontSize }}
         className={`h-full w-full bg-[var(--bg-terminal)] ${
           gridOverflows ? 'overflow-auto' : 'overflow-hidden'

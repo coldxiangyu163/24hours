@@ -8,6 +8,7 @@ import xtermHeadless, { type Terminal } from '@xterm/headless';
 import {
   API_ROUTES,
   DEFAULT_SCROLLBACK_LINES,
+  isWsClientMessage,
   type WsClientMessage,
   type WsPtyDataEvent,
   type WsPtyStatusEvent,
@@ -575,6 +576,131 @@ describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => 
     } finally {
       termA.dispose();
       termB.dispose();
+      await clientA.close();
+      await clientB.close();
+    }
+  });
+
+  it('transfers PTY ownership ONLY on explicit claim=true (never ping-ponging across two idle clients)', async () => {
+    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 100, rows: 30, claim: true })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 100, rows: 30, claim: false })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 100, rows: 30, claim: 'yes' })).toBe(false);
+    expect(isWsClientMessage({ type: 'pty:visibility', paneId: 'p1', active: true, cols: 100, rows: 30, claim: true })).toBe(true);
+    expect(isWsClientMessage({ type: 'pty:visibility', paneId: 'p1', active: true, claim: 1 })).toBe(false);
+
+    const arbitrator = new PaneResizeArbitrator();
+    const p = 'pane-claim';
+    expect(arbitrator.handleResize(p, 'cA', 161, 35, true, false)).toEqual({ cols: 161, rows: 35 });
+    // Passive resize/visibility from secondary visible client never fights active owner
+    expect(arbitrator.handleResize(p, 'cB', 89, 27, true, false)).toBeNull();
+    expect(arbitrator.handleVisibility(p, 'cB', true, 89, 27, false)).toBeNull();
+    expect(arbitrator.getActiveOwner(p)).toBe('cA');
+    // Inactive client cannot claim even with claim=true
+    expect(arbitrator.handleResize(p, 'cB', 89, 27, false, true)).toBeNull();
+    expect(arbitrator.getActiveOwner(p)).toBe('cA');
+    // Active explicit claim=true takes ownership cleanly
+    expect(arbitrator.handleResize(p, 'cB', 89, 27, true, true)).toEqual({ cols: 89, rows: 27 });
+    expect(arbitrator.getActiveOwner(p)).toBe('cB');
+    // Passive resize from previous owner cA now loses without ping-pong
+    expect(arbitrator.handleResize(p, 'cA', 161, 35, true, false)).toBeNull();
+    expect(arbitrator.getActiveOwner(p)).toBe('cB');
+    // Active pty:visibility with claim=true reclaims ownership back to cA
+    expect(arbitrator.handleVisibility(p, 'cA', true, 161, 35, true)).toEqual({ cols: 161, rows: 35 });
+    expect(arbitrator.getActiveOwner(p)).toBe('cA');
+
+    // End-to-end WS test with two silent visible clients on a live daemon
+    const root = mkdtempSync(join(tmpdir(), '24h-resize-claim-'));
+    tempDirs.push(root);
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(root, 'data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const workspace = daemon.store.createWorkspace({
+      name: 'Claim Ownership Test',
+      repoPath: root,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', 'setInterval(() => {}, 10_000);'],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = workspace.panes[0]!;
+    daemon.ptyManager.startPane(workspace.id, pane.id);
+
+    const clientA = await connectWs(daemon);
+    const clientB = await connectWs(daemon);
+    try {
+      clientA.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: false });
+      clientA.send({ type: 'pty:resize', paneId: pane.id, cols: 161, rows: 35 });
+      await waitFor(() =>
+        clientA.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161 && ev.state.rows === 35,
+        ),
+      );
+
+      // Client B attaches and sends passive resizes/visibility (claim: false) -> zero ping-pong, stays 161x35
+      clientB.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: false });
+      clientB.send({ type: 'pty:resize', paneId: pane.id, cols: 89, rows: 27, claim: false });
+      clientB.send({ type: 'pty:visibility', paneId: pane.id, active: true, cols: 89, rows: 27, claim: false });
+      await waitFor(() =>
+        clientB.events.filter(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161 && ev.state.rows === 35,
+        ).length >= 2,
+      );
+      expect(clientA.events.filter((ev) => ev.type === 'pty:status' && ev.state.cols === 89)).toHaveLength(0);
+
+      // Client B claims explicitly with claim=true -> PTY resizes to 89x27 and broadcasts to both clients
+      clientB.send({ type: 'pty:resize', paneId: pane.id, cols: 89, rows: 27, claim: true });
+      await waitFor(() =>
+        clientA.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
+        ) &&
+        clientB.events.some(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
+        ),
+      );
+
+      // Passive resize from client A stays ignored until client A explicitly sends claim=true
+      const prevA161Count = clientB.events.filter(
+        (ev): ev is WsPtyStatusEvent =>
+          ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161,
+      ).length;
+      clientA.send({ type: 'pty:resize', paneId: pane.id, cols: 161, rows: 35, claim: false });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        clientB.events.filter(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161,
+        ).length,
+      ).toBe(prevA161Count);
+
+      clientA.send({ type: 'pty:visibility', paneId: pane.id, active: true, cols: 161, rows: 35, claim: true });
+      await waitFor(() =>
+        clientB.events.filter(
+          (ev): ev is WsPtyStatusEvent =>
+            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161 && ev.state.rows === 35,
+        ).length > prevA161Count,
+      );
+    } finally {
       await clientA.close();
       await clientB.close();
     }

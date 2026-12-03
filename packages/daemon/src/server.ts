@@ -2356,6 +2356,7 @@ export async function startDaemonServer(
             msg.active,
             msg.cols,
             msg.rows,
+            msg.claim === true,
           );
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
@@ -2399,6 +2400,7 @@ export async function startDaemonServer(
             msg.cols,
             msg.rows,
             msg.active !== false,
+            msg.claim === true,
           );
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
