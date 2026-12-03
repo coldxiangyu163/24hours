@@ -158,7 +158,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.exitSplitCompareSubtitle': '返回单窗格聚焦标签页',
   'palette.fontIncrease': '放大终端字号',
   'palette.fontDecrease': '缩小终端字号',
-  'palette.fontReset': '重置终端字号（13px）',
+  'palette.fontReset': '重置终端字号（14px）',
   'palette.uiFontIncrease': '放大界面字号',
   'palette.uiFontDecrease': '缩小界面字号',
   'palette.uiFontReset': '重置界面字号（{size}px）',

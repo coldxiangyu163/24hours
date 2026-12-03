@@ -97,6 +97,13 @@ export function QuickHandoffBar() {
   const nextBlockedPane = blockedPanes.find((p) => p.paneId === nextBlockedPaneId) ?? blockedPanes[0];
   const nextWaitingPane = waitingPanes.find((p) => p.paneId === nextWaitingPaneId) ?? waitingPanes[0];
   const nextUnseenPane = unseenDonePanes.find((p) => p.paneId === nextUnseenPaneId) ?? unseenDonePanes[0];
+  const hasAttentionAlerts =
+    readyTasks.length > 0 ||
+    blockedPanes.length > 0 ||
+    waitingPanes.length > 0 ||
+    escalatedTasks.length > 0 ||
+    unseenDonePanes.length > 0;
+  const isSlimQuietBar = !timelineExpanded && !hasAttentionAlerts;
 
   const formatFromRole = (fromRole?: (typeof handoffs)[number]['fromRole']): string => {
     if (!fromRole || fromRole === 'human') return t('panes.handoff.fromHuman');
@@ -109,7 +116,11 @@ export function QuickHandoffBar() {
     <div
       ref={barRef}
       data-testid="quick-handoff-bar"
-      className="relative z-40 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]"
+      className={`relative z-40 shrink-0 border-t transition-colors ${
+        isSlimQuietBar
+          ? 'border-[var(--border-subtle)]/50 bg-[var(--bg-app)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]'
+      }`}
     >
       {/* Floating Live Handoff / Activity Timeline Popover */}
       {timelineExpanded && (
@@ -200,10 +211,18 @@ export function QuickHandoffBar() {
 
       <div
         data-testid="panes-status-bar"
-        className="flex min-h-7 items-center justify-between gap-2 px-2.5 text-[0.6875rem] text-[var(--text-muted)]"
+        className={`flex items-center justify-between gap-2 px-2.5 ${
+          isSlimQuietBar
+            ? 'min-h-[1.375rem] text-[0.625rem] text-[var(--text-faint)]'
+            : 'min-h-7 text-[0.6875rem] text-[var(--text-muted)]'
+        }`}
       >
         {/* Left: Branch + Worktree + Live Running Ratio */}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
+        <div
+          className={`flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 ${
+            isSlimQuietBar ? 'py-0' : 'py-0.5'
+          }`}
+        >
           <span
             className="inline-flex min-w-0 items-center gap-1"
             title={
@@ -325,10 +344,12 @@ export function QuickHandoffBar() {
           aria-expanded={timelineExpanded}
           onClick={() => setTimelineExpanded((expanded) => !expanded)}
           title={t('panes.handoff.activityToggleTitle')}
-          className={`inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.6875rem] font-medium transition-colors ${
+          className={`focus-ring inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.6875rem] font-medium transition-colors ${
             timelineExpanded
               ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              : isSlimQuietBar
+                ? 'text-[var(--text-faint)] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-secondary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
           }`}
         >
           <Activity className="h-3 w-3 text-[var(--text-muted)]" />

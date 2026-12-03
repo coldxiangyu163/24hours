@@ -14,7 +14,7 @@ export const PANES_EN = {
   'panes.tabs.default': 'Default',
   'panes.exitFocus': 'Exit Focus',
   'panes.font.decreaseTitle': 'Decrease terminal font size (Cmd/Ctrl+-)',
-  'panes.font.resetTitle': 'Reset terminal font size to 13px (Cmd/Ctrl+0)',
+  'panes.font.resetTitle': 'Reset terminal font size to 14px (Cmd/Ctrl+0)',
   'panes.font.increaseTitle': 'Increase terminal font size (Cmd/Ctrl+=)',
   'panes.startAll': 'Start All',
   'panes.stopAll': 'Stop All',

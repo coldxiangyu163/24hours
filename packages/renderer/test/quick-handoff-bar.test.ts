@@ -617,4 +617,17 @@ describe('terminal status bar', () => {
     await act(() => patrolsRoot.unmount());
     patrolsHost.remove();
   });
+
+  it('adopts slim quiet footer styling when no attention alerts are active and timeline is collapsed', async () => {
+    await act(async () => {
+      useAppStore.setState({
+        activeView: 'panes',
+        tasks: [],
+        panes: [runtime(dev, 'idle'), runtime(review, 'idle'), runtime(advisor, 'idle')],
+        unseenCompletedPaneIds: [],
+      });
+    });
+    expect(byId('quick-handoff-bar').classList.contains('border-[var(--border-subtle)]/50')).toBe(true);
+    expect(byId('panes-status-bar').classList.contains('min-h-[1.375rem]')).toBe(true);
+  });
 });

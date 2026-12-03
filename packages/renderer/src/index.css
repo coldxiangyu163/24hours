@@ -43,16 +43,16 @@
 }
 
 :where(.dark), [data-theme='dark'] {
-  --bg-app: #09090b;
-  --bg-rail: #0e0e12;
-  --bg-surface: #141418;
-  --bg-elevated: #1b1b22;
-  --bg-hover: #24242d;
-  --bg-terminal: #0a0a0c;
-  --text-primary: #ececef;
-  --text-secondary: #a1a1aa;
-  --text-muted: #8a8a94;
-  --text-faint: #80808c;
+  --bg-app: #121316;
+  --bg-rail: #16171b;
+  --bg-surface: #1b1d22;
+  --bg-elevated: #22252b;
+  --bg-hover: #2a2e36;
+  --bg-terminal: #191b1f;
+  --text-primary: #e2e5ec;
+  --text-secondary: #a8aebc;
+  --text-muted: #969dad;
+  --text-faint: #8c93a3;
   --accent: #1d4ed8;
   --accent-fg: #60a5fa;
   color-scheme: dark;

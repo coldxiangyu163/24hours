@@ -9,7 +9,7 @@ import {
 import { Plus } from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import { DEFAULT_TERMINAL_FONT_SIZE, useAppStore } from '../../store/appStore';
 import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
 import { hasPaneStatusDetail, PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
@@ -68,7 +68,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const uiFontSize = useAppStore((s) => s.uiFontSize);
-  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE);
 
   const isCompactViewport = useViewportMatch('(max-width: 639px)');
   const isDrawerOverlay = useViewportMatch('(width < 80rem)');
@@ -288,7 +288,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       <div
         ref={stageViewportRef}
         inert={changesDrawerOpen && isDrawerOverlay}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col p-1 ${
+        className={`flex min-h-0 min-w-0 flex-1 flex-col p-0.5 ${
           isCompactViewport || !hasStage ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'
         }`}
       >
@@ -318,7 +318,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
             data-testid="panes-stage"
             className={`${
               isCompactViewport
-                ? 'flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overflow-x-hidden'
+                ? 'flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden'
                 : 'relative min-h-0 flex-1 overflow-hidden'
             } ${draggingDividerId ? 'select-none' : ''}`}
             style={isCompactViewport ? undefined : { minHeight: minimumStageHeight }}
@@ -344,7 +344,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                         ? isSingleOrMax
                           ? 'flex min-h-0 w-full flex-1 flex-col'
                           : 'flex w-full shrink-0 flex-col'
-                        : `absolute box-border flex flex-col p-[2px] ${
+                        : `absolute box-border flex flex-col p-px ${
                             draggingDividerId ? 'pointer-events-none' : ''
                           }`
                   }
