@@ -11,7 +11,7 @@ export const WINDOWS_TITLE_BAR_OVERLAY_HEIGHT = 40;
 export const WINDOWS_TITLE_BAR_OVERLAY_COLOR = '#00000000';
 
 export const DEFAULT_WINDOW_BACKGROUND_COLORS: Readonly<Record<WindowThemeMode, string>> = {
-  dark: '#09090b',
+  dark: '#121316',
   light: '#f5f5f7',
 };
 

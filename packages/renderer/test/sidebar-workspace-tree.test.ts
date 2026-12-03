@@ -120,6 +120,9 @@ describe('sidebar workspace tree', () => {
     expect(expanded('alpha')).toBe('true');
     expect(expanded('beta')).toBe('false');
     expect(document.getElementById('workspace-agents-beta')?.hidden).toBe(true);
+    // Worktree flag lives only in tooltip; expanded workspace row omits persistent `wt` badge
+    expect(item('workspace-option-alpha').textContent).not.toContain('wt');
+    expect(item('workspace-option-alpha').title).toContain('· worktree');
 
     click('workspace-toggle-alpha');
     click('workspace-toggle-beta');

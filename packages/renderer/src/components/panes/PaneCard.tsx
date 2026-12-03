@@ -103,7 +103,8 @@ function getPathBasename(rawPath?: string | null): string {
   return segments[segments.length - 1] || cleaned;
 }
 
-const PANE_ACTION_CLASS = 'shrink-0 rounded p-0.5 text-[var(--text-muted)] transition @[9rem]:p-1';
+const PANE_ACTION_CLASS =
+  'focus-ring inline-flex shrink-0 cursor-pointer items-center justify-center rounded p-0.5 text-[var(--text-muted)] transition @[9rem]:p-1';
 
 const DETAIL_QUICK_KEYS = [
   { id: 'enter', label: 'Enter', sequence: '\r', titleKey: 'panes.card.sendEnterTitle' },
@@ -245,9 +246,9 @@ export function PaneCard({
       ? t('panes.card.activeTaskFallbackTitle', { id: activeTaskId })
       : '';
 
-  const secondaryActionsVisibility = isFocused
-    ? 'opacity-75 group-hover:opacity-100'
-    : 'max-w-0 opacity-0 group-hover:max-w-[11rem] group-hover:opacity-100 group-focus-within:max-w-[11rem] group-focus-within:opacity-100';
+  const headerActionsReveal =
+    'flex shrink-0 items-center transition-opacity duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
+  const headerMutedDeemphasis = !isFocused && showFocusAccent;
 
   const stripTintClass =
     status === 'blocked'
@@ -263,14 +264,16 @@ export function PaneCard({
       onMouseDown={onFocus}
       className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-[var(--bg-surface)] transition-colors ${
         isFocused && showFocusAccent
-          ? 'border border-[var(--accent)]'
-          : 'border border-[var(--border-default)]'
+          ? 'border border-[var(--accent-fg)]/60'
+          : 'border border-[var(--border-subtle)]/65'
       }`}
     >
       {/* Pane header */}
       <div
         title={headerTooltip}
-        className="flex shrink-0 items-center border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-0.5 @[9rem]:gap-x-2 @[9rem]:px-2.5 @[9rem]:py-0.5"
+        className={`flex shrink-0 items-center border-b border-[var(--border-subtle)]/40 px-0.5 @[9rem]:gap-x-2 @[9rem]:px-2 @[9rem]:py-0.5 ${
+          headerMutedDeemphasis ? 'bg-[var(--bg-rail)]/55' : 'bg-[var(--bg-surface)]'
+        }`}
         style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
@@ -283,7 +286,9 @@ export function PaneCard({
           <span
             data-testid={`pane-name-${config.id}`}
             title={t('panes.card.nameWithRoleTitle', { name: config.name, role: roleLabel })}
-            className="min-w-0 max-w-35 truncate text-xs font-medium text-[var(--text-primary)]"
+            className={`min-w-0 max-w-35 truncate text-xs font-medium ${
+              headerMutedDeemphasis ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'
+            }`}
           >
             {config.name}
           </span>
@@ -413,9 +418,7 @@ export function PaneCard({
                 </span>
               </div>
 
-              <div
-                className={`flex shrink-0 items-center overflow-hidden transition-[max-width,opacity] duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 ${secondaryActionsVisibility}`}
-              >
+              <div data-testid={`pane-header-actions-${config.id}`} className={headerActionsReveal}>
                 {!isRunning ? (
                   <button
                     type="button"
@@ -470,59 +473,57 @@ export function PaneCard({
                 >
                   <RotateCw className="h-3 w-3" />
                 </button>
-              </div>
-            </div>
 
-            <div className="flex shrink-0 items-center @[9rem]:gap-0.5">
-              <button
-                type="button"
-                data-testid={`pane-search-${config.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onFocus();
-                  setSearchRequestSeq((n) => n + 1);
-                }}
-                className={`${PANE_ACTION_CLASS} opacity-55 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100`}
-                title={t('panes.card.searchTitle')}
-              >
-                <Search className="h-3 w-3" />
-              </button>
-
-              {isCompareCompanion && onCloseCompare ? (
                 <button
                   type="button"
-                  data-testid={`pane-close-compare-${config.id}`}
+                  data-testid={`pane-search-${config.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onCloseCompare();
+                    onFocus();
+                    setSearchRequestSeq((n) => n + 1);
                   }}
-                  className={`${PANE_ACTION_CLASS} opacity-70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100`}
-                  title={t('topbar.compareExitTitle')}
+                  className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
+                  title={t('panes.card.searchTitle')}
                 >
-                  <X className="h-3 w-3" />
+                  <Search className="h-3 w-3" />
                 </button>
-              ) : (
-                canZoom && (
+
+                {isCompareCompanion && onCloseCompare ? (
                   <button
                     type="button"
-                    data-testid={`pane-maximize-${config.id}`}
+                    data-testid={`pane-close-compare-${config.id}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      toggleMaximizePane(config.id);
+                      onCloseCompare();
                     }}
-                    className={`${PANE_ACTION_CLASS} opacity-55 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100`}
-                    title={
-                      isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')
-                    }
+                    className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
+                    title={t('topbar.compareExitTitle')}
                   >
-                    {isMaximized ? (
-                      <Minimize2 className="h-3 w-3" />
-                    ) : (
-                      <Maximize2 className="h-3 w-3" />
-                    )}
+                    <X className="h-3 w-3" />
                   </button>
-                )
-              )}
+                ) : (
+                  canZoom && (
+                    <button
+                      type="button"
+                      data-testid={`pane-maximize-${config.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleMaximizePane(config.id);
+                      }}
+                      className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
+                      title={
+                        isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')
+                      }
+                    >
+                      {isMaximized ? (
+                        <Minimize2 className="h-3 w-3" />
+                      ) : (
+                        <Maximize2 className="h-3 w-3" />
+                      )}
+                    </button>
+                  )
+                )}
+              </div>
             </div>
           </div>
         </div>

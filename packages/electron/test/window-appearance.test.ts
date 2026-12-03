@@ -90,9 +90,13 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
       theme: 'light',
       backgroundColor: '#f1edd8',
     });
+    expect(DEFAULT_WINDOW_BACKGROUND_COLORS).toEqual({
+      dark: '#121316',
+      light: '#f5f5f7',
+    });
     expect(parseWindowThemePayload({ theme: 'dark' })).toEqual({
       theme: 'dark',
-      backgroundColor: DEFAULT_WINDOW_BACKGROUND_COLORS.dark,
+      backgroundColor: '#121316',
     });
     expect(parseWindowThemePayload({ theme: 'light', backgroundColor: 'not-a-color' })).toEqual({
       theme: 'light',

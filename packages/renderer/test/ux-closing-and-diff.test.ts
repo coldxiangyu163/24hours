@@ -742,6 +742,61 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(byId(`pane-status-detail-text-${paneDev.id}`).textContent).toContain('终端已阻塞');
       expect(byId(`pane-detail-focus-${paneDev.id}`).textContent).toBe('聚焦');
     });
+
+    it('simplifies PaneCard chrome with hover/focus-within action reveal and quiet unfocused headers while keeping TopBar tabs borderless', async () => {
+      await act(async () => {
+        root.render(
+          createElement('div', null,
+            createElement(TopBar, {
+              onQuickNewTask: () => {},
+              onOpenCommandPalette: () => {},
+              onOpenMobileNav: () => {},
+            }),
+            createElement(PaneCard, {
+              config: paneDev,
+              runtime: { ...runtimeDevExited, status: 'working', pid: 1234, exitCode: null },
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: false,
+              showFocusAccent: true,
+              isMaximized: false,
+              onFocus: () => {},
+            }),
+            createElement(PaneCard, {
+              config: { ...paneDev, id: 'pane-focused', name: 'Focused Pane' },
+              runtime: { ...runtimeDevExited, paneId: 'pane-focused', status: 'working', pid: 5678, exitCode: null },
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: true,
+              showFocusAccent: true,
+              isMaximized: false,
+              onFocus: () => {},
+            }),
+          ),
+        );
+      });
+
+      const unfocusedCard = byId(`pane-card-${paneDev.id}`);
+      const focusedCard = byId('pane-card-pane-focused');
+      expect(unfocusedCard.classList.contains('border-[var(--border-subtle)]/65')).toBe(true);
+      expect(focusedCard.classList.contains('border-[var(--accent-fg)]/60')).toBe(true);
+      expect(byId(`pane-name-${paneDev.id}`).classList.contains('text-[var(--text-secondary)]')).toBe(true);
+      expect(byId('pane-name-pane-focused').classList.contains('text-[var(--text-primary)]')).toBe(true);
+
+      const searchBtn = byId(`pane-search-${paneDev.id}`);
+      const actionWrapper = byId(`pane-header-actions-${paneDev.id}`);
+      expect(searchBtn.parentElement).toBe(actionWrapper);
+      expect(actionWrapper.className).toContain('opacity-0');
+      expect(actionWrapper.className).toContain('group-hover:opacity-100');
+      expect(actionWrapper.className).toContain('group-focus-within:opacity-100');
+      expect(actionWrapper.className).toContain('pointer-coarse:opacity-100');
+      expect(actionWrapper.className).not.toMatch(/\bmax-w-0\b|group-hover:max-w-|group-focus-within:max-w-|pointer-coarse:max-w-/);
+
+      const boardTab = byId('topbar-tab-board');
+      expect(boardTab.classList.contains('border')).toBe(false);
+      expect(byId('topbar-new-task').classList.contains('border')).toBe(false);
+      expect(byId('command-palette-trigger').classList.contains('border')).toBe(false);
+    });
   });
 
   describe('4. Form micro-interactions & zh-CN adapter preset mapping', () => {

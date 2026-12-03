@@ -156,7 +156,7 @@ export const SHELL_EN = {
   'palette.exitSplitCompareSubtitle': 'Return to single focus tab',
   'palette.fontIncrease': 'Increase Terminal Font Size',
   'palette.fontDecrease': 'Decrease Terminal Font Size',
-  'palette.fontReset': 'Reset Terminal Font Size (13px)',
+  'palette.fontReset': 'Reset Terminal Font Size (14px)',
   'palette.uiFontIncrease': 'Increase Interface Font Size',
   'palette.uiFontDecrease': 'Decrease Interface Font Size',
   'palette.uiFontReset': 'Reset Interface Font Size ({size}px)',

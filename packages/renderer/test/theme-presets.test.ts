@@ -76,7 +76,7 @@ describe('shell and terminal presets', () => {
     expect(css).toMatch(/\*::-webkit-scrollbar-button\s*\{\s*display\s*:\s*none\s*;/s);
   });
 
-  it.each(['everforest-dark', 'nord', 'tokyo-night'] as const)(
+  it.each(['everforest-dark', 'nord', 'tokyo-night', 'dark'] as const)(
     '%s keeps terminal brightBlack at >= 3.8:1 contrast against its terminal background',
     (id) => {
       const { xtermTheme } = getThemePreset(id);
@@ -116,7 +116,7 @@ describe('shell and terminal presets', () => {
     root.dataset.theme = 'light';
     expect(getComputedStyle(root).getPropertyValue('--bg-terminal').trim()).toBe('#fafafa');
     root.dataset.theme = 'unknown';
-    expect(getComputedStyle(root).getPropertyValue('--bg-terminal').trim()).toBe('#0a0a0c');
+    expect(getComputedStyle(root).getPropertyValue('--bg-terminal').trim()).toBe('#191b1f');
   });
 
   it('matches the recorded Ghostty Everforest Dark palette, including all eight bright slots', () => {
@@ -153,10 +153,20 @@ describe('shell and terminal presets', () => {
     expect(contrast(light('--accent-fg'), light('--bg-app'))).toBeGreaterThanOrEqual(4.5);
 
     const dark = shellColors(getThemePreset('dark'));
+    expect(dark('--bg-app')).toBe('#121316');
+    expect(dark('--bg-rail')).toBe('#16171b');
+    expect(dark('--bg-surface')).toBe('#1b1d22');
+    expect(dark('--bg-elevated')).toBe('#22252b');
+    expect(dark('--bg-hover')).toBe('#2a2e36');
+    expect(dark('--bg-terminal')).toBe('#191b1f');
+    expect(dark('--text-primary')).toBe('#e2e5ec');
     expect(dark('--accent')).toBe('#1d4ed8');
     expect(dark('--accent-fg')).toBe('#60a5fa');
     expect(contrast(dark('--accent-fg'), dark('--bg-surface'))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(dark('--accent-fg'), dark('--bg-app'))).toBeGreaterThanOrEqual(4.5);
+
+    const html = readFileSync(join(import.meta.dirname, '../index.html'), 'utf8');
+    expect(html).toContain("'dark': ['dark', '#121316']");
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).toContain('var(--status-working, #10b981)');

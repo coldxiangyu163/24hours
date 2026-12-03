@@ -15,6 +15,7 @@ import {
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import {
+  DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_RENDERER,
   useAppStore,
   type TerminalRendererMode,
@@ -409,9 +410,8 @@ export function TerminalView({
     const terminalFontFamily = resolveTerminalFontFamily(rendererPlatform);
     const term = new Terminal({
       fontFamily: terminalFontFamily,
-      fontSize: initialState.terminalFontSize ?? 13,
-      lineHeight: 1.32,
-      ...(rendererPlatform === 'win32' ? { rescaleOverlappingGlyphs: true } : {}),
+      fontSize: initialState.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
+      lineHeight: 1.24,
       cursorBlink: effectivelyVisibleRef.current,
       cursorStyle: 'bar',
       scrollback: DEFAULT_TERMINAL_SCROLLBACK,
@@ -1099,8 +1099,16 @@ export function TerminalView({
 
     term.options.cursorBlink = effectivelyVisible;
 
+    const syncWin32WebglGlyphRescaling = (webglActive: boolean) => {
+      const next = webglActive && detectRendererPlatform() === 'win32';
+      if (term.options.rescaleOverlappingGlyphs !== next) {
+        term.options.rescaleOverlappingGlyphs = next;
+      }
+    };
+
     const detachWebgl = (triggerFit: boolean) => {
       const active = webglAddonRef.current;
+      syncWin32WebglGlyphRescaling(false);
       if (!active) return;
       webglAddonRef.current = null;
       try {
@@ -1132,6 +1140,7 @@ export function TerminalView({
     }
 
     if (webglAddonRef.current) {
+      syncWin32WebglGlyphRescaling(true);
       return;
     }
 
@@ -1145,6 +1154,7 @@ export function TerminalView({
         addon.onContextLoss(() => {
           if (webglAddonRef.current !== addon) return;
           webglAddonRef.current = null;
+          syncWin32WebglGlyphRescaling(false);
           try {
             addon.dispose();
           } catch {
@@ -1154,11 +1164,13 @@ export function TerminalView({
         });
         term.loadAddon(addon);
         webglAddonRef.current = addon;
+        syncWin32WebglGlyphRescaling(true);
         scheduleFitRef.current?.();
       } catch {
         // Silent DOM/Canvas fallback (critical for headless Chromium or GPU-less environments)
         webglUnsupportedRef.current = true;
         webglAddonRef.current = null;
+        syncWin32WebglGlyphRescaling(false);
       }
     });
 

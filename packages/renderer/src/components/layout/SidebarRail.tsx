@@ -600,14 +600,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                         </span>
 
                         {!effectiveCollapsed && (
-                          <>
-                            <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
-                            {ws.worktreeEnabled && (
-                              <span className="font-mono-code shrink-0 text-[0.59375rem] text-[var(--text-muted)]">
-                                {t('shell.worktreeShort')}
-                              </span>
-                            )}
-                          </>
+                          <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
                         )}
                       </span>
 

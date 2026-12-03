@@ -401,7 +401,7 @@ export function TopBar({
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
           aria-label={t('topbar.openNavMenu')}
-          className="mac-titlebar-no-drag inline-flex size-[44px] shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:hidden"
+          className="mac-titlebar-no-drag focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
         >
           <Menu className="h-3.5 w-3.5" />
         </button>
@@ -481,7 +481,7 @@ export function TopBar({
                         setRenamingGroupName(null);
                       }
                     }}
-                    className="mac-titlebar-no-drag h-7 w-28 shrink-0 rounded-md border border-[var(--accent)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                    className="mac-titlebar-no-drag h-7 w-28 shrink-0 rounded-md border border-[var(--accent-fg)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
                   />
                 );
               }
@@ -522,12 +522,12 @@ export function TopBar({
                     }
                   }}
                   title={renderTabTooltip(tab, aggStatus)}
-                  className={`mac-titlebar-no-drag relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+                  className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
                     isTabActive
-                      ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
+                      ? 'bg-[var(--bg-surface)]/90 font-medium text-[var(--text-primary)]'
                       : isPairedRight
-                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
-                        : 'border-transparent bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                        : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
@@ -549,7 +549,7 @@ export function TopBar({
                   {isTabActive && (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-[var(--accent)]"
+                      className="pointer-events-none absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-[var(--accent-fg)]"
                     />
                   )}
                 </button>
@@ -572,10 +572,10 @@ export function TopBar({
               data-testid="topbar-tab-board"
               onClick={() => setActiveView('board')}
               title={t('palette.viewBoardSubtitle')}
-              className={`mac-titlebar-no-drag relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+              className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
                 activeView === 'board'
-                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
-                  : 'border-transparent bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  ? 'bg-[var(--bg-surface)]/90 font-medium text-[var(--text-primary)]'
+                  : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
               }`}
             >
               <Kanban className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
@@ -594,7 +594,7 @@ export function TopBar({
               {activeView === 'board' && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-[var(--accent)]"
+                  className="pointer-events-none absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-[var(--accent-fg)]"
                 />
               )}
             </button>
@@ -612,10 +612,10 @@ export function TopBar({
                 setSquadMenuOpen((v) => !v);
               }}
               title={t('topbar.squadMenuTitle')}
-              className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border transition-colors ${
+              className={`focus-ring inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
                 squadMenuOpen
-                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                  : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  ? 'bg-[var(--bg-surface)]/90 text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
               }`}
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
@@ -719,7 +719,7 @@ export function TopBar({
         {canSplitCompare && (
           <div ref={compareMenuRef} className="md:@[32rem]:relative">
             {activeComparePane ? (
-              <div className="inline-flex h-7 items-center overflow-hidden rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs font-medium text-[var(--accent-fg)] max-md:h-auto">
+              <div className="inline-flex h-7 items-center overflow-hidden rounded-md bg-[var(--accent-soft)] text-xs font-medium text-[var(--accent-fg)] max-md:h-auto">
                 <button
                   type="button"
                   data-testid="topbar-split-compare-trigger"
@@ -729,7 +729,7 @@ export function TopBar({
                     setCompareMenuOpen((v) => !v);
                   }}
                   title={t('topbar.compareChangeTitle')}
-                  className={`inline-flex h-full cursor-pointer items-center gap-1 px-2 transition-colors hover:brightness-95 ${MOBILE_ACTION_CLASS}`}
+                  className={`focus-ring inline-flex h-full cursor-pointer items-center gap-1 px-2 transition-colors hover:brightness-95 ${MOBILE_ACTION_CLASS}`}
                 >
                   <Columns2 className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden max-w-20 truncate sm:@[26rem]:inline">
@@ -742,7 +742,7 @@ export function TopBar({
                   onClick={() => setSplitComparePaneId(null)}
                   title={t('topbar.compareExitTitle')}
                   aria-label={t('topbar.compareExitTitle')}
-                  className={`inline-flex h-full cursor-pointer items-center border-l border-[var(--accent-border)] px-1.5 transition-colors hover:bg-[var(--accent)]/15 ${MOBILE_ACTION_CLASS}`}
+                  className={`focus-ring inline-flex h-full cursor-pointer items-center border-l border-[var(--accent-fg)]/20 px-1.5 transition-colors hover:bg-[var(--accent)]/15 ${MOBILE_ACTION_CLASS}`}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -757,10 +757,10 @@ export function TopBar({
                   setCompareMenuOpen((v) => !v);
                 }}
                 title={t('topbar.compareTitle')}
-                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
+                className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
                   compareMenuOpen
-                    ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-surface)]/90 text-[var(--text-primary)]'
+                    : 'bg-[var(--bg-surface)]/60 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
@@ -838,10 +838,10 @@ export function TopBar({
             aria-controls={activeView === 'panes' && changesDrawerOpen ? 'changes-companion-drawer' : undefined}
             onClick={() => toggleCompanionDrawer(tab)}
             title={t(title, { shortcut: `${shiftModKey}${shortcut}` })}
-            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
+            className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
               activeDrawerEntry === tab
-                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                : 'bg-[var(--bg-surface)]/60 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
@@ -855,11 +855,11 @@ export function TopBar({
           onClick={onOpenCommandPalette}
           title={t('topbar.commandPaletteTitle', { shortcut: modKey })}
           aria-label={t('topbar.openCommandPalette')}
-          className={`inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${MOBILE_ACTION_CLASS}`}
+          className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--bg-surface)]/60 px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${MOBILE_ACTION_CLASS}`}
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
-          <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] md:@[26rem]:inline-block">
+          <kbd className="font-mono-code hidden rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] md:@[26rem]:inline-block">
             {modKey}
           </kbd>
         </button>
@@ -870,7 +870,7 @@ export function TopBar({
             data-testid="topbar-new-task"
             onClick={onQuickNewTask}
             title={t('topbar.newTaskTitle')}
-            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] sm:px-2.5 ${MOBILE_ACTION_CLASS}`}
+            className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-elevated)]/80 px-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] sm:px-2.5 ${MOBILE_ACTION_CLASS}`}
           >
             <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
@@ -881,7 +881,7 @@ export function TopBar({
               type="button"
               data-testid="topbar-new-workspace"
               onClick={() => setNewWorkspaceModalOpen(true)}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] ${MOBILE_ACTION_CLASS}`}
+              className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--bg-elevated)]/80 px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${MOBILE_ACTION_CLASS}`}
             >
               <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>

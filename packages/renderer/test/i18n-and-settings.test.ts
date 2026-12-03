@@ -371,7 +371,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       configurable: true,
       writable: true,
     });
-    useAppStore.setState({ locale: 'zh-CN', theme: 'dark', terminalFontSize: 13 });
+    useAppStore.setState({ locale: 'zh-CN', theme: 'dark', terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE });
 
     const zhSettingsHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'general' }),

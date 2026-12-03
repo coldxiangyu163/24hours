@@ -133,6 +133,11 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     expect(winFont).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
     expect(winFont.startsWith("'Cascadia Mono'")).toBe(true);
     expect(winFont).toContain("'JetBrains Mono Variable'");
+    expect(winFont).toContain("'Symbols Nerd Font Mono'");
+    expect(winFont).toContain("'Symbols Nerd Font'");
+    expect(winFont).toContain("'Segoe UI Symbol'");
+    expect(winFont).toContain("'Segoe UI Emoji'");
+    expect(winFont.indexOf("'Symbols Nerd Font Mono'")).toBeLessThan(winFont.indexOf("'Consolas'"));
     expect(winFont).toContain("'Consolas'");
     expect(winFont.indexOf("'Microsoft YaHei UI'")).toBeGreaterThan(-1);
     expect(winFont.indexOf("'Microsoft YaHei UI'")).toBeLessThan(winFont.indexOf('ui-monospace'));
@@ -141,6 +146,9 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       const nonWinFont = resolveTerminalFontFamily(platform);
       expect(nonWinFont).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
       expect(nonWinFont.startsWith("'JetBrains Mono Variable'")).toBe(true);
+      expect(nonWinFont).toContain("'Symbols Nerd Font Mono'");
+      expect(nonWinFont).toContain("'Symbols Nerd Font'");
+      expect(nonWinFont.indexOf("'Symbols Nerd Font Mono'")).toBeLessThan(nonWinFont.indexOf("'PingFang SC'"));
       expect(nonWinFont.indexOf("'PingFang SC'")).toBeGreaterThan(-1);
       expect(nonWinFont.indexOf("'Noto Sans Mono CJK SC'")).toBeGreaterThan(
         nonWinFont.indexOf("'PingFang SC'"),
@@ -338,9 +346,11 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Terminal uses Windows font stack & rescaleOverlappingGlyphs: true
+      // Terminal uses Windows font stack, 14px default, 1.24 lineHeight, and keeps rescaleOverlappingGlyphs false in DOM mode
       expect(terminal.options.fontFamily).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
-      expect(terminal.options.rescaleOverlappingGlyphs).toBe(true);
+      expect(terminal.options.fontSize).toBe(14);
+      expect(terminal.options.lineHeight).toBe(1.24);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
 
       // At Windows 1.25 DPR in 'auto' mode, WebGL is NOT attached
       expect(webgl.activate).not.toHaveBeenCalled();
@@ -353,22 +363,24 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       runFrames();
       expect(terminal.options.fontFamily?.trim()).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
 
-      // Switch to 'webgl' -> attaches WebglAddon & re-fits WITHOUT recreating PTY or Terminal
+      // Switch to 'webgl' -> attaches WebglAddon, turns ON rescaleOverlappingGlyphs on win32, & re-fits WITHOUT recreating PTY or Terminal
       fitSpy.mockClear();
       act(() => useAppStore.getState().setTerminalRenderer('webgl'));
       runFrames();
       expect(webgl.activate).toHaveBeenCalledTimes(1);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(true);
       runFrames();
       expect(fitSpy).toHaveBeenCalled();
       expect(openSpy).toHaveBeenCalledTimes(1);
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Switch to 'dom' -> disposes WebglAddon, refreshes & re-fits WITHOUT recreating PTY
+      // Switch to 'dom' -> disposes WebglAddon, resets rescaleOverlappingGlyphs to false, refreshes & re-fits WITHOUT recreating PTY
       fitSpy.mockClear();
       refreshSpy.mockClear();
       act(() => useAppStore.getState().setTerminalRenderer('dom'));
       expect(webgl.dispose).toHaveBeenCalledTimes(1);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
       expect(refreshSpy).toHaveBeenCalled();
       runFrames();
       expect(fitSpy).toHaveBeenCalled();
@@ -376,10 +388,11 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Switch back to 'auto' and change DPR 1.25 -> 2 -> dynamically attaches WebGL
+      // Switch back to 'auto' and change DPR 1.25 -> 2 -> dynamically attaches WebGL & enables rescaleOverlappingGlyphs
       act(() => useAppStore.getState().setTerminalRenderer('auto'));
       runFrames();
       expect(webgl.activate).toHaveBeenCalledTimes(1);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
 
       currentDpr = 2;
       act(() => {
@@ -387,22 +400,39 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       });
       runFrames();
       expect(webgl.activate).toHaveBeenCalledTimes(2);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(true);
 
-      // Change DPR 2 -> 1.5 -> dynamically detaches WebGL, still zero PTY recreation
+      // Change DPR 2 -> 1.5 -> dynamically detaches WebGL & resets rescaleOverlappingGlyphs to false
       currentDpr = 1.5;
       act(() => {
         queries.at(-1)?.dispatchEvent(new Event('change'));
       });
       expect(webgl.dispose).toHaveBeenCalledTimes(2);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
+
+      // WebGL context loss on Windows also resets rescaleOverlappingGlyphs back to false
+      currentDpr = 2;
+      act(() => {
+        queries.at(-1)?.dispatchEvent(new Event('change'));
+      });
+      runFrames();
+      expect(webgl.activate).toHaveBeenCalledTimes(3);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(true);
+      act(() => {
+        webgl.onContextLoss.mock.calls.at(-1)?.[0]();
+      });
+      expect(webgl.dispose).toHaveBeenCalledTimes(3);
+      expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
       expect(openSpy).toHaveBeenCalledTimes(1);
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Non-Windows platforms (Linux & macOS) keep default rescaleOverlappingGlyphs (false) and default font stack
+      // Non-Windows platforms (Linux & macOS) keep rescaleOverlappingGlyphs false even when WebGL is attached
       for (const nonWinPlatform of ['linux', 'darwin'] as const) {
         act(() => root.unmount());
         root = createRoot(host);
         window.twentyFourHours = { isElectron: true, platform: nonWinPlatform };
+        useAppStore.setState({ terminalRenderer: 'webgl' });
         act(() => {
           root.render(
             createElement(TerminalView, {
@@ -413,7 +443,9 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
             }),
           );
         });
+        runFrames();
         expect(terminal.options.fontFamily).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
+        expect(terminal.options.lineHeight).toBe(1.24);
         expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
       }
     } finally {

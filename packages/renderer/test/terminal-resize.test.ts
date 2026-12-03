@@ -1334,14 +1334,26 @@ it('renders header Fit button when container diverges from authoritative PTY siz
   });
   settle();
 
-  // Mismatch triggers visible Fit button without stealing during mount
+  // Mismatch triggers visible Fit button inside the single [direction:rtl] scroll box (left of status & actions), with constant-width action reveal (zero shift into Stop)
   expect(sendResize).toHaveBeenLastCalledWith(paneId, 89, 27);
   const fitBtn = host.querySelector<HTMLButtonElement>(`[data-testid="pane-fit-${paneId}"]`)!;
+  const actionsScroll = host.querySelector<HTMLElement>(`[data-testid="pane-actions-scroll-${paneId}"]`)!;
+  const headerActions = host.querySelector<HTMLElement>(`[data-testid="pane-header-actions-${paneId}"]`)!;
+  const paneActionSpy = vi.spyOn(useAppStore.getState(), 'paneAction').mockResolvedValue();
   expect(fitBtn).toBeTruthy();
+  expect(actionsScroll.className).toContain('max-w-[min(58%,max(3rem,45%))]');
+  expect(actionsScroll.className).toContain('overflow-x-auto');
+  expect(actionsScroll.className).toContain('[direction:rtl]');
+  expect(actionsScroll.contains(fitBtn)).toBe(true);
+  expect(headerActions.contains(fitBtn)).toBe(false);
+  expect(fitBtn.compareDocumentPosition(headerActions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(headerActions.className).toContain('opacity-0');
+  expect(headerActions.className).toContain('group-hover:opacity-100');
+  expect(headerActions.className).not.toMatch(/\bmax-w-0\b|group-hover:max-w-|group-focus-within:max-w-|pointer-coarse:max-w-/);
   expect(fitBtn.className).toContain('tabular-nums');
   expect(fitBtn.textContent).toBe('89×27 · Fit');
 
-  // Verify zh-CN localized text & click triggers claim=true + focus
+  // Verify zh-CN localized text & click triggers claim=true + focus without hitting Stop
   act(() => {
     useAppStore.setState({ locale: 'zh-CN' });
   });
@@ -1351,6 +1363,7 @@ it('renders header Fit button when container diverges from authoritative PTY siz
     fitBtn.click();
   });
   settle();
+  expect(paneActionSpy).not.toHaveBeenCalled();
   expect(onFocus).toHaveBeenCalledTimes(1);
   expect(sendResize).toHaveBeenLastCalledWith(paneId, 89, 27, { claim: true });
 
