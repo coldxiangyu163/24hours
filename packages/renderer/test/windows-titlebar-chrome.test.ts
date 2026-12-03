@@ -603,15 +603,20 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       page.window.close();
     }
 
-    // CSS contract check for LTR/RTL env() insets, 40px height lock across uiFontSize 11..18, and drawer top offset
+    // CSS contract check for LTR/RTL env() insets, unified 40px height lock across uiFontSize 11..18, visible 4px scrollbar budget, and drawer top offset
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).toContain('.win-titlebar-drag');
+    expect(css).toContain('.shell-titlebar-header');
     expect(css).toContain('.win-titlebar-header');
     expect(css).toContain('height: 40px');
+    expect(css).toContain('max-height: 38px');
     expect(css).toContain('max-height: 32px');
-    expect(css).toContain(".win-titlebar-header [data-testid='top-pane-pills']");
-    expect(css).toContain(".win-titlebar-header [data-testid='top-pane-pills']::-webkit-scrollbar");
-    expect(css).toContain(".win-titlebar-header [data-testid='sidebar-collapse-button']");
+    expect(css).toContain('max-height: 30px');
+    expect(css).toContain('scrollbar-width: thin');
+    expect(css).toContain('height: 4px');
+    expect(css).not.toContain('scrollbar-width: none');
+    expect(css).toContain("[data-testid='top-pane-pills']::-webkit-scrollbar");
+    expect(css).toContain("[data-testid='sidebar-collapse-button']");
     expect(css).toContain('--win-titlebar-overlay-left: clamp(0px, env(titlebar-area-x, 0px), 220px)');
     expect(css).toContain('--win-titlebar-overlay-right: clamp(\n    0px,');
     expect(css).toContain('env(titlebar-area-width, calc(100vw - 138px))');
@@ -624,5 +629,44 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     act(() => root.unmount());
     expect(unsubscribeFullScreen).toHaveBeenCalledTimes(1);
     root = createRoot(host);
+  });
+
+  it('translates vertical mouse wheel into horizontal scrollLeft on overflowing top-pane-pills without intercepting non-overflow or horizontal wheel', () => {
+    setBridge({ isElectron: true, platform: 'win32' });
+    renderShell();
+
+    const strip = host.querySelector<HTMLDivElement>('[data-testid="top-pane-pills"]')!;
+    expect(strip).not.toBeNull();
+    let scrollWidthValue = 640;
+    let clientWidthValue = 280;
+    Object.defineProperty(strip, 'scrollWidth', { configurable: true, get: () => scrollWidthValue });
+    Object.defineProperty(strip, 'clientWidth', { configurable: true, get: () => clientWidthValue });
+    strip.scrollLeft = 0;
+
+    // 1. Vertical wheel (pixel mode) scrolls horizontally and prevents default
+    const wheelDown = new WheelEvent('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, cancelable: true });
+    strip.dispatchEvent(wheelDown);
+    expect(wheelDown.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(120);
+
+    // 2. Vertical wheel (line mode) scales cleanly into pixel scrollLeft
+    const wheelLines = new WheelEvent('wheel', { deltaY: 3, deltaX: 0, deltaMode: 1, cancelable: true });
+    strip.dispatchEvent(wheelLines);
+    expect(wheelLines.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(168);
+
+    // 3. Pure horizontal trackpad/wheel gesture is NOT intercepted
+    const wheelHorizontal = new WheelEvent('wheel', { deltaY: 0, deltaX: 60, cancelable: true });
+    strip.dispatchEvent(wheelHorizontal);
+    expect(wheelHorizontal.defaultPrevented).toBe(false);
+    expect(strip.scrollLeft).toBe(168);
+
+    // 4. Non-overflowing tab strip does NOT intercept vertical wheel
+    scrollWidthValue = 240;
+    clientWidthValue = 280;
+    const wheelNoOverflow = new WheelEvent('wheel', { deltaY: 80, deltaX: 0, cancelable: true });
+    strip.dispatchEvent(wheelNoOverflow);
+    expect(wheelNoOverflow.defaultPrevented).toBe(false);
+    expect(strip.scrollLeft).toBe(168);
   });
 });

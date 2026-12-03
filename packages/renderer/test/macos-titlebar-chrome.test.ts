@@ -301,6 +301,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
 
     // 3. Mobile slide-over drawer keeps 44px close header border-b intact with single-row brand clearing traffic lights
     renderShell(true);
+    expect(sidebarHeader.classList.contains('shell-titlebar-header')).toBe(false);
     expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);
     expect(sidebarHeader.classList.contains('border-b')).toBe(true);
     expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
@@ -324,6 +325,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
     expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
+    expect(sidebarHeader.classList.contains('shell-titlebar-header')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);
     expect(sidebarHeader.classList.contains('border-b')).toBe(true);
     expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
@@ -331,6 +333,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(fullscreenBrand).not.toBeNull();
     expect(fullscreenBrand?.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
     expect(topBar.dataset.macTrafficLightInset).toBe('none');
+    expect(topBar.classList.contains('shell-titlebar-header')).toBe(true);
     expect(topBar.classList.contains('mac-titlebar-header')).toBe(false);
     expect(topBar.classList.contains('mac-topbar-collapsed-inset')).toBe(false);
     expect(topBar.classList.contains('mac-topbar-mobile-inset')).toBe(false);
@@ -357,11 +360,13 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
       expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
       expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
+      expect(sidebarHeader.classList.contains('shell-titlebar-header')).toBe(true);
       expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);
       expect(sidebarHeader.classList.contains('border-b')).toBe(true);
       expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
       expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();
       expect(topBar.dataset.macTrafficLightInset).toBe('none');
+      expect(topBar.classList.contains('shell-titlebar-header')).toBe(true);
       expect(topBar.classList.contains('mac-titlebar-header')).toBe(false);
       expect(topBar.classList.contains('mac-titlebar-drag')).toBe(false);
 
@@ -508,20 +513,22 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).toContain('.mac-titlebar-drag');
-    expect(css.match(/\.mac-titlebar-header\s*\{/g)).toHaveLength(2);
-    expect(css.match(/^\.mac-titlebar-header\s*\{/gm)).toHaveLength(1);
-    expect(css.match(/^[ \t]+\.mac-titlebar-header\s*\{/gm)).toHaveLength(1);
+    expect(css).toContain('.shell-titlebar-header,\n.mac-titlebar-header,\n.win-titlebar-header');
     expect(css).toContain('height: 40px;');
     expect(css).toContain('min-height: 40px;');
     expect(css).toContain('padding-left: 78px;');
-    expect(css).toContain(".mac-titlebar-header [data-testid='top-pane-pills']");
-    expect(css).toContain('max-height: 36px;');
+    expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    [data-testid='top-pane-pills']");
+    expect(css).toContain('max-height: 38px;');
     expect(css).toContain('overflow-y: hidden;');
-    expect(css).toContain('scrollbar-width: none;');
-    expect(css).toContain(".mac-titlebar-header [data-testid='top-pane-pills']::-webkit-scrollbar");
-    expect(css).toContain(".mac-titlebar-header :is(button, input, .h-7):not(\n      [data-testid='topbar-squad-menu'] *\n    )");
+    expect(css).toContain('scrollbar-width: thin;');
+    expect(css).not.toContain('scrollbar-width: none;');
+    expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    [data-testid='top-pane-pills']::-webkit-scrollbar");
+    expect(css).toContain('height: 4px;');
+    expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    :is(button, input, .h-7):not([data-testid='topbar-squad-menu'] *)");
     expect(css).toContain('max-height: 32px;');
-    expect(css).toContain(".mac-titlebar-header [data-testid='sidebar-collapse-button']");
+    expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    [data-testid='top-pane-pills']\n    :is(button, input, .h-7)");
+    expect(css).toContain('max-height: 30px;');
+    expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    [data-testid='sidebar-collapse-button']");
     expect(css).toContain('max-width: 32px;');
     expect(css).toContain('-webkit-app-region: drag');
     expect(css).toContain('.mac-titlebar-no-drag');
