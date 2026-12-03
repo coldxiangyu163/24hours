@@ -164,42 +164,50 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     });
   });
 
-  it('ships build/icon.png as a 512x512 RGBA Night Watch PNG with transparent corners, light squircle, and dark silhouette', () => {
+  it('ships build/icon.png as a 512x512 RGBA macOS-padded Night Watch PNG with soft pearl-gray squircle and dark silhouette', () => {
     const pngBuf = readFileSync(join(repoRoot, 'build', 'icon.png'));
     const decoded = decodeRgbaPng(pngBuf);
 
     expect(decoded.width).toBe(512);
     expect(decoded.height).toBe(512);
 
-    // All four corners are fully transparent (rounded squircle alpha)
+    // Corners and outer macOS Dock grid safe-zone margins are transparent
     for (const [cx, cy] of [
       [0, 0],
       [511, 0],
       [0, 511],
       [511, 511],
+      [20, 256],
+      [256, 20],
+      [491, 256],
+      [256, 491],
     ] as const) {
       expect(pixelAt(decoded, cx, cy)[3]).toBe(0);
     }
 
-    // Light gray-white squircle background perimeter
+    // Centered 408x408 squircle perimeter sits in soft non-white ChatGPT pearl-gray range
     for (const [lx, ly] of [
-      [256, 40],
-      [40, 256],
-      [470, 256],
-      [256, 470],
+      [256, 80],
+      [80, 256],
+      [430, 256],
+      [256, 430],
     ] as const) {
       const [r, g, b, a] = pixelAt(decoded, lx, ly);
       expect(a).toBeGreaterThanOrEqual(250);
-      expect(r).toBeGreaterThan(235);
-      expect(g).toBeGreaterThan(235);
-      expect(b).toBeGreaterThan(235);
+      expect(r).toBeGreaterThanOrEqual(232);
+      expect(r).toBeLessThanOrEqual(250);
+      expect(g).toBeGreaterThanOrEqual(232);
+      expect(g).toBeLessThanOrEqual(250);
+      expect(b).toBeGreaterThanOrEqual(232);
+      expect(b).toBeLessThanOrEqual(250);
+      expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThanOrEqual(6);
     }
 
-    // Near-black Night Watch head, chin, and left-eye pupil
+    // Near-black Night Watch head, chin, and left-eye pupil inside 408x408 squircle
     for (const [bx, by] of [
       [256, 200],
-      [256, 420],
-      [192, 286],
+      [256, 386],
+      [207, 268],
     ] as const) {
       const [r, g, b, a] = pixelAt(decoded, bx, by);
       expect(a).toBeGreaterThanOrEqual(250);
@@ -208,17 +216,20 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(b).toBeLessThan(25);
     }
 
-    // Light gray-white cutouts: open left eye sclera, horizontal right wink bar, and beak
+    // Transparent cutouts reveal pearl-gray gradient behind left eye sclera, horizontal wink bar, and beak (never pure white)
     for (const [wx, wy] of [
-      [150, 290], // left eye sclera
-      [336, 298], // right wink bar
-      [256, 360], // beak
+      [166, 270], // left eye sclera
+      [320, 286], // right wink bar
+      [258, 328], // beak
     ] as const) {
       const [r, g, b, a] = pixelAt(decoded, wx, wy);
       expect(a).toBeGreaterThanOrEqual(250);
-      expect(r).toBeGreaterThan(235);
-      expect(g).toBeGreaterThan(235);
-      expect(b).toBeGreaterThan(235);
+      expect(r).toBeGreaterThanOrEqual(232);
+      expect(r).toBeLessThanOrEqual(250);
+      expect(g).toBeGreaterThanOrEqual(232);
+      expect(g).toBeLessThanOrEqual(250);
+      expect(b).toBeGreaterThanOrEqual(232);
+      expect(b).toBeLessThanOrEqual(250);
     }
 
     // Zero legacy emerald green pixels anywhere in the PNG
@@ -235,7 +246,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(emeraldCount).toBe(0);
   });
 
-  it('keeps build/icon.svg and packages/renderer/public/favicon.svg synchronized as pure-path Night Watch SVGs', () => {
+  it('keeps build/icon.svg and packages/renderer/public/favicon.svg synchronized as pure-path pearl-gray Night Watch SVGs', () => {
     const buildSvg = readFileSync(join(repoRoot, 'build', 'icon.svg'), 'utf8');
     const rendererFavicon = readFileSync(
       join(repoRoot, 'packages', 'renderer', 'public', 'favicon.svg'),
@@ -244,8 +255,11 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
 
     expect(buildSvg).toBe(rendererFavicon);
     expect(buildSvg).toContain('viewBox="0 0 512 512"');
-    expect(buildSvg).toContain('fill="#f6f6f7"');
-    expect(buildSvg).toContain('fill="#0f0f0f"');
+    expect(buildSvg).toContain('id="night-watch-bg"');
+    expect(buildSvg).toContain('#f8f8f9');
+    expect(buildSvg).toContain('#f3f3f4');
+    expect(buildSvg).toContain('#ededef');
+    expect(buildSvg).toContain('#0f0f0f');
     expect(buildSvg).toContain('<rect ');
     expect(buildSvg).toContain('<ellipse ');
     expect(buildSvg).toContain('<circle ');
@@ -253,7 +267,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
 
     // Pure vector: no embedded raster or legacy green 24h branding or personal paths
     expect(buildSvg).not.toMatch(/data:image\/|<image\b/i);
-    expect(buildSvg).not.toMatch(/#10b981|#34d399|#071713|#0d382c|radialGradient|linearGradient/i);
+    expect(buildSvg).not.toMatch(/#10b981|#34d399|#071713|#0d382c/i);
     expect(buildSvg).not.toMatch(/\/Users\/|\/home\/|C:\\/i);
   });
 
@@ -289,7 +303,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(pixelAt(decoded, cx, cy)).toEqual([0, 0, 0, 0]);
     }
 
-    // Light squircle perimeter, open left eye sclera, right horizontal wink bar, and beak
+    // Soft pearl-gray squircle perimeter, open left eye sclera, right horizontal wink bar, and beak
     for (const [lx, ly] of [
       [8, 0],
       [4, 7],
@@ -300,7 +314,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       [7, 11],
       [8, 11],
     ] as const) {
-      expect(pixelAt(decoded, lx, ly)).toEqual([246, 246, 247, 255]);
+      expect(pixelAt(decoded, lx, ly)).toEqual([243, 243, 244, 255]);
     }
 
     // Near-black ear tufts, head/crown, left pupil, and chin
@@ -314,14 +328,14 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(pixelAt(decoded, bx, by)).toEqual([15, 15, 15, 255]);
     }
 
-    // Every pixel is strictly transparent, light gray-white (#f6f6f7), or near-black (#0f0f0f)
+    // Every pixel is strictly transparent, soft pearl-gray (#f3f3f4), or near-black (#0f0f0f)
     for (let y = 0; y < 16; y += 1) {
       for (let x = 0; x < 16; x += 1) {
         const [r, g, b, a] = pixelAt(decoded, x, y);
         const isTransparent = a === 0 && r === 0 && g === 0 && b === 0;
-        const isLightSquircle = a === 255 && r === 246 && g === 246 && b === 247;
+        const isPearlGray = a === 255 && r === 243 && g === 243 && b === 244;
         const isNearBlack = a === 255 && r === 15 && g === 15 && b === 15;
-        expect(isTransparent || isLightSquircle || isNearBlack).toBe(true);
+        expect(isTransparent || isPearlGray || isNearBlack).toBe(true);
       }
     }
 
