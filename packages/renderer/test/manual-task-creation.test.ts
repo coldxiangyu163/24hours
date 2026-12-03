@@ -677,12 +677,14 @@ describe('BoardView quick create', () => {
     }));
     expect(handoffTask).not.toHaveBeenCalled();
   });
-  it('shows non-overlapping flex inline & narrow quick-create hints only before focus/input, uses high-contrast focus borders, and filters board lanes & Done section by assignee and source', async () => {
+  it('shows non-overlapping flex inline & narrow quick-create hints without focus/blur layout shift, uses high-contrast focus borders, and filters board lanes & Done section by assignee and source', async () => {
+    const group = () => byId('board-quick-create-group');
     const box = () => byId('board-quick-create-box');
     const hint = () => container.querySelector('[data-testid="board-quick-create-hint"]');
     const narrowHint = () => container.querySelector('[data-testid="board-quick-create-hint-narrow"]');
     const attach = () => byId('board-quick-create-attach');
 
+    const initialGroupClassName = group().className;
     expect(box().classList.contains('flex')).toBe(true);
     expect(box().classList.contains('focus-within:border-[var(--accent-fg)]')).toBe(true);
     expect(quick().classList.contains('flex-1')).toBe(true);
@@ -698,29 +700,38 @@ describe('BoardView quick create', () => {
     expect(hint()!.classList.contains('hidden')).toBe(true);
     expect(hint()!.classList.contains('@[34rem]:inline')).toBe(true);
     expect(hint()!.classList.contains('shrink-0')).toBe(true);
+    expect(hint()!.classList.contains('invisible')).toBe(false);
     expect(attach().classList.contains('shrink-0')).toBe(true);
     expect(narrowHint()!.classList.contains('@[34rem]:hidden')).toBe(true);
     expect(narrowHint()!.classList.contains('absolute')).toBe(false);
     expect(narrowHint()!.classList.contains('truncate')).toBe(false);
+    expect(narrowHint()!.classList.contains('invisible')).toBe(false);
     expect(hint()?.textContent).toContain('Enter queue');
     expect(hint()?.textContent).toContain('+Enter dispatch');
     expect(narrowHint()?.textContent).toContain('Enter queue');
     expect(narrowHint()?.textContent).toContain('+Enter dispatch');
 
+    // Empty focus/blur keeps both hint placeholders mounted with `invisible` and keeps group flex-basis invariant (0px reflow).
     await act(() => {
       quick().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
-    expect(hint()).toBeNull();
-    expect(narrowHint()).toBeNull();
+    expect(group().className).toBe(initialGroupClassName);
+    expect(hint()).not.toBeNull();
+    expect(narrowHint()).not.toBeNull();
+    expect(hint()!.classList.contains('invisible')).toBe(true);
+    expect(narrowHint()!.classList.contains('invisible')).toBe(true);
     await act(() => {
       quick().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     });
-    expect(hint()).not.toBeNull();
-    expect(narrowHint()).not.toBeNull();
+    expect(group().className).toBe(initialGroupClassName);
+    expect(hint()!.classList.contains('invisible')).toBe(false);
+    expect(narrowHint()!.classList.contains('invisible')).toBe(false);
     await fill(quick(), 'x');
+    expect(group().className).toBe(initialGroupClassName);
     expect(hint()).toBeNull();
     expect(narrowHint()).toBeNull();
     await fill(quick(), '');
+    expect(group().className).toBe(initialGroupClassName);
     expect(hint()).not.toBeNull();
     expect(narrowHint()).not.toBeNull();
 
