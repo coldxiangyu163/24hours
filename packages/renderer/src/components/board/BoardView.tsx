@@ -1485,7 +1485,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     isDoneDropTarget
                       ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]/80'
-                  } ${doneExpanded ? 'max-h-[48%]' : ''}`}
+                  } ${doneExpanded ? 'max-h-[24rem] lg:@[46rem]:max-h-[48%]' : ''}`}
                 >
                   <button
                     type="button"

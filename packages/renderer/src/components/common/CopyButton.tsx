@@ -136,6 +136,7 @@ export interface CopyButtonProps {
   onCopied?: () => void;
   onCopyFailed?: () => void;
   iconOnly?: boolean;
+  resetSignal?: number;
 }
 
 const VARIANT_CLASSES: Record<
@@ -207,6 +208,7 @@ export function CopyButton({
   onCopied,
   onCopyFailed,
   iconOnly = false,
+  resetSignal,
 }: CopyButtonProps) {
   const { t } = useI18n();
   const { copied, failed, copy, reset } = useCopyFeedback(2000);
@@ -216,7 +218,7 @@ export function CopyButton({
 
   useEffect(() => {
     reset();
-  }, [text, reset]);
+  }, [text, resetSignal, reset]);
 
   const resolvedLabel = label ?? t('copyBtn.copy');
   const resolvedCopiedLabel = copiedLabel ?? t('copyBtn.copied');
@@ -293,6 +295,7 @@ export interface CopyablePathProps {
   failedHint?: string;
   testIdPrefix?: string;
   textClassName?: string;
+  resetSignal?: number;
 }
 
 export function CopyablePath({
@@ -304,6 +307,7 @@ export function CopyablePath({
   failedHint,
   testIdPrefix,
   textClassName = '',
+  resetSignal,
 }: CopyablePathProps) {
   const { t } = useI18n();
   const { copied, failed, copy, reset } = useCopyFeedback(2000);
@@ -311,7 +315,7 @@ export function CopyablePath({
 
   useEffect(() => {
     reset();
-  }, [fullPath, reset]);
+  }, [fullPath, resetSignal, reset]);
 
   const resolvedFailedLabel = failedLabel ?? t('copyBtn.failed');
   const resolvedFailedHint = failedHint ?? t('copyBtn.failedHint');
@@ -332,7 +336,7 @@ export function CopyablePath({
           title={fullPath}
           className={`font-mono-code select-text min-w-0 text-[0.6875rem] ${
             failed
-              ? 'break-all text-[var(--text-primary)]'
+              ? 'whitespace-pre-wrap break-all text-[var(--text-primary)]'
               : 'truncate text-[var(--text-muted)]'
           } ${textClassName}`.trim()}
         >

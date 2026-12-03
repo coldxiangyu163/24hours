@@ -345,6 +345,46 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     expect(updateTaskSpy).toHaveBeenCalledWith(readyTask.id, { status: 'inbox' });
   });
 
+  it('2b) BoardView gives expanded Done section concrete max-h-[24rem] when Ready column is empty on narrow viewports while keeping desktop lg:@[46rem]:max-h-[48%]', async () => {
+    const ws = makeWorkspace('ws-done-narrow', 'Done Narrow WS', '/home/tester/done-narrow');
+    const doneTask = makeTask(ws.id, 'task-done-1', 'Completed release verification', 'done');
+
+    useAppStore.setState(
+      {
+        ...useAppStore.getInitialState(),
+        locale: 'en',
+        activeView: 'board',
+        activeWorkspaceId: ws.id,
+        activeWorkspace: ws,
+        workspaces: [ws],
+        tasks: [doneTask],
+      },
+      true,
+    );
+
+    await act(async () => {
+      root.render(createElement(BoardView, { newTaskModalOpen: false }));
+    });
+
+    const readyCol = byTestId('kanban-col-ready');
+    expect(readyCol.dataset.empty).toBe('true');
+    expect(readyCol.dataset.collapsedSingleCol).toBe('true');
+
+    const doneCol = byTestId('kanban-col-done');
+    expect(doneCol.dataset.collapsed).toBe('true');
+
+    await act(async () => {
+      byTestId('toggle-done-column').click();
+    });
+
+    expect(doneCol.dataset.collapsed).toBe('false');
+    const tokens = doneCol.className.split(/\s+/);
+    expect(tokens).toContain('max-h-[24rem]');
+    expect(tokens).toContain('lg:@[46rem]:max-h-[48%]');
+    expect(tokens).not.toContain('max-h-[48%]');
+    expect(doneCol.textContent).toContain(doneTask.title);
+  });
+
   it('3) DeleteTaskDialog stays open with task title, error, cancel, and in-place retry when deletion fails, then closes and returns to board on retry success', async () => {
     const ws = makeWorkspace('ws-del', 'Delete WS', '/home/tester/del');
     const task = makeTask(ws.id, 'task-del-1', 'Critical release task', 'inbox');
@@ -409,13 +449,13 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     expect(document.activeElement).toBe(byTestId('board-quick-create-input'));
   });
 
-  it('4) Workspace, Agent CLI, and CLI install paths/commands show full selectable text, alert feedback, and retain button focus when clipboard & execCommand both fail', async () => {
+  it('4) Workspace, Agent CLI, and CLI install paths/commands preserve whitespace on fallback, retain focus, and reset button + fallback state together on refresh', async () => {
     denyAllClipboardCopy();
-    const fullRepoPath = '/home/tester/projects/super-long-workspace-repository-path';
-    const fullAdapterPath = '/home/tester/.local/bin/claude-code-cli';
+    const fullRepoPath = '/home/tester/projects/repo  with  spaces/super-long-path';
+    const fullAdapterPath = '/home/tester/.local/bin/claude  code-cli';
     const ws = makeWorkspace('ws-copy', 'Copy WS', fullRepoPath);
     const cliStatus = makeCliStatus();
-    vi.spyOn(apiClient, 'getCliInstallStatus').mockResolvedValue(cliStatus);
+    const getStatusSpy = vi.spyOn(apiClient, 'getCliInstallStatus').mockResolvedValue(cliStatus);
 
     useAppStore.setState(
       {
@@ -450,7 +490,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       true,
     );
 
-    // A) WorkspacesSection path copy failure
+    // A) WorkspacesSection path copy failure preserves consecutive spaces
     await act(async () => {
       root.render(createElement(WorkspacesSection));
     });
@@ -462,12 +502,14 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     const wsPathText = byTestId(`workspace-path-${ws.id}-text`);
     expect(wsPathText.textContent).toBe(fullRepoPath);
     expect(wsPathText.className).toContain('select-text');
+    expect(wsPathText.className).toContain('whitespace-pre-wrap');
+    expect(wsPathText.className).toContain('break-all');
     expect(wsPathText.className).not.toContain('truncate');
     expect(wsCopyBtn.dataset.copyFailed).toBe('true');
     expect(byTestId(`workspace-path-${ws.id}-error`).getAttribute('role')).toBe('alert');
     expect(document.activeElement).toBe(wsCopyBtn);
 
-    // B) AdaptersSection binary path copy failure
+    // B) AdaptersSection binary path copy failure preserves consecutive spaces
     act(() => root.unmount());
     root = createRoot(host);
     await act(async () => {
@@ -481,12 +523,14 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     const adapterPathText = byTestId('adapter-path-claude-text');
     expect(adapterPathText.textContent).toBe(fullAdapterPath);
     expect(adapterPathText.className).toContain('select-text');
+    expect(adapterPathText.className).toContain('whitespace-pre-wrap');
+    expect(adapterPathText.className).toContain('break-all');
     expect(adapterPathText.className).not.toContain('truncate');
     expect(adapterCopyBtn.dataset.copyFailed).toBe('true');
     expect(byTestId('adapter-path-claude-error').getAttribute('role')).toBe('alert');
     expect(document.activeElement).toBe(adapterCopyBtn);
 
-    // C) CliInstallCard binary path + PATH command copy failure
+    // C) CliInstallCard binary path + command copy failures stay synced with button state on refresh
     act(() => root.unmount());
     root = createRoot(host);
     await act(async () => {
@@ -500,6 +544,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     const cliBinPathText = byTestId('cli-install-bin-path-text');
     expect(cliBinPathText.textContent).toBe(cliStatus.cli.target);
     expect(cliBinPathText.className).toContain('select-text');
+    expect(cliBinPathText.className).toContain('whitespace-pre-wrap');
     expect(cliBinCopyBtn.dataset.copyFailed).toBe('true');
     expect(byTestId('cli-install-bin-path-error').getAttribute('role')).toBe('alert');
     expect(document.activeElement).toBe(cliBinCopyBtn);
@@ -512,9 +557,26 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     const pathCmdCode = byTestId('cli-install-cmd-path');
     expect(pathCmdCode.textContent).toBe(cliStatus.commands.addToPath);
     expect(pathCmdCode.className).toContain('select-text');
+    expect(pathCmdCode.className).toContain('whitespace-pre-wrap');
     expect(pathCmdCode.className).not.toContain('truncate');
     expect(pathCmdCopyBtn.dataset.copyFailed).toBe('true');
     expect(byTestId('cli-install-copy-error-path').getAttribute('role')).toBe('alert');
     expect(document.activeElement).toBe(pathCmdCopyBtn);
+
+    // Refreshing status with identical payload resets both fallback alerts AND CopyButton/CopyablePath state in-place
+    getStatusSpy.mockClear();
+    await act(async () => {
+      byTestId<HTMLButtonElement>('cli-install-refresh-btn').click();
+    });
+    expect(getStatusSpy).toHaveBeenCalledTimes(1);
+    expect(byTestId<HTMLButtonElement>('cli-install-bin-path-copy')).toBe(cliBinCopyBtn);
+    expect(byTestId<HTMLButtonElement>('cli-install-copy-path-cmd')).toBe(pathCmdCopyBtn);
+    expect(cliBinCopyBtn.dataset.copyFailed).toBe('false');
+    expect(queryTestId('cli-install-bin-path-error')).toBeNull();
+    expect(byTestId('cli-install-bin-path-text').className).toContain('truncate');
+    expect(pathCmdCopyBtn.dataset.copyFailed).toBe('false');
+    expect(queryTestId('cli-install-copy-error-path')).toBeNull();
+    expect(byTestId('cli-install-cmd-path').className).toContain('truncate');
+    expect(byTestId('cli-install-cmd-path').className).not.toContain('whitespace-pre-wrap');
   });
 });

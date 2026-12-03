@@ -107,6 +107,7 @@ export function CliInstallCard() {
   const [pendingConflict, setPendingConflict] = useState<PendingConflictState | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
   const [failedCopyRows, setFailedCopyRows] = useState<Record<string, boolean>>({});
+  const [copyResetSeq, setCopyResetSeq] = useState(0);
   const conflictCancelRef = useRef<HTMLButtonElement>(null);
   const refreshRef = useRef<HTMLButtonElement>(null);
   const hadConflict = useRef(false);
@@ -125,6 +126,7 @@ export function CliInstallCard() {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setStatus(next);
       setFailedCopyRows({});
+      setCopyResetSeq((seq) => seq + 1);
     } catch (err) {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : '');
@@ -151,6 +153,8 @@ export function CliInstallCard() {
         const res = await apiClient.installCliAndSkills(request);
         if (!mountedRef.current) return;
         setStatus(res.status);
+        setFailedCopyRows({});
+        setCopyResetSeq((seq) => seq + 1);
         setPendingConflict(null);
         pushToast({
           title: t('settings.cliInstall.toastSuccess'),
@@ -499,9 +503,13 @@ export function CliInstallCard() {
                         copiedLabel={t('copyBtn.copied')}
                         testIdPrefix="cli-install-bin-path"
                         textClassName="text-[var(--text-secondary)]"
+                        resetSignal={copyResetSeq}
                       />
                       {status.cli.shimPath && status.cli.shimPath !== status.cli.target && (
-                        <span title={status.cli.shimPath} className="font-mono-code select-text break-all">
+                        <span
+                          title={status.cli.shimPath}
+                          className="font-mono-code select-text whitespace-pre-wrap break-all"
+                        >
                           {t('settings.cliInstall.viaShim', {
                             path: formatCompactPath(status.cli.shimPath),
                           })}
@@ -626,7 +634,10 @@ export function CliInstallCard() {
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 text-[0.6875rem] text-[var(--text-muted)]">
-                          <span title={skill.target} className="font-mono-code select-text break-all">
+                          <span
+                            title={skill.target}
+                            className="font-mono-code select-text whitespace-pre-wrap break-all"
+                          >
                             {formatCompactPath(skill.target)}
                           </span>
                           {!skill.detected && (
@@ -689,6 +700,7 @@ export function CliInstallCard() {
                       size="xs"
                       variant="ghost"
                       data-testid="cli-install-copy-cli-cmd"
+                      resetSignal={copyResetSeq}
                       onCopied={() =>
                         setFailedCopyRows((prev) => (prev.cli ? { ...prev, cli: false } : prev))
                       }
@@ -728,6 +740,7 @@ export function CliInstallCard() {
                       size="xs"
                       variant="ghost"
                       data-testid="cli-install-copy-skill-cmd"
+                      resetSignal={copyResetSeq}
                       onCopied={() =>
                         setFailedCopyRows((prev) => (prev.skill ? { ...prev, skill: false } : prev))
                       }
@@ -773,6 +786,7 @@ export function CliInstallCard() {
                         size="xs"
                         variant="ghost"
                         data-testid="cli-install-copy-path-cmd"
+                        resetSignal={copyResetSeq}
                         onCopied={() =>
                           setFailedCopyRows((prev) => (prev.path ? { ...prev, path: false } : prev))
                         }
