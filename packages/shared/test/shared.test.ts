@@ -3,13 +3,17 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  AGENT_LANGUAGES,
   API_ROUTES,
   BRACKETED_PASTE,
+  BUILTIN_ROLE_DEFAULT_PROMPTS,
+  BUILTIN_TEMPLATE_SYSTEM_PROMPTS,
   CLI_ADAPTER_LIST,
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
   DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS,
+  DEFAULT_AGENT_LANGUAGE,
   DEFAULT_CLI_ADAPTERS,
   DEFAULT_DIFF_MAX_BYTES,
   DEFAULT_DIFF_MAX_LINES,
@@ -41,9 +45,13 @@ import {
   SQUAD_DUAL_REVIEW_TEMPLATE,
   SQUAD_TEMPLATES,
   WS_SERVER_EVENT_TYPES,
+  buildAgentLanguageDirective,
+  buildHandoffLanguageReminder,
+  composePaneSystemPrompt,
   formatBlockedPaneDeliveryError,
   getDraftShieldRemainingMs,
   getSquadTemplate,
+  isAgentLanguage,
   isDraftShieldActive,
   isInstallTarget,
   isMergeAuthority,
@@ -58,6 +66,7 @@ import {
   parseWsClientMessage,
   parseWsServerEvent,
   resolveDefaultDataDir,
+  resolveDefaultRoleSystemPrompt,
   resolvePlatformShell,
   sanitizeWorktreeLinkPaths,
   shouldEscalateReview,
@@ -1626,7 +1635,7 @@ describe('@24hours/shared contracts', () => {
     }
   });
 
-  it('embeds reachable-blocker review boundaries, concise handoff discipline, and Proportional Effort guidance into default Squad templates and SKILL.md', () => {
+  it('embeds reachable-blocker review boundaries, concise handoff discipline, and Proportional Effort guidance into built-in default role prompts (dynamically inherited by Squad templates) and SKILL.md', () => {
     const templates = [DEFAULT_SQUAD_TEMPLATE, SQUAD_DUAL_REVIEW_TEMPLATE];
     for (const template of templates) {
       const devPanes = template.panes.filter((p) => p.role === 'dev');
@@ -1637,30 +1646,50 @@ describe('@24hours/shared contracts', () => {
       expect(reviewPanes.length).toBeGreaterThan(0);
       expect(advisorPanes.length).toBeGreaterThan(0);
 
+      // Default templates omit hard-copied systemPrompt strings so new workspaces dynamically inherit updates
+      for (const pane of template.panes) {
+        expect(pane.systemPrompt).toBeUndefined();
+      }
+
       for (const dev of devPanes) {
-        expect(dev.systemPrompt).toContain('minimal safe implementation');
-        expect(dev.systemPrompt).toContain('escalate to Advisor');
-        expect(dev.systemPrompt).toContain('Proportional Effort');
-        expect(dev.systemPrompt).toContain('lightweight');
+        const prompt = resolveDefaultRoleSystemPrompt({
+          role: dev.role,
+          paneName: dev.name,
+          peerPanes: template.panes,
+        });
+        expect(prompt).toContain('minimal safe implementation');
+        expect(prompt).toContain('escalate to Advisor');
+        expect(prompt).toContain('Proportional Effort');
+        expect(prompt).toContain('lightweight');
       }
 
       for (const rev of reviewPanes) {
-        expect(rev.systemPrompt?.toLowerCase()).not.toContain('edge cases');
-        expect(rev.systemPrompt).toContain('normal production paths');
-        expect(rev.systemPrompt).toContain('SHOULD/NIT');
-        expect(rev.systemPrompt).toContain('unmerged commits');
-        expect(rev.systemPrompt).toContain('approved');
-        expect(rev.systemPrompt).toContain('Proportional Effort');
-        expect(rev.systemPrompt).toContain('lightweight');
+        const prompt = resolveDefaultRoleSystemPrompt({
+          role: rev.role,
+          paneName: rev.name,
+          peerPanes: template.panes,
+        });
+        expect(prompt?.toLowerCase()).not.toContain('edge cases');
+        expect(prompt).toContain('normal production paths');
+        expect(prompt).toContain('SHOULD/NIT');
+        expect(prompt).toContain('unmerged commits');
+        expect(prompt).toContain('approved');
+        expect(prompt).toContain('Proportional Effort');
+        expect(prompt).toContain('lightweight');
       }
 
       for (const adv of advisorPanes) {
-        expect(adv.systemPrompt).toContain('concise');
-        expect(adv.systemPrompt).toContain('assign');
-        expect(adv.systemPrompt).toContain('rework');
-        expect(adv.systemPrompt).toMatch(/filter(?:ing)?\/downgrad(?:e|ing)/i);
-        expect(adv.systemPrompt).toContain('Proportional Effort');
-        expect(adv.systemPrompt).toContain('lightweight');
+        const prompt = resolveDefaultRoleSystemPrompt({
+          role: adv.role,
+          paneName: adv.name,
+          peerPanes: template.panes,
+        });
+        expect(prompt).toContain('concise');
+        expect(prompt).toContain('assign');
+        expect(prompt).toContain('rework');
+        expect(prompt).toMatch(/filter(?:ing)?\/downgrad(?:e|ing)/i);
+        expect(prompt).toContain('Proportional Effort');
+        expect(prompt).toContain('lightweight');
       }
     }
 
@@ -1762,5 +1791,152 @@ describe('@24hours/shared contracts', () => {
     if (!invalid.ok) {
       expect(invalid.errors.join('\n')).toContain('cwdScope');
     }
+  });
+
+  it('resolves dynamic built-in role prompts, builds single-sentence language directives, composes prompts, and validates agentLanguage', () => {
+    expect(AGENT_LANGUAGES).toEqual(['auto', 'zh-CN', 'en']);
+    expect(DEFAULT_AGENT_LANGUAGE).toBe('auto');
+    for (const lang of AGENT_LANGUAGES) {
+      expect(isAgentLanguage(lang)).toBe(true);
+    }
+    for (const bad of ['', 'zh', 'EN', 'fr-FR', null, undefined, 123]) {
+      expect(isAgentLanguage(bad)).toBe(false);
+    }
+
+    // Workspace create/update validation for agentLanguage
+    for (const lang of AGENT_LANGUAGES) {
+      expect(
+        validateCreateWorkspaceRequest({ name: 'WS', repoPath: '/tmp/ws', agentLanguage: lang }).ok,
+      ).toBe(true);
+      expect(validateUpdateWorkspaceRequest({ agentLanguage: lang }).ok).toBe(true);
+    }
+    const badCreate = validateCreateWorkspaceRequest({
+      name: 'WS',
+      repoPath: '/tmp/ws',
+      agentLanguage: 'ja-JP',
+    });
+    expect(badCreate.ok).toBe(false);
+    if (!badCreate.ok) expect(badCreate.errors.join('\n')).toContain('agentLanguage');
+
+    const badUpdate = validateUpdateWorkspaceRequest({ agentLanguage: 'de-DE' });
+    expect(badUpdate.ok).toBe(false);
+    if (!badUpdate.ok) expect(badUpdate.errors.join('\n')).toContain('agentLanguage');
+
+    // Canonical built-in prompt set covers all 7 role variants
+    expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.size).toBe(
+      Object.keys(BUILTIN_ROLE_DEFAULT_PROMPTS).length,
+    );
+    for (const prompt of Object.values(BUILTIN_ROLE_DEFAULT_PROMPTS)) {
+      expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(prompt.trim())).toBe(true);
+    }
+
+    // Single-review squad resolution
+    expect(
+      resolveDefaultRoleSystemPrompt({ role: 'dev', paneName: 'Dev', peerPanes: DEFAULT_SQUAD_TEMPLATE.panes }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.dev);
+    expect(
+      resolveDefaultRoleSystemPrompt({ role: 'review', paneName: 'Review', peerPanes: DEFAULT_SQUAD_TEMPLATE.panes }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.review);
+    expect(
+      resolveDefaultRoleSystemPrompt({ role: 'advisor', paneName: 'Advisor', peerPanes: DEFAULT_SQUAD_TEMPLATE.panes }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.advisor);
+    expect(resolveDefaultRoleSystemPrompt({ role: 'custom', paneName: 'Helper' })).toBeUndefined();
+
+    // Dual-review squad resolution (by explicit name and by pane order/id)
+    expect(
+      resolveDefaultRoleSystemPrompt({
+        role: 'dev',
+        paneName: 'Dev',
+        peerPanes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
+      }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.dev_dual);
+    expect(
+      resolveDefaultRoleSystemPrompt({
+        role: 'advisor',
+        paneName: 'Advisor',
+        peerPanes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
+      }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.advisor_dual);
+    expect(
+      resolveDefaultRoleSystemPrompt({
+        role: 'review',
+        paneName: 'Review A',
+        peerPanes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
+      }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.review_a);
+    expect(
+      resolveDefaultRoleSystemPrompt({
+        role: 'review',
+        paneName: 'Review B',
+        peerPanes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
+      }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.review_b);
+
+    const customNamedReviews = [
+      { id: 'r1', role: 'review' as const, name: 'Code Reviewer', order: 1 },
+      { id: 'r2', role: 'review' as const, name: 'Security Auditor', order: 2 },
+    ];
+    expect(
+      resolveDefaultRoleSystemPrompt({
+        role: 'review',
+        paneId: 'r1',
+        paneName: 'Code Reviewer',
+        peerPanes: customNamedReviews,
+      }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.review_a);
+    expect(
+      resolveDefaultRoleSystemPrompt({
+        role: 'review',
+        paneId: 'r2',
+        paneName: 'Security Auditor',
+        peerPanes: customNamedReviews,
+      }),
+    ).toBe(BUILTIN_ROLE_DEFAULT_PROMPTS.review_b);
+
+    // Language directives and handoff reminders
+    const zhDir = buildAgentLanguageDirective('zh-CN');
+    const enDir = buildAgentLanguageDirective('en');
+    const autoDir = buildAgentLanguageDirective('auto');
+    expect(zhDir).toContain('Simplified Chinese');
+    expect(zhDir).toContain('conclusion');
+    expect(zhDir).toContain('review summary');
+    expect(enDir).toContain('English');
+    expect(autoDir).toContain('task title/description');
+    expect(autoDir).toContain('never drift into English');
+    expect(buildAgentLanguageDirective()).toBe(autoDir);
+
+    expect(buildHandoffLanguageReminder('zh-CN')).toContain('Simplified Chinese');
+    expect(buildHandoffLanguageReminder('en')).toContain('English');
+    expect(buildHandoffLanguageReminder('auto')).toContain('match task/user language');
+
+    // Prompt composition priority: custom overrides built-in; empty inherits built-in; both append directive
+    expect(
+      composePaneSystemPrompt({
+        customSystemPrompt: '  Custom override prompt.  ',
+        role: 'dev',
+        paneName: 'Dev',
+        peerPanes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
+        agentLanguage: 'zh-CN',
+      }),
+    ).toBe(`Custom override prompt.\n\n${zhDir}`);
+
+    expect(
+      composePaneSystemPrompt({
+        customSystemPrompt: '   ',
+        role: 'dev',
+        paneName: 'Dev',
+        peerPanes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
+        agentLanguage: 'auto',
+      }),
+    ).toBe(`${BUILTIN_ROLE_DEFAULT_PROMPTS.dev_dual}\n\n${autoDir}`);
+
+    expect(
+      composePaneSystemPrompt({
+        customSystemPrompt: undefined,
+        role: 'custom',
+        paneName: 'Ops',
+        agentLanguage: 'en',
+      }),
+    ).toBe(enDir);
   });
 });

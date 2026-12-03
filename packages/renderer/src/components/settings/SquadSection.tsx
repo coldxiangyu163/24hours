@@ -3,6 +3,7 @@ import { ChevronRight, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
+  resolveDefaultRoleSystemPrompt,
   type PaneConfig,
   type PanePermissionScope,
   type PaneRole,
@@ -423,6 +424,12 @@ function PaneInlineEditor({
                 placeholder={t('settings.squad.fieldPromptPlaceholder')}
                 className={`leading-relaxed ${INPUT_CLASS}`}
               />
+              <p
+                data-testid="pane-form-prompt-hint"
+                className="mt-1 text-[0.6875rem] text-[var(--text-muted)]"
+              >
+                {t('settings.squad.fieldPromptHint')}
+              </p>
             </div>
           </div>
         )}
@@ -680,6 +687,15 @@ export function SquadSection() {
           const shortStatusLabel = statusLabels[status] ?? statusMeta.label;
           const isEditing = editingPaneId === pane.id;
           const envCount = pane.env ? Object.keys(pane.env).length : 0;
+          const inheritedDefaultPrompt =
+            !pane.systemPrompt && pane.adapterId !== 'shell'
+              ? resolveDefaultRoleSystemPrompt({
+                  role: pane.role,
+                  paneId: pane.id,
+                  paneName: pane.name,
+                  peerPanes: orderedPanes,
+                })
+              : undefined;
 
           const runtimeLabel = `${pane.adapterId}${pane.model ? ` · ${pane.model}` : ''}`;
           const scopeParts: string[] = [pane.permissionScope];
@@ -714,6 +730,14 @@ export function SquadSection() {
                         title={pane.systemPrompt}
                       >
                         {pane.systemPrompt}
+                      </p>
+                    ) : inheritedDefaultPrompt ? (
+                      <p
+                        data-testid={`squad-pane-inherited-prompt-${pane.id}`}
+                        className="truncate text-[0.6875rem] italic text-[var(--text-faint)]"
+                        title={inheritedDefaultPrompt}
+                      >
+                        {t('settings.squad.inheritedDefaultPrompt')}
                       </p>
                     ) : pane.cwd ? (
                       <p

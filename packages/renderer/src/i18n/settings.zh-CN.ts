@@ -130,6 +130,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.defaultBranch': '默认目标分支',
   'settings.policy.worktreeIsolation': 'Worktree 隔离',
   'settings.policy.worktreeIsolationHint': '为每个任务分支创建独立 Git Worktree，隔离开发窗格改动。',
+  'settings.policy.agentLanguage': 'Agent 输出语言',
+  'settings.policy.agentLanguageHint':
+    '控制 Agent 汇报、任务结论、评审摘要与交接消息的输出语言；更改后对新启动或重启的窗格生效。',
+  'settings.policy.agentLanguage.auto': '跟随任务语言（默认）',
+  'settings.policy.agentLanguage.zhCN': '简体中文',
+  'settings.policy.agentLanguage.en': 'English',
   'settings.policy.worktreeLinkPaths': 'Worktree 预热硬链接路径',
   'settings.policy.worktreeLinkPathsHint':
     '以逗号或换行分隔的仓库相对 POSIX 路径（最多 20 项），仅用于可重定位依赖目录（如 node_modules、packages/app/node_modules）；优先写时复制，否则硬链接。勿填可写构建产物（如 dist）或含绝对路径的 .venv（应改用 Worktree 初始化命令创建）。',
@@ -408,7 +414,11 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.fieldCwdPlaceholder': '默认使用工作区仓库目录或独立任务 Worktree',
   'settings.squad.fieldEnv': '窗格环境变量（每行一个 KEY=VALUE）',
   'settings.squad.fieldPrompt': '角色提示词',
-  'settings.squad.fieldPromptPlaceholder': '简洁描述该角色的分工与约束...',
+  'settings.squad.fieldPromptPlaceholder':
+    '留空将动态继承内置默认角色提示词；填写自定义内容则覆盖默认提示词...',
+  'settings.squad.fieldPromptHint':
+    '留空时将动态继承该角色最新的内置默认提示词（并应用工作区输出语言策略）；填写文本则会覆盖默认提示词。',
+  'settings.squad.inheritedDefaultPrompt': '继承内置默认角色提示词',
   'settings.squad.cancel': '取消',
   'settings.squad.createPane': '创建窗格',
   'settings.squad.savePane': '保存窗格',

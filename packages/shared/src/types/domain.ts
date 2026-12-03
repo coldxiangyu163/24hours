@@ -59,6 +59,10 @@ export type MergeStrategy = (typeof MERGE_STRATEGIES)[number];
 export type ReviewMode = (typeof REVIEW_MODES)[number];
 export type MergeAuthority = (typeof MERGE_AUTHORITIES)[number];
 
+export const AGENT_LANGUAGES = ['auto', 'zh-CN', 'en'] as const;
+export type AgentLanguage = (typeof AGENT_LANGUAGES)[number];
+export const DEFAULT_AGENT_LANGUAGE: AgentLanguage = 'auto';
+
 export type KnownAdapterId =
   | 'claude'
   | 'codex'
@@ -599,6 +603,8 @@ export interface WorkspaceConfig {
   reviewMode?: ReviewMode;
   /** Merge authority governing who may invoke the SHA-bound merge gate (defaults to `'human'`). */
   mergeAuthority?: MergeAuthority;
+  /** Output language policy injected into managed agent panes and orchestration handoffs (defaults to `'auto'`). */
+  agentLanguage?: AgentLanguage;
   draftWaitMs: number;
   stallTimeoutMs: number;
   /** When true (default `true`), runs a guarded idle auto-wake watchdog for the workspace Advisor pane. */

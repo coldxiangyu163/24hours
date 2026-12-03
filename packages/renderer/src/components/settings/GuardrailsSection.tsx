@@ -4,6 +4,7 @@ import {
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
   DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  DEFAULT_AGENT_LANGUAGE,
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
   MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
@@ -14,6 +15,7 @@ import {
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
   normalizeWorktreeLinkPaths,
+  type AgentLanguage,
   type MergeAuthority,
   type ReviewMode,
   type VerifyCommandConfig,
@@ -118,6 +120,9 @@ export function GuardrailsSection() {
   const [mergeAuthority, setMergeAuthority] = useState<MergeAuthority>(
     () => activeWorkspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
   );
+  const [agentLanguage, setAgentLanguage] = useState<AgentLanguage>(
+    () => activeWorkspace?.agentLanguage ?? DEFAULT_AGENT_LANGUAGE,
+  );
   const [draftWaitSeconds, setDraftWaitSeconds] = useState(() =>
     activeWorkspace ? Math.round(activeWorkspace.draftWaitMs / 1000) : 15,
   );
@@ -167,6 +172,7 @@ export function GuardrailsSection() {
     setMaxReviewRounds(ws.maxReviewRounds);
     setReviewMode(ws.reviewMode ?? DEFAULT_REVIEW_MODE);
     setMergeAuthority(ws.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY);
+    setAgentLanguage(ws.agentLanguage ?? DEFAULT_AGENT_LANGUAGE);
     setDraftWaitSeconds(Math.round(ws.draftWaitMs / 1000));
     setStallTimeoutMinutes(formatInitialStallMinutes(ws.stallTimeoutMs));
     setStallTimeoutDirty(false);
@@ -259,6 +265,7 @@ export function GuardrailsSection() {
     const initialStallMinutes = formatInitialStallMinutes(activeWorkspace.stallTimeoutMs);
     const initialReviewMode = activeWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE;
     const initialMergeAuthority = activeWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+    const initialAgentLanguage = activeWorkspace.agentLanguage ?? DEFAULT_AGENT_LANGUAGE;
     const initialBlockGitPush = activeWorkspace.blockGitPush ?? true;
     const initialShortTmpDir = activeWorkspace.shortTmpDirEnabled ?? true;
     const initialLinkPaths = activeWorkspace.worktreeLinkPaths ?? [];
@@ -297,6 +304,7 @@ export function GuardrailsSection() {
       advisorWatchdogCooldownChanged ||
       reviewMode !== initialReviewMode ||
       mergeAuthority !== initialMergeAuthority ||
+      agentLanguage !== initialAgentLanguage ||
       maxReviewRounds !== activeWorkspace.maxReviewRounds ||
       draftWaitSeconds !== initialDraftWaitSeconds ||
       (stallTimeoutDirty && stallTimeoutMinutes !== initialStallMinutes) ||
@@ -321,6 +329,7 @@ export function GuardrailsSection() {
     parsedAdvisorWatchdogCooldown,
     reviewMode,
     mergeAuthority,
+    agentLanguage,
     maxReviewRounds,
     draftWaitSeconds,
     stallTimeoutDirty,
@@ -451,6 +460,7 @@ export function GuardrailsSection() {
         maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
         reviewMode,
         mergeAuthority,
+        agentLanguage,
         draftWaitMs: Math.max(0, Math.round((Number(draftWaitSeconds) || 0) * 1000)),
         stallTimeoutMs,
         autoStartPanes,
@@ -531,6 +541,33 @@ export function GuardrailsSection() {
                 onChange={setWorktreeEnabled}
                 aria-label={t('settings.policy.worktreeIsolation')}
               />
+            </div>
+
+            {/* Row 3: Agent Output Language */}
+            <div className="flex flex-col gap-3 px-4 py-3.5 @[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between">
+              <div className="min-w-0">
+                <label
+                  htmlFor="guardrails-agent-language-select"
+                  className="block text-xs font-medium text-[var(--text-primary)]"
+                >
+                  {t('settings.policy.agentLanguage')}
+                </label>
+                <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('settings.policy.agentLanguageHint')}
+                </p>
+              </div>
+
+              <select
+                id="guardrails-agent-language-select"
+                data-testid="guardrails-agent-language"
+                value={agentLanguage}
+                onChange={(e) => setAgentLanguage(e.target.value as AgentLanguage)}
+                className={`${INPUT_CLASS} shrink-0 @[34rem]:w-64`}
+              >
+                <option value="auto">{t('settings.policy.agentLanguage.auto')}</option>
+                <option value="zh-CN">{t('settings.policy.agentLanguage.zhCN')}</option>
+                <option value="en">{t('settings.policy.agentLanguage.en')}</option>
+              </select>
             </div>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import type {
   AdapterId,
+  AgentLanguage,
   Alert,
   CliAdapterPreset,
   DaemonHealth,
@@ -304,6 +305,7 @@ export interface CreateWorkspaceRequest {
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;
   mergeAuthority?: MergeAuthority;
+  agentLanguage?: AgentLanguage;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   advisorWatchdogEnabled?: boolean;
@@ -329,6 +331,7 @@ export interface UpdateWorkspaceRequest {
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;
   mergeAuthority?: MergeAuthority;
+  agentLanguage?: AgentLanguage;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   advisorWatchdogEnabled?: boolean;

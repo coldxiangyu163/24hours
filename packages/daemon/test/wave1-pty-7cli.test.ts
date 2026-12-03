@@ -19,6 +19,7 @@ import {
   API_ROUTES,
   BRACKETED_PASTE,
   DEFAULT_CLI_ADAPTERS,
+  composePaneSystemPrompt,
   type HandoffEvent,
   type PaneBufferResponse,
   type PaneConfig,
@@ -942,7 +943,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
           '--model',
           'claude-sonnet-4-6',
           '--append-system-prompt',
-          'Review carefully.',
+          composePaneSystemPrompt({ customSystemPrompt: 'Review carefully.', role: 'review' }),
           '--settings',
           '--verbose',
         ]),
@@ -983,7 +984,9 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '-m',
         'gpt-5-codex',
         '-c',
-        `developer_instructions=${JSON.stringify('Find bugs.')}`,
+        `developer_instructions=${JSON.stringify(
+          composePaneSystemPrompt({ customSystemPrompt: 'Find bugs.', role: 'review' }),
+        )}`,
         '--no-alt-screen',
       ]);
 
@@ -1031,7 +1034,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--model',
         'o3',
         '--append-system-prompt',
-        'Be concise.',
+        composePaneSystemPrompt({ customSystemPrompt: 'Be concise.', role: 'review' }),
       ]);
       expect(ompSpec.args).not.toContain('--tools');
 
@@ -1054,7 +1057,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--model',
         'sonnet',
         '--append-system-prompt',
-        'Read only.',
+        composePaneSystemPrompt({ customSystemPrompt: 'Read only.', role: 'review' }),
       ]);
       expect(piSpec.args).not.toContain('--tools');
 

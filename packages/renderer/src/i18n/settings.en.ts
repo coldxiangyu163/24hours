@@ -137,6 +137,12 @@ export const SETTINGS_EN = {
   'settings.policy.worktreeIsolation': 'Worktree Isolation',
   'settings.policy.worktreeIsolationHint':
     'Isolate coding panes in a dedicated Git worktree per task branch.',
+  'settings.policy.agentLanguage': 'Agent Output Language',
+  'settings.policy.agentLanguageHint':
+    'Controls the output language for agent reports, task conclusions, review summaries, and handoffs. Applies to newly started or restarted panes.',
+  'settings.policy.agentLanguage.auto': 'Follow task language (Default)',
+  'settings.policy.agentLanguage.zhCN': '简体中文',
+  'settings.policy.agentLanguage.en': 'English',
   'settings.policy.worktreeLinkPaths': 'Worktree Pre-warm Link Paths',
   'settings.policy.worktreeLinkPathsHint':
     'Repository-relative POSIX paths (comma or newline separated, max 20) for relocatable dependency directories (e.g. node_modules, packages/app/node_modules). Uses CoW reflink when supported or hard-links; avoid writable build outputs (e.g. dist) or path-bound .venv (create via Worktree Setup Command instead).',
@@ -425,7 +431,11 @@ export const SETTINGS_EN = {
   'settings.squad.fieldCwdPlaceholder': 'Defaults to workspace repo or isolated task worktree',
   'settings.squad.fieldEnv': 'Pane Environment Variables (KEY=VALUE, one per line)',
   'settings.squad.fieldPrompt': 'Natural-Language Role Prompt',
-  'settings.squad.fieldPromptPlaceholder': 'Concise natural-language role instructions...',
+  'settings.squad.fieldPromptPlaceholder':
+    'Leave blank to dynamically inherit the built-in default role prompt; enter text to override...',
+  'settings.squad.fieldPromptHint':
+    'Leaving this blank dynamically inherits the latest built-in default prompt for this role (with workspace output language applied). Any text entered here overrides the built-in prompt.',
+  'settings.squad.inheritedDefaultPrompt': 'Inheriting built-in default role prompt',
   'settings.squad.cancel': 'Cancel',
   'settings.squad.createPane': 'Create Pane',
   'settings.squad.savePane': 'Save Pane',

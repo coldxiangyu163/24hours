@@ -34,6 +34,7 @@ import {
   DEFAULT_SCROLLBACK_LINES,
   HOOK_ENV_VARS,
   OSC_STATUS_CODE,
+  composePaneSystemPrompt,
   formatBlockedPaneDeliveryError,
   getAdapterPreset,
   getDraftShieldRemainingMs,
@@ -3406,17 +3407,28 @@ export class PtyManager {
       args.push(preset.modelFlag, pane.model.trim());
     }
 
-    // 7. System prompt (`flag` vs `codex_config`)
-    if (pane.systemPrompt && pane.systemPrompt.trim().length > 0) {
-      const promptText = pane.systemPrompt.trim();
-      if (preset.systemPromptMode === 'codex_config') {
-        const configKey = preset.systemPromptConfigKey || 'developer_instructions';
-        args.push('-c', `${configKey}=${JSON.stringify(promptText)}`);
-      } else if (
-        (preset.systemPromptMode === 'flag' || preset.systemPromptMode === undefined) &&
-        preset.systemPromptFlag
-      ) {
-        args.push(preset.systemPromptFlag, promptText);
+    // 7. System prompt (`flag` vs `codex_config`) — dynamic inheritance + language directive
+    if (pane.adapterId !== 'shell') {
+      const workspace = this.store.getWorkspace(pane.workspaceId);
+      const effectivePrompt = composePaneSystemPrompt({
+        customSystemPrompt: pane.systemPrompt,
+        role: pane.role,
+        paneId: pane.id,
+        paneName: pane.name,
+        peerPanes: workspace?.panes,
+        agentLanguage: workspace?.agentLanguage,
+      });
+      if (effectivePrompt && effectivePrompt.trim().length > 0) {
+        const promptText = effectivePrompt.trim();
+        if (preset.systemPromptMode === 'codex_config') {
+          const configKey = preset.systemPromptConfigKey || 'developer_instructions';
+          args.push('-c', `${configKey}=${JSON.stringify(promptText)}`);
+        } else if (
+          (preset.systemPromptMode === 'flag' || preset.systemPromptMode === undefined) &&
+          preset.systemPromptFlag
+        ) {
+          args.push(preset.systemPromptFlag, promptText);
+        }
       }
     }
 

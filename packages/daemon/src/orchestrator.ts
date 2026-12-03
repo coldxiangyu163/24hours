@@ -2,8 +2,10 @@ import { resolve } from 'node:path';
 import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_REVIEW_MODE,
+  buildHandoffLanguageReminder,
   isPaneBlockedForAutomatedDelivery,
   shouldEscalateReview,
+  type AgentLanguage,
   type Alert,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
@@ -771,10 +773,11 @@ export class Orchestrator {
     const effectiveKind: HandoffKind = escalated ? 'advisor_escalation' : req.kind;
 
     let effectiveMessage: string;
+    const languageReminder = buildHandoffLanguageReminder(workspace.agentLanguage);
     if (manualEscalation) {
-      effectiveMessage = `[Advisor Escalation] Task "${task.title}" (${task.id}): ${req.message}`;
+      effectiveMessage = `[Advisor Escalation] Task "${task.title}" (${task.id}): ${req.message}\n${languageReminder}`;
     } else if (capExceeded) {
-      effectiveMessage = `[Escalation R${reviewRound}/${maxRounds}] Task "${task.title}" (${task.id}) exceeded max review rounds (${maxRounds}). Original handoff: ${req.message}`;
+      effectiveMessage = `[Escalation R${reviewRound}/${maxRounds}] Task "${task.title}" (${task.id}) exceeded max review rounds (${maxRounds}). Original handoff: ${req.message}\n${languageReminder}`;
     } else {
       effectiveMessage = req.message;
     }
@@ -1016,8 +1019,12 @@ export class Orchestrator {
     maxRounds: number,
     synthesisKey: string,
     collectedReviews: string,
+    agentLanguage?: AgentLanguage,
   ): Promise<HandoffEvent> {
-    const message = `[Advisor Synthesis R${verdict.round}] Task "${task.title}" (${task.id}) received ${verdict.decision} from ${reviewer.name}: ${verdict.summary}.\n${collectedReviews}`;
+    const languageReminder = buildHandoffLanguageReminder(
+      agentLanguage ?? this.store.getWorkspace(task.workspaceId)?.agentLanguage,
+    );
+    const message = `[Advisor Synthesis R${verdict.round}] Task "${task.title}" (${task.id}) received ${verdict.decision} from ${reviewer.name}: ${verdict.summary}.\n${collectedReviews}\n${languageReminder}`;
     return this.sendToPane(
       task.workspaceId,
       advisor.id,
@@ -1367,17 +1374,19 @@ export class Orchestrator {
 
     if (escalated) {
       if (advisorPane) {
+        const languageReminder = buildHandoffLanguageReminder(workspace.agentLanguage);
         const escalationMsg = manualEscalation
           ? `[Advisor Escalation] Task "${task.title}" (${task.id}) escalated by ${reviewerPane.name}: ${req.summary}`
           : `[Escalation R${verdictRound}/${maxRounds}] Task "${task.title}" (${task.id}) review verdict (${req.decision}): ${req.summary}`;
+        const escalationBody = synthesisAdvisor
+          ? `${escalationMsg}\n${formatCollectedReviews(reviewPanes, votesByPane)}\n${languageReminder}`
+          : `${escalationMsg}\n${languageReminder}`;
 
         handoff = await this.sendToPane(
           workspaceId,
           advisorPane.id,
           {
-            text: attachTaskContext(synthesisAdvisor
-              ? `${escalationMsg}\n${formatCollectedReviews(reviewPanes, votesByPane)}`
-              : escalationMsg, task),
+            text: attachTaskContext(escalationBody, task),
             submit: true,
             respectDraftShield: true,
             fromPaneId: reviewerPane.id,
@@ -1446,6 +1455,7 @@ export class Orchestrator {
         task, reviewerPane, advisorPane, verdict, maxRounds,
         computeSynthesisKey(verdictRound, resolvedHeadSha, reviewPanes, votesByPane),
         formatCollectedReviews(reviewPanes, votesByPane),
+        workspace.agentLanguage,
       );
     } else if (approvalReached) {
       if (req.notifyPaneId) {
