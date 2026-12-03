@@ -75,6 +75,9 @@ describe('theme pickers', () => {
     click(setting('nord'));
 
     const trigger = button('[data-testid="theme-toggle"]');
+    expect(trigger.querySelector('svg')?.getAttribute('class')).toContain(
+      railCollapsed ? 'size-[15px]' : 'size-3',
+    );
     click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(trigger.getAttribute('aria-controls')).toBe(menu()?.id);

@@ -260,6 +260,7 @@ body,
 }
 
 .sidebar-workspace-tree button:focus-visible,
+.sidebar-footer-dock button:focus-visible,
 .sidebar-drawer-close:focus-visible {
   outline: 2px solid var(--accent-fg);
   outline-offset: -2px;
@@ -267,13 +268,28 @@ body,
 
 @media (forced-colors: active) {
   .sidebar-workspace-tree button:focus-visible,
+  .sidebar-footer-dock button:focus-visible,
   .sidebar-drawer-close:focus-visible {
     outline-color: Highlight;
   }
 
-  .sidebar-workspace-tree button[aria-current='true']:not(:focus-visible) {
+  .sidebar-workspace-tree button[aria-current='true']:not(:focus-visible),
+  [data-testid='sidebar-footer'] [aria-current]:not(:focus-visible) {
     outline: 1px solid ButtonText;
     outline-offset: -1px;
+  }
+
+  [data-testid='sidebar-footer'] [data-testid='alerts-count'],
+  [data-testid='sidebar-footer'] [data-testid='patrols-count'],
+  [data-testid='sidebar-footer'] [data-testid='theme-toggle-swatch'],
+  [data-testid='sidebar-footer'] kbd {
+    border: 1px solid ButtonText;
+  }
+
+  [data-testid='sidebar-footer'] [data-testid='daemon-status-dot'] {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+    border: 1px solid CanvasText;
   }
 
   .workspace-status-indicator {

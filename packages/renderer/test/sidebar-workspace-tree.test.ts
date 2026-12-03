@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +8,7 @@ import type { ListWorkspacesResponse, PaneRuntimeState, WorkspaceConfig } from '
 import { apiClient } from '../src/api/client';
 import { SidebarRail } from '../src/components/layout/SidebarRail';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
+import { getThemePreset } from '../src/theme/presets';
 
 function workspace(id: string, name: string): WorkspaceConfig {
   return {
@@ -671,5 +674,144 @@ describe('sidebar workspace tree', () => {
     expect(manageWsBtn.className).toContain('size-6');
     const sectionHeaderRow = manageWsBtn.parentElement?.parentElement;
     expect(sectionHeaderRow?.className).toContain('pl-2 pr-0.5');
+  });
+
+  it('renders sidebar-footer as an architectural utility dock with inset hairline, beveled chips, kbd keycap, theme swatch row, and collapsed parity', () => {
+    const mockAlerts = Array.from({ length: 9 }, (_, i) => ({
+      id: `alt-${i}`,
+      workspaceId: 'alpha',
+      kind: 'pane_stalled' as const,
+      title: `Alert ${i}`,
+      message: `Detail ${i}`,
+      acknowledged: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const mockPatrols = [{
+      id: 'pat-1',
+      workspaceId: 'alpha',
+      name: 'Health',
+      kind: 'command' as const,
+      enabled: true,
+      intervalSeconds: 60,
+      command: 'true',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }];
+
+    // Simulate healthy default local daemon (showDaemonStatus === false) + macOS platform
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    useAppStore.setState({
+      activeView: 'patrols',
+      themePreset: 'tokyo-night',
+      daemonUrl: 'http://127.0.0.1:24042',
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+      alerts: mockAlerts as never,
+      patrols: mockPatrols as never,
+      railCollapsed: false,
+    });
+    render();
+
+    const footer = item('sidebar-footer');
+    expect(footer.className).toContain('sidebar-footer-dock');
+    expect(footer.classList.contains('border-t')).toBe(false);
+    expect(footer.className).toContain('px-2 pb-2 pt-1.5');
+    const divider = footer.firstElementChild as HTMLElement;
+    expect(divider.getAttribute('aria-hidden')).toBe('true');
+    expect(divider.className).toContain('mx-2');
+    expect(divider.className).toContain('h-px');
+
+    // Unified 15px icon scale & strokeWidth=1.6 + tactile active state (no w-0.5 orphan strip)
+    const patrolsBtn = item('nav-patrols');
+    const alertsBtn = item('alerts-button');
+    const settingsBtn = item('nav-settings');
+    expect(patrolsBtn.getAttribute('aria-current')).toBe('page');
+    expect(patrolsBtn.className).toContain('shadow-[inset_0_0_0_1px_var(--border-subtle)]');
+    expect(patrolsBtn.querySelector('.w-0\\.5')).toBeNull();
+    expect(settingsBtn.getAttribute('aria-current')).toBeNull();
+    for (const btn of [patrolsBtn, alertsBtn, settingsBtn]) {
+      expect(btn.classList.contains('min-h-11')).toBe(true);
+      expect(btn.classList.contains('md:min-h-8')).toBe(true);
+      const icon = btn.querySelector('svg');
+      expect(icon?.getAttribute('class')).toContain('size-[15px]');
+      expect(icon?.getAttribute('stroke-width')).toBe('1.6');
+    }
+
+    // Beveled count badges & kbd shortcut pill
+    expect(item('patrols-count').className).toContain('h-[18px]');
+    expect(item('patrols-count').className).toContain('rounded-[5px]');
+    expect(item('patrols-count').textContent).toBe('1');
+
+    const alertsCount = item('alerts-count');
+    expect(alertsCount.textContent).toBe('9');
+    expect(alertsCount.className).toContain('rounded-[5px]');
+    expect(alertsCount.className).not.toContain('rounded-full');
+    expect(alertsCount.className).not.toContain('ring-1');
+
+    const kbd = settingsBtn.querySelector('kbd')!;
+    expect(kbd).not.toBeNull();
+    expect(kbd.className).toContain('h-[18px]');
+    expect(kbd.className).toContain('rounded-[5px]');
+    expect(kbd.textContent).toBe('⌘,');
+    expect(kbd.querySelectorAll('span')).toHaveLength(2);
+
+    // Default healthy local daemon shows full-row active theme preset label + 3-dot tonal swatch
+    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    const themeToggle = item('theme-toggle');
+    expect(themeToggle.classList.contains('w-full')).toBe(true);
+    expect(themeToggle.textContent).toContain('Tokyo Night');
+    expect(themeToggle.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
+    const swatch = item('theme-toggle-swatch');
+    expect(swatch.className).toContain('h-[18px]');
+    expect(swatch.className).toContain('rounded-[5px]');
+    const expectedPreset = getThemePreset('tokyo-night').xtermTheme;
+    const dotColors = Array.from(swatch.querySelectorAll<HTMLElement>('.rounded-full')).map(
+      (dot) => dot.style.backgroundColor,
+    );
+    expect(dotColors).toHaveLength(3);
+    expect(expectedPreset.green).toBeTruthy();
+
+    // Non-default/unhealthy daemon reveals concentric beacon + switches theme toggle to compact micro-capsule
+    act(() => useAppStore.setState({ wsStatus: 'reconnecting', activeView: 'settings' }));
+    expect(item('nav-settings').getAttribute('aria-current')).toBe('page');
+    expect(item('nav-settings').querySelector('.w-0\\.5')).toBeNull();
+    const daemonBtn = item('daemon-status');
+    expect(daemonBtn.classList.contains('min-h-11')).toBe(true);
+    expect(daemonBtn.classList.contains('md:min-h-8')).toBe(true);
+    expect(item('daemon-status-dot').parentElement?.className).toContain('size-[15px]');
+    const compactToggle = item('theme-toggle');
+    expect(compactToggle.classList.contains('w-full')).toBe(false);
+    expect(compactToggle.textContent).toBe('');
+    expect(compactToggle.querySelector('[data-testid="theme-toggle-swatch"]')?.className).toContain('h-[18px]');
+
+    // Collapsed mode preserves aligned row heights, concentric beacon, compact alerts chip, and PanelLeftOpen
+    act(() => useAppStore.setState({ railCollapsed: true }));
+    expect(footer.className).toContain('px-1.5 pb-2 pt-1.5');
+    expect((footer.firstElementChild as HTMLElement).className).toContain('mx-1.5');
+    const expandBtn = footer.querySelector<HTMLButtonElement>('button[aria-label="Expand sidebar"]')!;
+    expect(expandBtn.classList.contains('hidden')).toBe(true);
+    expect(expandBtn.classList.contains('md:flex')).toBe(true);
+    expect(expandBtn.classList.contains('flex')).toBe(false);
+    expect(expandBtn.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
+    for (const collapsedBtn of [item('nav-patrols'), item('theme-toggle'), item('daemon-status')]) {
+      expect(collapsedBtn.classList.contains('h-11')).toBe(true);
+      expect(collapsedBtn.classList.contains('md:h-8')).toBe(true);
+    }
+    expect(item('alerts-count').className).toContain('rounded-[5px]');
+    expect(item('alerts-count').textContent).toBe('9');
+    expect(item('theme-toggle').querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
+
+    // Non-Mac shortcut fallback renders Ctrl+, inside kbd
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    act(() => useAppStore.setState({ railCollapsed: false }));
+    expect(item('nav-settings').querySelector('kbd')?.textContent).toBe('Ctrl+,');
+
+    // Forced-colors and footer focus-visible rules exist in index.css
+    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+    expect(css).toContain('.sidebar-footer-dock button:focus-visible');
+    expect(css).toContain("[data-testid='sidebar-footer'] [aria-current]:not(:focus-visible)");
+    expect(css).toContain("[data-testid='sidebar-footer'] [data-testid='alerts-count']");
+    expect(css).toContain("[data-testid='sidebar-footer'] kbd");
+    expect(css).toContain("[data-testid='sidebar-footer'] [data-testid='daemon-status-dot']");
   });
 });
