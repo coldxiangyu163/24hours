@@ -806,4 +806,107 @@ describe('workspace file HTTP routes', () => {
       );
     }
   });
+
+  it('reconstructs >128 KiB UTF-8 BOM files bit-for-bit across multibyte Chinese, embedded FEFF, and CRLF chunk seams', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    const limit = 128 * 1024; // 131,072
+
+    // Case A: UTF-8 BOM at offset 0 + 3-byte Chinese '汉' straddling 128 KiB (bytes 131071..131073)
+    // plus an embedded U+FEFF right after '汉' and another U+FEFF at a continuation chunk start.
+    const caseABuf = Buffer.concat([
+      bom,
+      Buffer.from('a'.repeat(limit - 4), 'utf8'), // total 131,071 bytes before '汉'
+      Buffer.from('汉\uFEFF中文CSV,字段二\r\n', 'utf8'),
+      Buffer.from('行记录,测试数据-0123456789\r\n'.repeat(1_200), 'utf8'),
+      Buffer.from('BOM_MULTIBYTE_EOF_OK\r\n', 'utf8'),
+    ]);
+    writeFileSync(join(repoPath, 'bom-multibyte.csv'), caseABuf);
+
+    const chunkA1 = await read(daemon, workspace.id, {
+      path: 'bom-multibyte.csv',
+      maxBytes: String(limit),
+    });
+    expect(chunkA1.isBinary).toBe(false);
+    expect(chunkA1.truncated).toBe(true);
+    expect(chunkA1.offsetBytes).toBe(0);
+    // Exact byte alignment: 3 (BOM) + (131072 - 4) = 131,071 — NOT 131,074!
+    expect(chunkA1.nextOffsetBytes).toBe(limit - 1);
+    expect(chunkA1.content?.startsWith('\uFEFF')).toBe(true);
+
+    const chunkA2 = await read(daemon, workspace.id, {
+      path: 'bom-multibyte.csv',
+      maxBytes: String(256 * 1024),
+      offsetBytes: String(chunkA1.nextOffsetBytes),
+    });
+    expect(chunkA2.isBinary).toBe(false);
+    expect(chunkA2.truncated).toBe(false);
+    expect(chunkA2.offsetBytes).toBe(limit - 1);
+    expect(chunkA2.nextOffsetBytes).toBe(caseABuf.length);
+    expect(chunkA2.content?.startsWith('汉\uFEFF中文CSV,字段二\r\n')).toBe(true);
+    expect(chunkA2.content).toContain('BOM_MULTIBYTE_EOF_OK');
+    expect(Buffer.from((chunkA1.content ?? '') + (chunkA2.content ?? ''), 'utf8').equals(caseABuf)).toBe(true);
+
+    // Case B: UTF-8 BOM at offset 0 + CRLF (\r at byte 131071, \n at byte 131072)
+    // plus continuation chunk starting directly with U+FEFF after CRLF.
+    const caseBBuf = Buffer.concat([
+      bom,
+      Buffer.from('b'.repeat(limit - 4), 'utf8'), // bytes 0..131070 (131,071 bytes)
+      Buffer.from('\r\n\uFEFF后续中文段\r\n', 'utf8'), // \r at 131071, \n at 131072
+      Buffer.from('CRLF_LINE_PAYLOAD_中文\r\n'.repeat(1_000), 'utf8'),
+      Buffer.from('BOM_CRLF_EOF_OK\r\n', 'utf8'),
+    ]);
+    writeFileSync(join(repoPath, 'bom-crlf.csv'), caseBBuf);
+
+    const chunkB1 = await read(daemon, workspace.id, {
+      path: 'bom-crlf.csv',
+      maxBytes: String(limit),
+    });
+    expect(chunkB1.isBinary).toBe(false);
+    expect(chunkB1.truncated).toBe(true);
+    expect(chunkB1.nextOffsetBytes).toBe(limit - 1);
+    expect(chunkB1.content?.endsWith('\r')).toBe(false);
+
+    const chunkB2 = await read(daemon, workspace.id, {
+      path: 'bom-crlf.csv',
+      maxBytes: String(256 * 1024),
+      offsetBytes: String(chunkB1.nextOffsetBytes),
+    });
+    expect(chunkB2.isBinary).toBe(false);
+    expect(chunkB2.truncated).toBe(false);
+    expect(chunkB2.content?.startsWith('\r\n\uFEFF后续中文段\r\n')).toBe(true);
+    expect(Buffer.from((chunkB1.content ?? '') + (chunkB2.content ?? ''), 'utf8').equals(caseBBuf)).toBe(true);
+
+    // Case C: Multi-chunk (>300 KiB) BOM CSV loop with U+FEFF at exact continuation boundary (offset 131072)
+    const caseCBuf = Buffer.concat([
+      bom,
+      Buffer.from('c'.repeat(limit - 3), 'utf8'), // exact 131,072 bytes
+      bom, // starts continuation chunk at offset 131,072 — must NOT be stripped by TextDecoder!
+      Buffer.from('第二块开头含FEFF与中文\r\n'.repeat(6_000), 'utf8'),
+      Buffer.from('BOM_MULTI_CHUNK_EOF_OK\r\n', 'utf8'),
+    ]);
+    writeFileSync(join(repoPath, 'bom-multi-seam.csv'), caseCBuf);
+
+    let cursor = 0;
+    let assembled = '';
+    let chunks = 0;
+    while (true) {
+      const part = await read(daemon, workspace.id, {
+        path: 'bom-multi-seam.csv',
+        maxBytes: String(limit),
+        ...(cursor > 0 ? { offsetBytes: String(cursor) } : {}),
+      });
+      expect(part.isBinary).toBe(false);
+      expect(part.content).not.toBeNull();
+      expect(part.nextOffsetBytes).toBeGreaterThan(cursor);
+      assembled += part.content ?? '';
+      cursor = part.nextOffsetBytes!;
+      chunks++;
+      if (!part.truncated) break;
+      expect(chunks).toBeLessThan(10);
+    }
+    expect(chunks).toBeGreaterThanOrEqual(3);
+    expect(cursor).toBe(caseCBuf.length);
+    expect(Buffer.from(assembled, 'utf8').equals(caseCBuf)).toBe(true);
+  });
 });

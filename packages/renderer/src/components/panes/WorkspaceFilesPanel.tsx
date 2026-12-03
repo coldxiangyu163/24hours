@@ -16,6 +16,7 @@ const MAX_DIRECTORY_ENTRIES = 250;
 const MAX_PREVIEW_BYTES = 128 * 1024;
 const CONTINUATION_CHUNK_BYTES = 256 * 1024;
 const MAX_TOTAL_VIEWER_BYTES = 4 * 1024 * 1024;
+const MIN_APPEND_CAPACITY_BYTES = 8;
 const MAX_SEARCH_RESULTS = 100;
 const SEARCH_DEBOUNCE_MS = 150;
 const FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
@@ -43,11 +44,25 @@ type FileState =
       status: 'ready';
       path: string;
       data: WorkspaceFileContentResponse;
+      windowStartBytes: number;
       loadedBytes: number;
       loadingMore?: boolean;
       loadMoreError?: TranslationKey;
     };
 type SearchState = LoadState<WorkspaceFileSearchResponse> & { query: string };
+
+function getContinuationPlan(windowStartBytes: number, loadedBytes: number, sizeBytes: number) {
+  const windowBytes = Math.max(0, loadedBytes - windowStartBytes);
+  const windowRemainingCap = Math.max(0, MAX_TOTAL_VIEWER_BYTES - windowBytes);
+  const remainingBytes = Math.max(0, sizeBytes - loadedBytes);
+  const isWindowFull =
+    windowRemainingCap <= 0 ||
+    (windowRemainingCap < MIN_APPEND_CAPACITY_BYTES && remainingBytes > windowRemainingCap);
+  const chunkLimit = isWindowFull
+    ? CONTINUATION_CHUNK_BYTES
+    : Math.min(CONTINUATION_CHUNK_BYTES, windowRemainingCap);
+  return { windowBytes, windowRemainingCap, remainingBytes, isWindowFull, chunkLimit };
+}
 
 function errorMessage(error: unknown, fallback: TranslationKey): TranslationKey {
   if (error instanceof ApiClientError) {
@@ -147,10 +162,14 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
   const { locale, t } = useI18n();
   const [wrapped, setWrapped] = useState(false);
   const data = file.status === 'ready' ? file.data : undefined;
+  const windowStartBytes = file.status === 'ready' ? file.windowStartBytes : 0;
   const loadedBytes = file.status === 'ready' ? file.loadedBytes : 0;
   const loadingMore = file.status === 'ready' ? Boolean(file.loadingMore) : false;
   const loadMoreError = file.status === 'ready' ? file.loadMoreError : undefined;
   const content = data?.isBinary ? null : (data?.content ?? null);
+  const continuation = data
+    ? getContinuationPlan(windowStartBytes, loadedBytes, data.sizeBytes)
+    : null;
   const lines = useMemo(() => {
     if (!content) return [];
     const lines = content.split(/\r\n?|\n/);
@@ -161,6 +180,10 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
   const ancestors = [rootName, ...segments.slice(0, -1)];
   const name = segments.at(-1);
   const retry = () => onReload(file.path);
+  const backToStart = () => {
+    backRef.current?.focus();
+    onReload(file.path);
+  };
   const backLabel = openedFromSearch ? t('panes.files.backToSearch') : t('panes.files.back');
   const refreshLabel = t('panes.files.refreshFile');
 
@@ -298,51 +321,86 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
               <span>{lines.length === 1 ? t('panes.files.oneLine') : t('panes.files.lines', { count: lines.length.toLocaleString(locale) })}</span>
             )}
           </p>
-          {data.truncated && (
-            <div data-testid="workspace-file-truncated" className="mt-1.5 space-y-1.5">
+          {(data.truncated || windowStartBytes > 0) && continuation && (
+            <div
+              data-testid={data.truncated ? 'workspace-file-truncated' : 'workspace-file-window'}
+              data-window-start={windowStartBytes}
+              data-window-end={loadedBytes}
+              data-at-eof={String(!data.truncated)}
+              className="mt-1.5 space-y-1.5"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  {t('panes.files.fileTruncated', {
-                    loaded: loadedBytes.toLocaleString(locale),
-                    total: data.sizeBytes.toLocaleString(locale),
-                    limit: MAX_PREVIEW_BYTES.toLocaleString(locale),
-                  })}
-                </p>
-                {content !== null &&
-                  (loadedBytes < MAX_TOTAL_VIEWER_BYTES ? (
-                    <button
-                      type="button"
-                      data-testid="workspace-file-load-more"
-                      disabled={loadingMore}
-                      onClick={onLoadMore}
-                      className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem] disabled:cursor-not-allowed disabled:opacity-55`}
-                    >
-                      {loadingMore
-                        ? t('panes.files.loadingMore')
-                        : (() => {
-                            const remaining = Math.max(0, data.sizeBytes - loadedBytes);
-                            if (remaining > 0 && remaining <= CONTINUATION_CHUNK_BYTES) {
-                              return t('panes.files.loadRemaining', {
-                                size:
-                                  formatAttachmentSize(remaining) ??
-                                  `${remaining.toLocaleString(locale)} B`,
-                              });
-                            }
-                            return t('panes.files.loadNextChunk', {
-                              size: formatAttachmentSize(CONTINUATION_CHUNK_BYTES) ?? '256 KB',
-                            });
-                          })()}
-                    </button>
-                  ) : (
-                    <span
-                      data-testid="workspace-file-viewer-cap"
-                      className="text-[0.6875rem] text-[var(--text-muted)]"
-                    >
-                      {t('panes.files.viewerCapReached', {
+                  {data.truncated && continuation.isWindowFull
+                    ? t('panes.files.windowRangeAtCap', {
+                        start: windowStartBytes.toLocaleString(locale),
+                        end: loadedBytes.toLocaleString(locale),
+                        total: data.sizeBytes.toLocaleString(locale),
                         limit: formatAttachmentSize(MAX_TOTAL_VIEWER_BYTES) ?? '4 MB',
-                      })}
-                    </span>
-                  ))}
+                      })
+                    : windowStartBytes > 0
+                      ? t(data.truncated ? 'panes.files.windowRange' : 'panes.files.windowRangeEof', {
+                          start: windowStartBytes.toLocaleString(locale),
+                          end: loadedBytes.toLocaleString(locale),
+                          total: data.sizeBytes.toLocaleString(locale),
+                        })
+                      : t('panes.files.fileTruncated', {
+                          loaded: loadedBytes.toLocaleString(locale),
+                          total: data.sizeBytes.toLocaleString(locale),
+                          limit: MAX_PREVIEW_BYTES.toLocaleString(locale),
+                        })}
+                </p>
+                {content !== null && (
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {data.truncated && (
+                      <button
+                        type="button"
+                        data-testid="workspace-file-load-more"
+                        data-window-mode={continuation.isWindowFull ? 'next-window' : 'append'}
+                        disabled={loadingMore}
+                        onClick={onLoadMore}
+                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem] disabled:cursor-not-allowed disabled:opacity-55`}
+                      >
+                        {loadingMore
+                          ? t('panes.files.loadingMore')
+                          : (() => {
+                              const { remainingBytes, isWindowFull, chunkLimit } = continuation;
+                              if (isWindowFull) {
+                                const nextBytes =
+                                  remainingBytes > 0 ? Math.min(remainingBytes, chunkLimit) : chunkLimit;
+                                return t('panes.files.loadNextWindow', {
+                                  size:
+                                    formatAttachmentSize(nextBytes) ??
+                                    `${nextBytes.toLocaleString(locale)} B`,
+                                });
+                              }
+                              if (remainingBytes > 0 && remainingBytes <= chunkLimit) {
+                                return t('panes.files.loadRemaining', {
+                                  size:
+                                    formatAttachmentSize(remainingBytes) ??
+                                    `${remainingBytes.toLocaleString(locale)} B`,
+                                });
+                              }
+                              return t('panes.files.loadNextChunk', {
+                                size:
+                                  formatAttachmentSize(chunkLimit) ??
+                                  `${chunkLimit.toLocaleString(locale)} B`,
+                              });
+                            })()}
+                      </button>
+                    )}
+                    {windowStartBytes > 0 && (
+                      <button
+                        type="button"
+                        data-testid="workspace-file-back-to-start"
+                        onClick={backToStart}
+                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem]`}
+                      >
+                        {t('panes.files.backToStart')}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               {loadMoreError && (
                 <p
@@ -359,7 +417,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
       )}
 
       {content ? (
-        <WorkspaceFileCode content={content} lines={lines} wrapped={wrapped} />
+        <WorkspaceFileCode key={`${file.path}:${windowStartBytes}`} content={content} lines={lines} wrapped={wrapped} />
       ) : (
         <div className="min-h-0 overflow-y-auto px-2.5 py-3 text-[var(--text-secondary)]">
           {file.status === 'loading' && <p role="status">{t('panes.files.loadingFile')}</p>}
@@ -500,7 +558,7 @@ function WorkspaceFilesScope({
           : data.truncated
             ? Math.min(MAX_PREVIEW_BYTES, data.sizeBytes)
             : data.sizeBytes;
-      setFile({ status: 'ready', path, data, loadedBytes });
+      setFile({ status: 'ready', path, data, windowStartBytes: 0, loadedBytes });
     } catch (error) {
       if (!isCurrent()) return;
       if (error instanceof ApiClientError && error.code === 'PATH_IS_DIRECTORY') {
@@ -520,15 +578,16 @@ function WorkspaceFilesScope({
       file.status !== 'ready' ||
       !file.data.truncated ||
       file.data.isBinary ||
-      file.loadingMore ||
-      file.loadedBytes >= MAX_TOTAL_VIEWER_BYTES
+      file.loadingMore
     ) {
       return;
     }
     const targetPath = file.path;
     const baseData = file.data;
+    const baseWindowStart = file.windowStartBytes;
     const startOffset = file.loadedBytes;
-    const chunkLimit = Math.min(CONTINUATION_CHUNK_BYTES, MAX_TOTAL_VIEWER_BYTES - startOffset);
+    const plan = getContinuationPlan(baseWindowStart, startOffset, baseData.sizeBytes);
+    const chunkLimit = plan.chunkLimit;
     if (chunkLimit <= 0) return;
 
     abortFile();
@@ -584,12 +643,23 @@ function WorkspaceFilesScope({
             : fresh.truncated
               ? Math.min(freshLimit, fresh.sizeBytes)
               : fresh.sizeBytes;
-        setFile({ status: 'ready', path: targetPath, data: fresh, loadedBytes: freshLoaded });
+        setFile({
+          status: 'ready',
+          path: targetPath,
+          data: fresh,
+          windowStartBytes: 0,
+          loadedBytes: freshLoaded,
+        });
         return;
       }
 
       if (chunk.isBinary || chunk.content === null) {
-        setFile({ status: 'ready', path: targetPath, data: chunk, loadedBytes: startOffset });
+        // Preserve already-loaded preview text and surface inline error instead of wiping the view.
+        setFile((current) =>
+          current && current.status === 'ready' && current.path === targetPath
+            ? { ...current, loadingMore: false, loadMoreError: 'panes.files.loadMoreError' }
+            : current,
+        );
         return;
       }
 
@@ -598,18 +668,30 @@ function WorkspaceFilesScope({
         typeof chunk.nextOffsetBytes === 'number'
           ? Math.max(startOffset, chunk.nextOffsetBytes)
           : startOffset + chunkByteLen;
-      const combinedContent = (baseData.content ?? '') + chunk.content;
       const madeProgress = nextLoadedBytes > startOffset;
+      if (!madeProgress && chunk.truncated) {
+        setFile((current) =>
+          current && current.status === 'ready' && current.path === targetPath
+            ? { ...current, loadingMore: false, loadMoreError: 'panes.files.loadMoreError' }
+            : current,
+        );
+        return;
+      }
+      const nextWindowStartBytes = plan.isWindowFull ? startOffset : baseWindowStart;
+      const nextContent = plan.isWindowFull
+        ? chunk.content
+        : (baseData.content ?? '') + chunk.content;
       const stillTruncated = Boolean(chunk.truncated && madeProgress && nextLoadedBytes < chunk.sizeBytes);
       setFile({
         status: 'ready',
         path: targetPath,
+        windowStartBytes: nextWindowStartBytes,
         loadedBytes: nextLoadedBytes,
         data: {
           ...chunk,
-          content: combinedContent,
+          content: nextContent,
           truncated: stillTruncated,
-          offsetBytes: 0,
+          offsetBytes: nextWindowStartBytes,
           nextOffsetBytes: nextLoadedBytes,
         },
       });

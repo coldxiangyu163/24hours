@@ -309,7 +309,6 @@ function decodePreview(
   length: number,
   limit: number,
   reachedEof: boolean,
-  isContinuation = false,
 ): string | null {
   const sampleLength = Math.min(length, BINARY_SAMPLE_BYTES);
   let controls = 0;
@@ -320,7 +319,7 @@ function decodePreview(
   }
   if (controls > sampleLength * 0.1) return null;
 
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: !isContinuation });
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const truncated = length > limit;
   try {
     // Streaming leaves an incomplete UTF-8 tail out of the preview at its byte boundary.
@@ -378,16 +377,18 @@ export async function readWorkspaceFileContent(
       if (fdPath) await verifyProcTarget(target.rootBytes, fdPath);
       else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats);
       const rawTruncated = length > limit;
-      const decoded = decodePreview(buffer, length, limit, reachedEof, offset > 0);
+      const decoded = decodePreview(buffer, length, limit, reachedEof);
       let content = decoded;
       let nextOffsetBytes = offset;
       if (content !== null) {
-        const bomBytes =
-          offset === 0 && length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
-            ? 3
-            : 0;
-        let consumedBytes = bomBytes + Buffer.byteLength(content, 'utf8');
-        if (rawTruncated && content.endsWith('\r') && consumedBytes < length && buffer[consumedBytes] === 0x0a) {
+        let consumedBytes = Buffer.byteLength(content, 'utf8');
+        if (
+          rawTruncated &&
+          consumedBytes > 1 &&
+          content.endsWith('\r') &&
+          consumedBytes < length &&
+          buffer[consumedBytes] === 0x0a
+        ) {
           content = content.slice(0, -1);
           consumedBytes -= 1;
         }

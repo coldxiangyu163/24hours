@@ -712,6 +712,153 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
     expect(byId('workspace-file-code-text').textContent).toBe(part1 + part2);
   });
 
+  it('3c) WorkspaceFilesPanel preserves preview when continuation returns null/binary, slides bounded 4 MiB windows to EOF for >4 MiB logs, and supports Back to start', async () => {
+    const fourMiB = 4 * 1024 * 1024; // 4,194,304
+    const totalSize = fourMiB + 395 * 1024; // 4,598,784 (~4.59 MB)
+    const win1End = fourMiB - 2; // Simulate a 3-byte UTF-8 char straddling exact 4 MiB cap!
+    const win2Mid = win1End + 256 * 1024;
+
+    vi.spyOn(apiClient, 'listWorkspaceFiles').mockResolvedValue(
+      filesListing('', [fileEntry('build.log', 'file', totalSize)]),
+    );
+
+    let failNextAsBinary = true;
+    const readFileSpy = vi
+      .spyOn(apiClient, 'readWorkspaceFileContent')
+      .mockImplementation(async (_w, query) => {
+        const offset = query.offsetBytes ?? 0;
+        const maxBytes = query.maxBytes ?? 128 * 1024;
+        if (offset === 0) {
+          return {
+            ...filePreview('build.log', 'WIN1_START_LINE\n'),
+            sizeBytes: totalSize,
+            truncated: true,
+            offsetBytes: 0,
+            nextOffsetBytes: 128 * 1024,
+          };
+        }
+        if (offset === 128 * 1024 && failNextAsBinary) {
+          failNextAsBinary = false;
+          return {
+            ...filePreview('build.log', ''),
+            isBinary: true,
+            content: null,
+            lineCount: undefined,
+            sizeBytes: totalSize,
+            truncated: true,
+            offsetBytes: offset,
+            nextOffsetBytes: offset,
+          };
+        }
+        if (offset < win1End) {
+          const next = Math.min(win1End, offset + maxBytes);
+          return {
+            ...filePreview('build.log', `WIN1_CHUNK_${offset}\n`),
+            sizeBytes: totalSize,
+            truncated: true,
+            offsetBytes: offset,
+            nextOffsetBytes: next,
+          };
+        }
+        if (offset === win1End) {
+          return {
+            ...filePreview('build.log', 'WIN2_FIRST_LINE_汉\n'),
+            sizeBytes: totalSize,
+            truncated: true,
+            offsetBytes: offset,
+            nextOffsetBytes: win2Mid,
+          };
+        }
+        return {
+          ...filePreview('build.log', 'WIN2_TAIL_LINE\nBUILD_LOG_EOF_MARKER_459MB\n'),
+          sizeBytes: totalSize,
+          truncated: false,
+          offsetBytes: offset,
+          nextOffsetBytes: totalSize,
+        };
+      });
+
+    await act(async () => {
+      root.render(
+        createElement(WorkspaceFilesPanel, {
+          workspaceId: wsId,
+          paneId: devPane.id,
+          paneName: devPane.name,
+          contextPath: workspace.repoPath,
+          initialFileOpen: { path: 'build.log', seq: 1 },
+        }),
+      );
+    });
+
+    expect(byId('workspace-file-code-text').textContent).toBe('WIN1_START_LINE\n');
+
+    // 1. Unexpected binary/null continuation response must preserve already-loaded text and surface inline error
+    await clickId('workspace-file-load-more');
+    expect(byId('workspace-file-load-more-error').textContent).toContain('Unable to load more');
+    expect(byId('workspace-file-code-text').textContent).toBe('WIN1_START_LINE\n');
+
+    // 2. Continue inside Window 1 up to the 4 MiB boundary (stopping 2 bytes early for multibyte char)
+    let clicks = 0;
+    while (byId('workspace-file-load-more').getAttribute('data-window-mode') === 'append') {
+      await clickId('workspace-file-load-more');
+      clicks++;
+      expect(clicks).toBeLessThan(20);
+    }
+
+    // At window cap (4,194,302 bytes, <8 bytes remaining before 4 MiB): offers bounded sliding next-window button
+    const capBanner = byId('workspace-file-truncated');
+    expect(capBanner.getAttribute('data-window-start')).toBe('0');
+    expect(capBanner.getAttribute('data-window-end')).toBe(String(win1End));
+    expect(capBanner.textContent).toContain('0–4,194,302');
+    expect(capBanner.textContent).toContain('4,598,784 B');
+    expect(capBanner.textContent).toContain('4.0 MB');
+
+    const nextWindowBtn = byId('workspace-file-load-more');
+    expect(nextWindowBtn.getAttribute('data-window-mode')).toBe('next-window');
+    expect(nextWindowBtn.textContent).toContain('Load next window');
+
+    // 3. Click "Load next window" -> replaces Window 1 content cleanly with Window 2 starting at win1End
+    await clickId('workspace-file-load-more');
+    expect(readFileSpy).toHaveBeenLastCalledWith(
+      wsId,
+      expect.objectContaining({
+        path: 'build.log',
+        paneId: devPane.id,
+        offsetBytes: win1End,
+        maxBytes: 256 * 1024,
+      }),
+    );
+    expect(byId('workspace-file-code-text').textContent).toBe('WIN2_FIRST_LINE_汉\n');
+    expect(byId('workspace-file-code-text').textContent).not.toContain('WIN1_START_LINE');
+    expect(byId('workspace-file-truncated').getAttribute('data-window-start')).toBe(String(win1End));
+    expect(byId('workspace-file-truncated').getAttribute('data-window-end')).toBe(String(win2Mid));
+    expect(byId('workspace-file-truncated').textContent).toContain('4,194,302–4,456,446');
+    expect(byId('workspace-file-load-more').getAttribute('data-window-mode')).toBe('append');
+    expect(byId('workspace-file-load-more').textContent).toContain('Load remaining');
+    expect(q('[data-testid="workspace-file-back-to-start"]')).not.toBeNull();
+
+    // 4. Load remaining tail inside Window 2 -> reaches EOF and retains window range + Back to start button
+    await clickId('workspace-file-load-more');
+    expect(q('[data-testid="workspace-file-truncated"]')).toBeNull();
+    expect(q('[data-testid="workspace-file-load-more"]')).toBeNull();
+    const eofWindowBanner = byId('workspace-file-window');
+    expect(eofWindowBanner.getAttribute('data-window-start')).toBe(String(win1End));
+    expect(eofWindowBanner.getAttribute('data-window-end')).toBe(String(totalSize));
+    expect(eofWindowBanner.getAttribute('data-at-eof')).toBe('true');
+    expect(eofWindowBanner.textContent).toContain('4,194,302–4,598,784');
+    expect(eofWindowBanner.textContent).toContain('end of file');
+    expect(byId('workspace-file-code-text').textContent).toBe(
+      'WIN2_FIRST_LINE_汉\nWIN2_TAIL_LINE\nBUILD_LOG_EOF_MARKER_459MB\n',
+    );
+
+    // 5. Click "Back to start" -> reloads byte 0, restores Window 1 prefix, keeps focus inside viewer
+    await clickId('workspace-file-back-to-start');
+    expect(byId('workspace-file-code-text').textContent).toBe('WIN1_START_LINE\n');
+    expect(byId('workspace-file-truncated').getAttribute('data-window-start')).toBe('0');
+    expect(q('[data-testid="workspace-file-back-to-start"]')).toBeNull();
+    expect(document.activeElement).toBe(byId('workspace-file-back'));
+  });
+
   it('4) PatrolsView converges empty state to 1 CTA focused on presets and reveals ROI metrics only after first run', async () => {
     useAppStore.setState({ patrols: [], recentPatrolRuns: [], tasks: [] });
     await act(async () => root.render(createElement(PatrolsView)));
