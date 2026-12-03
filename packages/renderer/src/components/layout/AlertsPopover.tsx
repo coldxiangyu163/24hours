@@ -8,8 +8,40 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { formatRelativeTime } from '../../utils/format';
+import { getFocusableElements, useOverlayLayer } from '../common/overlayStack';
 
 type AlertFilterMode = 'all' | 'unread';
+type AlertsCloseReason = 'dismiss' | 'navigate' | 'outside';
+
+function isElementFocusableVisible(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  if ('disabled' in el && Boolean((el as HTMLButtonElement).disabled)) return false;
+  if (el.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
+  if (el.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+  return true;
+}
+
+function resolveAlertsFocusTarget(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const isDesktop =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 48rem)').matches
+      : true;
+  const alertsButton = document.querySelector<HTMLElement>('[data-testid="alerts-button"]');
+  const mobileNavToggle = document.querySelector<HTMLElement>('[data-testid="mobile-nav-toggle"]');
+  const alertsButtonVisible =
+    isElementFocusableVisible(alertsButton) &&
+    (isDesktop ||
+      Boolean(alertsButton.closest('[role="dialog"][aria-modal="true"]')) ||
+      !alertsButton.closest('aside')?.classList.contains('hidden'));
+  if (alertsButtonVisible) {
+    return alertsButton;
+  }
+  if (isElementFocusableVisible(mobileNavToggle)) {
+    return mobileNavToggle;
+  }
+  return isElementFocusableVisible(alertsButton) ? alertsButton : null;
+}
 
 const SEVERITY_DOT_CLASSES: Record<AlertSeverity, string> = {
   info: 'bg-zinc-400 dark:bg-zinc-500',
@@ -40,6 +72,23 @@ export function AlertsPopover() {
 
   const [filterMode, setFilterMode] = useState<AlertFilterMode>('all');
   const popoverRef = useRef<HTMLDivElement>(null);
+  const closeReasonRef = useRef<AlertsCloseReason>('dismiss');
+  const wasOpenRef = useRef(false);
+
+  const closePopover = (reason: AlertsCloseReason) => {
+    closeReasonRef.current = reason;
+    setOpen(false);
+  };
+
+  useOverlayLayer({
+    open,
+    containerRef: popoverRef,
+    onClose: () => closePopover('dismiss'),
+    blocking: false,
+    trapFocus: false,
+    autoFocus: false,
+    restoreFocus: false,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -49,23 +98,37 @@ export function AlertsPopover() {
       if (popoverRef.current?.contains(target)) return;
       // Let the sidebar alerts button handle its own toggle click cleanly
       if (target?.closest?.('[data-testid="alerts-button"]')) return;
+      closeReasonRef.current = 'outside';
       setOpen(false);
     };
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOpen(false);
-      }
-    };
-
     document.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown);
     };
   }, [open, setOpen]);
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      closeReasonRef.current = 'dismiss';
+      const popover = popoverRef.current;
+      if (popover) {
+        const focusables = getFocusableElements(popover);
+        (focusables[0] ?? popover).focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const reason = closeReasonRef.current;
+      closeReasonRef.current = 'dismiss';
+      if (reason === 'dismiss') {
+        resolveAlertsFocusTarget()?.focus({ preventScroll: true });
+      }
+    }
+  }, [open]);
 
   const currentWorkspaceId = activeWorkspace?.id ?? activeWorkspaceId;
   const globalAlerts = useMemo(() => {
@@ -84,11 +147,13 @@ export function AlertsPopover() {
 
   return (
     <div
+      id="alerts-popover-dialog"
       ref={popoverRef}
       data-testid="alerts-popover"
       role="dialog"
       aria-label={t('alerts.ariaLabel')}
-      className="fixed bottom-3 left-3 right-3 z-50 flex max-h-[75dvh] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl md:left-[calc(var(--rail-width)+0.75rem)] md:right-auto md:w-96 md:max-w-[calc(100vw-var(--rail-width)-1.5rem)]"
+      tabIndex={-1}
+      className="fixed bottom-3 left-3 right-3 z-50 flex max-h-[75dvh] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl focus:outline-none md:left-[calc(var(--rail-width)+0.75rem)] md:right-auto md:w-96 md:max-w-[calc(100vw-var(--rail-width)-1.5rem)]"
     >
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
@@ -104,8 +169,14 @@ export function AlertsPopover() {
           {unackedCount > 0 && (
             <button
               type="button"
-              onClick={() => void ackAllAlerts()}
-              className="inline-flex items-center gap-1 rounded px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              data-testid="alerts-ack-all"
+              onClick={() => {
+                popoverRef.current
+                  ?.querySelector<HTMLElement>('[data-testid="alerts-close-button"]')
+                  ?.focus({ preventScroll: true });
+                void ackAllAlerts();
+              }}
+              className="focus-ring inline-flex items-center gap-1 rounded px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <CheckCheck className="h-3 w-3" />
               <span>{t('alerts.ackAll')}</span>
@@ -113,9 +184,10 @@ export function AlertsPopover() {
           )}
           <button
             type="button"
-            onClick={() => setOpen(false)}
+            data-testid="alerts-close-button"
+            onClick={() => closePopover('dismiss')}
             aria-label={t('alerts.closeAria')}
-            className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            className="focus-ring rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -134,7 +206,7 @@ export function AlertsPopover() {
               data-testid="alerts-filter-all"
               aria-pressed={filterMode === 'all'}
               onClick={() => setFilterMode('all')}
-              className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
+              className={`focus-ring cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
                 filterMode === 'all'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -150,7 +222,7 @@ export function AlertsPopover() {
               data-testid="alerts-filter-unread"
               aria-pressed={filterMode === 'unread'}
               onClick={() => setFilterMode('unread')}
-              className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
+              className={`focus-ring cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
                 filterMode === 'unread'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -217,7 +289,9 @@ export function AlertsPopover() {
                   {alert.paneId && (
                     <button
                       type="button"
+                      data-testid={`alert-open-pane-${alert.id}`}
                       onClick={() => {
+                        closeReasonRef.current = 'navigate';
                         void handleNotificationTarget({
                           workspaceId: alert.workspaceId,
                           paneId: alert.paneId,
@@ -225,7 +299,7 @@ export function AlertsPopover() {
                         });
                         setOpen(false);
                       }}
-                      className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] hover:underline"
+                      className="focus-ring inline-flex items-center gap-1 rounded-xs text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] hover:underline"
                     >
                       <ExternalLink className="h-3 w-3" />
                       <span>{t('alerts.openPane')}</span>
@@ -234,7 +308,9 @@ export function AlertsPopover() {
                   {alert.taskId && (
                     <button
                       type="button"
+                      data-testid={`alert-open-task-${alert.id}`}
                       onClick={() => {
+                        closeReasonRef.current = 'navigate';
                         void handleNotificationTarget({
                           workspaceId: alert.workspaceId,
                           taskId: alert.taskId,
@@ -242,7 +318,7 @@ export function AlertsPopover() {
                         });
                         setOpen(false);
                       }}
-                      className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
+                      className="focus-ring inline-flex items-center gap-1 rounded-xs text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
                     >
                       <ExternalLink className="h-3 w-3" />
                       <span>{t('alerts.openTask')}</span>
@@ -253,13 +329,14 @@ export function AlertsPopover() {
                       type="button"
                       data-testid={`alert-open-patrols-${alert.id}`}
                       onClick={() => {
+                        closeReasonRef.current = 'navigate';
                         void handleNotificationTarget({
                           workspaceId: alert.workspaceId,
                           view: 'patrols',
                         });
                         setOpen(false);
                       }}
-                      className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
+                      className="focus-ring inline-flex items-center gap-1 rounded-xs text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
                     >
                       <Radar className="h-3 w-3" />
                       <span>{t('alerts.openPatrols')}</span>
@@ -269,7 +346,7 @@ export function AlertsPopover() {
                     <button
                       type="button"
                       onClick={() => void ackAlert(alert.id, alert.workspaceId)}
-                      className="ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                      className="focus-ring ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                     >
                       <Check className="h-3 w-3" />
                       <span>{t('alerts.ack')}</span>

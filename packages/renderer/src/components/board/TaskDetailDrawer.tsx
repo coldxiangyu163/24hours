@@ -1,4 +1,12 @@
-import { useState, useEffect, useCallback, useRef, type ClipboardEvent } from 'react';
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useId,
+  useRef,
+  type ClipboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -84,6 +92,7 @@ interface TaskDetailDrawerProps {
 }
 
 type DrawerTabId = 'overview' | 'changes' | 'activity';
+const DRAWER_TABS: readonly DrawerTabId[] = ['overview', 'changes', 'activity'];
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
 const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
@@ -294,6 +303,42 @@ export function TaskDetailDrawer({
   const [activeTab, setActiveTab] = useState<DrawerTabId>(() =>
     scrollToMergeGate || task.status === 'ready' ? 'changes' : 'overview',
   );
+  const tabIdPrefix = useId();
+  const tabRefs = useRef<Record<DrawerTabId, HTMLButtonElement | null>>({
+    overview: null,
+    changes: null,
+    activity: null,
+  });
+
+  const handleTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    currentTab: DrawerTabId,
+  ) => {
+    if (isImeComposingEvent(event.nativeEvent)) return;
+    const index = DRAWER_TABS.indexOf(currentTab);
+    const last = DRAWER_TABS.length - 1;
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowLeft':
+        nextIndex = index <= 0 ? last : index - 1;
+        break;
+      case 'ArrowRight':
+        nextIndex = index >= last ? 0 : index + 1;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = last;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const nextTab = DRAWER_TABS[nextIndex]!;
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
   const [wideOverride, setWideOverride] = useState<boolean | null>(null);
   const [mergeSummary, setMergeSummary] = useState<MergePreviewSummary | null>(null);
 
@@ -1039,12 +1084,19 @@ export function TaskDetailDrawer({
           className="flex min-h-9 shrink-0 flex-wrap items-stretch gap-x-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 @[24rem]:px-5"
         >
           <button
+            ref={(el) => {
+              tabRefs.current.overview = el;
+            }}
+            id={`${tabIdPrefix}-tab-overview`}
             type="button"
             role="tab"
             aria-selected={activeTab === 'overview'}
+            aria-controls={`${tabIdPrefix}-panel-overview`}
+            tabIndex={activeTab === 'overview' ? 0 : -1}
             data-testid="drawer-tab-overview"
             onClick={() => setActiveTab('overview')}
-            className={`relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 text-xs font-medium transition ${
+            onKeyDown={(e) => handleTabKeyDown(e, 'overview')}
+            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
               activeTab === 'overview'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -1057,12 +1109,19 @@ export function TaskDetailDrawer({
           </button>
 
           <button
+            ref={(el) => {
+              tabRefs.current.changes = el;
+            }}
+            id={`${tabIdPrefix}-tab-changes`}
             type="button"
             role="tab"
             aria-selected={activeTab === 'changes'}
+            aria-controls={`${tabIdPrefix}-panel-changes`}
+            tabIndex={activeTab === 'changes' ? 0 : -1}
             data-testid="drawer-tab-changes"
             onClick={() => setActiveTab('changes')}
-            className={`relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 text-xs font-medium transition ${
+            onKeyDown={(e) => handleTabKeyDown(e, 'changes')}
+            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
               activeTab === 'changes'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -1088,12 +1147,19 @@ export function TaskDetailDrawer({
           </button>
 
           <button
+            ref={(el) => {
+              tabRefs.current.activity = el;
+            }}
+            id={`${tabIdPrefix}-tab-activity`}
             type="button"
             role="tab"
             aria-selected={activeTab === 'activity'}
+            aria-controls={`${tabIdPrefix}-panel-activity`}
+            tabIndex={activeTab === 'activity' ? 0 : -1}
             data-testid="drawer-tab-activity"
             onClick={() => setActiveTab('activity')}
-            className={`relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 text-xs font-medium transition ${
+            onKeyDown={(e) => handleTabKeyDown(e, 'activity')}
+            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
               activeTab === 'activity'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -1111,9 +1177,29 @@ export function TaskDetailDrawer({
           </button>
         </nav>
 
+        {DRAWER_TABS.map(
+          (tabId) =>
+            tabId !== activeTab && (
+              <div
+                key={tabId}
+                id={`${tabIdPrefix}-panel-${tabId}`}
+                role="tabpanel"
+                aria-labelledby={`${tabIdPrefix}-tab-${tabId}`}
+                hidden
+              />
+            ),
+        )}
+
         {/* Tab 1: Overview */}
         {activeTab === 'overview' && (
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] @[24rem]:px-5">
+          <div
+            id={`${tabIdPrefix}-panel-overview`}
+            role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-overview`}
+            tabIndex={0}
+            data-testid="drawer-panel-overview"
+            className="focus-ring-inset min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] @[24rem]:px-5"
+          >
             {/* Inline-Editable Borderless Hero Title + Description */}
             <div
               className="space-y-1.5"
@@ -1842,7 +1928,14 @@ export function TaskDetailDrawer({
 
         {/* Tab 2: Changes & Merge (Full-Bleed inside Wide Drawer) */}
         {activeTab === 'changes' && (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            id={`${tabIdPrefix}-panel-changes`}
+            role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-changes`}
+            tabIndex={0}
+            data-testid="drawer-panel-changes"
+            className="focus-ring-inset flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
             <MergeGateCard
               workspaceId={activeWorkspace.id}
               task={task}
@@ -1859,7 +1952,14 @@ export function TaskDetailDrawer({
 
         {/* Tab 3: Activity — Vertical Timeline Rail */}
         {activeTab === 'activity' && (
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] @[24rem]:px-5">
+          <div
+            id={`${tabIdPrefix}-panel-activity`}
+            role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-activity`}
+            tabIndex={0}
+            data-testid="drawer-panel-activity"
+            className="focus-ring-inset min-h-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] @[24rem]:px-5"
+          >
             {activityStatus === 'error' && (
               <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 py-2 text-xs">
                 <span>{t('board.drawer.activityFailed')}</span>

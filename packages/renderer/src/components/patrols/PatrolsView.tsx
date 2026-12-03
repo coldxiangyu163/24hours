@@ -23,6 +23,7 @@ import {
 } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
+import { hasExternalBlockingModal } from '../common/overlayStack';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { PatrolModal } from './PatrolModal';
@@ -155,6 +156,8 @@ function formatPercent(value: number): string {
   return Number.isInteger(value) ? `${value}%` : `${value.toFixed(1)}%`;
 }
 
+let lastFocusedPatrolsSeq = 0;
+
 export function PatrolsView(props: PatrolsViewProps) {
   const workspace = useAppStore((s) => s.activeWorkspace);
   return workspace ? <WorkspacePatrols key={workspace.id} activeWorkspace={workspace} {...props} /> : null;
@@ -177,12 +180,24 @@ function WorkspacePatrols({
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
+  const explicitPatrolsFocusSeq = useAppStore((s) => s.explicitPatrolsFocusSeq);
 
   const [localModalOpen, setLocalModalOpen] = useState(false);
   const [editingPatrol, setEditingPatrol] = useState<PatrolConfig | null>(null);
   const [pendingActions, setPendingActions] = useState<ReadonlySet<string>>(() => new Set());
+  const viewRef = useRef<HTMLDivElement>(null);
   const inspectorCloseRef = useRef<HTMLButtonElement>(null);
   const newPatrolRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (explicitPatrolsFocusSeq <= 0 || explicitPatrolsFocusSeq <= lastFocusedPatrolsSeq) return;
+    lastFocusedPatrolsSeq = explicitPatrolsFocusSeq;
+    if (hasExternalBlockingModal(null)) return;
+    const view = viewRef.current;
+    if (view && !view.contains(document.activeElement)) {
+      view.focus({ preventScroll: true });
+    }
+  }, [explicitPatrolsFocusSeq]);
 
   const [selectedRun, setSelectedRun] = useState<PatrolRun | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<RunOutcomeFilter>('all');
@@ -400,8 +415,10 @@ function WorkspacePatrols({
 
   return (
     <div
+      ref={viewRef}
       data-testid="patrols-view"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-5 sm:py-5"
+      tabIndex={-1}
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4 focus:outline-none sm:px-5 sm:py-5"
     >
       <div className="@container w-full min-w-0 space-y-4">
         {/* Header */}

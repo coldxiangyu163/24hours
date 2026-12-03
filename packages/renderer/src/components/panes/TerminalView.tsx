@@ -1303,6 +1303,9 @@ export function TerminalView({
       explicitPaneFocus.paneId === paneId &&
       currentSeq > prev.seq;
     prevExplicitFocusSeqRef.current = { paneId, seq: currentSeq };
+    if (triggered && isPaneVisible && !searchOpen) {
+      termRef.current?.focus();
+    }
     if (
       triggered &&
       hasSubscribedRef.current &&
@@ -1312,7 +1315,7 @@ export function TerminalView({
       pendingClaimRef.current = true;
       scheduleFitRef.current?.();
     }
-  }, [paneId, explicitPaneFocus]);
+  }, [paneId, explicitPaneFocus, isPaneVisible, searchOpen]);
 
   // Passive focus & local fit when terminal receives focus (e.g. tab switches or shortcuts).
   useEffect(() => {

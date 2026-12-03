@@ -7,6 +7,8 @@ export const COMPANION_OVERLAY_QUERY = '(width < 80rem)';
 export const MIN_SPLIT_RATIO = 0.2;
 export const MAX_SPLIT_RATIO = 0.8;
 export const MIN_TRIPLE_COL_GAP = 0.2;
+export const DIVIDER_KEYBOARD_STEP = 0.05;
+export const DIVIDER_KEYBOARD_LARGE_STEP = 0.1;
 export const SPLIT_RATIOS_STORAGE_KEY = '24hours:splitRatios';
 export const WORKSPACE_TAB_ORDER_STORAGE_KEY = '24hours:workspaceTabOrder';
 export const PANE_HEADER_HEIGHT_REM = 1.875;
@@ -194,6 +196,43 @@ export function sanitizeSplitRatios(
         ? clampRatio(input.gridRow)
         : defaults.gridRow,
   };
+}
+
+export function getDividerRatioBounds(
+  ratios: LayoutSplitRatios,
+  dividerId: SplitDividerId,
+  verticalMetrics?: VerticalSplitMetrics,
+): { min: number; max: number } {
+  const safe = sanitizeSplitRatios(ratios);
+
+  switch (dividerId) {
+    case 'autopilot-col':
+    case 'split2-col':
+    case 'grid-col':
+      return { min: MIN_SPLIT_RATIO, max: MAX_SPLIT_RATIO };
+    case 'autopilot-right-row':
+    case 'grid-row': {
+      if (!verticalMetrics) {
+        return { min: MIN_SPLIT_RATIO, max: MAX_SPLIT_RATIO };
+      }
+      const rowFraction =
+        verticalMetrics.minimumPaneHeight /
+        Math.max(verticalMetrics.stageHeight, 2 * verticalMetrics.minimumPaneHeight);
+      const min = Math.max(MIN_SPLIT_RATIO, rowFraction);
+      const max = Math.min(MAX_SPLIT_RATIO, 1 - rowFraction);
+      return { min: Math.min(min, max), max: Math.max(min, max) };
+    }
+    case 'split3-col-1': {
+      const [, col2] = safe.split3Cols;
+      const max = Math.min(MAX_SPLIT_RATIO, col2 - MIN_TRIPLE_COL_GAP);
+      return { min: Math.min(MIN_SPLIT_RATIO, max), max: Math.max(MIN_SPLIT_RATIO, max) };
+    }
+    case 'split3-col-2': {
+      const [col1] = safe.split3Cols;
+      const min = Math.max(MIN_SPLIT_RATIO, col1 + MIN_TRIPLE_COL_GAP);
+      return { min: Math.min(min, MAX_SPLIT_RATIO), max: Math.max(min, MAX_SPLIT_RATIO) };
+    }
+  }
 }
 
 export function updateDividerRatio(

@@ -4,21 +4,26 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Plus } from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { DEFAULT_TERMINAL_FONT_SIZE, useAppStore } from '../../store/appStore';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
 import { hasPaneStatusDetail, PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
 import {
   COMPANION_OVERLAY_QUERY,
+  DIVIDER_KEYBOARD_LARGE_STEP,
+  DIVIDER_KEYBOARD_STEP,
   buildWorkspaceTabs,
   cloneDefaultSplitRatios,
   computePaneLayout,
   computeVisibleTabPaneIds,
+  getDividerRatioBounds,
   getMinimumPaneHeight,
   getMinimumStageHeight,
   loadWorkspaceSplitRatios,
@@ -155,6 +160,10 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const runtimeMap = useMemo(() => new Map(panes.map((p) => [p.paneId, p])), [panes]);
   const hasStatusDetail = visiblePaneIds.some((paneId) => hasPaneStatusDetail(runtimeMap.get(paneId)));
   const minimumPaneHeight = getMinimumPaneHeight(uiFontSize, terminalFontSize, hasStatusDetail);
+  const verticalMetrics = useMemo(
+    () => (stageHeight > 0 ? { stageHeight, minimumPaneHeight } : undefined),
+    [stageHeight, minimumPaneHeight],
+  );
 
   const computedLayout = useMemo(
     () =>
@@ -163,11 +172,116 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         layout: effectiveLayout,
         ratios,
         maximizedPaneId: validMaximizedPaneId,
-        verticalMetrics: { stageHeight, minimumPaneHeight },
+        verticalMetrics,
       }),
-    [visiblePaneIds, effectiveLayout, ratios, validMaximizedPaneId, stageHeight, minimumPaneHeight],
+    [visiblePaneIds, effectiveLayout, ratios, validMaximizedPaneId, verticalMetrics],
   );
   const minimumStageHeight = getMinimumStageHeight(computedLayout, minimumPaneHeight);
+
+  const isOverlayDrawerActive = isVisible && changesDrawerOpen && isDrawerOverlay;
+  const prevOverlayDrawerActiveRef = useRef(isOverlayDrawerActive);
+  const overlayReturnFocusRef = useRef<{
+    opener: HTMLElement | null;
+    openedFromStage: boolean;
+    paneId: string | null;
+  } | null>(null);
+
+  // Capture the triggering focus element before React commits `inert` on `stageViewportRef`.
+  if (
+    isOverlayDrawerActive &&
+    !prevOverlayDrawerActiveRef.current &&
+    overlayReturnFocusRef.current === null
+  ) {
+    const activeEl =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const stageViewport = stageViewportRef.current;
+    const openedFromStage = Boolean(activeEl && stageViewport?.contains(activeEl));
+    overlayReturnFocusRef.current = {
+      opener: activeEl,
+      openedFromStage,
+      paneId: focusedPaneId ?? visiblePaneIds[0] ?? null,
+    };
+  }
+
+  useEffect(() => {
+    const wasActive = prevOverlayDrawerActiveRef.current;
+    prevOverlayDrawerActiveRef.current = isOverlayDrawerActive;
+
+    if (isOverlayDrawerActive) return;
+    if (!wasActive) {
+      overlayReturnFocusRef.current = null;
+      return;
+    }
+
+    const saved = overlayReturnFocusRef.current;
+    overlayReturnFocusRef.current = null;
+    if (!isVisible) return;
+
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusMovedElsewhere =
+      activeEl instanceof HTMLElement &&
+      activeEl !== document.body &&
+      activeEl !== document.documentElement &&
+      !stageViewportRef.current?.contains(activeEl);
+    if (focusMovedElsewhere) return;
+
+    const focusTerminal = (paneId: string | null): boolean => {
+      const stage = stageViewportRef.current;
+      if (!stage) return false;
+      const targetId = paneId ?? focusedPaneId ?? visiblePaneIds[0] ?? null;
+      if (targetId) {
+        const slot = stage.querySelector<HTMLElement>(`[data-testid="pane-slot-${targetId}"]`);
+        const xtermInput = slot?.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea');
+        if (xtermInput) {
+          xtermInput.focus({ preventScroll: true });
+          return true;
+        }
+        const terminalHost = slot?.querySelector<HTMLElement>(
+          `[data-testid="terminal-pane-${targetId}"]`,
+        );
+        if (terminalHost && terminalHost.tabIndex >= 0) {
+          terminalHost.focus({ preventScroll: true });
+          return true;
+        }
+        const slotFallback = slot?.querySelector<HTMLElement>(
+          'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        if (slotFallback) {
+          slotFallback.focus({ preventScroll: true });
+          return true;
+        }
+      }
+      const anyXterm = stage.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea');
+      if (anyXterm) {
+        anyXterm.focus({ preventScroll: true });
+        return true;
+      }
+      return false;
+    };
+
+    if (!saved || saved.openedFromStage) {
+      focusTerminal(focusedPaneId ?? saved?.paneId ?? null);
+      return;
+    }
+
+    const opener = saved.opener;
+    if (
+      opener &&
+      opener !== document.body &&
+      opener !== document.documentElement &&
+      opener.isConnected &&
+      !opener.closest('[inert], [hidden], [aria-hidden="true"]') &&
+      opener.checkVisibility?.({ visibilityProperty: true }) !== false &&
+      !('disabled' in opener && Boolean((opener as HTMLButtonElement).disabled))
+    ) {
+      opener.focus({ preventScroll: true });
+      return;
+    }
+
+    focusTerminal(focusedPaneId ?? saved.paneId);
+  }, [isOverlayDrawerActive, isVisible, focusedPaneId, visiblePaneIds]);
 
   // Global window pointer listeners during active split drag so fast drags never drop.
   useEffect(() => {
@@ -272,16 +386,60 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     }
   };
 
-  const handleDividerDoubleClick = (divider: SplitDividerSpec) => {
+  const commitDividerRatios = (updater: (prev: LayoutSplitRatios) => LayoutSplitRatios) => {
     setRatios((prev) => {
-      const next = resetDividerRatio(prev, divider.id);
+      const next = updater(prev);
       ratiosRef.current = next;
       if (workspaceId) {
         saveWorkspaceSplitRatios(workspaceId, next);
       }
       return next;
     });
+    setLayoutCommitSeq((seq) => seq + 1);
     setCommittedResizeSeq((seq) => seq + 1);
+  };
+
+  const handleDividerDoubleClick = (divider: SplitDividerSpec) => {
+    commitDividerRatios((prev) => resetDividerRatio(prev, divider.id));
+  };
+
+  const handleDividerKeyDown = (
+    divider: SplitDividerSpec,
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ) => {
+    if (isImeComposingEvent(event.nativeEvent) || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+
+    if (event.key === '0' || event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      event.stopPropagation();
+      commitDividerRatios((prev) => resetDividerRatio(prev, divider.id));
+      return;
+    }
+
+    const isVertical = divider.orientation === 'vertical';
+    const step = event.shiftKey ? DIVIDER_KEYBOARD_LARGE_STEP : DIVIDER_KEYBOARD_STEP;
+    let delta = 0;
+    if (isVertical) {
+      if (event.key === 'ArrowLeft') delta = -step;
+      else if (event.key === 'ArrowRight') delta = step;
+    } else {
+      if (event.key === 'ArrowUp') delta = -step;
+      else if (event.key === 'ArrowDown') delta = step;
+    }
+    if (delta === 0) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    const measuredStageHeight = stageRef.current?.getBoundingClientRect().height || stageHeight;
+    const rowMetrics =
+      !isVertical && measuredStageHeight > 0
+        ? { stageHeight: measuredStageHeight, minimumPaneHeight }
+        : undefined;
+    commitDividerRatios((prev) =>
+      updateDividerRatio(prev, divider.id, divider.ratio + delta, rowMetrics),
+    );
   };
 
   return (
@@ -398,16 +556,38 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                 const isDragging = draggingDividerId === divider.id;
                 const horizontalInsetPx = !isVertical && divider.left > 0 ? 6 : 0;
                 const zClass = isDragging ? 'z-30' : isVertical ? 'z-20' : 'z-10';
+                const bounds = getDividerRatioBounds(
+                  ratios,
+                  divider.id,
+                  isVertical ? undefined : verticalMetrics,
+                );
+                const firstPct = Math.round(divider.ratio * 100);
+                const secondPct = Math.max(0, 100 - firstPct);
+                const minPct = Math.round(bounds.min * 100);
+                const maxPct = Math.round(bounds.max * 100);
+                const dividerLabel = isVertical
+                  ? t('panes.divider.verticalAriaLabel')
+                  : t('panes.divider.horizontalAriaLabel');
+                const dividerValueText = isVertical
+                  ? t('panes.divider.verticalValueText', { first: firstPct, second: secondPct })
+                  : t('panes.divider.horizontalValueText', { first: firstPct, second: secondPct });
                 return (
                   <div
                     key={divider.id}
                     data-testid={`split-divider-${divider.id}`}
                     role="separator"
+                    tabIndex={0}
                     aria-orientation={divider.orientation}
+                    aria-label={dividerLabel}
+                    aria-valuemin={minPct}
+                    aria-valuemax={maxPct}
+                    aria-valuenow={firstPct}
+                    aria-valuetext={dividerValueText}
                     title={t('panes.divider.resizeTitle')}
                     onPointerDown={(e) => handleDividerPointerDown(divider, e)}
                     onDoubleClick={() => handleDividerDoubleClick(divider)}
-                    className={`group/divider absolute ${zClass} flex touch-none items-center justify-center ${
+                    onKeyDown={(e) => handleDividerKeyDown(divider, e)}
+                    className={`group/divider absolute ${zClass} flex touch-none items-center justify-center focus-visible:outline-none ${
                       isVertical
                         ? '-translate-x-1/2 w-2.5 cursor-col-resize py-2'
                         : '-translate-y-1/2 h-2.5 cursor-row-resize px-2'
@@ -438,7 +618,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                       } ${
                         isDragging
                           ? 'bg-[var(--accent)]'
-                          : 'bg-transparent group-hover/divider:bg-[var(--border-strong)]'
+                          : 'bg-transparent group-hover/divider:bg-[var(--border-strong)] group-focus-visible/divider:bg-[var(--accent)] group-focus-visible/divider:ring-2 group-focus-visible/divider:ring-[var(--accent)]/35'
                       }`}
                     />
                   </div>
@@ -447,7 +627,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
           </div>
         )}
       </div>
-      {changesDrawerOpen && <ChangesCompanionDrawer key={workspaceId} />}
+      {changesDrawerOpen && <ChangesCompanionDrawer key={workspaceId} isViewVisible={isVisible} />}
       </div>
 
       {/* 28px Context Status Bar + Focus-Synced On-Demand Command Dock */}
