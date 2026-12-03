@@ -79,6 +79,11 @@ export interface RendererWorkspaceSummary extends WorkspaceRuntimeSummary {
   alerts?: Alert[];
 }
 
+export interface ExplicitPaneFocusSignal {
+  paneId: string;
+  seq: number;
+}
+
 export interface ToastItem {
   id: string;
   title: string;
@@ -422,6 +427,7 @@ export interface AppState {
   terminalFontSize: number;
   terminalRenderer: TerminalRendererMode;
   focusedPaneId: string | null;
+  explicitPaneFocus: ExplicitPaneFocusSignal | null;
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
   newWorkspaceModalOpen: boolean;
@@ -683,6 +689,14 @@ let snapshotRequestSeq = 0;
 // Only a successful snapshot can supersede an earlier request for the same selection.
 let committedSeqForSelection = 0;
 let navigationSeq = 0;
+let explicitPaneFocusSeq = 0;
+function nextExplicitPaneFocus(
+  prev: ExplicitPaneFocusSignal | null,
+  paneId: string,
+): ExplicitPaneFocusSignal {
+  explicitPaneFocusSeq = Math.max(explicitPaneFocusSeq, prev?.seq ?? 0) + 1;
+  return { paneId, seq: explicitPaneFocusSeq };
+}
 // Only the current selection has waiters. A new selection releases them before advancing the sequence.
 const selectionCommitWaiters = new Set<() => void>();
 
@@ -1277,6 +1291,7 @@ function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     unseenCompletedPaneIds: [],
     selectedTaskId: null,
     focusedPaneId: null,
+    explicitPaneFocus: null,
     maximizedPaneId: null,
     activePaneTab: null,
     activeWorkspaceTabId: null,
@@ -1466,6 +1481,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   terminalFontSize: resolveInitialTerminalFontSize(),
   terminalRenderer: resolveInitialTerminalRenderer(),
   focusedPaneId: null,
+  explicitPaneFocus: null,
   maximizedPaneId: null,
   selectedTaskId: null,
   newWorkspaceModalOpen: false,
@@ -1833,6 +1849,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return {
           activeView: 'panes',
           focusedPaneId: paneId,
+          explicitPaneFocus: nextExplicitPaneFocus(state.explicitPaneFocus, paneId),
           activeWorkspaceTabId: targetTab?.id ?? state.activeWorkspaceTabId,
           activePaneTab: resolveTabForPaneJump(
             state.activeWorkspace,
@@ -1888,6 +1905,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     ++navigationSeq;
     set((state) => ({
       focusedPaneId: paneId,
+      explicitPaneFocus: nextExplicitPaneFocus(state.explicitPaneFocus, paneId),
       maximizedPaneId:
         state.maximizedPaneId && state.maximizedPaneId !== paneId
           ? null
@@ -1899,6 +1917,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleMaximizePane: (paneId) => {
     set((state) => ({
       focusedPaneId: paneId,
+      explicitPaneFocus: nextExplicitPaneFocus(state.explicitPaneFocus, paneId),
       maximizedPaneId: state.maximizedPaneId === paneId ? null : paneId,
       unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
     }));

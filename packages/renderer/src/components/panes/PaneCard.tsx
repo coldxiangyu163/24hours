@@ -17,7 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
-import { wsClient } from '../../api/ws';
+import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
@@ -128,6 +128,7 @@ export interface PaneCardProps {
   onCloseCompare?: () => void;
   isPaneVisible?: boolean;
   layoutKey?: string;
+  committedResizeSeq?: number;
   isLayoutDragging?: boolean;
   onFocus: () => void;
 }
@@ -145,6 +146,7 @@ export function PaneCard({
   onCloseCompare,
   isPaneVisible = true,
   layoutKey,
+  committedResizeSeq = 0,
   isLayoutDragging = false,
   onFocus,
 }: PaneCardProps) {
@@ -160,6 +162,8 @@ export function PaneCard({
   const hasUnseenDone = useAppStore((s) => s.unseenCompletedPaneIds.includes(config.id));
 
   const [searchRequestSeq, setSearchRequestSeq] = useState(0);
+  const [fitClaimRequestSeq, setFitClaimRequestSeq] = useState(0);
+  const [fitMismatchSize, setFitMismatchSize] = useState<PtySize | null>(null);
   const [detailExpanded, setDetailExpanded] = useState(false);
   const cardRef = useRef<HTMLElement>(null);
   const [hasTerminalOutput, setHasTerminalOutput] = useState<boolean>(
@@ -168,6 +172,7 @@ export function PaneCard({
 
   useEffect(() => {
     setHasTerminalOutput(wsClient.getCachedPaneChars(config.id) > 0);
+    setFitMismatchSize(null);
   }, [config.id]);
 
   const status: PaneStatus = runtime?.status ?? 'exited';
@@ -375,6 +380,29 @@ export function PaneCard({
                     <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
                     <span>{t('panes.card.stalled')}</span>
                   </span>
+                )}
+
+                {isRunning && fitMismatchSize && (
+                  <button
+                    type="button"
+                    data-testid={`pane-fit-${config.id}`}
+                    title={t('panes.card.fitSizeTitle', {
+                      cols: fitMismatchSize.cols,
+                      rows: fitMismatchSize.rows,
+                    })}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      focusTerminalInput();
+                      setFitClaimRequestSeq((n) => n + 1);
+                    }}
+                    className="focus-ring font-mono-code tabular-nums inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-tight text-[var(--accent-fg)] transition hover:brightness-110"
+                  >
+                    {t('panes.card.fitSize', {
+                      cols: fitMismatchSize.cols,
+                      rows: fitMismatchSize.rows,
+                    })}
+                  </button>
                 )}
 
                 <span
@@ -625,10 +653,13 @@ export function PaneCard({
           isFocused={isFocused}
           isPaneVisible={isPaneVisible}
           layoutKey={layoutKey}
+          committedResizeSeq={committedResizeSeq}
+          fitClaimRequestSeq={fitClaimRequestSeq}
           isLayoutDragging={isLayoutDragging}
           searchRequestSeq={searchRequestSeq}
           onFocus={onFocus}
           onOutputPresenceChange={setHasTerminalOutput}
+          onFitMismatchChange={setFitMismatchSize}
         />
 
         {/* Centered guide card when exited cleanly with empty canvas; compact bar on short splits; bottom-left pill once output exists */}

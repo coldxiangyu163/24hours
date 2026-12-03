@@ -1262,14 +1262,16 @@ export function isWsClientMessage(value: unknown): value is WsClientMessage {
       return (
         isNonEmptyString(value.paneId) &&
         isValidPtySize(value.cols, value.rows) &&
-        (value.active === undefined || typeof value.active === 'boolean')
+        (value.active === undefined || typeof value.active === 'boolean') &&
+        (value.claim === undefined || typeof value.claim === 'boolean')
       );
     case 'pty:visibility':
       return (
         isNonEmptyString(value.paneId) &&
         typeof value.active === 'boolean' &&
         ((value.cols === undefined && value.rows === undefined) ||
-          isValidPtySize(value.cols, value.rows))
+          isValidPtySize(value.cols, value.rows)) &&
+        (value.claim === undefined || typeof value.claim === 'boolean')
       );
     case 'pty:subscribe':
       return (

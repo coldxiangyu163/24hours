@@ -85,6 +85,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
 
   const [draggingDivider, setDraggingDivider] = useState<SplitDividerSpec | null>(null);
   const draggingDividerId = draggingDivider?.id ?? null;
+  const [layoutCommitSeq, setLayoutCommitSeq] = useState(0);
   const [committedResizeSeq, setCommittedResizeSeq] = useState(0);
 
   // Load persisted split ratios whenever switching workspace
@@ -195,12 +196,15 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       });
     };
 
-    const onPointerEnd = () => {
+    const onPointerEnd = (event: PointerEvent) => {
       setDraggingDivider(null);
       if (workspaceId) {
         saveWorkspaceSplitRatios(workspaceId, ratiosRef.current);
       }
-      setCommittedResizeSeq((seq) => seq + 1);
+      setLayoutCommitSeq((seq) => seq + 1);
+      if (event.type === 'pointerup') {
+        setCommittedResizeSeq((seq) => seq + 1);
+      }
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -227,6 +231,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
         validMaximizedPaneId ?? '',
         isCompactViewport ? 'm' : 'd',
         minimumPaneHeight,
+        layoutCommitSeq,
         committedResizeSeq,
       ].join('|'),
     [
@@ -237,6 +242,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       validMaximizedPaneId,
       isCompactViewport,
       minimumPaneHeight,
+      layoutCommitSeq,
       committedResizeSeq,
     ],
   );
@@ -372,6 +378,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     }
                     isPaneVisible={paneVisible}
                     layoutKey={layoutSignature}
+                    committedResizeSeq={committedResizeSeq}
                     isLayoutDragging={Boolean(draggingDividerId)}
                     onFocus={() => focusPane(cfg.id, false)}
                   />
