@@ -142,4 +142,45 @@ describe('theme pickers', () => {
     expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(false);
     expect(menu()).toBeNull();
   });
+
+  it('keeps SidebarThemeMenu mounted, menu open, and keyboard focus intact across showDaemonStatus transitions', () => {
+    useAppStore.setState({
+      daemonUrl: 'http://127.0.0.1:24042',
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+      railCollapsed: false,
+    });
+    act(() => root.render(createElement(SidebarRail)));
+
+    // Healthy default local daemon renders full-row label trigger (showDaemonStatus === false)
+    const initialTrigger = button('[data-testid="theme-toggle"]');
+    expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    expect(initialTrigger.textContent).toContain('Everforest Dark');
+
+    // Open theme menu and move focus to another preset via ArrowDown
+    click(initialTrigger);
+    const initialMenu = menu();
+    expect(initialMenu).not.toBeNull();
+    expect(document.activeElement).toBe(option('everforest-dark'));
+    press(option('everforest-dark'), 'ArrowDown');
+    const focusedOption = option('tokyo-night');
+    expect(document.activeElement).toBe(focusedOption);
+
+    // WebSocket drops -> showDaemonStatus flips false -> true
+    act(() => useAppStore.setState({ wsStatus: 'reconnecting' }));
+    expect(document.querySelector('[data-testid="daemon-status"]')).not.toBeNull();
+    expect(button('[data-testid="theme-toggle"]')).toBe(initialTrigger);
+    expect(initialTrigger.textContent).toBe('');
+    expect(initialTrigger.querySelector('[data-testid="theme-toggle-swatch"]')).not.toBeNull();
+    expect(menu()).toBe(initialMenu);
+    expect(document.activeElement).toBe(focusedOption);
+
+    // WebSocket recovers -> showDaemonStatus flips true -> false
+    act(() => useAppStore.setState({ wsStatus: 'connected' }));
+    expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    expect(button('[data-testid="theme-toggle"]')).toBe(initialTrigger);
+    expect(initialTrigger.textContent).toContain('Everforest Dark');
+    expect(menu()).toBe(initialMenu);
+    expect(document.activeElement).toBe(focusedOption);
+  });
 });

@@ -1441,41 +1441,39 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 </button>
               )}
             </div>
-          ) : showDaemonStatus ? (
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-1">
-              <button
-                type="button"
-                data-testid="daemon-status"
-                onClick={() => {
-                  openSettingsTab('daemon');
-                  closeDrawer();
-                }}
-                className="focus-ring-inset flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2 text-left text-[0.6875rem] font-medium transition-colors hover:bg-[var(--bg-elevated)]/70 md:min-h-8 md:pointer-coarse:min-h-11"
-                title={daemonTooltip}
-              >
-                <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
-                <span
-                  className={`truncate ${
-                    isOnline && isWsLive
-                      ? 'text-[var(--text-muted)]'
-                      : isOnline
-                        ? 'text-amber-800 dark:text-amber-400'
-                        : 'text-rose-700 dark:text-rose-400'
-                  }`}
-                >
-                  {isOnline
-                    ? isWsLive
-                      ? t('shell.daemonLive')
-                      : t('shell.wsReconnecting')
-                    : t('shell.daemonOffline')}
-                </span>
-              </button>
-
-              <SidebarThemeMenu />
-            </div>
           ) : (
-            <div className="mt-2">
-              <SidebarThemeMenu showLabel />
+            <div className="mt-2 flex min-w-0 items-center justify-between gap-1">
+              {showDaemonStatus && (
+                <button
+                  type="button"
+                  data-testid="daemon-status"
+                  onClick={() => {
+                    openSettingsTab('daemon');
+                    closeDrawer();
+                  }}
+                  className="focus-ring-inset flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2 text-left text-[0.6875rem] font-medium transition-colors hover:bg-[var(--bg-elevated)]/70 md:min-h-8 md:pointer-coarse:min-h-11"
+                  title={daemonTooltip}
+                >
+                  <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
+                  <span
+                    className={`truncate ${
+                      isOnline && isWsLive
+                        ? 'text-[var(--text-muted)]'
+                        : isOnline
+                          ? 'text-amber-800 dark:text-amber-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {isOnline
+                      ? isWsLive
+                        ? t('shell.daemonLive')
+                        : t('shell.wsReconnecting')
+                      : t('shell.daemonOffline')}
+                  </span>
+                </button>
+              )}
+
+              <SidebarThemeMenu key="sidebar-theme-menu" showLabel={!showDaemonStatus} />
             </div>
           )}
         </div>

@@ -104,7 +104,7 @@ export function SidebarThemeMenu({
         }`;
 
   return (
-    <div ref={containerRef} className={collapsed || showLabel ? 'w-full' : 'shrink-0'}>
+    <div ref={containerRef} className={collapsed || showLabel ? 'min-w-0 w-full' : 'shrink-0'}>
       <button
         ref={triggerRef}
         type="button"
