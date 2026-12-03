@@ -71,8 +71,10 @@ function WorkspaceStatusIndicator({ status, label, avatar = false }: {
       aria-hidden="true"
       title={label}
       data-workspace-status={status}
-      className={`workspace-status-indicator size-[9px] shrink-0 ${WORKSPACE_STATUS_CLASSES[status]} ${
-        avatar ? 'absolute -right-1 -top-1 outline-1 outline-[var(--bg-rail)]' : 'relative'
+      className={`workspace-status-indicator shrink-0 ${WORKSPACE_STATUS_CLASSES[status]} ${
+        avatar
+          ? 'absolute -right-1 -top-1 size-[8px] outline-1 outline-[var(--bg-rail)]'
+          : 'relative size-[7px]'
       }`}
     />
   );
@@ -116,12 +118,15 @@ const SIDEBAR_FOOTER_ACTIVE_SURFACE =
   'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]';
 
 const WORKSPACE_AVATAR_TONES = [
-  'bg-emerald-500/[0.12] text-emerald-800 dark:text-emerald-300 border-emerald-500/20',
-  'bg-sky-500/[0.12] text-sky-800 dark:text-sky-300 border-sky-500/20',
-  'bg-amber-500/[0.12] text-amber-800 dark:text-amber-300 border-amber-500/20',
-  'bg-violet-500/[0.12] text-violet-800 dark:text-violet-300 border-violet-500/20',
-  'bg-zinc-500/[0.14] text-zinc-700 dark:text-zinc-300 border-zinc-500/20',
+  'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
+  'bg-sky-500/12 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300',
+  'bg-amber-500/12 text-amber-800 dark:bg-amber-300/14 dark:text-amber-200',
+  'bg-violet-500/12 text-violet-700 dark:bg-violet-400/14 dark:text-violet-300',
+  'bg-zinc-500/12 text-zinc-700 dark:bg-zinc-400/14 dark:text-zinc-300',
 ] as const;
+
+const WORKSPACE_MONOGRAM_BASE_CLASS =
+  'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-[0.625rem] font-semibold leading-none';
 
 function getWorkspaceAvatarTone(workspaceId: string): string {
   let hash = 0;
@@ -904,19 +909,36 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 isExpanded ? 'shell.collapseWorkspaceAgents' : 'shell.expandWorkspaceAgents',
                 workspaceParams,
               );
+              const hasFocusedChildInView =
+                isSelected &&
+                isExpanded &&
+                activeView === 'panes' &&
+                agents.some((agent) => agent.paneId === focusedPaneId);
+              const expandedRowSurfaceClass = isSelected
+                ? hasFocusedChildInView
+                  ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/55'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/55 hover:text-[var(--text-primary)]';
+              const handleSelectWorkspace = () => {
+                closeDrawer();
+                if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
+                  if (activeView === 'settings' || activeView === 'patrols') {
+                    setActiveView('panes');
+                  }
+                } else {
+                  void selectWorkspace(ws.id);
+                }
+              };
 
               return (
                 <div key={ws.id}>
                   <div
-                    className={`group/ws flex items-center transition-colors ${
+                    data-testid={`workspace-row-${ws.id}`}
+                    className={
                       !effectiveCollapsed && !isRenaming
-                        ? `rounded-md px-1.5 ${
-                            isSelected
-                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
-                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
-                          }`
-                        : 'items-stretch gap-0.5'
-                    }`}
+                        ? `sidebar-workspace-row group/ws relative flex min-h-11 items-center rounded-md px-2 transition-colors md:min-h-[30px] md:pointer-coarse:min-h-11 ${expandedRowSurfaceClass}`
+                        : 'flex items-stretch gap-0.5'
+                    }
                   >
                     {isRenaming ? (
                       <form
@@ -964,136 +986,142 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           <X className="size-3.5" />
                         </button>
                       </form>
+                    ) : effectiveCollapsed ? (
+                      <button
+                        type="button"
+                        data-testid={`workspace-option-${ws.id}`}
+                        aria-current={isSelected || undefined}
+                        aria-label={workspaceLabel}
+                        title={tooltip}
+                        onClick={handleSelectWorkspace}
+                        className={`relative flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-left transition-colors md:h-8 md:pointer-coarse:h-11 ${
+                          isSelected
+                            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/55 hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span
+                          data-workspace-monogram=""
+                          className={`relative ${WORKSPACE_MONOGRAM_BASE_CLASS} ${getWorkspaceAvatarTone(ws.id)}`}
+                        >
+                          {getWorkspaceInitial(ws.name)}
+                          {(aggregate || readyCount > 0) && (
+                            <WorkspaceStatusIndicator
+                              status={aggregate?.status ?? 'ready'}
+                              label={aggregate?.label ?? readyLabel}
+                              avatar
+                            />
+                          )}
+                        </span>
+                      </button>
                     ) : (
                       <>
-                        {!effectiveCollapsed && (
-                          <button
-                            type="button"
-                            data-testid={`workspace-toggle-${ws.id}`}
-                            aria-expanded={isExpanded}
-                            aria-controls={agentsId}
-                            aria-label={toggleLabel}
-                            title={toggleLabel}
-                            onClick={() => toggleWorkspaceExpanded(ws.id)}
-                            className="group/toggle relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)] pointer-coarse:w-auto pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:gap-1 pointer-coarse:px-1"
-                          >
-                            <ChevronRight
-                              aria-hidden="true"
-                              className={`pointer-events-none absolute inset-0 m-auto size-3.5 opacity-0 transition-[opacity,transform] duration-150 group-hover/ws:opacity-100 group-focus-visible/toggle:opacity-100 pointer-coarse:static pointer-coarse:inset-auto pointer-coarse:m-0 pointer-coarse:size-3 pointer-coarse:opacity-100 ${
-                                isExpanded ? 'rotate-90' : ''
-                              }`}
-                            />
-                            <span
-                              aria-hidden="true"
-                              className={`flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border text-[0.625rem] font-semibold leading-none transition-opacity duration-150 ${getWorkspaceAvatarTone(ws.id)} group-hover/ws:opacity-0 group-focus-visible/toggle:opacity-0 pointer-coarse:group-hover/ws:opacity-100 pointer-coarse:group-focus-visible/toggle:opacity-100`}
-                            >
-                              {getWorkspaceInitial(ws.name)}
-                            </span>
-                          </button>
-                        )}
-
                         <button
                           type="button"
                           data-testid={`workspace-option-${ws.id}`}
                           aria-current={isSelected || undefined}
                           aria-label={workspaceLabel}
                           title={tooltip}
-                          onClick={() => {
-                            closeDrawer();
-                            if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
-                              if (activeView === 'settings' || activeView === 'patrols') {
-                                setActiveView('panes');
-                              }
-                            } else {
-                              void selectWorkspace(ws.id);
-                            }
-                          }}
-                          className={`relative flex min-w-0 flex-1 items-center rounded-md text-left transition-colors ${
-                            effectiveCollapsed
-                              ? `justify-center p-1 ${
-                                  isSelected
-                                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
-                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
-                                }`
-                              : 'min-h-11 justify-between gap-1.5 py-1.5 pl-1.5 pr-1 md:min-h-8 md:pointer-coarse:min-h-11'
-                          }`}
+                          onClick={handleSelectWorkspace}
+                          className="flex min-w-0 max-w-full cursor-pointer items-center gap-2 py-1 text-left after:absolute after:inset-0 after:rounded-md after:content-['']"
                         >
-                          {effectiveCollapsed ? (
-                            <span
-                              className={`relative flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border text-[0.625rem] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
-                                isSelected
-                                  ? 'ring-1 ring-[var(--accent-fg)] ring-offset-1 ring-offset-[var(--bg-rail)]'
-                                  : ''
-                              }`}
-                            >
-                              {getWorkspaceInitial(ws.name)}
-                              {(aggregate || readyCount > 0) && (
-                                <WorkspaceStatusIndicator
-                                  status={aggregate?.status ?? 'ready'}
-                                  label={aggregate?.label ?? readyLabel}
-                                  avatar
-                                />
-                              )}
-                            </span>
-                          ) : (
-                            <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
-                          )}
-
-                          {!effectiveCollapsed && (
-                            <span className="flex shrink-0 items-center gap-1.5">
-                              {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
-                              {agents.length > 0 && (
-                                <span
-                                  title={runningLabel}
-                                  className={`font-mono-code tabular-nums text-[0.625rem] ${
-                                    runningPanes > 0
-                                      ? 'text-[var(--text-secondary)]'
-                                      : 'text-[var(--text-faint)]'
-                                  }`}
-                                >
-                                  {runningPanes}/{agents.length}
-                                </span>
-                              )}
-                              {readyCount > 0 && (
-                                <span
-                                  title={readyLabel}
-                                  className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-emerald-500/15 px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-emerald-700 dark:text-emerald-300"
-                                >
-                                  {readyCount}
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </button>
-
-                        {!effectiveCollapsed && (
-                          <button
-                            type="button"
-                            data-testid={`sidebar-workspace-menu-trigger-${ws.id}`}
-                            aria-haspopup="menu"
-                            aria-expanded={isMenuOpen}
-                            aria-label={t('shell.workspaceActionsAria', workspaceParams)}
-                            title={t('shell.workspaceActionsTitle')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openWorkspaceMenuForTrigger(ws.id, e.currentTarget, true);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'ArrowDown') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
-                              }
-                            }}
-                            className={`focus-ring flex min-h-11 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)] md:min-h-6 md:w-6 pointer-coarse:min-h-11 md:pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 ${
-                              isMenuOpen
-                                ? 'bg-[var(--bg-hover)]/80 text-[var(--text-primary)] opacity-100'
-                                : 'opacity-0 group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 focus-visible:opacity-100'
+                          <span
+                            aria-hidden="true"
+                            data-workspace-monogram=""
+                            className={`${WORKSPACE_MONOGRAM_BASE_CLASS} ${getWorkspaceAvatarTone(ws.id)}`}
+                          >
+                            {getWorkspaceInitial(ws.name)}
+                          </span>
+                          <span
+                            className={`truncate text-xs leading-tight ${
+                              isSelected ? 'font-semibold text-[var(--text-primary)]' : 'font-medium'
                             }`}
                           >
-                            <MoreHorizontal aria-hidden="true" className="size-3.5" />
-                          </button>
-                        )}
+                            {ws.name}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid={`workspace-toggle-${ws.id}`}
+                          aria-expanded={isExpanded}
+                          aria-controls={agentsId}
+                          aria-label={toggleLabel}
+                          title={toggleLabel}
+                          onClick={() => toggleWorkspaceExpanded(ws.id)}
+                          className="relative z-[1] ml-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[5px] transition-[color,background-color] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                        >
+                          <ChevronRight
+                            aria-hidden="true"
+                            strokeWidth={1.75}
+                            className={`size-3 transition-[transform,color] duration-150 ease-out ${
+                              isExpanded
+                                ? 'rotate-90 text-[var(--text-muted)] group-hover/ws:text-[var(--text-primary)]'
+                                : 'text-[var(--text-muted)]/75 group-hover/ws:text-[var(--text-primary)]'
+                            }`}
+                          />
+                        </button>
+
+                        <span aria-hidden="true" className="pointer-events-none flex-1" />
+
+                        <span
+                          data-workspace-meta=""
+                          className={`ml-1.5 flex shrink-0 items-center gap-1.5 transition-opacity duration-150 pointer-coarse:opacity-100 ${
+                            isMenuOpen
+                              ? 'opacity-0'
+                              : 'group-hover/ws:opacity-0 group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0'
+                          }`}
+                        >
+                          {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
+                          {agents.length > 0 && (
+                            <span
+                              title={runningLabel}
+                              className={`font-mono-code tabular-nums text-[0.625rem] ${
+                                runningPanes > 0
+                                  ? 'text-[var(--text-secondary)]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {runningPanes}/{agents.length}
+                            </span>
+                          )}
+                          {readyCount > 0 && (
+                            <span
+                              data-testid={`workspace-ready-${ws.id}`}
+                              title={readyLabel}
+                              className="font-mono-code tabular-nums inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] bg-emerald-500/12 px-1 text-[0.625rem] font-semibold leading-none text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300"
+                            >
+                              {readyCount}
+                            </span>
+                          )}
+                        </span>
+
+                        <button
+                          type="button"
+                          data-testid={`sidebar-workspace-menu-trigger-${ws.id}`}
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                          aria-label={t('shell.workspaceActionsAria', workspaceParams)}
+                          title={t('shell.workspaceActionsTitle')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openWorkspaceMenuForTrigger(ws.id, e.currentTarget, true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
+                            }
+                          }}
+                          className={`workspace-menu-trigger absolute right-1 top-1/2 z-[1] flex size-6 -translate-y-1/2 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)] pointer-coarse:static pointer-coarse:-mr-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:translate-y-0 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 ${
+                            isMenuOpen
+                              ? 'pointer-events-auto bg-[var(--bg-hover)]/75 text-[var(--text-primary)] opacity-100'
+                              : 'pointer-events-none opacity-0 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
+                          }`}
+                        >
+                          <MoreHorizontal aria-hidden="true" className="size-3.5" strokeWidth={1.6} />
+                        </button>
                       </>
                     )}
                   </div>
@@ -1104,7 +1132,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       role="group"
                       aria-label={t('shell.workspaceAgents', workspaceParams)}
                       hidden={!isExpanded}
-                      className="ml-[1.125rem] mt-0.5 mb-1.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-3"
+                      className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-1.5 space-y-0.5 border-l pl-2.5 transition-colors ${
+                        isSelected ? 'border-[var(--border-default)]' : 'border-[var(--border-subtle)]'
+                      }`}
                     >
                       {isExpanded && (agents.length > 0 ? agents.map((agent) => {
                         const statusMeta = PANE_STATUS_META[agent.status];
@@ -1164,10 +1194,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                               closeDrawer();
                               void jumpToWorkspacePane(ws.id, agent.paneId);
                             }}
-                            className={`flex min-h-11 w-full flex-col justify-center gap-0.5 rounded-md px-2 py-1 text-left transition-colors md:min-h-7 md:pointer-coarse:min-h-11 ${
+                            className={`flex min-h-11 w-full cursor-pointer flex-col justify-center gap-0.5 rounded-md px-2 py-1 text-left transition-colors md:min-h-[28px] md:pointer-coarse:min-h-11 ${
                               isFocused
-                                ? 'bg-[var(--bg-elevated)]/90 text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
-                                : 'hover:bg-[var(--bg-elevated)]/60'
+                                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                                : 'hover:bg-[var(--bg-elevated)]/55'
                             }`}
                           >
                             <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
@@ -1185,7 +1215,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                                 {taskSeqLabel && (
                                   <span
                                     data-testid={`live-agent-task-${agent.paneId}`}
-                                    className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1 text-[0.59375rem] font-medium leading-snug text-[var(--text-secondary)]"
+                                    className="font-mono-code tabular-nums shrink-0 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]"
                                   >
                                     {taskSeqLabel}
                                   </span>
@@ -1253,9 +1283,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 }}
                 title={t('shell.newWorkspaceShort')}
                 aria-label={t('shell.newWorkspaceShort')}
-                className="mt-0.5 flex w-full items-center justify-center rounded-md py-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                className="mt-0.5 flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:h-8 md:pointer-coarse:h-11"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="size-[15px]" strokeWidth={1.6} />
               </button>
             )}
           </div>

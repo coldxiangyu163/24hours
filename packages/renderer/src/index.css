@@ -266,19 +266,36 @@ body,
   outline-offset: -2px;
 }
 
+.sidebar-workspace-row > [data-testid^='workspace-option-']:focus-visible {
+  outline: none;
+}
+
+.sidebar-workspace-row:has(> [data-testid^='workspace-option-']:focus-visible) {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: -2px;
+}
+
 @media (forced-colors: active) {
   .sidebar-workspace-tree button:focus-visible,
   .sidebar-footer-dock button:focus-visible,
-  .sidebar-drawer-close:focus-visible {
+  .sidebar-drawer-close:focus-visible,
+  .sidebar-workspace-row:has(> [data-testid^='workspace-option-']:focus-visible) {
     outline-color: Highlight;
   }
 
   .sidebar-workspace-tree button[aria-current='true']:not(:focus-visible),
+  .sidebar-workspace-row:has(> [data-testid^='workspace-option-'][aria-current='true']:not(:focus-visible)),
   [data-testid='sidebar-footer'] [aria-current]:not(:focus-visible) {
     outline: 1px solid ButtonText;
     outline-offset: -1px;
   }
 
+  .sidebar-workspace-row > [data-testid^='workspace-option-'][aria-current='true']:not(:focus-visible) {
+    outline: none;
+  }
+
+  [data-workspace-monogram],
+  [data-testid^='workspace-ready-'],
   [data-testid='sidebar-footer'] [data-testid='alerts-count'],
   [data-testid='sidebar-footer'] [data-testid='patrols-count'],
   [data-testid='sidebar-footer'] [data-testid='theme-toggle-swatch'],
