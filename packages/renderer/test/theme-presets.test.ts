@@ -135,4 +135,31 @@ describe('shell and terminal presets', () => {
       '#232a2e', '#272e33', '#2d353b', '#343f44', '#3d484d', '#a7c080',
     ]);
   });
+
+  it.each(THEME_PRESETS)('$id keeps focus foreground (--accent-fg / --focus-ring-color) at >= 3:1 contrast against app, surface, and elevated inputs', (preset) => {
+    const color = shellColors(preset);
+    const focusFg = color('--accent-fg');
+    expect(['var(--accent-fg)', focusFg]).toContain(color('--focus-ring-color'));
+    for (const surface of ['--bg-app', '--bg-surface', '--bg-elevated']) {
+      expect(contrast(focusFg, color(surface)), surface).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('decouples default light/dark --accent and pulse-ring working glow from emerald status tones while meeting AA contrast', () => {
+    const light = shellColors(getThemePreset('light'));
+    expect(light('--accent')).toBe('#1d4ed8');
+    expect(light('--accent-fg')).toBe('#1d4ed8');
+    expect(contrast(light('--accent-fg'), light('--bg-surface'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(light('--accent-fg'), light('--bg-app'))).toBeGreaterThanOrEqual(4.5);
+
+    const dark = shellColors(getThemePreset('dark'));
+    expect(dark('--accent')).toBe('#1d4ed8');
+    expect(dark('--accent-fg')).toBe('#60a5fa');
+    expect(contrast(dark('--accent-fg'), dark('--bg-surface'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(dark('--accent-fg'), dark('--bg-app'))).toBeGreaterThanOrEqual(4.5);
+
+    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+    expect(css).toContain('var(--status-working, #10b981)');
+    expect(css).not.toContain('rgba(16, 185, 129');
+  });
 });

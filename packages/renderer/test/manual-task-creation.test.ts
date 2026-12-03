@@ -228,6 +228,11 @@ describe('NewTaskModal', () => {
     expect(body?.contains(footer)).toBe(false);
     expect(body?.contains(description())).toBe(true);
     expect(body?.contains(group)).toBe(true);
+    expect(Number(description().rows)).toBe(5);
+    expect(description().compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const routeFieldset = group!.closest('fieldset')!;
+    expect(routeFieldset.contains(column())).toBe(true);
+    expect(routeFieldset.contains(route('advisor'))).toBe(true);
     expect(column().compareDocumentPosition(group!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const radios = [...group!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
@@ -241,7 +246,7 @@ describe('NewTaskModal', () => {
     const frame = Promise.withResolvers<void>();
     requestAnimationFrame(() => frame.resolve());
     await frame.promise;
-    expect(document.activeElement).toBe(title());
+    expect(document.activeElement).toBe(description());
   });
 
   it('creates from a body-only click, using its first nonblank line and saving the full description', async () => {
@@ -367,17 +372,19 @@ describe('NewTaskModal', () => {
   });
 
   it.each([
-    ['click', 'en', 'Leave blank to use the first line of the description.'],
-    ['Ctrl+Enter', 'zh-CN', '留空时使用正文首行作为标题。'],
-  ] as const)('reports a whitespace-only draft inline and focuses its title on %s in %s', async (method, locale, hint) => {
+    ['click', 'en', 'Optional — leave blank to automatically use the first line of the description.', 'Prompt first — focus starts here.'],
+    ['Ctrl+Enter', 'zh-CN', '可选 — 留空时自动截取描述首行作为标题。', 'Prompt 优先 — 弹窗默认聚焦此处。'],
+  ] as const)('reports a whitespace-only draft inline and focuses its prompt on %s in %s', async (method, locale, titleHint, descHint) => {
     await act(() => useAppStore.setState({ locale }));
     await openModal();
-    const hintId = title().getAttribute('aria-describedby');
-    expect(hintId && document.getElementById(hintId)?.textContent).toBe(hint);
+    const titleHintId = title().getAttribute('aria-describedby');
+    expect(titleHintId && document.getElementById(titleHintId)?.textContent).toBe(titleHint);
+    const descHintId = description().getAttribute('aria-describedby');
+    expect(descHintId && document.getElementById(descHintId)?.textContent).toBe(descHint);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     await fill(title(), '   ');
     await fill(description(), '\n \t\n');
-    description().focus();
+    title().focus();
     if (method === 'click') {
       expect(submit().disabled).toBe(false);
       await click(submit());
@@ -386,8 +393,8 @@ describe('NewTaskModal', () => {
     }
     const error = get('[role="alert"]', get('[role="dialog"]'));
     expect(error.textContent?.trim()).toBeTruthy();
-    expect(title().getAttribute('aria-describedby')).toBe(error.id);
-    expect(document.activeElement).toBe(title());
+    expect(description().getAttribute('aria-describedby')).toBe(error.id);
+    expect(document.activeElement).toBe(description());
     expect(apiClient.createTask).not.toHaveBeenCalled();
     expect(handoffTask).not.toHaveBeenCalled();
   });
@@ -669,6 +676,113 @@ describe('BoardView quick create', () => {
       title: '中文输入', source: 'manual', status: 'inbox',
     }));
     expect(handoffTask).not.toHaveBeenCalled();
+  });
+  it('shows non-overlapping flex inline & narrow quick-create hints without focus/blur layout shift, uses high-contrast focus borders, and filters board lanes & Done section by assignee and source', async () => {
+    const group = () => byId('board-quick-create-group');
+    const box = () => byId('board-quick-create-box');
+    const hint = () => container.querySelector('[data-testid="board-quick-create-hint"]');
+    const narrowHint = () => container.querySelector('[data-testid="board-quick-create-hint-narrow"]');
+    const attach = () => byId('board-quick-create-attach');
+
+    const initialGroupClassName = group().className;
+    expect(box().classList.contains('flex')).toBe(true);
+    expect(box().classList.contains('focus-within:border-[var(--accent-fg)]')).toBe(true);
+    expect(quick().classList.contains('flex-1')).toBe(true);
+    expect(quick().classList.contains('min-w-[5rem]')).toBe(true);
+    expect(box().contains(hint())).toBe(true);
+    expect(box().contains(narrowHint())).toBe(false);
+
+    // Wide-screen hint sits strictly after input and before attach button in flex flow (no absolute overlay),
+    // while narrow-screen hint wraps below the box with mutually exclusive @[34rem] visibility classes.
+    expect(quick().compareDocumentPosition(hint()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint()!.compareDocumentPosition(attach()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint()!.classList.contains('absolute')).toBe(false);
+    expect(hint()!.classList.contains('hidden')).toBe(true);
+    expect(hint()!.classList.contains('@[34rem]:inline')).toBe(true);
+    expect(hint()!.classList.contains('shrink-0')).toBe(true);
+    expect(hint()!.classList.contains('invisible')).toBe(false);
+    expect(attach().classList.contains('shrink-0')).toBe(true);
+    expect(narrowHint()!.classList.contains('@[34rem]:hidden')).toBe(true);
+    expect(narrowHint()!.classList.contains('absolute')).toBe(false);
+    expect(narrowHint()!.classList.contains('truncate')).toBe(false);
+    expect(narrowHint()!.classList.contains('invisible')).toBe(false);
+    expect(hint()?.textContent).toContain('Enter queue');
+    expect(hint()?.textContent).toContain('+Enter dispatch');
+    expect(narrowHint()?.textContent).toContain('Enter queue');
+    expect(narrowHint()?.textContent).toContain('+Enter dispatch');
+
+    // Empty focus/blur keeps both hint placeholders mounted with `invisible` and keeps group flex-basis invariant (0px reflow).
+    await act(() => {
+      quick().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    expect(group().className).toBe(initialGroupClassName);
+    expect(hint()).not.toBeNull();
+    expect(narrowHint()).not.toBeNull();
+    expect(hint()!.classList.contains('invisible')).toBe(true);
+    expect(narrowHint()!.classList.contains('invisible')).toBe(true);
+    await act(() => {
+      quick().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(group().className).toBe(initialGroupClassName);
+    expect(hint()!.classList.contains('invisible')).toBe(false);
+    expect(narrowHint()!.classList.contains('invisible')).toBe(false);
+    await fill(quick(), 'x');
+    expect(group().className).toBe(initialGroupClassName);
+    expect(hint()).toBeNull();
+    expect(narrowHint()).toBeNull();
+    await fill(quick(), '');
+    expect(group().className).toBe(initialGroupClassName);
+    expect(hint()).not.toBeNull();
+    expect(narrowHint()).not.toBeNull();
+
+    // Seed tasks across lanes + Done with varied assignees and sources
+    const manualDevActive: Task = {
+      ...makeTask(workspace.id, { title: 'Manual Dev Active', status: 'active' }, 't-man-dev'),
+      source: 'manual',
+      assignedPaneId: workspace.panes[0]!.id,
+    };
+    const patrolUnassignedInbox: Task = {
+      ...makeTask(workspace.id, { title: 'Patrol Inbox Finding', status: 'inbox' }, 't-pat-un'),
+      source: 'patrol',
+    };
+    const webhookAgentDone: Task = {
+      ...makeTask(workspace.id, { title: 'Webhook Done Item', status: 'done' }, 't-web-done'),
+      source: 'webhook',
+      assignedPaneId: workspace.panes[1]!.id,
+    };
+    await act(() => {
+      useAppStore.setState({ tasks: [manualDevActive, patrolUnassignedInbox, webhookAgentDone] });
+    });
+
+    await click(byId('board-filter-trigger'));
+    expect(byId('board-search').classList.contains('focus:border-[var(--accent-fg)]')).toBe(true);
+    expect(byId('board-search').classList.contains('focus:border-[var(--accent)]')).toBe(false);
+    expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
+
+    // Filter by unassigned -> shows only Patrol Inbox Finding
+    await click(byId('board-assignee-unassigned'));
+    expect(byId('board-filter-active-dot')).toBeTruthy();
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('Patrol Inbox Finding');
+    expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
+
+    // Filter by Dev pane -> shows Manual Dev Active, hides Patrol Inbox Finding
+    await click(byId(`board-assignee-${workspace.panes[0]!.id}`));
+    expect(get('[data-testid="kanban-col-active"]').textContent).toContain('Manual Dev Active');
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
+
+    // Reset assignee filter and filter by source 'agent' -> matches webhook Done task too
+    await click(byId('board-assignee-all'));
+    await click(byId('board-source-agent'));
+    await click(byId('toggle-done-column'));
+    expect(get('[data-testid="kanban-col-done"]').textContent).toContain('Webhook Done Item');
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
+    expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
+
+    // Clear all filters restores full board + Done count and clears red dot
+    await click(byId('board-filter-clear'));
+    expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
+    expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('Patrol Inbox Finding');
+    expect(get('[data-testid="kanban-col-active"]').textContent).toContain('Manual Dev Active');
   });
 });
 

@@ -240,6 +240,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   }, []);
   const [search, setSearch] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
+  const [assigneeFilter, setAssigneeFilter] = useState<'all' | 'unassigned' | string>('all');
+  const [sourceFilter, setSourceFilter] = useState<DoneSourceFilter>('all');
+  const [quickFocused, setQuickFocused] = useState(false);
 
   const [patrolExpanded, setPatrolExpanded] = useState(true);
   const [ackingPatrols, setAckingPatrols] = useState(false);
@@ -381,11 +384,32 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     boardWaitingPanes.length > 0 ||
     boardEscalatedTasks.length > 0;
 
-  const query = search.trim().toLowerCase();
-  const hasActiveFilter = Boolean(query) || priorityFilter !== 'all';
+  const workspacePanesSorted = [...activeWorkspace.panes].sort((a, b) => a.order - b.order);
+  const effectiveAssigneeFilter =
+    assigneeFilter === 'all' ||
+    assigneeFilter === 'unassigned' ||
+    workspacePanesSorted.some((pane) => pane.id === assigneeFilter)
+      ? assigneeFilter
+      : 'all';
 
-  const matchesSearchAndPriority = (task: Task): boolean => {
+  const query = search.trim().toLowerCase();
+  const hasActiveFilter =
+    Boolean(query) ||
+    priorityFilter !== 'all' ||
+    effectiveAssigneeFilter !== 'all' ||
+    sourceFilter !== 'all';
+
+  const matchesTaskFilters = (task: Task): boolean => {
     if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
+    if (effectiveAssigneeFilter === 'unassigned' && Boolean(task.assignedPaneId)) return false;
+    if (
+      effectiveAssigneeFilter !== 'all' &&
+      effectiveAssigneeFilter !== 'unassigned' &&
+      task.assignedPaneId !== effectiveAssigneeFilter
+    ) {
+      return false;
+    }
+    if (!matchesDoneSourceFilter(task.source, sourceFilter)) return false;
     if (query) {
       const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
       const hay =
@@ -397,12 +421,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   // Active lanes exclude archived & done tasks
   const activeLaneTasks = tasks.filter(
-    (item) => !item.archived && item.status !== 'done' && matchesSearchAndPriority(item),
+    (item) => !item.archived && item.status !== 'done' && matchesTaskFilters(item),
   );
 
   // Done & Archived collapsible section at the bottom of the 4th (Ready) column
   const allDoneAndArchivedTasks = tasks
-    .filter((item) => (item.status === 'done' || item.archived) && matchesSearchAndPriority(item))
+    .filter((item) => (item.status === 'done' || item.archived) && matchesTaskFilters(item))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 
   const visibleDoneAndArchivedTasks = allDoneAndArchivedTasks.filter((item) =>
@@ -605,6 +629,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const isDoneDropTarget = dragOverCol === 'done';
+  const showQuickCreateHintSlot = quickTitle.length === 0;
+  const quickCreateHintVisibilityClass = quickFocused ? 'invisible' : '';
+  const quickCreateHintText = intakePane
+    ? t('board.quickCreate.inlineHint', { shortcut: modKey })
+    : t('board.quickCreate.inlineQueueOnlyHint');
 
   return (
     <div
@@ -627,53 +656,85 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         onDrop={(e) => {
           void handleQuickDrop(e);
         }}
-        className={`relative flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] px-3 py-1.5 transition-colors sm:px-4 sm:py-2 ${
+        className={`relative flex shrink-0 flex-wrap items-start gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] px-3 py-1.5 transition-colors sm:px-4 sm:py-2 @[34rem]:items-center ${
           quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
         }`}
       >
         <div
-          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-1.5"
+          data-testid="board-quick-create-group"
+          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-1.5 @[34rem]:flex-[1_1_22rem]"
         >
-          <div className="relative flex min-w-0 flex-[1_1_9rem] items-center">
-            <Sparkles
-              aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--accent-fg)] opacity-80"
-            />
-            <input
-              type="text"
-              ref={quickInputRef}
-              data-testid="board-quick-create-input"
-              value={quickTitle}
-              readOnly={quickCreateDisabled}
-              onChange={(e) => setQuickTitle(e.target.value)}
-              onPaste={(e) => {
-                void handleQuickPaste(e);
+          <div className="flex min-w-0 flex-[1_1_9rem] flex-col gap-1">
+            <div
+              data-testid="board-quick-create-box"
+              onMouseDown={(e) => {
+                if (!(e.target as HTMLElement).closest('button, input')) {
+                  e.preventDefault();
+                  quickInputRef.current?.focus();
+                }
               }}
-              onKeyDown={handleQuickInputKeyDown}
-              placeholder={t('board.newTask')}
-              title={
-                intakePane
-                  ? t('board.quickCreate.placeholder', { shortcut: modKey, name: intakePane.name })
-                  : t('board.quickCreate.submitTitle')
-              }
-              aria-label={t('board.quickCreate.aria')}
-              className="h-7 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
-            />
-            <button
-              type="button"
-              data-testid="board-quick-create-attach"
-              disabled={quickCreateDisabled}
-              onClick={() => void handleQuickAttachClick()}
-              title={t('board.attachments.toolbarButtonTitle')}
-              aria-label={t('board.attachments.toolbarButtonTitle')}
-              className={`absolute right-1 inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition ${
-                quickAttachments.length > 0
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              }`}
+              className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 transition focus-within:border-[var(--accent-fg)]"
             >
-              <Paperclip className="h-3 w-3" />
-            </button>
+              <Sparkles
+                aria-hidden="true"
+                className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)] opacity-80"
+              />
+              <input
+                type="text"
+                ref={quickInputRef}
+                data-testid="board-quick-create-input"
+                value={quickTitle}
+                readOnly={quickCreateDisabled}
+                onFocus={() => setQuickFocused(true)}
+                onBlur={() => setQuickFocused(false)}
+                onChange={(e) => setQuickTitle(e.target.value)}
+                onPaste={(e) => {
+                  void handleQuickPaste(e);
+                }}
+                onKeyDown={handleQuickInputKeyDown}
+                placeholder={t('board.newTask')}
+                title={
+                  intakePane
+                    ? t('board.quickCreate.placeholder', { shortcut: modKey, name: intakePane.name })
+                    : t('board.quickCreate.submitTitle')
+                }
+                aria-label={t('board.quickCreate.aria')}
+                className="min-w-[5rem] flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              />
+              {showQuickCreateHintSlot && (
+                <span
+                  data-testid="board-quick-create-hint"
+                  aria-hidden="true"
+                  className={`font-mono-code pointer-events-none hidden shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-faint)] @[34rem]:inline ${quickCreateHintVisibilityClass}`.trim()}
+                >
+                  {quickCreateHintText}
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="board-quick-create-attach"
+                disabled={quickCreateDisabled}
+                onClick={() => void handleQuickAttachClick()}
+                title={t('board.attachments.toolbarButtonTitle')}
+                aria-label={t('board.attachments.toolbarButtonTitle')}
+                className={`focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded transition ${
+                  quickAttachments.length > 0
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Paperclip className="h-3 w-3" />
+              </button>
+            </div>
+            {showQuickCreateHintSlot && (
+              <p
+                data-testid="board-quick-create-hint-narrow"
+                aria-hidden="true"
+                className={`font-mono-code pointer-events-none break-words pl-0.5 text-[0.625rem] leading-tight text-[var(--text-faint)] @[34rem]:hidden ${quickCreateHintVisibilityClass}`.trim()}
+              >
+                {quickCreateHintText}
+              </p>
+            )}
           </div>
 
           {quickTitle.trim().length > 0 && (
@@ -829,7 +890,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               });
             }}
             title={t('board.toolbar.filterTitle')}
-            className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
+            className={`focus-ring inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
               hasActiveFilter || filterOpen
                 ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
@@ -838,7 +899,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             <Filter className="h-3 w-3 shrink-0" />
             <span>{t('board.toolbar.filter')}</span>
             {hasActiveFilter ? (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+              <span
+                data-testid="board-filter-active-dot"
+                className="h-1.5 w-1.5 rounded-full bg-rose-500"
+              />
             ) : (
               <kbd
                 aria-hidden="true"
@@ -854,7 +918,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               data-testid="board-filter-popover"
               role="dialog"
               aria-label={t('board.toolbar.filter')}
-              className="absolute inset-x-3 top-full z-30 mt-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:right-0 @[22rem]:left-auto @[22rem]:w-72"
+              className="absolute inset-x-3 top-full z-30 mt-1.5 max-h-[min(75dvh,32rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:left-auto @[22rem]:right-0 @[22rem]:w-80"
             >
                 <div className="relative flex items-center">
                   <Search
@@ -878,7 +942,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     }}
                     placeholder={t('board.search.placeholder')}
                     aria-label={t('board.search.aria')}
-                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)] focus:outline-none"
                   />
                   {search && (
                     <button
@@ -913,7 +977,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                           data-testid={`board-priority-${opt.id}`}
                           aria-pressed={active}
                           onClick={() => setPriorityFilter(opt.id)}
-                          className={`inline-flex min-h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] px-1 text-[0.6875rem] font-medium transition ${
+                          className={`inline-flex min-h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
                             active
                               ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -929,12 +993,81 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   </div>
                 </div>
 
+                <div className="mt-2.5">
+                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                    {t('board.field.assignedPane')}
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={t('board.filter.assigneeAria')}
+                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
+                  >
+                    {[
+                      { id: 'all', label: t('board.filter.all') },
+                      { id: 'unassigned', label: t('board.filter.unassigned') },
+                      ...workspacePanesSorted.map((pane) => ({ id: pane.id, label: pane.name })),
+                    ].map((opt) => {
+                      const active = effectiveAssigneeFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`board-assignee-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setAssigneeFilter(opt.id)}
+                          className={`inline-flex min-h-6 items-center justify-center whitespace-nowrap rounded-sm px-1.5 text-[0.6875rem] font-medium transition ${
+                            active
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="mt-2.5">
+                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                    {t('board.filter.sourceLabel')}
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={t('board.filter.sourceAria')}
+                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
+                  >
+                    {DONE_SOURCE_OPTIONS.map((opt) => {
+                      const active = sourceFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`board-source-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setSourceFilter(opt.id)}
+                          className={`inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
+                            active
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <span>{t(opt.labelKey)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {hasActiveFilter && (
                   <button
                     type="button"
+                    data-testid="board-filter-clear"
                     onClick={() => {
                       setSearch('');
                       setPriorityFilter('all');
+                      setAssigneeFilter('all');
+                      setSourceFilter('all');
                     }}
                     className="mt-2 w-full rounded-md py-1 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >

@@ -76,6 +76,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<'empty' | 'create' | null>(null);
+  const descriptionInput = useRef<HTMLTextAreaElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const submitInFlight = useRef(false);
   const modalSessionRef = useRef(0);
@@ -145,7 +146,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     const submitWorkspaceId = selectedWorkspace.id;
     if (!hasContent) {
       setError('empty');
-      titleInput.current?.focus();
+      descriptionInput.current?.focus();
       return;
     }
     submitInFlight.current = true;
@@ -250,7 +251,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       open={open}
       onClose={onClose}
       closeDisabled={submitting}
-      initialFocusRef={titleInput}
+      initialFocusRef={descriptionInput}
       focusSyncKey={openingWorkspaceId}
       testId="new-task-modal"
       ariaLabelledBy="new-task-modal-title"
@@ -273,7 +274,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         }}
         className={`@container flex max-h-[min(86dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
           dragOver
-            ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/30'
+            ? 'border-[var(--accent-fg)] ring-2 ring-[var(--accent-fg)]/30'
             : 'border-[var(--border-default)]'
         }`}
       >
@@ -333,9 +334,37 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
           }}
         >
           <div inert={submitting} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 @[24rem]:px-5">
+            <div>
+              <label htmlFor="new-task-description" className="text-xs font-medium text-[var(--text-secondary)]">
+                {t('board.newTaskModal.descAria')}
+              </label>
+              <textarea
+                ref={descriptionInput}
+                id="new-task-description"
+                rows={5}
+                data-testid="task-desc-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                aria-invalid={missingContent || undefined}
+                aria-describedby={missingContent ? 'new-task-content-error' : 'new-task-desc-hint'}
+                placeholder={t('board.newTaskModal.descPlaceholder')}
+                className="focus-ring mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
+              />
+              {missingContent ? (
+                <p id="new-task-content-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
+                  {t('board.newTaskModal.emptyContent')}
+                </p>
+              ) : (
+                <p id="new-task-desc-hint" className="mt-1 text-xs text-[var(--text-muted)]">
+                  {t('board.newTaskModal.descHint')}
+                </p>
+              )}
+            </div>
+
             <div className="border-b border-[var(--border-subtle)] pb-3">
-              <label htmlFor="new-task-title" className="text-xs font-medium text-[var(--text-secondary)]">
-                {t('board.newTaskModal.titleAria')}
+              <label htmlFor="new-task-title" className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                <span>{t('board.newTaskModal.titleAria')}</span>
+                <span className="font-normal text-[var(--text-muted)]">({t('board.newTaskModal.titleOptionalTag')})</span>
               </label>
               <input
                 ref={titleInput}
@@ -344,34 +373,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 data-testid="task-title-input"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                aria-invalid={missingContent || undefined}
-                aria-describedby={missingContent ? 'new-task-title-error' : 'new-task-title-hint'}
-                className="focus-ring mt-1 block w-full rounded bg-transparent px-1.5 py-1 text-base font-semibold text-[var(--text-primary)]"
+                placeholder={t('board.newTaskModal.titlePlaceholder')}
+                aria-describedby="new-task-title-hint"
+                className="focus-ring mt-1 block w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-sm font-semibold text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
               />
-              {missingContent ? (
-                <p id="new-task-title-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
-                  {t('board.newTaskModal.emptyContent')}
-                </p>
-              ) : (
-                <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
-                  {t('board.newTaskModal.titleHint')}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label htmlFor="new-task-description" className="text-xs font-medium text-[var(--text-secondary)]">
-                {t('board.newTaskModal.descAria')}
-              </label>
-              <textarea
-                id="new-task-description"
-                rows={3}
-                data-testid="task-desc-input"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder={t('board.newTaskModal.descPlaceholder')}
-                className="focus-ring mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-              />
+              <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
+                {t('board.newTaskModal.titleHint')}
+              </p>
             </div>
 
             {/* Native Local File / Clipboard Image Attachments */}
@@ -383,7 +391,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               testIdPrefix="new-task-attachments"
             />
 
-            {/* Compact Property Pill Row */}
+            {/* Compact Property Row */}
             <div className="flex flex-wrap items-center gap-2">
               <select
                 data-testid="task-priority-select"
@@ -398,22 +406,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 <option value="low">{getPriorityLabel('low', locale)}</option>
               </select>
 
-              <select
-                data-testid="task-status-select"
-                aria-label={t('board.newTaskModal.initialColumnAria')}
-                disabled={effectiveDispatchTarget !== 'none'}
-                title={effectiveDispatchTarget === 'none' ? t('board.newTaskModal.initialColumnTitle') : routeHint}
-                value={initialStatus}
-                onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                className="focus-ring h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)] disabled:opacity-55"
-              >
-                {KANBAN_COLUMNS.map((col) => (
-                  <option key={col} value={col}>
-                    {getTaskStatusLabel(col, locale)}
-                  </option>
-                ))}
-              </select>
-
               <div className="relative flex items-center">
                 <Tag
                   aria-hidden="true"
@@ -425,7 +417,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setLabelsInput(e.target.value)}
                   placeholder={t('board.newTaskModal.labelsPlaceholder')}
                   aria-label={t('board.field.labels')}
-                  className="focus-ring h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)]"
+                  className="focus-ring h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
                 />
               </div>
 
@@ -440,30 +432,55 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setBranchName(e.target.value)}
                   placeholder={t('board.newTaskModal.branchPlaceholder')}
                   aria-label={t('board.newTaskModal.branchAria')}
-                  className="focus-ring font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)]"
+                  className="focus-ring font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
                 />
               </div>
             </div>
-            {(advisorPane || devPane) && (
-              <fieldset className="min-w-0 border-t border-[var(--border-subtle)] pt-3" aria-labelledby="new-task-route-label">
-                <div id="new-task-route-label" className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+
+            {/* Cohesive Queue Column + Immediate Dispatch Route */}
+            <fieldset className="min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-rail)]/40 p-3" aria-labelledby="new-task-route-label">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div id="new-task-route-label" className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                   <Send aria-hidden="true" className="size-3.5" />
                   {t('board.newTaskModal.dispatchLabel')}
                 </div>
-                <div role="radiogroup" aria-labelledby="new-task-route-label" aria-describedby="new-task-route-hint" className="flex flex-wrap gap-2">
-                  {dispatchTargets.map((target) => {
-                    const { label } = routes[target];
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="new-task-status-select" className="text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('board.newTaskModal.initialColumnAria')}
+                  </label>
+                  <select
+                    id="new-task-status-select"
+                    data-testid="task-status-select"
+                    aria-label={t('board.newTaskModal.initialColumnAria')}
+                    disabled={effectiveDispatchTarget !== 'none'}
+                    title={effectiveDispatchTarget === 'none' ? t('board.newTaskModal.initialColumnTitle') : routeHint}
+                    value={initialStatus}
+                    onChange={(e) => setStatus(e.target.value as TaskStatus)}
+                    className="focus-ring h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)] disabled:cursor-not-allowed disabled:bg-[var(--bg-elevated)]/70 disabled:text-[var(--text-muted)]"
+                  >
+                    {KANBAN_COLUMNS.map((col) => (
+                      <option key={col} value={col}>
+                        {getTaskStatusLabel(col, locale)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {(advisorPane || devPane) && (
+                <div role="radiogroup" aria-labelledby="new-task-route-label" aria-describedby="new-task-route-hint" className="mt-2.5 flex flex-wrap gap-2">
+                  {dispatchTargets.map((routeTarget) => {
+                    const { label } = routes[routeTarget];
                     if (!label) return null;
                     return (
-                      <label key={target} title={label} className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-md border border-[var(--border-default)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] has-checked:border-[var(--accent-border)] has-checked:bg-[var(--accent-soft)] has-checked:text-[var(--accent-fg)] has-focus-visible:outline-2 has-focus-visible:outline-[var(--accent-fg)]">
+                      <label key={routeTarget} title={label} className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] has-checked:border-[var(--accent-border)] has-checked:bg-[var(--accent-soft)] has-checked:text-[var(--accent-fg)] has-focus-visible:outline-2 has-focus-visible:outline-[var(--accent-fg)]">
                         <input
                           type="radio"
                           name="new-task-route"
-                          data-testid={`new-task-route-${target}`}
-                          value={target}
-                          checked={effectiveDispatchTarget === target}
+                          data-testid={`new-task-route-${routeTarget}`}
+                          value={routeTarget}
+                          checked={effectiveDispatchTarget === routeTarget}
                           disabled={submitting}
-                          onChange={() => setDispatchTarget(target)}
+                          onChange={() => setDispatchTarget(routeTarget)}
                           className="size-3.5 shrink-0 cursor-pointer accent-[var(--accent-fg)]"
                         />
                         <span className="[overflow-wrap:anywhere]">{label}</span>
@@ -471,9 +488,9 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                     );
                   })}
                 </div>
-                <p id="new-task-route-hint" className="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{routeHint}</p>
-              </fieldset>
-            )}
+              )}
+              <p id="new-task-route-hint" className="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{routeHint}</p>
+            </fieldset>
           </div>
 
           {error === 'create' && (
