@@ -110,7 +110,7 @@ const FIT_MISMATCH_COL_THRESHOLD = 4;
 const FIT_MISMATCH_ROW_THRESHOLD = 2;
 const WINDOW_RESIZE_CLAIM_DEBOUNCE_MS = 120;
 const REPLAY_MASK_TIMEOUT_MS = 1500;
-const SCROLL_ANCHOR_SAMPLE_LINES = 4;
+const MAX_SCROLL_ANCHOR_LINES = 48;
 const MAX_PERSISTED_PANE_SCROLL_ENTRIES = 64;
 
 interface SavedTerminalScrollState {
@@ -136,10 +136,17 @@ export function clearPersistedTerminalScrollCache(paneId?: string): void {
   }
 }
 
-function getPersistedPaneScroll(paneId: string, currentPid: number | null): SavedTerminalScrollState | null {
+function getPersistedPaneScroll(
+  paneId: string,
+  currentPid: number | null,
+  currentStatus: string | null = null,
+): SavedTerminalScrollState | null {
   const entry = persistedPaneScrollCache.get(paneId);
   if (!entry) return null;
-  if (entry.pid !== null && currentPid !== null && entry.pid !== currentPid) {
+  if (
+    currentStatus === 'exited' ||
+    (entry.pid !== null && currentPid !== null && entry.pid !== currentPid)
+  ) {
     persistedPaneScrollCache.delete(paneId);
     return null;
   }
@@ -169,7 +176,8 @@ function captureScrollAnchor(
   viewportY: number,
   rows: number,
 ): { anchorOffset: number; anchorLines: string[] } {
-  const maxScan = Math.min(Math.max(rows, 1), 8);
+  const safeRows = Math.max(rows, 1);
+  const maxScan = Math.min(safeRows, 8);
   let anchorOffset = 0;
   let foundNonEmpty = false;
   for (let offset = 0; offset < maxScan && viewportY + offset < buf.length; offset += 1) {
@@ -182,10 +190,11 @@ function captureScrollAnchor(
   if (!foundNonEmpty) {
     return { anchorOffset: 0, anchorLines: [] };
   }
+  const sampleCount = Math.min(Math.max(safeRows - anchorOffset, 1), MAX_SCROLL_ANCHOR_LINES);
   const anchorLines: string[] = [];
   for (
     let i = 0;
-    i < SCROLL_ANCHOR_SAMPLE_LINES && viewportY + anchorOffset + i < buf.length;
+    i < sampleCount && viewportY + anchorOffset + i < buf.length;
     i += 1
   ) {
     anchorLines.push(readTrimmedBufferLine(buf, viewportY + anchorOffset + i));
@@ -211,33 +220,70 @@ function matchesAnchorAt(
   return true;
 }
 
+function countAnchorPrefixMatches(
+  buf: Terminal['buffer']['active'],
+  candidateViewportY: number,
+  anchorOffset: number,
+  anchorLines: readonly string[],
+): number {
+  const start = candidateViewportY + anchorOffset;
+  const limit = Math.min(anchorLines.length, buf.length - start);
+  let matched = 0;
+  for (let i = 0; i < limit; i += 1) {
+    if (readTrimmedBufferLine(buf, start + i) !== anchorLines[i]) {
+      break;
+    }
+    matched += 1;
+  }
+  return matched;
+}
+
 function findBestAnchorViewportY(
   buf: Terminal['buffer']['active'],
   saved: SavedTerminalScrollState,
-  matchCount: number,
 ): number | null {
   const expected = Math.max(0, Math.min(saved.viewportY, buf.baseY));
+  const totalAnchorLines = saved.anchorLines.length;
   const firstLine = saved.anchorLines[0]!;
-  let bestY: number | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
-  const maxY = Math.min(buf.baseY, buf.length - saved.anchorOffset - matchCount);
+  const maxY = Math.min(buf.baseY, buf.length - saved.anchorOffset - 1);
+  if (maxY < 0) return null;
+
+  let bestFullY: number | null = null;
+  let bestFullScore = Number.POSITIVE_INFINITY;
+  let bestPartialY: number | null = null;
+  let bestPartialMatched = 0;
+  let bestPartialScore = Number.POSITIVE_INFINITY;
+
   for (let y = 0; y <= maxY; y += 1) {
     if (readTrimmedBufferLine(buf, y + saved.anchorOffset) !== firstLine) continue;
-    if (
-      matchCount > 1 &&
-      !matchesAnchorAt(buf, y, saved.anchorOffset, saved.anchorLines, matchCount)
-    ) {
-      continue;
-    }
+    const matched = countAnchorPrefixMatches(buf, y, saved.anchorOffset, saved.anchorLines);
     const dist = Math.abs(y - expected);
     // Scrollback eviction shifts lines toward smaller indices (y <= expected); break ties toward <= expected.
     const score = dist * 2 + (y > expected ? 1 : 0);
-    if (score < bestScore) {
-      bestScore = score;
-      bestY = y;
+
+    if (matched === totalAnchorLines) {
+      if (score < bestFullScore) {
+        bestFullScore = score;
+        bestFullY = y;
+      }
+      continue;
+    }
+
+    if (
+      matched > bestPartialMatched ||
+      (matched === bestPartialMatched && score < bestPartialScore)
+    ) {
+      bestPartialMatched = matched;
+      bestPartialScore = score;
+      bestPartialY = y;
     }
   }
-  return bestY;
+
+  if (bestFullY !== null) {
+    return bestFullY;
+  }
+  const minPartialRequired = totalAnchorLines > 1 ? 2 : 1;
+  return bestPartialMatched >= minPartialRequired ? bestPartialY : null;
 }
 
 function resolveRestoredViewportY(
@@ -251,35 +297,21 @@ function resolveRestoredViewportY(
   }
   const clampedSavedY = Math.max(0, Math.min(saved.viewportY, buf.baseY));
   if (saved.anchorLines.length > 0) {
-    // 1. Live visibility restore: if xterm's current viewportY already tracks the saved anchor
-    //    (including after full-buffer scrollback eviction), keep xterm's exact evicted index.
+    // 1. Live visibility restore: if xterm's current viewportY already tracks the full visible
+    //    viewport anchor (including after full-buffer scrollback eviction), keep xterm's evicted index.
     if (
       !isReplay &&
       matchesAnchorAt(buf, buf.viewportY, saved.anchorOffset, saved.anchorLines)
     ) {
       return buf.viewportY;
     }
-    // 2. Locate exact multi-line content anchor across the buffer (handles display:none reset to 0,
-    //    WS reconnect replay, and workspace remount replay with or without scrollback eviction).
-    const fullMatch = findBestAnchorViewportY(buf, saved, saved.anchorLines.length);
-    if (fullMatch !== null) {
-      return fullMatch;
+    // 2. Locate best matching visible-viewport anchor (full viewport match preferred over partial
+    //    prefix match, then closest to saved viewportY with eviction bias <= expected).
+    const matchedY = findBestAnchorViewportY(buf, saved);
+    if (matchedY !== null) {
+      return matchedY;
     }
-    // 3. Relaxed prefix match if trailing rows near the bottom changed.
-    if (saved.anchorLines.length > 1) {
-      const prefixLen = Math.min(2, saved.anchorLines.length);
-      if (prefixLen < saved.anchorLines.length) {
-        const prefixMatch = findBestAnchorViewportY(buf, saved, prefixLen);
-        if (prefixMatch !== null) {
-          return prefixMatch;
-        }
-      }
-      const headMatch = findBestAnchorViewportY(buf, saved, 1);
-      if (headMatch !== null) {
-        return headMatch;
-      }
-    }
-    // 4. Anchor is absent: if width did not change, those lines were evicted from finite scrollback
+    // 3. Anchor is absent: if width did not change, those lines were evicted from finite scrollback
     //    so stay at xterm's evicted position / oldest surviving line (0); if width changed, soft-wrap
     //    may have altered line strings, so fall back to clamped saved viewportY.
     if (saved.cols === currentCols) {
@@ -446,8 +478,12 @@ export function TerminalView({
     seq: explicitPaneFocus?.seq ?? 0,
   });
   const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
-  const panePidRef = useRef<number | null>(panePid);
-  panePidRef.current = panePid;
+  const panePidRef = useRef<{ paneId: string; pid: number | null }>({ paneId, pid: panePid });
+  if (panePidRef.current.paneId !== paneId) {
+    panePidRef.current = { paneId, pid: panePid };
+  } else if (panePid !== null) {
+    panePidRef.current.pid = panePid;
+  }
   const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
   const paneRunningRef = useRef<boolean>(paneRunning);
@@ -706,8 +742,11 @@ export function TerminalView({
         return true;
       }
     };
-    const initialPid = initialState.panes.find((pane) => pane.paneId === paneId)?.pid ?? null;
-    const restoredFromCache = getPersistedPaneScroll(paneId, initialPid);
+    const initialPane = initialState.panes.find((pane) => pane.paneId === paneId);
+    const initialPid = initialPane?.pid ?? null;
+    const initialStatus = initialPane?.status ?? null;
+    panePidRef.current = { paneId, pid: initialPid };
+    const restoredFromCache = getPersistedPaneScroll(paneId, initialPid, initialStatus);
     savedScrollRef.current = restoredFromCache;
 
     const cancelledRef = { current: false };
@@ -774,8 +813,13 @@ export function TerminalView({
         const { anchorOffset, anchorLines } = atBottom
           ? { anchorOffset: 0, anchorLines: [] }
           : captureScrollAnchor(buf, buf.viewportY, term.rows);
+        const knownPid =
+          (panePidRef.current.paneId === paneId ? panePidRef.current.pid : null) ??
+          savedScrollRef.current?.pid ??
+          persistedPaneScrollCache.get(paneId)?.pid ??
+          null;
         const nextSaved: SavedTerminalScrollState = {
-          pid: panePidRef.current,
+          pid: knownPid,
           cols: term.cols,
           atBottom,
           viewportY: buf.viewportY,
@@ -1044,18 +1088,30 @@ export function TerminalView({
     };
     const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
       const pane = state.panes.find((entry) => entry.paneId === paneId);
-      const nextPid = pane?.pid ?? null;
-      panePidRef.current = nextPid;
-      if (
-        savedScrollRef.current &&
-        savedScrollRef.current.pid !== null &&
-        nextPid !== null &&
-        savedScrollRef.current.pid !== nextPid
-      ) {
-        savedScrollRef.current = null;
-        awaitingInitialReplayRestore = false;
-        needsScrollRestore = false;
-        clearPersistedTerminalScrollCache(paneId);
+      if (pane) {
+        const nextPid = pane.pid ?? null;
+        const isExited = pane.status === 'exited';
+        const cachedPid =
+          savedScrollRef.current?.pid ?? persistedPaneScrollCache.get(paneId)?.pid ?? null;
+        const pidChanged = cachedPid !== null && nextPid !== null && cachedPid !== nextPid;
+        if (isExited || pidChanged) {
+          savedScrollRef.current = null;
+          awaitingInitialReplayRestore = false;
+          needsScrollRestore = false;
+          clearPersistedTerminalScrollCache(paneId);
+          if (pidChanged && !cancelled) {
+            try {
+              if (term.buffer.active.baseY > 0 && term.buffer.active.viewportY !== term.buffer.active.baseY) {
+                term.scrollToBottom();
+              }
+            } catch {
+              // ignore buffer inspection errors during dispose
+            }
+          }
+        }
+        if (nextPid !== null) {
+          panePidRef.current = { paneId, pid: nextPid };
+        }
       }
       paneRunningRef.current = Boolean(pane && pane.status !== 'exited');
       authoritativeSizeRef.current =
@@ -2092,8 +2148,13 @@ export function TerminalView({
               }
             }
             const term = termRef.current;
+            const knownPid =
+              (panePidRef.current.paneId === paneId ? panePidRef.current.pid : null) ??
+              savedScrollRef.current?.pid ??
+              persistedPaneScrollCache.get(paneId)?.pid ??
+              null;
             const bottomSaved: SavedTerminalScrollState = {
-              pid: panePidRef.current,
+              pid: knownPid,
               cols: term?.cols ?? 80,
               atBottom: true,
               viewportY: term?.buffer.active.baseY ?? 0,

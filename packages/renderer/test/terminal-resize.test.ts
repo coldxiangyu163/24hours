@@ -2057,3 +2057,175 @@ it('preserves scrolled-up position across workspace unmount/remount replay (with
   expect(viewRestarted.terminal.buffer.active.viewportY).toBe(viewRestarted.terminal.buffer.active.baseY);
   expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).toBeNull();
 });
+
+it('preserves cached PID when switching workspaces replaces state.panes before unmount so background restart invalidates scroll cache and lands at bottom', async () => {
+  // 1. Mount in Workspace A with PID 701, populate 600 lines, scroll up to TRACE-00400
+  const viewA = mountTerminal();
+  viewA.setPane({ ...runtime, pid: 701, cols: 100, rows: 20 });
+  viewA.setGrid(100, 20);
+  viewA.settle();
+
+  const initialPayload =
+    Array.from({ length: 600 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewA.terminal.write.bind(viewA.terminal);
+    const spy = vi.spyOn(viewA.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      viewA.receive(initialPayload, 1, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+
+  act(() => {
+    viewA.terminal.scrollToLine(399);
+  });
+  expect(
+    viewA.terminal.buffer.active
+      .getLine(viewA.terminal.buffer.active.viewportY)
+      ?.translateToString(true),
+  ).toBe('TRACE-00400');
+
+  // 2. Simulate selectWorkspace(WS B): store replaces state.panes with another workspace's panes BEFORE unmount!
+  act(() => {
+    useAppStore.setState({
+      panes: [
+        {
+          ...runtime,
+          paneId: 'ws-b-other-pane',
+          workspaceId: 'ws-b',
+          pid: 999,
+        },
+      ],
+    });
+  });
+  viewA.unmount();
+
+  // 3. Original pane restarts in background with new PID 702 & fresh output, then user switches back to WS A
+  const viewReturned = mountTerminal();
+  viewReturned.setPane({ ...runtime, pid: 702, cols: 100, rows: 20 });
+  viewReturned.setGrid(100, 20);
+  viewReturned.settle();
+
+  const restartedPayload =
+    Array.from({ length: 120 }, (_, i) => `RESTART-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewReturned.terminal.write.bind(viewReturned.terminal);
+    const spy = vi.spyOn(viewReturned.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('RESTART-00120')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      viewReturned.receive(restartedPayload, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  viewReturned.frame();
+
+  // Cache MUST have invalidated on PID 701 -> 702 and landed cleanly at the latest output (bottom), NOT line 0!
+  expect(viewReturned.terminal.buffer.active.viewportY).toBe(viewReturned.terminal.buffer.active.baseY);
+  expect(viewReturned.terminal.buffer.active.viewportY).toBeGreaterThan(50);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).toBeNull();
+});
+
+it('uses full visible-viewport anchor matching so repeated 4-line headers do not mis-match later batches after full-buffer eviction', async () => {
+  const view = mountTerminal();
+  view.setGrid(100, 20);
+  view.settle();
+
+  // Build 104 batches of 50 lines each (5200 lines total -> fills 5000-line scrollback cap).
+  // Every batch starts with the EXACT same 4-line repeated header, followed by a unique BATCH/TRACE line on row 5!
+  const buildBatch = (batchNum: number) => {
+    const lines = [
+      '====================',
+      '[BATCH RUNNER HEADER]',
+      'status: ok',
+      '--------------------',
+    ];
+    for (let k = 1; k <= 46; k += 1) {
+      lines.push(`TRACE-B${String(batchNum).padStart(3, '0')}-L${String(k).padStart(2, '0')}`);
+    }
+    return lines.join('\r\n') + '\r\n';
+  };
+
+  const initialPayload = Array.from({ length: 104 }, (_, idx) => buildBatch(idx + 1)).join('');
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(initialPayload, 1, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+
+  const buf = view.terminal.buffer.active;
+  expect(buf.baseY).toBe(5000);
+
+  // Locate Batch 095 header row (first 4 rows are identical to Batch 099, 5th row is unique TRACE-B095-L01)
+  let batch95HeaderY = -1;
+  for (let y = 0; y <= buf.baseY; y += 1) {
+    if (
+      buf.getLine(y)?.translateToString(true) === '====================' &&
+      buf.getLine(y + 4)?.translateToString(true) === 'TRACE-B095-L01'
+    ) {
+      batch95HeaderY = y;
+      break;
+    }
+  }
+  expect(batch95HeaderY).toBeGreaterThan(250);
+
+  act(() => {
+    view.terminal.scrollToLine(batch95HeaderY);
+  });
+  expect(buf.getLine(buf.viewportY + 4)?.translateToString(true)).toBe('TRACE-B095-L01');
+
+  // Trigger replay where 200 lines (4 batches) were evicted so Batch 095 shifts down 200 lines,
+  // while Batch 099 now occupies the OLD viewportY with the exact same 4-line repeated header!
+  const evictedReplay = Array.from({ length: 104 }, (_, idx) => buildBatch(idx + 5)).join('');
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('TRACE-B108-L46')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      view.receive(evictedReplay, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  view.frame();
+
+  // MUST land on Batch 095's shifted position (NOT Batch 099 at old viewportY!)
+  expect(view.terminal.buffer.active.getLine(view.terminal.buffer.active.viewportY)?.translateToString(true)).toBe(
+    '====================',
+  );
+  expect(
+    view.terminal.buffer.active.getLine(view.terminal.buffer.active.viewportY + 4)?.translateToString(true),
+  ).toBe('TRACE-B095-L01');
+  expect(view.terminal.buffer.active.viewportY).toBe(batch95HeaderY - 200);
+});
