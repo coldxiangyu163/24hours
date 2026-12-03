@@ -1979,4 +1979,60 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     expect(vAdoptedBody.result.passed).toBe(true);
     expect(vAdoptedBody.task.verifiedSha).toBeTruthy();
   });
+
+  it('fails closed when a scoped workspace subdirectory is renamed or removed inside the task worktree (never falls back to passing root Makefile)', async () => {
+    const dataDir = makeTempDir('24h-subdir-renamed-');
+    const daemon = await startDaemonServer({
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: ':memory:',
+      dataDir,
+      staticDir: null,
+    });
+    handles.push(daemon);
+
+    // Repo root has a PASSING Makefile (`exit 0`), while `packages/app-pkg` has its own Makefile
+    const monoRepo = initTempGitRepo('main');
+    writeFileSync(join(monoRepo, 'Makefile'), '.PHONY: test\ntest:\n\techo root-pass && exit 0\n', 'utf8');
+    const appSubdir = join(monoRepo, 'packages', 'app-pkg');
+    mkdirSync(appSubdir, { recursive: true });
+    writeFileSync(join(appSubdir, 'Makefile'), '.PHONY: test\ntest:\n\techo app-pass\n', 'utf8');
+    git(monoRepo, ['add', 'Makefile', 'packages/app-pkg/Makefile']);
+    git(monoRepo, ['commit', '-m', 'Add passing root and app-pkg Makefiles']);
+
+    const createRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Renamed Subdir Test',
+        repoPath: appSubdir,
+        worktreeEnabled: true,
+        verifyCommands: [
+          { id: 'v-scoped', name: 'test', command: 'make test', timeoutMs: 30_000, cwdScope: 'workspace' },
+        ],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { workspace: ws } = (await createRes.json()) as { workspace: WorkspaceConfig };
+    const task = daemon.store.createTask(ws.id, { title: 'Rename scoped subdir' })!;
+    const ensured = await daemon.gitManager.ensureTaskWorktree(ws, task);
+    expect(existsSync(ensured.worktreePath)).toBe(true);
+
+    // Rename packages/app-pkg -> packages/renamed-app inside task worktree
+    git(ensured.worktreePath, ['mv', 'packages/app-pkg', 'packages/renamed-app']);
+    git(ensured.worktreePath, ['commit', '-m', 'Rename package']);
+
+    // Verify MUST fail closed instead of falling back to root `make test` (exit 0)
+    const verifyRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(ws.id, task.id)}`, {
+      method: 'POST',
+    });
+    expect(verifyRes.status).toBe(200);
+    const verifyBody = (await verifyRes.json()) as VerifyTaskResponse;
+    expect(verifyBody.result.passed).toBe(false);
+    expect(verifyBody.result.steps).toHaveLength(1);
+    expect(verifyBody.result.steps[0]?.passed).toBe(false);
+    expect(verifyBody.result.steps[0]?.exitCode).toBeNull();
+    expect(verifyBody.result.steps[0]?.outputTail).toContain('unavailable in task worktree');
+    expect(verifyBody.task.verifiedSha).toBeUndefined();
+  });
 });

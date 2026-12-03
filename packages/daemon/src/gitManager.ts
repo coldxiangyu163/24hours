@@ -2376,40 +2376,64 @@ export class GitManager {
   private async resolveVerifyWorkingDirectory(
     workspace: WorkspaceConfig,
     task: Task,
-  ): Promise<string> {
+  ): Promise<{ ok: true; cwd: string } | { ok: false; error: string }> {
     const workspaceDir = resolve(workspace.repoPath);
     if (!task.worktreePath || !existsSync(task.worktreePath)) {
-      return workspaceDir;
+      if (!existsSync(workspaceDir)) {
+        return { ok: false, error: `Scoped verification directory is unavailable: ${workspaceDir}` };
+      }
+      return { ok: true, cwd: workspaceDir };
     }
 
     const worktreeDir = resolve(task.worktreePath);
     const realWorktreeRoot = realpathOrResolve(worktreeDir);
     const realWorkspaceDir = realpathOrResolve(workspaceDir);
 
-    if (existsSync(realWorkspaceDir)) {
-      const topRes = await this.git(realWorkspaceDir, ['rev-parse', '--show-toplevel']);
-      if (topRes.exitCode === 0 && topRes.stdout.trim()) {
-        const realRepoRoot = realpathOrResolve(topRes.stdout.trim());
-        const rel = relative(realRepoRoot, realWorkspaceDir);
-        if (rel && rel !== '.' && isInsideDirectory(realWorkspaceDir, realRepoRoot)) {
-          const candidate = resolve(worktreeDir, rel);
-          try {
-            const realCandidate = realpathSync.native(candidate);
-            if (
-              realCandidate !== realWorktreeRoot &&
-              isInsideDirectory(realCandidate, realWorktreeRoot) &&
-              statSync(realCandidate).isDirectory()
-            ) {
-              return realCandidate;
-            }
-          } catch {
-            // Fall back to worktree root when the mirrored subdirectory is absent.
-          }
+    if (!existsSync(realWorkspaceDir)) {
+      return { ok: false, error: `Scoped verification directory is unavailable: ${workspaceDir}` };
+    }
+
+    const topRes = await this.git(realWorkspaceDir, ['rev-parse', '--show-toplevel']);
+    if (topRes.exitCode !== 0 || !topRes.stdout.trim()) {
+      return {
+        ok: false,
+        error: `Unable to resolve repository root for scoped verification directory: ${workspaceDir}`,
+      };
+    }
+
+    const realRepoRoot = realpathOrResolve(topRes.stdout.trim());
+    if (realWorkspaceDir === realRepoRoot) {
+      return { ok: true, cwd: worktreeDir };
+    }
+
+    if (!isInsideDirectory(realWorkspaceDir, realRepoRoot)) {
+      return {
+        ok: false,
+        error: `Scoped verification directory is outside repository root: ${workspaceDir}`,
+      };
+    }
+
+    const rel = relative(realRepoRoot, realWorkspaceDir);
+    const candidate = resolve(worktreeDir, rel);
+    if (existsSync(candidate)) {
+      try {
+        const realCandidate = realpathSync.native(candidate);
+        if (
+          realCandidate !== realWorktreeRoot &&
+          isInsideDirectory(realCandidate, realWorktreeRoot) &&
+          statSync(realCandidate).isDirectory()
+        ) {
+          return { ok: true, cwd: realCandidate };
         }
+      } catch {
+        // Fail closed below rather than falling back to worktree root.
       }
     }
 
-    return worktreeDir;
+    return {
+      ok: false,
+      error: `Scoped verification directory "${rel}" is unavailable in task worktree: ${candidate}`,
+    };
   }
 
   private async resolveRepoRootWorkingDirectory(fallbackDir: string): Promise<string> {
@@ -2455,14 +2479,26 @@ export class GitManager {
     const headSha = await this.getHeadSha(defaultCwd);
     const startedAt = new Date().toISOString();
     const steps: VerifyStepResult[] = [];
-    let workspaceCwd: string | undefined;
+    let workspaceCwdResult: { ok: true; cwd: string } | { ok: false; error: string } | undefined;
     let repoRootCwd: string | undefined;
 
     for (const cmd of workspace.verifyCommands) {
       let stepCwd = defaultCwd;
       if (cmd.cwdScope === 'workspace') {
-        workspaceCwd ??= await this.resolveVerifyWorkingDirectory(workspace, task);
-        stepCwd = workspaceCwd;
+        workspaceCwdResult ??= await this.resolveVerifyWorkingDirectory(workspace, task);
+        if (!workspaceCwdResult.ok) {
+          steps.push({
+            commandId: cmd.id,
+            name: cmd.name,
+            command: cmd.command,
+            exitCode: null,
+            passed: false,
+            durationMs: 0,
+            outputTail: workspaceCwdResult.error,
+          });
+          continue;
+        }
+        stepCwd = workspaceCwdResult.cwd;
       } else if (cmd.cwdScope === 'repoRoot') {
         if (task.worktreePath && existsSync(task.worktreePath)) {
           stepCwd = defaultCwd;
