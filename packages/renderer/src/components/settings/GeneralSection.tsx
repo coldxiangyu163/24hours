@@ -257,7 +257,7 @@ export function GeneralSection() {
     }`;
 
   return (
-    <section id="settings-general" data-testid="general-section" className="max-w-4xl space-y-6">
+    <section id="settings-general" data-testid="general-section" className="max-w-5xl space-y-5">
       <div>
         <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.general')}
@@ -330,7 +330,7 @@ export function GeneralSection() {
                           onClick={() => setThemePreset(preset.id)}
                           className={`flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border p-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] ${
                             active
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              ? 'border-[var(--accent-fg)] bg-[var(--accent-soft)]'
                               : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
                           }`}
                         >

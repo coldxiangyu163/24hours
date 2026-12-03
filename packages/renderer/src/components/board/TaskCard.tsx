@@ -486,7 +486,7 @@ export function TaskCard({
             ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/35'
             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
         } ${task.archived ? 'opacity-70' : ''} ${
-          isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''
+          isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -643,7 +643,7 @@ export function TaskCard({
           : isReady
             ? 'border-[var(--border-subtle)] border-l-2 border-l-emerald-500 bg-[var(--bg-surface)] hover:border-[var(--border-default)] hover:border-l-emerald-500'
             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]'
-      } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-emerald-500/45' : ''}`}
+      } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''}`}
     >
       {/* Row 1: Header */}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -861,7 +861,7 @@ export function TaskCard({
                 }}
                 className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
-                <Send className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
+                <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
                 <span className="[overflow-wrap:anywhere]">
                   {dispatchTargetName
                     ? t('board.card.dispatchTo', { name: dispatchTargetName })

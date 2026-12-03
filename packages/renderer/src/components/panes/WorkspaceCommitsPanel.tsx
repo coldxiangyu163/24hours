@@ -598,7 +598,7 @@ function WorkspaceCommitsScope({
       {/* Context strip: branch + HEAD SHA + focused pane + head/default scope + refresh */}
       <div
         data-testid="workspace-commits-context"
-        className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-2.5 py-1.5 text-[0.6875rem]"
+        className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1 text-[0.6875rem]"
       >
         <div className="flex min-w-[9.5rem] max-w-full flex-1 items-center gap-1.5 text-[var(--text-secondary)]">
           <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
@@ -632,7 +632,7 @@ function WorkspaceCommitsScope({
           <div
             role="group"
             aria-label={t('panes.commits.scopeGroup')}
-            className="inline-flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
           >
             <button
               type="button"
@@ -640,10 +640,10 @@ function WorkspaceCommitsScope({
               aria-pressed={scope === 'head'}
               title={t('panes.commits.scopeHeadTitle')}
               onClick={() => handleScopeChange('head')}
-              className={`min-h-5 cursor-pointer rounded-xs px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${FOCUS} ${
+              className={`min-h-5 cursor-pointer rounded-sm px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${FOCUS} ${
                 scope === 'head'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
               {t('panes.commits.scopeHead')}
@@ -654,10 +654,10 @@ function WorkspaceCommitsScope({
               aria-pressed={scope === 'default'}
               title={t('panes.commits.scopeDefaultTitle', { branch: defaultBranch })}
               onClick={() => handleScopeChange('default')}
-              className={`min-h-5 cursor-pointer rounded-xs px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${FOCUS} ${
+              className={`min-h-5 cursor-pointer rounded-sm px-1.5 py-0.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${FOCUS} ${
                 scope === 'default'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
               {t('panes.commits.scopeDefault')}
@@ -896,7 +896,7 @@ function WorkspaceCommitsScope({
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
           {/* Detail Top Bar */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
             <button
               ref={backBtnRef}
               type="button"

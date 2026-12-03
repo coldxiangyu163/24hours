@@ -95,7 +95,7 @@ export function ConfirmDialog({
           data-testid="confirm-dialog-cancel"
           disabled={busy}
           onClick={onCancel}
-          className="focus-ring rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
+          className="focus-ring inline-flex h-8 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
         >
           {resolvedCancelLabel}
         </button>
@@ -104,7 +104,7 @@ export function ConfirmDialog({
           data-testid="confirm-dialog-confirm"
           disabled={busy}
           onClick={() => void onConfirm()}
-          className={`focus-ring rounded-md px-3.5 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
+          className={`focus-ring inline-flex h-8 cursor-pointer items-center rounded-md px-3.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
             destructive
               ? 'bg-rose-700 hover:brightness-110'
               : 'bg-[var(--accent)] hover:brightness-110'

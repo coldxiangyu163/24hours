@@ -851,7 +851,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                         aria-label={toggleLabel}
                         title={toggleLabel}
                         onClick={() => toggleWorkspaceExpanded(ws.id)}
-                        className="flex w-11 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-6 pointer-coarse:min-w-11"
+                        className="flex w-11 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-5 pointer-coarse:min-w-11"
                       >
                         <ChevronRight
                           aria-hidden="true"
@@ -975,7 +975,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                               {readyCount > 0 && (
                                 <span
                                   title={readyLabel}
-                                  className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-[var(--text-primary)]"
+                                  className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-[var(--accent-fg)]"
                                 >
                                   {readyCount}
                                 </span>
@@ -1022,7 +1022,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       role="group"
                       aria-label={t('shell.workspaceAgents', workspaceParams)}
                       hidden={!isExpanded}
-                      className="ml-[18px] mt-0.5 mb-1 space-y-0.5 border-l border-[var(--border-subtle)] pl-2.5"
+                      className="ml-[9.5px] mt-0.5 mb-1 space-y-0.5 border-l border-[var(--border-subtle)] pl-2.5"
                     >
                       {isExpanded && (agents.length > 0 ? agents.map((agent) => {
                         const statusMeta = PANE_STATUS_META[agent.status];
@@ -1213,7 +1213,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             {activeView === 'patrols' && !effectiveCollapsed && (
               <span
                 aria-hidden="true"
-                className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r-full bg-[var(--accent)]"
+                className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
               />
             )}
             <div className="flex min-w-0 items-center gap-2">
@@ -1305,7 +1305,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             {activeView === 'settings' && !effectiveCollapsed && (
               <span
                 aria-hidden="true"
-                className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r-full bg-[var(--accent)]"
+                className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
               />
             )}
             <div className="flex min-w-0 items-center gap-2">

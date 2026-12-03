@@ -1481,7 +1481,7 @@ export function TerminalView({
               }}
               placeholder={t('panes.terminal.searchPlaceholder')}
               aria-label={t('panes.terminal.searchPlaceholder')}
-              className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none @max-[9rem]/terminal:px-1"
+              className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)] focus:outline-none @max-[9rem]/terminal:px-1"
             />
           </div>
 

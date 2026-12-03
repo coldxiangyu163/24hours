@@ -656,7 +656,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         onDrop={(e) => {
           void handleQuickDrop(e);
         }}
-        className={`relative flex shrink-0 flex-wrap items-start gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] px-3 py-1.5 transition-colors sm:px-4 sm:py-2 @[34rem]:items-center ${
+        className={`relative flex shrink-0 flex-wrap items-start gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] px-2.5 py-1.5 transition-colors sm:px-3 sm:py-1.5 @[34rem]:items-center ${
           quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
         }`}
       >
@@ -966,7 +966,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   <div
                     role="group"
                     aria-label={t('board.filter.priorityAria')}
-                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
+                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
                   >
                     {PRIORITY_FILTER_OPTIONS.map((opt) => {
                       const active = priorityFilter === opt.id;
@@ -979,7 +979,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                           onClick={() => setPriorityFilter(opt.id)}
                           className={`inline-flex min-h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
                             active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }`}
                         >
@@ -1000,7 +1000,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   <div
                     role="group"
                     aria-label={t('board.filter.assigneeAria')}
-                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
+                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
                   >
                     {[
                       { id: 'all', label: t('board.filter.all') },
@@ -1017,7 +1017,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                           onClick={() => setAssigneeFilter(opt.id)}
                           className={`inline-flex min-h-6 items-center justify-center whitespace-nowrap rounded-sm px-1.5 text-[0.6875rem] font-medium transition ${
                             active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }`}
                         >
@@ -1035,7 +1035,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   <div
                     role="group"
                     aria-label={t('board.filter.sourceAria')}
-                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-rail)] p-0.5"
+                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
                   >
                     {DONE_SOURCE_OPTIONS.map((opt) => {
                       const active = sourceFilter === opt.id;
@@ -1048,7 +1048,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                           onClick={() => setSourceFilter(opt.id)}
                           className={`inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
                             active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }`}
                         >
@@ -1146,7 +1146,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       {/* Kanban columns */}
       <div
         data-testid="kanban-board"
-        className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-3 sm:p-4 md:@[26rem]:grid-cols-2 lg:@[46rem]:grid-cols-4 lg:@[46rem]:overflow-hidden"
+        className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-2.5 sm:p-3 md:@[26rem]:grid-cols-2 lg:@[46rem]:grid-cols-4 lg:@[46rem]:overflow-hidden"
       >
         {ACTIVE_COLUMNS.map((col) => {
           const colTitle = getTaskStatusLabel(col.id, locale);
@@ -1184,7 +1184,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               onDrop={(e) => handleDropOnColumn(e, col.id)}
               className={`flex min-h-[13.75rem] min-w-0 flex-col overflow-hidden rounded-lg transition-colors lg:@[46rem]:min-h-0 ${
                 isDropTarget
-                  ? 'bg-emerald-500/[0.06] ring-1 ring-inset ring-emerald-500/45'
+                  ? 'bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
                   : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/55 dark:border-transparent'
               }`}
             >
@@ -1209,7 +1209,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 {isDropTarget && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute left-2 right-2 top-0.5 z-10 h-0.5 rounded-full bg-emerald-500"
+                    className="pointer-events-none absolute left-2 right-2 top-0.5 z-10 h-0.5 rounded-full bg-[var(--accent-fg)]"
                   />
                 )}
 
@@ -1328,7 +1328,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                     onClick={() => handleQuickDispatch(pt)}
                                     className="inline-flex min-h-5 max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                                   >
-                                    <Send className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
+                                    <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
                                     <span className="[overflow-wrap:anywhere]">
                                       {intakePane
                                         ? t('board.card.dispatchTo', { name: intakePane.name })
@@ -1377,7 +1377,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   }}
                   className={`flex shrink-0 flex-col border-t transition-colors ${
                     isDoneDropTarget
-                      ? 'border-emerald-500/50 bg-emerald-500/[0.08] ring-1 ring-inset ring-emerald-500/45'
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]/80'
                   } ${doneExpanded ? 'max-h-[48%]' : ''}`}
                 >

@@ -937,7 +937,7 @@ export function CommandPalette({
                     {isSelected && (
                       <span
                         aria-hidden="true"
-                        className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r-full bg-[var(--accent)]"
+                        className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
                       />
                     )}
                     <div className="flex min-w-0 flex-1 items-center gap-2">

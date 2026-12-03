@@ -213,7 +213,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         {active && (
           <span
             aria-hidden="true"
-            className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r-full bg-[var(--accent)]"
+            className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
           />
         )}
         <span className="flex min-w-0 items-center gap-2">
@@ -268,15 +268,15 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
       {/* Secondary rail when there is room for the content beside it */}
       <aside
         aria-label={t('settings.navAriaLabel')}
-        className="col-start-1 row-span-full hidden w-56 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-3 py-6 sm:py-7 lg:@[46rem]:block"
+        className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-2.5 py-4 sm:py-5 lg:@[46rem]:block"
       >
-        <div className="mb-4 px-2.5">
+        <div className="mb-3.5 px-2.5">
           <h2 className="text-sm font-semibold leading-6 tracking-[-0.015em] text-[var(--text-primary)]">
             {t('settings.title')}
           </h2>
         </div>
 
-        <nav className="space-y-5">
+        <nav className="space-y-4">
           {/* Group 1: App */}
           <div className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
@@ -302,7 +302,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
 
       {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all tabs */}
       <div ref={contentScrollRef} className="col-start-2 row-start-2 min-w-0 overflow-y-auto lg:@[46rem]:row-span-full">
-        <div className="w-full px-6 py-6 sm:px-8 sm:py-7">
+        <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}
           {activeTab === 'adapters' && <AdaptersSection />}

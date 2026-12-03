@@ -136,7 +136,7 @@ export function AlertsPopover() {
               onClick={() => setFilterMode('all')}
               className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
                 filterMode === 'all'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -152,7 +152,7 @@ export function AlertsPopover() {
               onClick={() => setFilterMode('unread')}
               className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.65625rem] font-medium transition ${
                 filterMode === 'unread'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -189,22 +189,24 @@ export function AlertsPopover() {
                 className={`space-y-1.5 px-3.5 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
+                  <div className="flex min-w-0 items-start gap-2">
                     <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT_CLASSES[alert.severity]}`}
+                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT_CLASSES[alert.severity]}`}
                       title={severityLabel}
                       aria-label={severityLabel}
                     />
-                    {workspaceName && (
-                      <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-                        {workspaceName}
+                    <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
+                      {workspaceName && (
+                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
+                          {workspaceName}
+                        </span>
+                      )}
+                      <span className="min-w-0 wrap-anywhere text-xs font-medium leading-snug text-[var(--text-primary)]">
+                        {alert.title}
                       </span>
-                    )}
-                    <span className="min-w-0 wrap-anywhere text-xs font-medium text-[var(--text-primary)]">
-                      {alert.title}
-                    </span>
+                    </div>
                   </div>
-                  <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-muted)]">
+                  <span className="font-mono-code tabular-nums mt-0.5 shrink-0 text-[0.625rem] text-[var(--text-muted)]">
                     {formatRelativeTime(alert.createdAt, locale)}
                   </span>
                 </div>

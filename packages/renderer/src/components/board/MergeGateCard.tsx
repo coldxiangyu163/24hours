@@ -223,14 +223,14 @@ function InlineFileDiff({
       className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]"
     >
       {loading && !diffFile && (
-        <div className="flex items-center gap-2 px-5 py-3 text-xs text-[var(--text-muted)]">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
+        <div className="flex items-center gap-2 px-3 py-3 text-xs text-[var(--text-muted)] @[34rem]:px-5">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-fg)]" />
           <span>{t('board.merge.diff.loading')}</span>
         </div>
       )}
 
       {!loading && error && (
-        <div className="px-5 py-2.5 text-xs text-rose-600 dark:text-rose-400">
+        <div className="px-3 py-2.5 text-xs text-rose-600 dark:text-rose-400 @[34rem]:px-5">
           {t('board.merge.diff.loadFailed', { error })}
         </div>
       )}
@@ -238,7 +238,7 @@ function InlineFileDiff({
       {isTruncated && (
         <div
           data-testid="diff-truncated-banner"
-          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-5 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-200"
+          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-3 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-200 @[34rem]:px-5"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
           <span>
@@ -717,12 +717,12 @@ export function MergeGateCard({
   return (
     <section
       data-testid="merge-gate-card"
-      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+      className="@container flex h-full min-h-0 flex-1 flex-col overflow-hidden"
     >
       {/* Fixed Gate Summary Header outside the diff scroll container so sticky file headers never overlap */}
       <div
         data-testid="merge-gate-header"
-        className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3"
+        className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 @[34rem]:px-5 @[34rem]:py-3"
       >
         {/* Row 1: Branch Arrow + Ahead/Behind + Copyable SHA + Refresh | Policy Tags */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -750,7 +750,7 @@ export function MergeGateCard({
                   title={t('board.merge.copyHeadShaTitle', { sha: preview.headSha })}
                   className={`font-mono-code inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[0.6875rem] font-medium transition ${
                     copiedSha
-                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-emerald-700 dark:text-emerald-300'
+                      ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-default)]'
                   }`}
                 >
@@ -961,7 +961,7 @@ export function MergeGateCard({
         {isUnbranchedInbox && (
           <div
             data-testid="merge-gate-inbox-guidance"
-            className="mx-5 my-5 flex items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-4 py-3.5 text-xs text-[var(--text-secondary)]"
+            className="mx-3 my-3.5 flex items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3.5 py-3 text-xs text-[var(--text-secondary)] @[34rem]:mx-5 @[34rem]:my-4 @[34rem]:px-4 @[34rem]:py-3.5"
           >
             <GitBranch className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-fg)]" />
             <div className="space-y-1">
@@ -978,7 +978,7 @@ export function MergeGateCard({
         {isAlreadyMerged && task.mergedSha && (
           <div
             data-testid="merge-gate-merged-banner"
-            className="mx-5 my-5 flex items-center gap-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.08] px-4 py-3 text-xs text-emerald-800 dark:text-emerald-300"
+            className="mx-3 my-3.5 flex items-center gap-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.08] px-3.5 py-3 text-xs text-emerald-800 dark:text-emerald-300 @[34rem]:mx-5 @[34rem]:my-4 @[34rem]:px-4"
           >
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
             <span>
@@ -990,14 +990,14 @@ export function MergeGateCard({
         )}
 
         {shouldLoadPreview && loading && !preview && (
-          <div className="flex items-center gap-2 px-5 py-8 text-xs text-[var(--text-muted)]">
-            <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
+          <div className="flex items-center gap-2 px-3 py-8 text-xs text-[var(--text-muted)] @[34rem]:px-5">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-fg)]" />
             <span>{t('board.merge.loadingPreview')}</span>
           </div>
         )}
 
         {shouldLoadPreview && previewError && (
-          <div className="mx-5 my-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-4 py-3 text-xs [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+          <div className="mx-3 my-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3.5 py-3 text-xs [overflow-wrap:anywhere] text-[var(--text-secondary)] @[34rem]:mx-5 @[34rem]:my-4 @[34rem]:px-4">
             {previewError}
           </div>
         )}
@@ -1009,7 +1009,7 @@ export function MergeGateCard({
               preview.warnings.length > 0 ||
               preview.conflictFiles.length > 0 ||
               (!task.mergedSha && advisorOnlyAuthority)) && (
-              <div className="space-y-2 border-b border-[var(--border-subtle)] px-5 py-3">
+              <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5 @[34rem]:px-5 @[34rem]:py-3">
                 {preview.conflictCheckIndeterminate && (
                   <div
                     data-testid="merge-conflict-indeterminate"
@@ -1068,13 +1068,13 @@ export function MergeGateCard({
 
             {/* Changed Files Toolbar + Full-Flow Unified Diff Viewer */}
             {preview.filesChanged.length === 0 ? (
-              <div className="px-5 py-10 text-center text-xs text-[var(--text-muted)]">
+              <div className="px-3 py-10 text-center text-xs text-[var(--text-muted)] @[34rem]:px-5">
                 {t('board.merge.files.empty')}
               </div>
             ) : (
               <div>
                 {/* Changed Files Toolbar (replaces raw ASCII diffStat <pre>) */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[34rem]:px-5">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-semibold text-[var(--text-primary)]">
                       {t('board.merge.files.title')}
@@ -1160,7 +1160,7 @@ export function MergeGateCard({
                           data-testid={`diff-file-toggle-${index}`}
                           aria-expanded={isExpanded}
                           onClick={() => handleToggleFileDiff(f.path)}
-                          className="sticky top-0 z-10 flex w-full items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-5 py-2 text-left text-xs backdrop-blur-xs transition hover:bg-[var(--bg-hover)]"
+                          className="sticky top-0 z-10 flex w-full items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-3 py-2 text-left text-xs backdrop-blur-xs transition hover:bg-[var(--bg-hover)] @[34rem]:px-5"
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             {isExpanded ? (
@@ -1223,7 +1223,7 @@ export function MergeGateCard({
       {shouldLoadPreview && preview && !effectiveTask.mergedSha && (
         <div
           data-testid="merge-gate-footer"
-          className="shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-5 py-3 backdrop-blur-sm"
+          className="shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-2.5 backdrop-blur-sm @[34rem]:px-5 @[34rem]:py-3"
         >
           {/* Collapsible Merge Options Disclosure */}
           {optionsOpen && !confirmOpen && (
@@ -1237,7 +1237,7 @@ export function MergeGateCard({
                     value={strategy}
                     disabled={advisorOnlyAuthority || pendingFinalization}
                     onChange={(e) => setStrategy(e.target.value as MergeStrategy)}
-                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
+                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none disabled:opacity-50"
                   >
                     <option value="merge">{t('board.merge.options.strategyMerge')}</option>
                     <option value="ff-only">{t('board.merge.options.strategyFfOnly')}</option>
@@ -1254,7 +1254,7 @@ export function MergeGateCard({
                     disabled={advisorOnlyAuthority || pendingFinalization}
                     onChange={(e) => setCommitMessage(e.target.value)}
                     placeholder={t('board.merge.options.commitMessagePlaceholder')}
-                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
+                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none disabled:opacity-50"
                   />
                 </div>
               </div>
@@ -1340,7 +1340,11 @@ export function MergeGateCard({
                     setOptionsOpen(false);
                     setConfirmOpen(true);
                   }}
-                  className="group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md bg-[var(--accent)] px-3.5 py-1 text-left text-xs font-semibold text-white shadow-xs enabled:hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-45"
+                  className={`group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md border px-3.5 py-1 text-left text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/50 ${
+                    canApproveMerge
+                      ? 'cursor-pointer border-transparent bg-[var(--accent)] text-white shadow-xs hover:brightness-110'
+                      : 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                  }`}
                 >
                   <GitMerge className="h-3.5 w-3.5 shrink-0" />
                   <span>
@@ -1351,7 +1355,13 @@ export function MergeGateCard({
                         : t('board.merge.approveAndMerge')}
                   </span>
                   {!advisorOnlyAuthority && (
-                    <code className="font-mono-code tabular-nums rounded border border-white/40 bg-white/8 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white group-hover/merge-approve:bg-transparent">
+                    <code
+                      className={`font-mono-code tabular-nums rounded border px-1.5 py-0.5 text-[0.65625rem] font-medium ${
+                        canApproveMerge
+                          ? 'border-white/40 bg-white/8 text-white group-hover/merge-approve:bg-transparent'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                      }`}
+                    >
                       {shortSha(preview.headSha)}
                     </code>
                   )}

@@ -114,13 +114,13 @@ const VARIANT_CLASSES: Record<
 > = {
   ghost: {
     idle: 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
-    copied: 'border-transparent bg-[var(--accent-soft)] text-emerald-700 dark:text-emerald-300',
+    copied: 'border-transparent bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
     copiedIcon: 'text-emerald-600 dark:text-emerald-400',
   },
   secondary: {
     idle: 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]',
     copied:
-      'border-[var(--accent-border)] bg-[var(--accent-soft)] text-emerald-700 dark:text-emerald-300',
+      'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
     copiedIcon: 'text-emerald-600 dark:text-emerald-400',
   },
   primary: {

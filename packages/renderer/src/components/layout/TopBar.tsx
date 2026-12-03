@@ -396,7 +396,11 @@ export function TopBar({
       }`}
     >
       {/* Left: Mobile drawer trigger + Workspace breadcrumb (only when rail is collapsed or mobile) */}
-      <div className="flex min-w-[44px] flex-1 items-center gap-1.5 md:min-w-0 md:flex-initial">
+      <div
+        className={`flex min-w-[44px] flex-1 items-center gap-1.5 md:min-w-0 md:flex-initial ${
+          activeWorkspace && !railCollapsed ? 'md:hidden' : ''
+        }`}
+      >
         <button
           type="button"
           data-testid="mobile-nav-toggle"
@@ -430,7 +434,7 @@ export function TopBar({
             data-testid="top-pane-pills"
             role="tablist"
             aria-label={t('panes.tabs.ariaLabel')}
-            className="mac-titlebar-no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 md:flex-initial"
+            className="mac-titlebar-no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 md:flex-initial md:py-0"
           >
             {workspaceTabs.map((tab) => {
               const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
@@ -531,9 +535,9 @@ export function TopBar({
                   title={renderTabTooltip(tab, aggStatus)}
                   className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
                     isTabActive
-                      ? 'bg-[var(--bg-surface)]/90 font-medium text-[var(--text-primary)]'
+                      ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-default),0_1px_2px_0_rgb(0_0_0/0.06)]'
                       : isPairedRight
-                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)]'
                         : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -557,12 +561,6 @@ export function TopBar({
                     deferred={hasDeferredHandoff}
                     draftShieldUntil={shieldUntil}
                   />
-                  {isTabActive && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-[var(--accent-fg)]"
-                    />
-                  )}
                 </button>
               );
             })}
@@ -585,11 +583,15 @@ export function TopBar({
               title={t('palette.viewBoardSubtitle')}
               className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
                 activeView === 'board'
-                  ? 'bg-[var(--bg-surface)]/90 font-medium text-[var(--text-primary)]'
+                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-default),0_1px_2px_0_rgb(0_0_0/0.06)]'
                   : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
               }`}
             >
-              <Kanban className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              <Kanban
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  activeView === 'board' ? 'text-[var(--accent-fg)]' : 'text-[var(--text-muted)]'
+                }`}
+              />
               <span>{t('nav.board')}</span>
               {openTaskCount > 0 && (
                 <span
@@ -601,12 +603,6 @@ export function TopBar({
                 >
                   {openTaskCount}
                 </span>
-              )}
-              {activeView === 'board' && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-[var(--accent-fg)]"
-                />
               )}
             </button>
           </div>
@@ -791,8 +787,8 @@ export function TopBar({
             title={t(title, { shortcut: `${shiftModKey}${shortcut}` })}
             className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
               activeDrawerEntry === tab
-                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
-                : 'bg-[var(--bg-surface)]/60 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)]'
+                : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
@@ -800,13 +796,20 @@ export function TopBar({
           </button>
         ))}
 
+        {activeWorkspace && (
+          <span
+            aria-hidden="true"
+            className="mx-0.5 hidden h-3.5 w-px shrink-0 bg-[var(--border-subtle)] sm:inline-block"
+          />
+        )}
+
         <button
           type="button"
           data-testid="command-palette-trigger"
           onClick={onOpenCommandPalette}
           title={t('topbar.commandPaletteTitle', { shortcut: modKey })}
           aria-label={t('topbar.openCommandPalette')}
-          className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--bg-surface)]/60 px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${MOBILE_ACTION_CLASS}`}
+          className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--bg-app)]/70 px-2 text-xs text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:ring-[var(--border-default)] ${MOBILE_ACTION_CLASS}`}
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
@@ -821,9 +824,9 @@ export function TopBar({
             data-testid="topbar-new-task"
             onClick={onQuickNewTask}
             title={t('topbar.newTaskTitle')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-elevated)]/80 px-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] sm:px-2.5 ${MOBILE_ACTION_CLASS}`}
+            className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 sm:px-2.5 ${MOBILE_ACTION_CLASS}`}
           >
-            <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <Plus className="h-3.5 w-3.5 text-white/90" />
             <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
           </button>
         ) : (
@@ -832,9 +835,9 @@ export function TopBar({
               type="button"
               data-testid="topbar-new-workspace"
               onClick={() => setNewWorkspaceModalOpen(true)}
-              className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--bg-elevated)]/80 px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${MOBILE_ACTION_CLASS}`}
+              className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 ${MOBILE_ACTION_CLASS}`}
             >
-              <Plus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <Plus className="h-3.5 w-3.5 text-white/90" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>
             </button>
           )

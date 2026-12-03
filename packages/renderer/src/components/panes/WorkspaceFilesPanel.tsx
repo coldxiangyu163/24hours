@@ -201,7 +201,7 @@ function FileViewer({ file, rootName, backRef, onBack, onDirectory, onReload }: 
         </button>
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
         <CopyButton
           key={file.path}
           text={file.path}
@@ -240,7 +240,7 @@ function FileViewer({ file, rootName, backRef, onBack, onDirectory, onReload }: 
       </div>
 
       {data && (
-        <div className="shrink-0 border-b border-[var(--border-subtle)] px-2.5 py-1.5 text-[0.6875rem] text-[var(--text-secondary)]">
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[0.6875rem] text-[var(--text-secondary)]">
           <p data-testid="workspace-file-metadata" className="flex flex-wrap gap-x-3 tabular-nums">
             <span>{t('panes.files.bytes', { count: data.sizeBytes.toLocaleString(locale) })}</span>
             {content !== null && (
@@ -561,7 +561,7 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
   const refreshLabel = t('panes.files.refreshTree');
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
-      <div data-testid="workspace-files-context" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-2.5 py-1.5">
+      <div data-testid="workspace-files-context" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1">
         <Folder className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
         <span title={contextPath || rootName} className="min-w-0 truncate font-medium text-[var(--text-primary)]">
           {rootName}
@@ -586,7 +586,7 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
       </div>
 
       <div hidden={file !== null} className={`${file ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col`}>
-        <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
+        <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] px-3 py-2">
           <label className="relative block">
             <Search className="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
             <input
@@ -601,7 +601,7 @@ function WorkspaceFilesScope({ workspaceId, paneId, paneName, contextPath }: Wor
                 setFilter(event.currentTarget.value);
                 setCollapsedMatches(new Set());
               }}
-              className={`min-h-7 w-full min-w-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] py-1 pe-2 ps-7 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] ${FOCUS}`}
+              className={`min-h-7 w-full min-w-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] py-1 pe-2 ps-7 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)] ${FOCUS}`}
             />
           </label>
           <p id={filterHintId} className="text-[0.6875rem] leading-snug text-[var(--text-secondary)]">

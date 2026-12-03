@@ -273,7 +273,13 @@ export function CliInstallCard() {
                 void runInstall({ target: installAllTarget }, 'all');
               }
             }}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/50 ${
+              allSynced
+                ? 'cursor-default border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : loading || isBusy || !canInstallAll
+                  ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                  : 'cursor-pointer border-transparent bg-[var(--accent)] text-white shadow-2xs hover:brightness-110'
+            }`}
           >
             {allSynced ? (
               <Check className="h-3.5 w-3.5" aria-hidden="true" />

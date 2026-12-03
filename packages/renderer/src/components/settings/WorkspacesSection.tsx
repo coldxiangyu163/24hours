@@ -255,7 +255,7 @@ export function WorkspacesSection() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t('settings.workspaces.searchPlaceholder')}
               aria-label={t('settings.workspaces.searchPlaceholder')}
-              className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20"
+              className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20"
             />
             {query.trim().length > 0 && (
               <button

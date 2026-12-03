@@ -149,7 +149,7 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
             data-testid="transfer-task-cancel"
             disabled={submitting}
             onClick={dismiss}
-            className="focus-ring min-h-8 rounded-md border border-[var(--border-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
+            className="focus-ring min-h-8 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
           >
             {t('common.cancel')}
           </button>
@@ -158,7 +158,7 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
             type="submit"
             data-testid="transfer-task-submit"
             disabled={submitting || !target}
-            className="focus-ring min-h-8 rounded-md border border-transparent bg-[var(--accent)] px-3.5 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
+            className="focus-ring min-h-8 cursor-pointer rounded-md border border-transparent bg-[var(--accent)] px-3.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
           >
             {t(submitting ? 'board.transferTask.submitting' : 'board.transferTask.title')}
           </button>

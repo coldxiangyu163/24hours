@@ -361,7 +361,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   setValidationError(null);
                 }}
                 placeholder={t('patrols.modal.namePlaceholder')}
-                className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
               />
             </div>
 
@@ -382,7 +382,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   setSelectedPresetId(null);
                   setValidationError(null);
                 }}
-                className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20 disabled:cursor-not-allowed disabled:opacity-60"
+                className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {PATROL_KINDS.map((kindOption) => (
                   <option key={kindOption} value={kindOption}>
@@ -413,7 +413,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   setValidationError(null);
                 }}
                 placeholder="http://127.0.0.1:3000/health"
-                className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
               />
               <p className="text-[0.6875rem] leading-snug text-[var(--text-muted)]">
                 {t('patrols.modal.urlHint')}
@@ -454,7 +454,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   setValidationError(null);
                 }}
                 placeholder={t('patrols.modal.commandPlaceholder')}
-                className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
               />
             </div>
           )}
@@ -512,7 +512,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   data-testid="patrol-interval-input"
                   value={intervalSeconds}
                   onChange={(e) => setIntervalSeconds(Number(e.target.value))}
-                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
                 />
               </div>
 
@@ -534,7 +534,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   min={0}
                   value={dedupWindowSeconds}
                   onChange={(e) => setDedupWindowSeconds(Number(e.target.value))}
-                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
                 />
               </div>
 
@@ -549,7 +549,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   id="patrol-target-pane-select"
                   value={targetPaneId}
                   onChange={(e) => setTargetPaneId(e.target.value)}
-                  className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                  className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
                 >
                   <option value="">{t('patrols.modal.targetPaneNone')}</option>
                   {panes.map((p) => (
@@ -642,7 +642,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               value={promptTemplate}
               onChange={(e) => setPromptTemplate(e.target.value)}
               placeholder={t('patrols.modal.promptPlaceholder')}
-              className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+              className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
             />
           </div>
 
@@ -662,7 +662,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="focus-ring cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              className="focus-ring inline-flex h-8 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               {t('patrols.modal.cancel')}
             </button>
@@ -670,7 +670,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               type="submit"
               data-testid="patrol-submit-button"
               disabled={submitting}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+              className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>

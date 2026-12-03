@@ -375,7 +375,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={t('board.newTaskModal.titlePlaceholder')}
                 aria-describedby="new-task-title-hint"
-                className="focus-ring mt-1 block w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-sm font-semibold text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
+                className="focus-ring mt-1 block h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition placeholder:font-normal placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
               />
               <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
                 {t('board.newTaskModal.titleHint')}

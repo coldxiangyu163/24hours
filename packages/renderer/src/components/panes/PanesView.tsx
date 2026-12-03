@@ -252,6 +252,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const draftWaitMs = activeWorkspace.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
   const visiblePaneCount = Object.keys(computedLayout.rects).length;
   const isMultiPaneVisible = visiblePaneCount > 1;
+  const isFlushSinglePane = !isCompactViewport && !isMultiPaneVisible && hasStage;
   const tabHasMultiplePanes =
     Boolean(activeTab && activeTab.paneIds.length > 1) ||
     Boolean(activeTab && activeTab.paneIds.length === 1 && splitComparePaneId);
@@ -288,7 +289,9 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       <div
         ref={stageViewportRef}
         inert={changesDrawerOpen && isDrawerOverlay}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col p-0.5 ${
+        className={`flex min-h-0 min-w-0 flex-1 flex-col ${
+          isFlushSinglePane ? 'p-0' : 'p-1'
+        } ${
           isCompactViewport || !hasStage ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'
         }`}
       >
@@ -344,7 +347,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                         ? isSingleOrMax
                           ? 'flex min-h-0 w-full flex-1 flex-col'
                           : 'flex w-full shrink-0 flex-col'
-                        : `absolute box-border flex flex-col p-px ${
+                        : `absolute box-border flex flex-col ${isFlushSinglePane ? 'p-0' : 'p-0.5'} ${
                             draggingDividerId ? 'pointer-events-none' : ''
                           }`
                   }
@@ -371,6 +374,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     isFocused={focusedPaneId === cfg.id}
                     isMaximized={validMaximizedPaneId === cfg.id}
                     showFocusAccent={isMultiPaneVisible}
+                    flush={isFlushSinglePane}
                     canZoom={tabHasMultiplePanes}
                     isCompareCompanion={isCompareCompanion}
                     onCloseCompare={

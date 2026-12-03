@@ -35,6 +35,7 @@ import {
   isCompanionRefreshEvent,
 } from './companionRefresh';
 import { GitDiffFileList } from './GitDiffFileList';
+import { PANE_HEADER_HEIGHT_REM } from './splitLayout';
 import { WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 
@@ -607,15 +608,18 @@ export function ChangesCompanionDrawer() {
           onDoubleClick={handleResizeDoubleClick}
           onKeyDown={handleResizeKeyDown}
           className={`group absolute inset-y-0 left-0 z-20 hidden w-1.5 cursor-col-resize select-none xl:block focus-visible:outline-none ${
-            isResizing ? 'bg-[var(--accent)]/60' : 'hover:bg-[var(--accent)]/40'
+            isResizing ? 'bg-[var(--accent-fg)]/70' : 'hover:bg-[var(--accent-fg)]/40'
           }`}
         />
       )}
-      <header className="flex shrink-0 items-start justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/65 px-2 py-1">
+      <header
+        style={{ minHeight: `${PANE_HEADER_HEIGHT_REM}rem` }}
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3"
+      >
         <div
           role="tablist"
           aria-label={t('companion.ariaLabel')}
-          className="inline-flex min-w-0 flex-wrap items-stretch rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+          className="flex min-w-0 flex-wrap items-center gap-x-3.5 self-stretch"
         >
           {COMPANION_TABS.map(({ id, testId, label, icon: Icon }, index) => (
             <button
@@ -629,20 +633,29 @@ export function ChangesCompanionDrawer() {
               tabIndex={activeTab === id ? 0 : -1}
               onClick={() => openCompanionDrawer(id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
-              className={`inline-flex min-h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 text-left text-[0.6875rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${
+              className={`relative inline-flex min-h-[1.8125rem] min-w-0 max-w-full cursor-pointer items-center gap-1 text-left text-[0.6875rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${
                 activeTab === id
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  ? 'text-[var(--text-primary)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Icon aria-hidden="true" className="size-3 shrink-0" />
+              <Icon
+                aria-hidden="true"
+                className={`size-3 shrink-0 ${activeTab === id ? 'text-[var(--accent-fg)]' : ''}`}
+              />
               <span className="min-w-0 [overflow-wrap:anywhere]">{t(label)}</span>
               {id === 'changes' && changes && changes.files.length > 0 && (
-                <span aria-hidden="true" className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] text-[var(--text-secondary)]">
+                <span aria-hidden="true" className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] leading-4 text-[var(--text-secondary)]">
                   {changes.files.length}
                 </span>
               )}
               {id === 'gate' && hasReadyTask && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-500" />}
+              {activeTab === id && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-[var(--accent-fg)]"
+                />
+              )}
             </button>
           ))}
         </div>
@@ -680,7 +693,7 @@ export function ChangesCompanionDrawer() {
       {activeTab === 'changes' ? (
         <div {...panelProps}>
           {/* Context strip: branch + SHA + focused pane scope + totals */}
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1.5 text-[0.6875rem]">
+          <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1 text-[0.6875rem]">
             <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
               <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
               <span className="font-mono-code truncate font-medium text-[var(--text-primary)]">
@@ -810,7 +823,7 @@ export function ChangesCompanionDrawer() {
         <div {...panelProps}>
           {openTasks.length > 0 && selectedTask ? (
             <>
-              <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1.5">
+              <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1">
                 <label
                   htmlFor="companion-gate-task-select"
                   className="shrink-0 text-[0.65625rem] font-medium text-[var(--text-muted)]"
@@ -822,7 +835,7 @@ export function ChangesCompanionDrawer() {
                   data-testid="companion-gate-task-select"
                   value={selectedTask.id}
                   onChange={(e) => setSelectedTaskId(e.target.value)}
-                  className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
                 >
                   {openTasks.map((item) => (
                     <option key={item.id} value={item.id}>

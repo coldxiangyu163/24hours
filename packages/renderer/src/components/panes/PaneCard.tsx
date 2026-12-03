@@ -132,6 +132,7 @@ export interface PaneCardProps {
   isFocused: boolean;
   isMaximized: boolean;
   showFocusAccent?: boolean;
+  flush?: boolean;
   canZoom?: boolean;
   isCompareCompanion?: boolean;
   onCloseCompare?: () => void;
@@ -150,6 +151,7 @@ export function PaneCard({
   isFocused,
   isMaximized,
   showFocusAccent = false,
+  flush = false,
   canZoom = true,
   isCompareCompanion = false,
   onCloseCompare,
@@ -275,16 +277,22 @@ export function PaneCard({
       data-pane-role={config.role}
       data-pane-status={status}
       onMouseDown={onFocus}
-      className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-[var(--bg-surface)] transition-colors ${
-        isFocused && showFocusAccent
-          ? 'border border-[var(--accent-fg)]/60'
-          : 'border border-[var(--border-subtle)]/65'
+      className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)] transition-colors ${
+        flush
+          ? 'rounded-none border-0'
+          : isFocused && showFocusAccent
+            ? 'rounded-lg border border-[var(--accent-fg)]/60'
+            : 'rounded-lg border border-[var(--border-subtle)]/65'
       }`}
     >
       {/* Pane header */}
       <div
         title={headerTooltip}
-        className={`flex shrink-0 items-center border-b border-[var(--border-subtle)]/40 px-0.5 @[9rem]:gap-x-2 @[9rem]:px-2 @[9rem]:py-0.5 ${
+        className={`flex shrink-0 items-center border-b px-0.5 @[9rem]:gap-x-2 @[9rem]:py-0.5 ${
+          flush
+            ? 'border-[var(--border-subtle)] @[9rem]:px-3'
+            : 'border-[var(--border-subtle)]/55 @[9rem]:px-2'
+        } ${
           headerMutedDeemphasis ? 'bg-[var(--bg-rail)]/55' : 'bg-[var(--bg-surface)]'
         }`}
         style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}

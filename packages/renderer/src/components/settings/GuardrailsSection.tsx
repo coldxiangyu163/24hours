@@ -25,7 +25,7 @@ import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 
 const INPUT_CLASS =
-  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20';
+  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20';
 
 function formatInitialStallMinutes(stallTimeoutMs: number): number {
   return stallTimeoutMs <= 0
@@ -417,7 +417,7 @@ export function GuardrailsSection() {
   };
 
   return (
-    <section id="settings-guardrails" data-testid="guardrails-section" className="@container max-w-4xl space-y-6">
+    <section id="settings-guardrails" data-testid="guardrails-section" className="@container max-w-5xl space-y-5">
       <div>
         <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.policy')}
@@ -732,7 +732,7 @@ export function GuardrailsSection() {
                           onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
                           placeholder={t('settings.policy.verifyStepPlaceholder')}
                           aria-label={t('settings.policy.verifyStepName')}
-                          className="col-span-2 w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none @[30rem]:col-span-1"
+                          className="col-span-2 w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent-fg)] focus:outline-none @[30rem]:col-span-1"
                         />
                         <input
                           type="text"
@@ -740,7 +740,7 @@ export function GuardrailsSection() {
                           onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
                           placeholder={t('settings.policy.verifyCommandPlaceholder')}
                           aria-label={t('settings.policy.verifyShellCommand')}
-                          className="font-mono-code col-span-2 w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none @[30rem]:col-span-1"
+                          className="font-mono-code col-span-2 w-full rounded-md border border-transparent bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent-fg)] focus:outline-none @[30rem]:col-span-1"
                         />
                         <div className="flex items-center gap-2 @[30rem]:justify-center">
                           <span className="text-[0.6875rem] text-[var(--text-muted)] @[30rem]:hidden">

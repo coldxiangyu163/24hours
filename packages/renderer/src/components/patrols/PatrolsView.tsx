@@ -387,9 +387,9 @@ export function PatrolsView({
   return (
     <div
       data-testid="patrols-view"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-5 sm:py-5"
     >
-      <div className="@container w-full min-w-0 space-y-5">
+      <div className="@container w-full min-w-0 space-y-4">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -820,7 +820,7 @@ export function PatrolsView({
               <div
                 role="group"
                 aria-label={t('patrols.runs.filterByOutcomeAria')}
-                className="inline-flex max-w-full flex-wrap items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+                className="inline-flex max-w-full flex-wrap items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
               >
                 {OUTCOME_FILTERS.map((filter) => {
                   const active = outcomeFilter === filter.id;
@@ -831,10 +831,10 @@ export function PatrolsView({
                       data-testid={`patrol-runs-filter-${filter.id}`}
                       aria-pressed={active}
                       onClick={() => setOutcomeFilter(filter.id)}
-                      className={`cursor-pointer rounded px-2 py-0.5 text-[0.6875rem] font-medium transition ${
+                      className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.6875rem] font-medium transition ${
                         active
-                          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {t(filter.labelKey)}
@@ -848,7 +848,7 @@ export function PatrolsView({
                 data-testid="patrol-runs-patrol-filter"
                 value={effectivePatrolFilter}
                 onChange={(e) => setPatrolFilter(e.target.value)}
-                className="h-7 min-w-0 max-w-[min(100%,11.875rem)] cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:outline-none"
+                className="h-7 min-w-0 max-w-[min(100%,11.875rem)] cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent-fg)] focus:outline-none"
               >
                 <option value="all">{t('patrols.runs.allPatrols')}</option>
                 {patrolFilterOptions.map((option) => (
