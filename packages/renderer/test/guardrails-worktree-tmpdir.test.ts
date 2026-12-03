@@ -50,6 +50,7 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
   const originalLocale = useAppStore.getState().locale;
   const originalWorkspace = useAppStore.getState().activeWorkspace;
   const originalUpdateWorkspace = useAppStore.getState().updateWorkspace;
+  const originalInspectRepo = useAppStore.getState().inspectRepo;
 
   function query<T extends HTMLElement = HTMLElement>(id: string) {
     return host.querySelector<T>(`[data-testid="${id}"]`);
@@ -75,6 +76,7 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
       locale: originalLocale,
       activeWorkspace: originalWorkspace,
       updateWorkspace: originalUpdateWorkspace,
+      inspectRepo: originalInspectRepo,
     });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -89,6 +91,16 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     });
 
     await act(async () => root.render(createElement(GuardrailsSection)));
+
+    expect(get('guardrails-advanced-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(query('guardrails-short-tmpdir-switch')).toBeNull();
+    expect(query('guardrails-worktree-link-paths')).toBeNull();
+    expect(query('guardrails-worktree-setup-command')).toBeNull();
+
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-advanced-toggle').click();
+    });
+    expect(get('guardrails-advanced-toggle').getAttribute('aria-expanded')).toBe('true');
 
     const tmpSwitch = get<HTMLButtonElement>('guardrails-short-tmpdir-switch');
     const linkPathsInput = get<HTMLTextAreaElement>('guardrails-worktree-link-paths');
@@ -177,7 +189,10 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(firstPayload.defaultBranch).toBe('release');
     expect('worktreeSetupCommand' in firstPayload).toBe(false);
 
-    // Explicitly editing worktreeSetupCommand includes it in payload
+    // Expand L3 and explicitly edit worktreeSetupCommand -> includes it in payload
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-advanced-toggle').click();
+    });
     await act(async () => {
       setInputValue(get<HTMLInputElement>('guardrails-worktree-setup-command'), 'echo custom-local');
     });
@@ -227,5 +242,83 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(get('untrusted-repo-config-banner').textContent).toContain(
       'Worktree 初始化命令（worktreeSetupCommand）',
     );
+  });
+
+  it('offers opt-in recommended verify commands passively without auto-saving, and flags L3 validation errors clearly', async () => {
+    const updateWorkspaceMock = vi.fn().mockResolvedValue(undefined);
+    const inspectRepoMock = vi.fn().mockResolvedValue({
+      valid: true,
+      exists: true,
+      isGitRepo: true,
+      hasRepoConfig: false,
+      repoConfigHasExecFields: false,
+      recommendedVerifyCommands: ['pnpm typecheck', 'pnpm test', 'pnpm build'],
+    });
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: makeWorkspace({
+        verifyCommands: [{ id: 'v-existing', name: 'test', command: 'pnpm test', timeoutSeconds: 300 }],
+      }),
+      updateWorkspace: updateWorkspaceMock,
+      inspectRepo: inspectRepoMock,
+    });
+
+    await act(async () => root.render(createElement(GuardrailsSection)));
+    // Wait for passive inspectRepo promise resolution
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(inspectRepoMock).toHaveBeenCalledWith('/tmp/worktree-prep-demo');
+    const panel = get('guardrails-recommended-verify-panel');
+    // Only missing commands are proposed; existing `pnpm test` is omitted
+    expect(panel.textContent).toContain('pnpm typecheck');
+    expect(panel.textContent).toContain('pnpm build');
+    expect(panel.textContent).not.toContain('pnpm test');
+    expect(query('guardrails-dirty-bar')).toBeNull();
+    expect(updateWorkspaceMock).not.toHaveBeenCalled();
+
+    // Clicking opt-in appends missing commands into draft ONLY (dirty state, no auto-save)
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-enable-recommended-verify').click();
+    });
+    expect(updateWorkspaceMock).not.toHaveBeenCalled();
+    expect(query('guardrails-recommended-verify-panel')).toBeNull();
+    expect(get('guardrails-dirty-bar')).toBeTruthy();
+
+    // Adding a manual row leaves cwdScope undefined while adopted recommendations carry cwdScope: 'workspace'
+    await act(async () => {
+      get<HTMLButtonElement>('add-verify-command').click();
+    });
+    await act(async () => {
+      get<HTMLButtonElement>('save-guardrails-button').click();
+    });
+    expect(updateWorkspaceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verifyCommands: [
+          expect.objectContaining({ command: 'pnpm test' }),
+          expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck', timeoutMs: 120_000, cwdScope: 'workspace' }),
+          expect.objectContaining({ name: 'build', command: 'pnpm build', timeoutMs: 120_000, cwdScope: 'workspace' }),
+          expect.objectContaining({ command: 'pnpm test' }),
+        ],
+      }),
+    );
+    const submittedVerify = (updateWorkspaceMock.mock.calls[0]?.[0] as { verifyCommands: Array<{ cwdScope?: string }> }).verifyCommands;
+    expect(submittedVerify[0]?.cwdScope).toBeUndefined();
+    expect(submittedVerify[3]?.cwdScope).toBeUndefined();
+
+    // Expanding L3 and entering invalid link path shows error indicator even if collapsed manually
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-advanced-toggle').click();
+    });
+    await act(async () => {
+      setInputValue(get<HTMLTextAreaElement>('guardrails-worktree-link-paths'), '../secret');
+    });
+    expect(get('guardrails-advanced-error-indicator')).toBeTruthy();
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-advanced-toggle').click();
+    });
+    expect(get('guardrails-advanced-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(get('guardrails-advanced-error-indicator')).toBeTruthy();
   });
 });

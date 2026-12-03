@@ -1071,6 +1071,164 @@ function assertExpectedMergeHead(expectedHeadSha: string, actualHeadSha: string)
   );
 }
 
+const MAX_PASSIVE_MANIFEST_BYTES = 512 * 1024;
+type NodePackageManager = 'pnpm' | 'yarn' | 'bun' | 'npm';
+
+function readTextFileSafely(filePath: string): string | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    const st = statSync(filePath);
+    if (!st.isFile() || st.size > MAX_PASSIVE_MANIFEST_BYTES) return null;
+    return readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function detectNodePackageManager(repoRoot: string, rawPackageManager?: unknown): NodePackageManager {
+  if (existsSync(join(repoRoot, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (existsSync(join(repoRoot, 'yarn.lock'))) return 'yarn';
+  if (existsSync(join(repoRoot, 'bun.lock')) || existsSync(join(repoRoot, 'bun.lockb'))) {
+    return 'bun';
+  }
+  if (typeof rawPackageManager === 'string') {
+    const normalized = rawPackageManager.trim().toLowerCase();
+    if (normalized.startsWith('pnpm@')) return 'pnpm';
+    if (normalized.startsWith('yarn@')) return 'yarn';
+    if (normalized.startsWith('bun@')) return 'bun';
+    if (normalized.startsWith('npm@')) return 'npm';
+  }
+  return 'npm';
+}
+
+function formatNodeScriptCommand(pm: NodePackageManager, scriptName: string): string {
+  switch (pm) {
+    case 'pnpm':
+      return `pnpm ${scriptName}`;
+    case 'yarn':
+      return `yarn ${scriptName}`;
+    case 'bun':
+      return `bun run ${scriptName}`;
+    case 'npm':
+    default:
+      return scriptName === 'test' ? 'npm test' : `npm run ${scriptName}`;
+  }
+}
+
+function hasExplicitPytestConfig(targetDir: string): boolean {
+  if (existsSync(join(targetDir, 'pytest.ini')) || existsSync(join(targetDir, '.pytest.ini'))) {
+    return true;
+  }
+  for (const fileName of ['setup.cfg', 'tox.ini'] as const) {
+    const content = readTextFileSafely(join(targetDir, fileName));
+    if (content && /(?:^|\r?\n)\s*\[(?:tool:)?pytest\]|\bpytest\b/i.test(content)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Purely read-only manifest scanner that suggests up to 3 verification commands
+ * from the inspected directory without ever executing any repository scripts or external build tools.
+ */
+export function detectRecommendedVerifyCommands(targetDir: string): string[] {
+  const recommendations: string[] = [];
+  const pushUnique = (cmd: string) => {
+    const normalized = cmd.trim();
+    if (!normalized || recommendations.includes(normalized) || recommendations.length >= 3) {
+      return;
+    }
+    recommendations.push(normalized);
+  };
+
+  // 1. Node / JS / TS via package.json + lockfile / packageManager heuristic
+  const pkgRaw = readTextFileSafely(join(targetDir, 'package.json'));
+  if (pkgRaw !== null) {
+    try {
+      const parsed: unknown = JSON.parse(pkgRaw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const pkg = parsed as { packageManager?: unknown; scripts?: unknown };
+        const scripts =
+          pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
+            ? (pkg.scripts as Record<string, unknown>)
+            : null;
+        if (scripts) {
+          const pm = detectNodePackageManager(targetDir, pkg.packageManager);
+          const hasScript = (name: string): boolean => {
+            const val = scripts[name];
+            if (typeof val !== 'string' || !val.trim()) return false;
+            if (name === 'test' && /Error:\s*no test specified/i.test(val)) return false;
+            return true;
+          };
+
+          for (const coreScript of ['typecheck', 'test', 'build'] as const) {
+            if (hasScript(coreScript)) {
+              pushUnique(formatNodeScriptCommand(pm, coreScript));
+            }
+          }
+          if (recommendations.length < 3 && hasScript('lint')) {
+            pushUnique(formatNodeScriptCommand(pm, 'lint'));
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON safely and continue scanning other manifests.
+    }
+  }
+
+  // 2. Rust via Cargo.toml
+  if (recommendations.length < 3 && existsSync(join(targetDir, 'Cargo.toml'))) {
+    pushUnique('cargo test');
+    if (recommendations.length < 3) {
+      pushUnique('cargo check');
+    }
+  }
+
+  // 3. Python via pyproject.toml (requires explicit pytest/ruff evidence; uv only sets command prefix)
+  const pyprojectRaw =
+    recommendations.length < 3 ? readTextFileSafely(join(targetDir, 'pyproject.toml')) : null;
+  if (pyprojectRaw !== null) {
+    const usesUv =
+      existsSync(join(targetDir, 'uv.lock')) || /\[tool\.uv\b/i.test(pyprojectRaw);
+    const hasPytest = /\bpytest\b/i.test(pyprojectRaw) || hasExplicitPytestConfig(targetDir);
+    const hasRuff =
+      /\bruff\b/i.test(pyprojectRaw) ||
+      existsSync(join(targetDir, 'ruff.toml')) ||
+      existsSync(join(targetDir, '.ruff.toml'));
+
+    if (hasPytest) {
+      pushUnique(usesUv ? 'uv run pytest' : 'pytest');
+    }
+    if (hasRuff) {
+      pushUnique(usesUv ? 'uv run ruff check .' : 'ruff check .');
+    }
+  }
+
+  // 4. Makefile static top-level target scan (never invokes `make`)
+  if (recommendations.length < 3) {
+    const makefileRaw =
+      readTextFileSafely(join(targetDir, 'Makefile')) ??
+      readTextFileSafely(join(targetDir, 'makefile'));
+    if (makefileRaw !== null) {
+      const targets = new Set<string>();
+      for (const line of makefileRaw.split(/\r?\n/)) {
+        const match = /^([A-Za-z0-9_-]+)\s*:(?![:=])/.exec(line);
+        if (match?.[1]) {
+          targets.add(match[1]);
+        }
+      }
+      for (const candidate of ['typecheck', 'test', 'check', 'build', 'lint'] as const) {
+        if (targets.has(candidate)) {
+          pushUnique(`make ${candidate}`);
+        }
+      }
+    }
+  }
+
+  return recommendations;
+}
+
 export class GitManager {
   private readonly store: DaemonStore;
   private readonly callbacks: GitManagerCallbacks;
@@ -1401,6 +1559,7 @@ export class GitManager {
     const repoRoot = resolve(topRes.stdout.trim());
     const defaultBranch = await this.detectDefaultBranch(repoRoot);
     const cfgInspection = inspectRepoWorkspaceConfig(repoRoot);
+    const recommendedVerifyCommands = detectRecommendedVerifyCommands(resolved);
 
     return {
       valid: true,
@@ -1411,6 +1570,7 @@ export class GitManager {
       hasRepoConfig: cfgInspection.hasRepoConfig,
       repoConfigHasExecFields: cfgInspection.hasExecFields,
       repoConfigSummary: cfgInspection.summary,
+      ...(recommendedVerifyCommands.length > 0 ? { recommendedVerifyCommands } : {}),
     };
   }
 
@@ -2213,30 +2373,143 @@ export class GitManager {
     });
   }
 
+  private async resolveVerifyWorkingDirectory(
+    workspace: WorkspaceConfig,
+    task: Task,
+  ): Promise<{ ok: true; cwd: string } | { ok: false; error: string }> {
+    const workspaceDir = resolve(workspace.repoPath);
+    if (!task.worktreePath || !existsSync(task.worktreePath)) {
+      if (!existsSync(workspaceDir)) {
+        return { ok: false, error: `Scoped verification directory is unavailable: ${workspaceDir}` };
+      }
+      return { ok: true, cwd: workspaceDir };
+    }
+
+    const worktreeDir = resolve(task.worktreePath);
+    const realWorktreeRoot = realpathOrResolve(worktreeDir);
+    const realWorkspaceDir = realpathOrResolve(workspaceDir);
+
+    if (!existsSync(realWorkspaceDir)) {
+      return { ok: false, error: `Scoped verification directory is unavailable: ${workspaceDir}` };
+    }
+
+    const topRes = await this.git(realWorkspaceDir, ['rev-parse', '--show-toplevel']);
+    if (topRes.exitCode !== 0 || !topRes.stdout.trim()) {
+      return {
+        ok: false,
+        error: `Unable to resolve repository root for scoped verification directory: ${workspaceDir}`,
+      };
+    }
+
+    const realRepoRoot = realpathOrResolve(topRes.stdout.trim());
+    if (realWorkspaceDir === realRepoRoot) {
+      return { ok: true, cwd: worktreeDir };
+    }
+
+    if (!isInsideDirectory(realWorkspaceDir, realRepoRoot)) {
+      return {
+        ok: false,
+        error: `Scoped verification directory is outside repository root: ${workspaceDir}`,
+      };
+    }
+
+    const rel = relative(realRepoRoot, realWorkspaceDir);
+    const candidate = resolve(worktreeDir, rel);
+    if (existsSync(candidate)) {
+      try {
+        const realCandidate = realpathSync.native(candidate);
+        if (
+          realCandidate !== realWorktreeRoot &&
+          isInsideDirectory(realCandidate, realWorktreeRoot) &&
+          statSync(realCandidate).isDirectory()
+        ) {
+          return { ok: true, cwd: realCandidate };
+        }
+      } catch {
+        // Fail closed below rather than falling back to worktree root.
+      }
+    }
+
+    return {
+      ok: false,
+      error: `Scoped verification directory "${rel}" is unavailable in task worktree: ${candidate}`,
+    };
+  }
+
+  private async resolveRepoRootWorkingDirectory(fallbackDir: string): Promise<string> {
+    const realFallback = realpathOrResolve(fallbackDir);
+    if (existsSync(realFallback)) {
+      const topRes = await this.git(realFallback, ['rev-parse', '--show-toplevel']);
+      if (topRes.exitCode === 0 && topRes.stdout.trim()) {
+        const candidate = realpathOrResolve(topRes.stdout.trim());
+        try {
+          if (existsSync(candidate) && statSync(candidate).isDirectory()) {
+            return candidate;
+          }
+        } catch {
+          // Fall back cleanly if top-level stat fails.
+        }
+      }
+    }
+    return fallbackDir;
+  }
+
   /**
-   * Executes optional workspace `verifyCommands` inside the task's worktree with
+   * Executes optional workspace `verifyCommands` inside the task's checkout (or matching
+   * monorepo subdirectory when `cmd.cwdScope === 'workspace'`) with
    * cross-platform process-tree timeout termination and binds the result to `headSha`.
    */
   async verifyTask(
     workspace: WorkspaceConfig,
     task: Task,
   ): Promise<{ result: VerifyRunResult; task: Task }> {
-    const cwd =
+    const defaultCwd =
       task.worktreePath && existsSync(task.worktreePath)
         ? task.worktreePath
         : resolve(workspace.repoPath);
 
-    if (!(await this.isGitRepo(cwd))) {
-      throw new DaemonHttpError(400, 'NOT_A_GIT_REPO', `Directory is not a Git repository: ${cwd}`);
+    if (!(await this.isGitRepo(defaultCwd))) {
+      throw new DaemonHttpError(
+        400,
+        'NOT_A_GIT_REPO',
+        `Directory is not a Git repository: ${defaultCwd}`,
+      );
     }
 
-    const headSha = await this.getHeadSha(cwd);
+    const headSha = await this.getHeadSha(defaultCwd);
     const startedAt = new Date().toISOString();
     const steps: VerifyStepResult[] = [];
+    let workspaceCwdResult: { ok: true; cwd: string } | { ok: false; error: string } | undefined;
+    let repoRootCwd: string | undefined;
 
     for (const cmd of workspace.verifyCommands) {
+      let stepCwd = defaultCwd;
+      if (cmd.cwdScope === 'workspace') {
+        workspaceCwdResult ??= await this.resolveVerifyWorkingDirectory(workspace, task);
+        if (!workspaceCwdResult.ok) {
+          steps.push({
+            commandId: cmd.id,
+            name: cmd.name,
+            command: cmd.command,
+            exitCode: null,
+            passed: false,
+            durationMs: 0,
+            outputTail: workspaceCwdResult.error,
+          });
+          continue;
+        }
+        stepCwd = workspaceCwdResult.cwd;
+      } else if (cmd.cwdScope === 'repoRoot') {
+        if (task.worktreePath && existsSync(task.worktreePath)) {
+          stepCwd = defaultCwd;
+        } else {
+          repoRootCwd ??= await this.resolveRepoRootWorkingDirectory(defaultCwd);
+          stepCwd = repoRootCwd;
+        }
+      }
+
       const timeoutMs = cmd.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS;
-      const run = await runShellCommand(cmd.command, { cwd, timeoutMs });
+      const run = await runShellCommand(cmd.command, { cwd: stepCwd, timeoutMs });
       const passed = !run.timedOut && run.exitCode === 0;
       steps.push({
         commandId: cmd.id,

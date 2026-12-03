@@ -16,6 +16,7 @@ import {
   type PaneConfig,
   type PatrolConfig,
   type Task,
+  type VerifyTaskResponse,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import {
@@ -35,6 +36,7 @@ import {
   stripManaged24hoursGitConfigEnv,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { detectRecommendedVerifyCommands } from '../src/gitManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -1654,5 +1656,383 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     });
     expect(body.summaries?.[wsB.id]?.panes).toHaveLength(3);
     expect(body.summaries?.[wsB.id]?.panes?.every((p) => p.status === 'exited')).toBe(true);
+  });
+
+  it('detectRecommendedVerifyCommands and POST /api/workspaces/inspect-repo passively detect stack commands without executing repo scripts', async () => {
+    const dataDir = makeTempDir('24h-rec-verify-');
+    const daemon = await startDaemonServer({
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: ':memory:',
+      dataDir,
+      staticDir: null,
+    });
+    handles.push(daemon);
+
+    // 1. pnpm Node repo: respects priority order (typecheck -> test -> build), capped at 3
+    const pnpmRepo = initTempGitRepo('main');
+    writeFileSync(join(pnpmRepo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n', 'utf8');
+    writeFileSync(
+      join(pnpmRepo, 'package.json'),
+      JSON.stringify({
+        name: 'pnpm-sample',
+        scripts: {
+          lint: 'eslint .',
+          build: 'tsc -b',
+          test: 'vitest run',
+          typecheck: 'tsc --noEmit',
+          start: 'node dist/index.js',
+        },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(pnpmRepo)).toEqual([
+      'pnpm typecheck',
+      'pnpm test',
+      'pnpm build',
+    ]);
+
+    const inspectRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES_INSPECT_REPO}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: pnpmRepo }),
+    });
+    expect(inspectRes.status).toBe(200);
+    const inspectBody = (await inspectRes.json()) as InspectRepoResponse;
+    expect(inspectBody.valid).toBe(true);
+    expect(inspectBody.recommendedVerifyCommands).toEqual([
+      'pnpm typecheck',
+      'pnpm test',
+      'pnpm build',
+    ]);
+
+    // 2. npm fallback ignores npm init's placeholder test script and formats test vs run <script>
+    const npmRepo = initTempGitRepo('main');
+    writeFileSync(
+      join(npmRepo, 'package.json'),
+      JSON.stringify({
+        scripts: {
+          test: 'echo "Error: no test specified" && exit 1',
+          typecheck: 'tsc --noEmit',
+          lint: 'eslint .',
+        },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(npmRepo)).toEqual([
+      'npm run typecheck',
+      'npm run lint',
+    ]);
+
+    // Real npm test script uses `npm test`, NOT `npm run test`, and NEVER executes scripts
+    const npmSentinelRepo = initTempGitRepo('main');
+    const sentinelFile = join(npmSentinelRepo, 'should-not-exist.txt');
+    writeFileSync(
+      join(npmSentinelRepo, 'package.json'),
+      JSON.stringify({
+        scripts: {
+          test: 'touch should-not-exist.txt && exit 1',
+        },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(npmSentinelRepo)).toEqual(['npm test']);
+    await fetch(`${daemon.url}${API_ROUTES.WORKSPACES_INSPECT_REPO}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: npmSentinelRepo }),
+    });
+    expect(existsSync(sentinelFile)).toBe(false);
+
+    // 3. yarn & bun packageManager/lockfile detection
+    const yarnRepo = makeTempDir('24h-yarn-');
+    writeFileSync(
+      join(yarnRepo, 'package.json'),
+      JSON.stringify({
+        packageManager: 'yarn@4.1.0',
+        scripts: { test: 'vitest run', build: 'vite build' },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(yarnRepo)).toEqual(['yarn test', 'yarn build']);
+
+    const bunRepo = makeTempDir('24h-bun-');
+    writeFileSync(join(bunRepo, 'bun.lock'), '', 'utf8');
+    writeFileSync(
+      join(bunRepo, 'package.json'),
+      JSON.stringify({ scripts: { typecheck: 'tsc --noEmit', test: 'bun test' } }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(bunRepo)).toEqual(['bun run typecheck', 'bun run test']);
+
+    // 4. Cargo.toml, pyproject.toml, Makefile, and malformed package.json resilience
+    const cargoRepo = makeTempDir('24h-cargo-');
+    writeFileSync(join(cargoRepo, 'Cargo.toml'), '[package]\nname = "demo"\n', 'utf8');
+    expect(detectRecommendedVerifyCommands(cargoRepo)).toEqual(['cargo test', 'cargo check']);
+
+    const pyRepo = makeTempDir('24h-py-');
+    writeFileSync(
+      join(pyRepo, 'pyproject.toml'),
+      '[project]\ndependencies = ["ruff"]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(pyRepo)).toEqual(['pytest', 'ruff check .']);
+
+    // uv + ruff without explicit pytest (even with a tests/ dir) MUST NOT guess pytest; Makefile targets are detected
+    const uvNoPytestRepo = makeTempDir('24h-uv-');
+    writeFileSync(join(uvNoPytestRepo, 'uv.lock'), '', 'utf8');
+    writeFileSync(
+      join(uvNoPytestRepo, 'pyproject.toml'),
+      '[project]\ndependencies = ["ruff"]\n',
+      'utf8',
+    );
+    mkdirSync(join(uvNoPytestRepo, 'tests'), { recursive: true });
+    writeFileSync(
+      join(uvNoPytestRepo, 'Makefile'),
+      '.PHONY: test check\ntest:\n\techo make-ok\ncheck:\n\techo check-ok\n',
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(uvNoPytestRepo)).toEqual([
+      'uv run ruff check .',
+      'make test',
+      'make check',
+    ]);
+
+    // uv + explicit pytest evidence (pyproject.toml / pytest.ini / .pytest.ini / setup.cfg / tox.ini) DOES emit uv run pytest
+    const uvPytestTomlRepo = makeTempDir('24h-uv-pytest-toml-');
+    writeFileSync(join(uvPytestTomlRepo, 'uv.lock'), '', 'utf8');
+    writeFileSync(
+      join(uvPytestTomlRepo, 'pyproject.toml'),
+      '[project]\ndependencies = ["pytest", "ruff"]\n',
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(uvPytestTomlRepo)).toEqual([
+      'uv run pytest',
+      'uv run ruff check .',
+    ]);
+
+    const uvPytestIniRepo = makeTempDir('24h-uv-pytest-ini-');
+    writeFileSync(join(uvPytestIniRepo, 'pyproject.toml'), '[tool.uv]\ndev-dependencies = []\n', 'utf8');
+    writeFileSync(join(uvPytestIniRepo, '.pytest.ini'), '[pytest]\ntestpaths = tests\n', 'utf8');
+    expect(detectRecommendedVerifyCommands(uvPytestIniRepo)).toEqual(['uv run pytest']);
+
+    const uvSetupCfgRepo = makeTempDir('24h-uv-setup-cfg-');
+    writeFileSync(join(uvSetupCfgRepo, 'uv.lock'), '', 'utf8');
+    writeFileSync(join(uvSetupCfgRepo, 'pyproject.toml'), '[project]\nname = "demo"\n', 'utf8');
+    writeFileSync(join(uvSetupCfgRepo, 'setup.cfg'), '[tool:pytest]\naddopts = -q\n', 'utf8');
+    expect(detectRecommendedVerifyCommands(uvSetupCfgRepo)).toEqual(['uv run pytest']);
+
+    const makeRepo = makeTempDir('24h-make-');
+    writeFileSync(join(makeRepo, 'Makefile'), '.PHONY: test lint\ntest:\n\techo ok\nlint:\n\techo lint\n', 'utf8');
+    expect(detectRecommendedVerifyCommands(makeRepo)).toEqual(['make test', 'make lint']);
+
+    const badJsonRepo = makeTempDir('24h-badjson-');
+    writeFileSync(join(badJsonRepo, 'package.json'), '{not valid json', 'utf8');
+    expect(detectRecommendedVerifyCommands(badJsonRepo)).toEqual([]);
+  });
+
+  it('aligns subdirectory inspectRepo recommendations with verifyTask cwd in both non-worktree and worktree modes', async () => {
+    const dataDir = makeTempDir('24h-subdir-verify-');
+    const daemon = await startDaemonServer({
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: ':memory:',
+      dataDir,
+      staticDir: null,
+    });
+    handles.push(daemon);
+
+    // Monorepo root has a failing Makefile (`exit 2`), an empty package subdir, and a valid package subdir with its own Makefile
+    const monoRepo = initTempGitRepo('main');
+    writeFileSync(join(monoRepo, 'Makefile'), '.PHONY: test\ntest:\n\texit 2\n', 'utf8');
+    const emptySubdir = join(monoRepo, 'packages', 'empty-pkg');
+    mkdirSync(emptySubdir, { recursive: true });
+    const appSubdir = join(monoRepo, 'packages', 'app-pkg');
+    mkdirSync(appSubdir, { recursive: true });
+    writeFileSync(join(appSubdir, 'sub-marker.txt'), 'present\n', 'utf8');
+    writeFileSync(
+      join(appSubdir, 'Makefile'),
+      '.PHONY: test\ntest:\n\ttest -f sub-marker.txt && echo sub-ok\n',
+      'utf8',
+    );
+    git(monoRepo, ['add', 'Makefile', 'packages/app-pkg/sub-marker.txt', 'packages/app-pkg/Makefile']);
+    git(monoRepo, ['commit', '-m', 'Add root Makefile and app-pkg Makefile']);
+
+    // 1. Empty subdir under a repo with root Makefile MUST NOT inherit root `make test`
+    const emptyInspectRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES_INSPECT_REPO}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: emptySubdir }),
+    });
+    expect(emptyInspectRes.status).toBe(200);
+    const emptyInspect = (await emptyInspectRes.json()) as InspectRepoResponse;
+    expect(emptyInspect.valid).toBe(true);
+    expect(emptyInspect.recommendedVerifyCommands).toBeUndefined();
+
+    // 2. Subdirectory with its own Makefile detects `make test`
+    const appInspectRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES_INSPECT_REPO}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: appSubdir }),
+    });
+    expect(appInspectRes.status).toBe(200);
+    const appInspect = (await appInspectRes.json()) as InspectRepoResponse;
+    expect(appInspect.valid).toBe(true);
+    expect(appInspect.recommendedVerifyCommands).toEqual(['make test']);
+
+    const adoptedVerifyCommand = [
+      { id: 'v-make', name: 'test', command: 'make test', timeoutMs: 30_000, cwdScope: 'workspace' as const },
+    ];
+    const legacyRootVerifyCommand = [
+      { id: 'v-legacy-root', name: 'test', command: 'make test', timeoutMs: 30_000 },
+    ];
+
+    // 3. Non-worktree mode (`worktreeEnabled: false`) + adopted `cwdScope: 'workspace'`: runs `make test` in packages/app-pkg
+    const wsNoWtRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'App Subdir (No Worktree)',
+        repoPath: appSubdir,
+        worktreeEnabled: false,
+        verifyCommands: adoptedVerifyCommand,
+      }),
+    });
+    expect(wsNoWtRes.status).toBe(201);
+    const { workspace: wsNoWt } = (await wsNoWtRes.json()) as { workspace: WorkspaceConfig };
+    const tNoWtRes = await fetch(`${daemon.url}${API_ROUTES.tasks(wsNoWt.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Verify non-worktree subdir' }),
+    });
+    expect(tNoWtRes.status).toBe(201);
+    const { task: taskNoWt } = (await tNoWtRes.json()) as { task: Task };
+
+    const vNoWtRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsNoWt.id, taskNoWt.id)}`, {
+      method: 'POST',
+    });
+    expect(vNoWtRes.status).toBe(200);
+    const vNoWtBody = (await vNoWtRes.json()) as VerifyTaskResponse;
+    expect(vNoWtBody.result.passed).toBe(true);
+    expect(vNoWtBody.task.verifiedSha).toBeTruthy();
+
+    //    Explicit `cwdScope: 'repoRoot'` in non-worktree mode executes against monoRepo root (`Makefile` exit 2)
+    const patchNoWtRootRes = await fetch(`${daemon.url}${API_ROUTES.workspace(wsNoWt.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        verifyCommands: [
+          { id: 'v-explicit-root', name: 'test', command: 'make test', timeoutMs: 30_000, cwdScope: 'repoRoot' },
+        ],
+      }),
+    });
+    expect(patchNoWtRootRes.status).toBe(200);
+    const vNoWtRootRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsNoWt.id, taskNoWt.id)}`, {
+      method: 'POST',
+    });
+    expect(vNoWtRootRes.status).toBe(200);
+    const vNoWtRootBody = (await vNoWtRootRes.json()) as VerifyTaskResponse;
+    expect(vNoWtRootBody.result.passed).toBe(false);
+    expect(vNoWtRootBody.result.steps[0]?.exitCode).toBe(2);
+    expect(vNoWtRootBody.task.verifiedSha).toBeUndefined();
+
+    // 4. Worktree mode (`worktreeEnabled: true`):
+    //    (a) legacy/manual command without cwdScope preserves checkout-root execution (`task.worktreePath`), failing root Makefile & leaving verifiedSha unset
+    const wsWtRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'App Subdir (Worktree)',
+        repoPath: appSubdir,
+        worktreeEnabled: true,
+        verifyCommands: legacyRootVerifyCommand,
+      }),
+    });
+    expect(wsWtRes.status).toBe(201);
+    const { workspace: wsWt } = (await wsWtRes.json()) as { workspace: WorkspaceConfig };
+    const taskWt = daemon.store.createTask(wsWt.id, { title: 'Verify worktree subdir' })!;
+    const ensured = await daemon.gitManager.ensureTaskWorktree(wsWt, taskWt);
+    expect(existsSync(ensured.worktreePath)).toBe(true);
+
+    const vLegacyRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsWt.id, taskWt.id)}`, {
+      method: 'POST',
+    });
+    expect(vLegacyRes.status).toBe(200);
+    const vLegacyBody = (await vLegacyRes.json()) as VerifyTaskResponse;
+    expect(vLegacyBody.result.passed).toBe(false);
+    expect(vLegacyBody.result.steps[0]?.exitCode).toBe(2);
+    expect(vLegacyBody.task.verifiedSha).toBeUndefined();
+
+    //    (b) adopted command with `cwdScope: 'workspace'` executes inside mirrored worktree/packages/app-pkg & sets verifiedSha
+    const patchWtRes = await fetch(`${daemon.url}${API_ROUTES.workspace(wsWt.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ verifyCommands: adoptedVerifyCommand }),
+    });
+    expect(patchWtRes.status).toBe(200);
+
+    const vAdoptedRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsWt.id, taskWt.id)}`, {
+      method: 'POST',
+    });
+    expect(vAdoptedRes.status).toBe(200);
+    const vAdoptedBody = (await vAdoptedRes.json()) as VerifyTaskResponse;
+    expect(vAdoptedBody.result.passed).toBe(true);
+    expect(vAdoptedBody.task.verifiedSha).toBeTruthy();
+  });
+
+  it('fails closed when a scoped workspace subdirectory is renamed or removed inside the task worktree (never falls back to passing root Makefile)', async () => {
+    const dataDir = makeTempDir('24h-subdir-renamed-');
+    const daemon = await startDaemonServer({
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: ':memory:',
+      dataDir,
+      staticDir: null,
+    });
+    handles.push(daemon);
+
+    // Repo root has a PASSING Makefile (`exit 0`), while `packages/app-pkg` has its own Makefile
+    const monoRepo = initTempGitRepo('main');
+    writeFileSync(join(monoRepo, 'Makefile'), '.PHONY: test\ntest:\n\techo root-pass && exit 0\n', 'utf8');
+    const appSubdir = join(monoRepo, 'packages', 'app-pkg');
+    mkdirSync(appSubdir, { recursive: true });
+    writeFileSync(join(appSubdir, 'Makefile'), '.PHONY: test\ntest:\n\techo app-pass\n', 'utf8');
+    git(monoRepo, ['add', 'Makefile', 'packages/app-pkg/Makefile']);
+    git(monoRepo, ['commit', '-m', 'Add passing root and app-pkg Makefiles']);
+
+    const createRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Renamed Subdir Test',
+        repoPath: appSubdir,
+        worktreeEnabled: true,
+        verifyCommands: [
+          { id: 'v-scoped', name: 'test', command: 'make test', timeoutMs: 30_000, cwdScope: 'workspace' },
+        ],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { workspace: ws } = (await createRes.json()) as { workspace: WorkspaceConfig };
+    const task = daemon.store.createTask(ws.id, { title: 'Rename scoped subdir' })!;
+    const ensured = await daemon.gitManager.ensureTaskWorktree(ws, task);
+    expect(existsSync(ensured.worktreePath)).toBe(true);
+
+    // Rename packages/app-pkg -> packages/renamed-app inside task worktree
+    git(ensured.worktreePath, ['mv', 'packages/app-pkg', 'packages/renamed-app']);
+    git(ensured.worktreePath, ['commit', '-m', 'Rename package']);
+
+    // Verify MUST fail closed instead of falling back to root `make test` (exit 0)
+    const verifyRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(ws.id, task.id)}`, {
+      method: 'POST',
+    });
+    expect(verifyRes.status).toBe(200);
+    const verifyBody = (await verifyRes.json()) as VerifyTaskResponse;
+    expect(verifyBody.result.passed).toBe(false);
+    expect(verifyBody.result.steps).toHaveLength(1);
+    expect(verifyBody.result.steps[0]?.passed).toBe(false);
+    expect(verifyBody.result.steps[0]?.exitCode).toBeNull();
+    expect(verifyBody.result.steps[0]?.outputTail).toContain('unavailable in task worktree');
+    expect(verifyBody.task.verifiedSha).toBeUndefined();
   });
 });

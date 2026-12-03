@@ -100,10 +100,19 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
       'Never starts or touches unassigned inbox drafts',
     );
 
-    // Enable watchdog -> interval & cooldown inputs appear with defaults
+    // Enable watchdog at L2 top-level; interval & cooldown live inside collapsed L3 advanced panel
     await act(async () => {
       watchdogSwitch.click();
     });
+    expect(get('guardrails-advanced-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(query('guardrails-advisor-watchdog-interval')).toBeNull();
+    expect(query('guardrails-advisor-watchdog-cooldown')).toBeNull();
+
+    // Expand L3 advanced panel -> interval & cooldown inputs appear with defaults
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-advanced-toggle').click();
+    });
+    expect(get('guardrails-advanced-toggle').getAttribute('aria-expanded')).toBe('true');
     const intervalInput = get<HTMLInputElement>('guardrails-advisor-watchdog-interval');
     const cooldownInput = get<HTMLInputElement>('guardrails-advisor-watchdog-cooldown');
     expect(intervalInput.value).toBe('120');

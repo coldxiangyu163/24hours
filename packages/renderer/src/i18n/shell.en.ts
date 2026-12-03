@@ -225,6 +225,8 @@ export const SHELL_EN = {
   'newWorkspace.inspectingRepo': 'Checking Git repository…',
   'newWorkspace.validRepo': 'Valid Git repository',
   'newWorkspace.validRepoWithBranch': 'Valid Git repository · detected branch: {branch}',
+  'newWorkspace.recommendedVerifyTitle': 'Detected repository checks',
+  'newWorkspace.adoptRecommendedVerify': 'Enable recommended pre-merge verify checks ({count})',
   'newWorkspace.repoConfigHeaderPrefix':
     'Repository defines executable or custom pane settings in ',
   'newWorkspace.repoConfigContains':

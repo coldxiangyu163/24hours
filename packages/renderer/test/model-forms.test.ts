@@ -633,4 +633,49 @@ describe('workspace pane model overrides', () => {
     await key(document.activeElement!, 'Escape');
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   });
+
+  it('keeps recommended verify commands opt-in by default in NewWorkspaceModal and submits them only when checked', async () => {
+    useAppStore.setState({
+      newWorkspaceModalOpen: true,
+      inspectRepo: vi.fn<AppState['inspectRepo']>().mockResolvedValue({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+        recommendedVerifyCommands: ['pnpm typecheck', 'pnpm test'],
+      }),
+    });
+    await mount(createElement(NewWorkspaceModal));
+    await nameWorkspace();
+    await act(async () => {
+      field('workspace-repo-input').focus();
+      field('workspace-name-input').focus();
+      await Promise.resolve();
+    });
+
+    const checkbox = field<HTMLInputElement>('adopt-recommended-verify-checkbox');
+    expect(checkbox.checked).toBe(false);
+    expect(field('repo-recommended-verify-panel').textContent).toContain('pnpm typecheck');
+
+    // Submitting without opt-in must NOT attach verifyCommands
+    await click('create-workspace-submit');
+    expect(createWorkspace.mock.calls[0][0].verifyCommands).toBeUndefined();
+
+    // Reopen, opt in explicitly -> normalized verifyCommands submitted
+    await act(async () => useAppStore.setState({ newWorkspaceModalOpen: true }));
+    await nameWorkspace();
+    await act(async () => {
+      field('workspace-repo-input').focus();
+      field('workspace-name-input').focus();
+      await Promise.resolve();
+    });
+    await click('adopt-recommended-verify-checkbox');
+    expect(field<HTMLInputElement>('adopt-recommended-verify-checkbox').checked).toBe(true);
+    await click('create-workspace-submit');
+    expect(createWorkspace.mock.calls[1][0].verifyCommands).toEqual([
+      expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck', timeoutMs: 120_000, cwdScope: 'workspace' }),
+      expect.objectContaining({ name: 'test', command: 'pnpm test', timeoutMs: 120_000, cwdScope: 'workspace' }),
+    ]);
+  });
 });

@@ -890,7 +890,6 @@ export function PatrolsView({
                       <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colTime')}</th>
                       <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colPatrol')}</th>
                       <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colOutcome')}</th>
-                      <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colSha256')}</th>
                       <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colDuration')}</th>
                       <th className="px-3.5 py-2 font-medium">{t('patrols.runs.colOutput')}</th>
                       <th className="relative w-8 py-2 pr-3 pl-1">
@@ -937,60 +936,45 @@ export function PatrolsView({
                             {patrolName}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2">
-                            {/* Single unified pill — merges exit N directly into outcome pill */}
-                            <span
-                              title={run.error ?? fullOutcomeMeta.label}
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[0.65625rem] font-medium ${pill.pillClass}`}
-                            >
+                            {/* Unified outcome pill + readable dedup indicator (SHA-256 hash lives in Inspector) */}
+                            <div className="inline-flex flex-wrap items-center gap-1.5">
                               <span
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${pill.dotClass}`}
-                                aria-hidden="true"
-                              />
-                              <span>{pill.label}</span>
-                              {typeof run.exitCode === 'number' && run.exitCode !== 0 && (
-                                <span
-                                  data-testid="patrol-run-exit-code"
-                                  className="font-mono-code tabular-nums"
-                                >
-                                  {t('patrols.runs.exitCodeBadge', { code: run.exitCode })}
-                                </span>
-                              )}
-                              {hasErrorDetail && outcome !== 'error' && (
-                                <span data-testid="patrol-run-error-badge">
-                                  {t('patrols.runs.errorBadge')}
-                                </span>
-                              )}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-3.5 py-2 text-[0.6875rem]">
-                            {run.outputHash ? (
-                              <div
-                                className="inline-flex items-center gap-1.5"
-                                title={
-                                  isDedupMatch
-                                    ? t('patrols.runs.hashDedupTooltip', { hash: run.outputHash })
-                                    : t('patrols.runs.hashTooltip', { hash: run.outputHash })
-                                }
+                                title={run.error ?? fullOutcomeMeta.label}
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[0.65625rem] font-medium ${pill.pillClass}`}
                               >
-                                <span className="font-mono-code tabular-nums text-[var(--text-muted)]">
-                                  {run.outputHash.slice(0, 8)}
-                                </span>
-                                {isDedupMatch && (
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${pill.dotClass}`}
+                                  aria-hidden="true"
+                                />
+                                <span>{pill.label}</span>
+                                {typeof run.exitCode === 'number' && run.exitCode !== 0 && (
                                   <span
-                                    data-testid={`patrol-run-dedup-${run.id}`}
-                                    className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-px text-[0.625rem] font-medium text-emerald-700 dark:text-emerald-400"
+                                    data-testid="patrol-run-exit-code"
+                                    className="font-mono-code tabular-nums"
                                   >
-                                    <span
-                                      className="h-1 w-1 rounded-full bg-emerald-500"
-                                      aria-hidden="true"
-                                    />
-                                    <span>{t('patrols.runs.dedupBadge')}</span>
+                                    {t('patrols.runs.exitCodeBadge', { code: run.exitCode })}
                                   </span>
                                 )}
-                              </div>
-                            ) : (
-                              <span className="font-mono-code text-[var(--text-faint)]">—</span>
-                            )}
+                                {hasErrorDetail && outcome !== 'error' && (
+                                  <span data-testid="patrol-run-error-badge">
+                                    {t('patrols.runs.errorBadge')}
+                                  </span>
+                                )}
+                              </span>
+                              {isDedupMatch && (
+                                <span
+                                  data-testid={`patrol-run-dedup-${run.id}`}
+                                  title={t('patrols.runs.dedupTooltip')}
+                                  className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-px text-[0.625rem] font-medium text-emerald-700 dark:text-emerald-400"
+                                >
+                                  <span
+                                    className="h-1 w-1 rounded-full bg-emerald-500"
+                                    aria-hidden="true"
+                                  />
+                                  <span>{t('patrols.runs.dedupBadge')}</span>
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="font-mono-code tabular-nums whitespace-nowrap px-3.5 py-2 text-[0.6875rem] text-[var(--text-muted)]">
                             {formatDurationMs(run.durationMs)}

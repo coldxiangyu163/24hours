@@ -578,6 +578,30 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     expect(closeAbout).toHaveBeenCalledTimes(1);
   });
 
+  it('collapses dedupWindowSeconds behind PatrolModal Advanced options disclosure by default and expands cleanly', () => {
+    const wsA = makeWorkspace('ws-patrol-l3-a', 'Alpha');
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspaceId: wsA.id,
+      activeWorkspace: wsA,
+      workspaces: [wsA],
+    });
+    act(() => root.render(createElement(PatrolModal, { open: true, onClose: vi.fn() })));
+
+    const advToggle = host.querySelector<HTMLButtonElement>('[data-testid="patrol-modal-advanced-toggle"]')!;
+    expect(advToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[data-testid="patrol-modal-advanced-summary"]')?.textContent).toContain(
+      'Dedup window:',
+    );
+    expect(host.querySelector('#patrol-dedup-input')).toBeNull();
+    // Wake prompt remains top-level L1/L2
+    expect(host.querySelector('#patrol-prompt-textarea')).not.toBeNull();
+
+    act(() => advToggle.click());
+    expect(advToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('#patrol-dedup-input')).not.toBeNull();
+  });
+
   it('applies Windows titleBarOverlay clearance on ModalShell when non-fullscreen and clears it in fullscreen', () => {
     const prevBridge = window.twentyFourHours;
     window.twentyFourHours = { isElectron: true, platform: 'win32' } as typeof window.twentyFourHours;

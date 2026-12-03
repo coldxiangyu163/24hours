@@ -122,6 +122,11 @@ export const SETTINGS_EN = {
     'View global hotkeys, terminal bindings, and runtime build info.',
   'settings.general.keyboardShortcuts': 'Keyboard Shortcuts',
   'settings.general.version': '24hours v{version}',
+  'settings.general.advancedPerf': 'Advanced performance & compatibility',
+  'settings.general.summaryRenderer': 'Renderer: {mode}',
+  'settings.general.summaryTraySuspendOn': 'Tray sleep: On',
+  'settings.general.summaryTraySuspendOff': 'Tray sleep: Off',
+  'settings.general.summaryTraySuspendPaused': 'Tray sleep: Paused',
 
   // Policy & Merge section
   'settings.policy.subtitle':
@@ -201,9 +206,12 @@ export const SETTINGS_EN = {
   'settings.policy.verifyDefaultName': 'Test Suite',
   'settings.policy.verifyEmpty':
     'No verify commands configured — agents run project checks freely.',
+  'settings.policy.recommendedVerifyTitle': 'Recommended checks detected for this repo',
+  'settings.policy.enableRecommendedVerify': 'Enable recommended verify',
   'settings.policy.verifyRemoveAria': 'Remove {name}',
   'settings.policy.verifyOptionalAria': 'Mark {name} as optional',
-  'settings.policy.advancedSafeguards': 'Advanced Safeguards',
+  'settings.policy.advancedSafeguards': 'Advanced guardrails & tuning',
+  'settings.policy.advancedErrorBadge': 'Validation error',
   'settings.policy.reviewMode': 'Review Mode',
   'settings.policy.reviewMode.single': 'Single Reviewer (Default)',
   'settings.policy.reviewMode.dual_consensus': 'Dual Consensus (All Reviewers)',
@@ -231,6 +239,7 @@ export const SETTINGS_EN = {
   'settings.policy.summaryShield': '{seconds}s shield',
   'settings.policy.summaryWatchdog': '{minutes}m watchdog',
   'settings.policy.summaryWatchdogOff': 'watchdog off',
+  'settings.policy.summaryPushUnblocked': 'git push allowed',
   'settings.policy.unsavedChanges': 'Unsaved policy changes',
   'settings.policy.reset': 'Reset',
   'settings.policy.savePolicy': 'Save Policy',

@@ -22,6 +22,7 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { ROLE_META, type DetectedAdapter } from '../../utils/format';
+import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { ModalShell } from '../common/ModalShell';
 import { ModelCombobox } from '../common/ModelCombobox';
 import { formatPausedRepoConfigFields } from './SecurityBanners';
@@ -163,6 +164,7 @@ export function WorkspaceCreatorForm({
   const [autoStartPanes, setAutoStartPanes] = useState(true);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [trustRepoConfig, setTrustRepoConfig] = useState(false);
+  const [adoptRecommendedVerify, setAdoptRecommendedVerify] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   const [inspectedRepo, setInspectedRepo] = useState<{
     path: string;
@@ -291,6 +293,7 @@ export function WorkspaceCreatorForm({
       setName(inferWorkspaceNameFromPath(nextPath));
     }
     setTrustRepoConfig(false);
+    setAdoptRecommendedVerify(false);
     setInspectError(null);
     if (inspectedRepo && inspectedRepo.path !== nextPath.trim()) {
       setInspectedRepo(null);
@@ -349,6 +352,10 @@ export function WorkspaceCreatorForm({
   const pausedRepoFields = currentInspection?.repoConfigSummary
     ? formatPausedRepoConfigFields(currentInspection.repoConfigSummary, locale)
     : [];
+  const recommendedVerifyCommands =
+    currentInspection?.valid && Array.isArray(currentInspection.recommendedVerifyCommands)
+      ? currentInspection.recommendedVerifyCommands
+      : [];
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -402,6 +409,14 @@ export function WorkspaceCreatorForm({
       );
       const trustedRepoPanes = customRepoPanes && trustRepoConfig && !panesManuallyEdited;
 
+      const resolvedVerifyCommands =
+        adoptRecommendedVerify &&
+        inspection?.valid &&
+        Array.isArray(inspection.recommendedVerifyCommands) &&
+        inspection.recommendedVerifyCommands.length > 0
+          ? toVerifyCommandConfigs(inspection.recommendedVerifyCommands)
+          : undefined;
+
       await createWorkspace({
         name: resolvedName,
         repoPath: submittedPath,
@@ -418,6 +433,7 @@ export function WorkspaceCreatorForm({
         maxReviewRounds: Math.max(1, Math.min(10, Number(maxReviewRounds) || 2)),
         draftWaitMs: DEFAULT_DRAFT_WAIT_MS,
         autoStartPanes,
+        ...(resolvedVerifyCommands ? { verifyCommands: resolvedVerifyCommands } : {}),
         trustRepoConfig: untrustedExec ? trustRepoConfig : undefined,
       });
       if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
@@ -537,6 +553,44 @@ export function WorkspaceCreatorForm({
                   })
                 : t('newWorkspace.validRepo')}
             </span>
+          </div>
+        )}
+
+        {recommendedVerifyCommands.length > 0 && (
+          <div
+            data-testid="repo-recommended-verify-panel"
+            title={t('newWorkspace.recommendedVerifyTitle')}
+            className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2 text-[0.6875rem]"
+          >
+            <label
+              htmlFor={`${formId}-adopt-recommended-verify`}
+              className="flex cursor-pointer items-center gap-2 font-medium text-[var(--text-primary)]"
+            >
+              <input
+                id={`${formId}-adopt-recommended-verify`}
+                name="adoptRecommendedVerify"
+                type="checkbox"
+                data-testid="adopt-recommended-verify-checkbox"
+                checked={adoptRecommendedVerify}
+                onChange={(e) => setAdoptRecommendedVerify(e.target.checked)}
+                className="h-3.5 w-3.5 shrink-0 rounded accent-[var(--accent)]"
+              />
+              <span>
+                {t('newWorkspace.adoptRecommendedVerify', {
+                  count: recommendedVerifyCommands.length,
+                })}
+              </span>
+            </label>
+            <div className="flex flex-wrap items-center gap-1.5 pl-5.5">
+              {recommendedVerifyCommands.map((cmd) => (
+                <code
+                  key={cmd}
+                  className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]"
+                >
+                  {cmd}
+                </code>
+              ))}
+            </div>
           </div>
         )}
 

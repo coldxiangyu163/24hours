@@ -223,6 +223,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.inspectingRepo': '正在自动校验 Git 仓库…',
   'newWorkspace.validRepo': '有效的 Git 仓库',
   'newWorkspace.validRepoWithBranch': '有效的 Git 仓库 · 检测到分支：{branch}',
+  'newWorkspace.recommendedVerifyTitle': '识别到仓库常用校验命令',
+  'newWorkspace.adoptRecommendedVerify': '启用推荐的合并前校验命令（{count} 条）',
   'newWorkspace.repoConfigHeaderPrefix': '仓库定义了可执行或自定义终端配置：',
   'newWorkspace.repoConfigContains': '包含：{fields}，以及仓库的 autoStartPanes（若已配置）。',
   'newWorkspace.repoConfigFallbackFields':
