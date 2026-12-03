@@ -1,6 +1,6 @@
 import { IPC_CHANNELS, type WindowThemeMode } from '../shared/ipc.js';
 
-export const MACOS_TRAFFIC_LIGHT_POSITION = { x: 16, y: 14 } as const;
+export const MACOS_TRAFFIC_LIGHT_POSITION = { x: 12, y: 14 } as const;
 
 export const WINDOWS_TITLE_BAR_OVERLAY_HEIGHT = 40;
 
@@ -51,9 +51,9 @@ export function getWindowsTitleBarOverlay(
 }
 
 /**
- * Returns platform-specific integrated titlebar options aligned with the top bar
- * (42px macOS hiddenInset / 40px Windows titleBarOverlay):
- * - macOS (`darwin`): `hiddenInset` with vertically centered traffic lights.
+ * Returns platform-specific integrated titlebar options aligned with the unified 40px top bar
+ * (40px macOS hiddenInset / 40px Windows titleBarOverlay):
+ * - macOS (`darwin`): `hiddenInset` with vertically centered traffic lights (`{ x: 12, y: 14 }`).
  * - Windows (`win32`): `hidden` with 40px transparent native `titleBarOverlay` caption controls.
  * - Linux & other platforms: `{}` (preserves native window manager decorations).
  */

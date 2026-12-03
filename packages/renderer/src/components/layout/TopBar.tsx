@@ -202,6 +202,30 @@ export function TopBar({
   const [renameDraft, setRenameDraft] = useState('');
 
   const squadMenuRef = useRef<HTMLDivElement>(null);
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const hasActiveWorkspace = Boolean(activeWorkspace);
+
+  useEffect(() => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (event.deltaY === 0 || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const deltaPx =
+        event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2
+            ? event.deltaY * (el.clientWidth || 100)
+            : event.deltaY;
+      event.preventDefault();
+      el.scrollLeft += deltaPx;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [hasActiveWorkspace]);
 
   useEffect(() => {
     if (!squadMenuOpen) return;
@@ -379,7 +403,7 @@ export function TopBar({
             : 'none'
       }
       data-win-titlebar-overlay-inset={titleBarLayout.topBarWindowsOverlayInset ? 'right' : 'none'}
-      className={`@container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
+      className={`shell-titlebar-header @container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
         titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
       }${
         titleBarLayout.hasTrafficLightInset ? 'mac-titlebar-header ' : ''
@@ -433,6 +457,7 @@ export function TopBar({
       {activeWorkspace && (
         <div className="order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem]">
           <div
+            ref={tabStripRef}
             data-testid="top-pane-pills"
             role="tablist"
             aria-label={t('panes.tabs.ariaLabel')}

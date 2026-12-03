@@ -794,8 +794,12 @@ describe('sidebar workspace tree', () => {
     expect(css).toContain("[data-testid^='workspace-ready-']");
   });
 
-  it('aligns Workspaces header actions to the same right plumb line as sidebar-collapse-button with refined 18px BrandIcon', () => {
+  it('aligns Workspaces header actions to the same right plumb line as sidebar-collapse-button and left brand to 16px plumb line', () => {
     render();
+    const sidebarHeader = item('sidebar-header');
+    expect(sidebarHeader.classList.contains('border-b')).toBe(true);
+    expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
+    expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
     expect(item('sidebar-brand-button').querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
     const collapseBtn = item('sidebar-collapse-button');
     expect(collapseBtn.className).toContain('size-6');

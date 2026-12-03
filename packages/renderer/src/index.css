@@ -462,7 +462,7 @@ body,
 }
 
 .mac-topbar-collapsed-inset {
-  padding-left: 76px;
+  padding-left: 78px;
 }
 
 @media (min-width: 48rem) {
@@ -472,7 +472,7 @@ body,
 }
 
 .mac-topbar-mobile-inset {
-  padding-left: 76px;
+  padding-left: 78px;
 }
 
 @media (min-width: 48rem) {
@@ -491,62 +491,71 @@ body,
   );
 }
 
-.mac-titlebar-header {
-  min-height: 42px;
-}
-
-@media (min-width: 48rem) {
-  .mac-titlebar-header {
-    height: 42px;
-    min-height: 42px;
-  }
-
-  .mac-titlebar-header [data-testid='top-pane-pills'] {
-    padding-top: 0;
-    padding-bottom: 0;
-    max-height: 36px;
-    overflow-y: hidden;
-    scrollbar-width: none;
-  }
-
-  .mac-titlebar-header [data-testid='top-pane-pills']::-webkit-scrollbar {
-    display: none;
-    height: 0;
-  }
-
-  .mac-titlebar-header :is(button, input, .h-7):not(
-      [data-testid='topbar-squad-menu'] *
-    ) {
-    max-height: 32px;
-  }
-
-  .mac-titlebar-header [data-testid='sidebar-collapse-button'] {
-    max-width: 32px;
-  }
-}
-
+.shell-titlebar-header,
+.mac-titlebar-header,
 .win-titlebar-header {
   min-height: 40px;
 }
 
 @media (min-width: 48rem) {
+  .shell-titlebar-header,
+  .mac-titlebar-header,
   .win-titlebar-header {
     height: 40px;
     min-height: 40px;
   }
 
-  .win-titlebar-header [data-testid='top-pane-pills'] {
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+    [data-testid='top-pane-pills'] {
     padding-top: 0;
     padding-bottom: 0;
+    max-height: 38px;
+    overflow-y: hidden;
+    scrollbar-width: auto;
+    scrollbar-color: auto;
   }
 
-  .win-titlebar-header :is(button, input, .h-7):not(
-      [data-testid='topbar-squad-menu'] *
-    ) {
+  @supports not selector(::-webkit-scrollbar) {
+    :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+      [data-testid='top-pane-pills'] {
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-default) transparent;
+    }
+  }
+
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+    [data-testid='top-pane-pills']::-webkit-scrollbar {
+    height: 4px;
+  }
+
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+    [data-testid='top-pane-pills']::-webkit-scrollbar-thumb {
+    background-color: var(--border-default);
+    border-radius: 9999px;
+  }
+
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+    [data-testid='top-pane-pills']::-webkit-scrollbar-thumb:hover {
+    background-color: var(--border-strong);
+  }
+
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+    :is(button, input, .h-7):not([data-testid='topbar-squad-menu'] *) {
     max-height: 32px;
   }
 
-  .win-titlebar-header img {
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+    [data-testid='top-pane-pills']
+    :is(button, input, .h-7) {
+    max-height: 30px;
+  }
+
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
+    [data-testid='sidebar-collapse-button'] {
+    max-width: 32px;
+  }
+
+  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header) img {
     max-height: 28px;
     max-width: 28px;
   }
@@ -574,7 +583,7 @@ body,
 }
 
 .win-sidebar-overlay-inset {
-  padding-left: calc(var(--win-titlebar-overlay-left) + 0.625rem);
+  padding-left: calc(var(--win-titlebar-overlay-left) + 1rem);
 }
 
 .win-drawer-overlay-offset {

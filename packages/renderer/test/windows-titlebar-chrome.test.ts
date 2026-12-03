@@ -209,9 +209,27 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       hasWindowsOverlayInset: true,
       topBarWindowsOverlayInset: true,
       sidebarWindowsExpandedInset: true,
+      sidebarWindowsRtlExpandedSpacer: false,
       sidebarWindowsCollapsedSpacer: false,
       enableTopBarWindowDrag: true,
       enableSidebarWindowDrag: true,
+      drawerWindowsOverlayOffset: true,
+    });
+
+    // Windows expanded RTL relocates sidebar brand button below 40px strip to prevent crowding next to 138px controls
+    expect(
+      resolveWindowTitleBarLayout({
+        bridge: { isElectron: true, platform: 'win32' },
+        isFullScreen: false,
+        railCollapsed: false,
+        windowsLeftOverlay: true,
+      }),
+    ).toMatchObject({
+      isWindowsDesktop: true,
+      topBarWindowsOverlayInset: true,
+      sidebarWindowsExpandedInset: true,
+      sidebarWindowsRtlExpandedSpacer: true,
+      sidebarWindowsCollapsedSpacer: false,
       drawerWindowsOverlayOffset: true,
     });
 
@@ -227,6 +245,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       isWindowsDesktop: true,
       topBarWindowsOverlayInset: true,
       sidebarWindowsExpandedInset: false,
+      sidebarWindowsRtlExpandedSpacer: false,
       sidebarWindowsCollapsedSpacer: true,
       drawerWindowsOverlayOffset: true,
     });
@@ -260,6 +279,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       hasWindowsOverlayInset: false,
       topBarWindowsOverlayInset: false,
       sidebarWindowsExpandedInset: false,
+      sidebarWindowsRtlExpandedSpacer: false,
       sidebarWindowsCollapsedSpacer: false,
       enableTopBarWindowDrag: false,
       enableSidebarWindowDrag: false,
@@ -283,6 +303,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
         hasWindowsOverlayInset: false,
         topBarWindowsOverlayInset: false,
         sidebarWindowsExpandedInset: false,
+        sidebarWindowsRtlExpandedSpacer: false,
         sidebarWindowsCollapsedSpacer: false,
         drawerWindowsOverlayOffset: false,
       });
@@ -321,8 +342,14 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(sidebarHeader.classList.contains('win-titlebar-drag')).toBe(true);
     expect(sidebarHeader.classList.contains('win-titlebar-header')).toBe(true);
     expect(sidebarHeader.classList.contains('win-sidebar-overlay-inset')).toBe(true);
+    expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
+    expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
-    expect(sidebarHeader.classList.contains('pl-[76px]')).toBe(false);
+    expect(sidebarHeader.classList.contains('pl-[78px]')).toBe(false);
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]'),
+    ).toBeNull();
 
     // Interactive controls, draggable tabs, menus, and right action cluster remain no-drag
     const devTab = topBar.querySelector<HTMLButtonElement>('[data-testid="pane-pill-pane-dev"]')!;
@@ -343,12 +370,35 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(squadMenu?.closest('.mac-titlebar-no-drag')).not.toBeNull();
     expect(squadMenu?.className).toContain('--win-titlebar-overlay-right');
 
-    // 2. Collapsed rail in LTR keeps brand button in 40px header
-    act(() => useAppStore.setState({ railCollapsed: true }));
+    // 2. Switching to RTL geometry (titlebar-area-x = 138px) while expanded relocates brand below 40px strip and keeps only collapse button in header
+    overlayX = 138;
+    act(() => {
+      for (const cb of geometryListeners) cb();
+    });
+    expect(sidebarHeader.dataset.winTitlebarOverlayInset).toBe('expanded-rtl');
+    expect(sidebarHeader.classList.contains('win-sidebar-overlay-inset')).toBe(true);
+    expect(sidebarHeader.classList.contains('justify-end')).toBe(true);
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).toBeNull();
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-collapse-button"]')).not.toBeNull();
+    const relocatedExpandedBrand = host.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]',
+    );
+    expect(relocatedExpandedBrand).not.toBeNull();
+    expect(relocatedExpandedBrand!.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    act(() => useAppStore.setState({ activeView: 'settings' }));
+    act(() => relocatedExpandedBrand!.click());
+    expect(useAppStore.getState().activeView).toBe('panes');
+
+    // 3. Collapsed rail in LTR keeps brand button in 40px header
+    overlayX = 0;
+    act(() => {
+      for (const cb of geometryListeners) cb();
+      useAppStore.setState({ railCollapsed: true });
+    });
     expect(sidebarHeader.dataset.winTitlebarOverlayInset).toBe('none');
     expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();
 
-    // 3. Switching to RTL geometry (titlebar-area-x = 138px) relocates collapsed brand button below 40px strip
+    // 4. Switching to RTL geometry (titlebar-area-x = 138px) while collapsed relocates collapsed brand button below 40px strip
     overlayX = 138;
     act(() => {
       for (const cb of geometryListeners) cb();
@@ -553,16 +603,25 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       page.window.close();
     }
 
-    // CSS contract check for LTR/RTL env() insets, 40px height lock across uiFontSize 11..18, and drawer top offset
+    // CSS contract check for LTR/RTL env() insets, unified 40px height lock across uiFontSize 11..18, visible 4px scrollbar budget, and drawer top offset
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).toContain('.win-titlebar-drag');
+    expect(css).toContain('.shell-titlebar-header');
     expect(css).toContain('.win-titlebar-header');
     expect(css).toContain('height: 40px');
+    expect(css).toContain('max-height: 38px');
     expect(css).toContain('max-height: 32px');
+    expect(css).toContain('max-height: 30px');
+    expect(css).toContain('scrollbar-width: thin');
+    expect(css).toContain('height: 4px');
+    expect(css).not.toContain('scrollbar-width: none');
+    expect(css).toContain("[data-testid='top-pane-pills']::-webkit-scrollbar");
+    expect(css).toContain("[data-testid='sidebar-collapse-button']");
     expect(css).toContain('--win-titlebar-overlay-left: clamp(0px, env(titlebar-area-x, 0px), 220px)');
     expect(css).toContain('--win-titlebar-overlay-right: clamp(\n    0px,');
     expect(css).toContain('env(titlebar-area-width, calc(100vw - 138px))');
     expect(css).toContain('.win-sidebar-overlay-inset');
+    expect(css).toContain('padding-left: calc(var(--win-titlebar-overlay-left) + 1rem);');
     expect(css).toContain('.win-drawer-overlay-offset');
     expect(css).toContain('env(titlebar-area-height, 40px)');
     expect(css).toContain(".win-titlebar-drag [draggable='true']");
@@ -570,5 +629,57 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     act(() => root.unmount());
     expect(unsubscribeFullScreen).toHaveBeenCalledTimes(1);
     root = createRoot(host);
+  });
+
+  it('translates vertical mouse wheel into horizontal scrollLeft on overflowing top-pane-pills without intercepting non-overflow or horizontal wheel', () => {
+    setBridge({ isElectron: true, platform: 'win32' });
+    renderShell();
+
+    const strip = host.querySelector<HTMLDivElement>('[data-testid="top-pane-pills"]')!;
+    expect(strip).not.toBeNull();
+    let scrollWidthValue = 640;
+    let clientWidthValue = 280;
+    Object.defineProperty(strip, 'scrollWidth', { configurable: true, get: () => scrollWidthValue });
+    Object.defineProperty(strip, 'clientWidth', { configurable: true, get: () => clientWidthValue });
+    strip.scrollLeft = 0;
+
+    // 1. Vertical wheel (pixel mode) scrolls horizontally and prevents default
+    const wheelDown = new WheelEvent('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, cancelable: true });
+    strip.dispatchEvent(wheelDown);
+    expect(wheelDown.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(120);
+
+    // 2. Vertical wheel (line mode) scales cleanly into pixel scrollLeft
+    const wheelLines = new WheelEvent('wheel', { deltaY: 3, deltaX: 0, deltaMode: 1, cancelable: true });
+    strip.dispatchEvent(wheelLines);
+    expect(wheelLines.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(168);
+
+    // 3. Ctrl/Meta + wheel (browser zoom & trackpad pinch-to-zoom) is NOT intercepted
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }] as const) {
+      const wheelZoom = new WheelEvent('wheel', {
+        deltaY: 120,
+        deltaX: 0,
+        cancelable: true,
+        ...modifier,
+      });
+      strip.dispatchEvent(wheelZoom);
+      expect(wheelZoom.defaultPrevented).toBe(false);
+      expect(strip.scrollLeft).toBe(168);
+    }
+
+    // 4. Pure horizontal trackpad/wheel gesture is NOT intercepted
+    const wheelHorizontal = new WheelEvent('wheel', { deltaY: 0, deltaX: 60, cancelable: true });
+    strip.dispatchEvent(wheelHorizontal);
+    expect(wheelHorizontal.defaultPrevented).toBe(false);
+    expect(strip.scrollLeft).toBe(168);
+
+    // 5. Non-overflowing tab strip does NOT intercept vertical wheel
+    scrollWidthValue = 240;
+    clientWidthValue = 280;
+    const wheelNoOverflow = new WheelEvent('wheel', { deltaY: 80, deltaX: 0, cancelable: true });
+    strip.dispatchEvent(wheelNoOverflow);
+    expect(wheelNoOverflow.defaultPrevented).toBe(false);
+    expect(strip.scrollLeft).toBe(168);
   });
 });

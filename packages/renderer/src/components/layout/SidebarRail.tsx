@@ -26,6 +26,7 @@ import {
 import { useI18n } from '../../i18n';
 import { isDefaultLocalDaemonUrl, useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
 import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import { detectRendererPlatform } from '../../utils/platform';
 import {
   getWindowControlsOverlay,
   hasWindowsLeftOverlay,
@@ -426,8 +427,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           : t('settings.daemon.wsDisconnected'),
   });
 
-  const isMac =
-    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+  const isMac = detectRendererPlatform() === 'darwin';
   const modKey = isMac ? '⌘' : 'Ctrl+';
 
   // Track Windows RTL windowControlsOverlay left-side placement live when geometry changes
@@ -462,7 +462,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   });
   const collapsedHeaderSpacer =
     titleBarLayout.sidebarCollapsedSpacer || titleBarLayout.sidebarWindowsCollapsedSpacer;
-  const macCrownInset = titleBarLayout.hasTrafficLightInset && !mobileOpen;
+  const relocatedExpandedBrand = titleBarLayout.sidebarWindowsRtlExpandedSpacer;
 
   const closeDrawer = () => {
     onCloseMobile?.();
@@ -731,14 +731,16 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           data-win-titlebar-overlay-inset={
             titleBarLayout.sidebarWindowsCollapsedSpacer
               ? 'collapsed-spacer'
-              : titleBarLayout.sidebarWindowsExpandedInset
-                ? 'left'
-                : 'none'
+              : titleBarLayout.sidebarWindowsRtlExpandedSpacer
+                ? 'expanded-rtl'
+                : titleBarLayout.sidebarWindowsExpandedInset
+                  ? 'left'
+                  : 'none'
           }
-          className={`flex shrink-0 items-center max-md:min-h-[44px] md:h-10 ${
-            macCrownInset
-              ? 'border-b-0 mac-titlebar-header '
-              : 'border-b border-[var(--border-subtle)] '
+          className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
+            !mobileOpen ? 'shell-titlebar-header ' : ''
+          }${
+            titleBarLayout.hasTrafficLightInset && !mobileOpen ? 'mac-titlebar-header ' : ''
           }${
             titleBarLayout.enableWindowDrag
               ? 'mac-titlebar-drag '
@@ -751,15 +753,17 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             titleBarLayout.sidebarWindowsExpandedInset ? 'win-sidebar-overlay-inset ' : ''
           }${
             titleBarLayout.sidebarExpandedInset
-              ? 'justify-end pl-[76px] pr-2.5'
-              : collapsedHeaderSpacer
-                ? 'relative z-[1] justify-center px-1 md:-mr-px md:bg-[var(--bg-rail)]'
-                : effectiveCollapsed
-                  ? 'justify-center px-1'
-                  : 'justify-between gap-1.5 px-2.5'
+              ? 'justify-between gap-1.5 pl-[78px] pr-2.5'
+              : relocatedExpandedBrand
+                ? 'justify-end pr-2.5'
+                : collapsedHeaderSpacer
+                  ? 'relative z-[1] justify-center px-1 md:-mr-px md:bg-[var(--bg-rail)]'
+                  : effectiveCollapsed
+                    ? 'justify-center px-1'
+                    : 'justify-between gap-1.5 pl-4 pr-2.5'
           }`}
         >
-          {!collapsedHeaderSpacer && !titleBarLayout.sidebarExpandedInset && (
+          {!collapsedHeaderSpacer && !relocatedExpandedBrand && (
             <button
               type="button"
               data-testid="sidebar-brand-button"
@@ -812,7 +816,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
           }`}
         >
-          {titleBarLayout.sidebarExpandedInset && (
+          {relocatedExpandedBrand && (
             <div className="mb-2.5 px-2">
               <button
                 type="button"
