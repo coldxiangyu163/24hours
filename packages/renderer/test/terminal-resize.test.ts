@@ -10,6 +10,7 @@ import { PaneCard } from '../src/components/panes/PaneCard';
 import { PanesView } from '../src/components/panes/PanesView';
 import {
   TerminalView,
+  clearPersistedTerminalScrollCache,
   getFitMismatchSize,
   type TerminalViewProps,
 } from '../src/components/panes/TerminalView';
@@ -40,6 +41,7 @@ let disposeFixture: (() => void) | undefined;
 afterEach(() => {
   disposeFixture?.();
   disposeFixture = undefined;
+  clearPersistedTerminalScrollCache();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -1798,4 +1800,260 @@ it('atomically masks terminal with opacity-0 during writeReplay until parse + fi
   });
   expect(container.dataset.replaying).toBeUndefined();
   expect(container.className).not.toContain('opacity-0');
+});
+
+it('keeps exact scrolled-up history line across full-buffer (5000-line) scrollback eviction while hidden', async () => {
+  const view = mountTerminal();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  const fakeViewport = document.createElement('div');
+  fakeViewport.className = 'xterm-viewport';
+  Object.defineProperties(fakeViewport, {
+    clientHeight: { configurable: true, get: () => 400 },
+    scrollHeight: { configurable: true, get: () => 100_000 },
+  });
+  container.appendChild(fakeViewport);
+
+  view.setGrid(100, 20);
+  view.settle();
+
+  const writeSync = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const originalWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      originalWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  // Fill past the 5000-line scrollback cap (5200 lines total -> baseY = 5000)
+  const initialLines =
+    Array.from({ length: 5200 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(initialLines, 1);
+  expect(view.terminal.buffer.active.baseY).toBe(5000);
+
+  // Scroll up to read a specific line in the upper-middle of the full scrollback buffer
+  const targetIndexBefore = 4881;
+  act(() => {
+    view.terminal.scrollToLine(targetIndexBefore);
+  });
+  const topLineText = () =>
+    view.terminal.buffer.active
+      .getLine(view.terminal.buffer.active.viewportY)
+      ?.translateToString(true);
+  const expectedLine = topLineText()!;
+  expect(expectedLine).toMatch(/^TRACE-\d{5}$/);
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore);
+
+  // Case A: Hide pane (Board switch), emit 210 new lines causing 210 oldest lines to be evicted while hidden
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  const hiddenLines1 =
+    Array.from({ length: 210 }, (_, i) => `TRACE-${String(5201 + i).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(hiddenLines1, 2);
+  // xterm automatically shifted viewportY down by 210 lines to keep the same line visible
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore - 210);
+
+  // Return visible -> MUST stay on the exact same TRACE line (NOT jump forward 210 lines to old viewportY!)
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(topLineText()).toBe(expectedLine);
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore - 210);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  // Case B: Hide again, emit another 150 lines AND simulate Chromium display:none resetting viewportY & scrollTop to 0
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  const hiddenLines2 =
+    Array.from({ length: 150 }, (_, i) => `TRACE-${String(5411 + i).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(hiddenLines2, 3);
+  act(() => {
+    fakeViewport.scrollTop = 0;
+    view.terminal.scrollToTop();
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(0);
+
+  // Return visible -> anchor lookup MUST recover the exact shifted index (targetIndexBefore - 360) and sync viewport scrollTop
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(topLineText()).toBe(expectedLine);
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore - 360);
+  expect(fakeViewport.scrollTop).toBeGreaterThan(0);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+});
+
+it('preserves scrolled-up reading position across WS reconnect writeReplay even when onWriteParsed fires before fitFrame', async () => {
+  const view = mountTerminal();
+  view.setGrid(100, 20);
+  view.settle();
+
+  const writeLive = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  const snapshotLines =
+    Array.from({ length: 800 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeLive(snapshotLines, 1);
+
+  act(() => {
+    view.terminal.scrollToLine(595);
+  });
+  const topLineText = () =>
+    view.terminal.buffer.active
+      .getLine(view.terminal.buffer.active.viewportY)
+      ?.translateToString(true);
+  expect(topLineText()).toBe('TRACE-00596');
+
+  // Trigger WS reconnect replay: term.write parses snapshot and triggers onWriteParsed BEFORE fitFrame runs!
+  const replayParsed = Promise.withResolvers<void>();
+  const rawWrite = view.terminal.write.bind(view.terminal);
+  const writeSpy = vi.spyOn(view.terminal, 'write').mockImplementation((data, cb) =>
+    rawWrite(data, () => {
+      cb?.();
+      if (typeof data === 'string' && data.includes('TRACE-00800')) {
+        replayParsed.resolve();
+      }
+    }),
+  );
+
+  await act(async () => {
+    view.receive(snapshotLines, 0, true, { cols: 100, rows: 20 });
+    await replayParsed.promise;
+  });
+  writeSpy.mockRestore();
+
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  // Mask stays up until fitFrame restores the scrolled-up line atomically
+  expect(container.dataset.replaying).toBe('true');
+
+  view.frame();
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(topLineText()).toBe('TRACE-00596');
+  expect(view.terminal.buffer.active.viewportY).toBe(595);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).not.toBeNull();
+});
+
+it('preserves scrolled-up position across workspace unmount/remount replay (with or without eviction) and clears cache on process restart', async () => {
+  // 1. Mount in Workspace A, populate 800 lines, scroll up to TRACE-00596
+  const viewA = mountTerminal();
+  viewA.setPane({ ...runtime, pid: 501, cols: 100, rows: 20 });
+  viewA.setGrid(100, 20);
+  viewA.settle();
+
+  const initialPayload =
+    Array.from({ length: 800 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewA.terminal.write.bind(viewA.terminal);
+    const spy = vi.spyOn(viewA.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      viewA.receive(initialPayload, 1, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+
+  act(() => {
+    viewA.terminal.scrollToLine(595);
+  });
+  expect(
+    viewA.terminal.buffer.active
+      .getLine(viewA.terminal.buffer.active.viewportY)
+      ?.translateToString(true),
+  ).toBe('TRACE-00596');
+
+  // 2. Switch to Workspace B -> unmounts TerminalView (persisting scroll state & anchor outside component)
+  viewA.unmount();
+
+  // 3. Switch back to Workspace A -> fresh TerminalView mounts with same PID (501), settles empty first-fit, then receives replay
+  const viewReturn = mountTerminal();
+  viewReturn.setPane({ ...runtime, pid: 501, cols: 100, rows: 20 });
+  viewReturn.setGrid(100, 20);
+  viewReturn.settle();
+
+  // Simulate snapshot where oldest 100 lines were trimmed while away (so TRACE-00596 now lives at index 495!)
+  const evictedReplay =
+    Array.from({ length: 800 }, (_, i) => `TRACE-${String(i + 101).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewReturn.terminal.write.bind(viewReturn.terminal);
+    const spy = vi.spyOn(viewReturn.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('TRACE-00900')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      viewReturn.receive(evictedReplay, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  viewReturn.frame();
+
+  expect(
+    viewReturn.terminal.buffer.active
+      .getLine(viewReturn.terminal.buffer.active.viewportY)
+      ?.translateToString(true),
+  ).toBe('TRACE-00596');
+  expect(viewReturn.terminal.buffer.active.viewportY).toBe(495);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).not.toBeNull();
+
+  // 4. Unmount and remount with a NEW PID (502 -> genuine process restart) -> cache invalidates, lands cleanly at bottom
+  viewReturn.unmount();
+  const viewRestarted = mountTerminal();
+  viewRestarted.setPane({ ...runtime, pid: 502, cols: 100, rows: 20 });
+  viewRestarted.setGrid(100, 20);
+  viewRestarted.settle();
+
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewRestarted.terminal.write.bind(viewRestarted.terminal);
+    const spy = vi.spyOn(viewRestarted.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('TRACE-00900')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      viewRestarted.receive(evictedReplay, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  viewRestarted.frame();
+
+  expect(viewRestarted.terminal.buffer.active.viewportY).toBe(viewRestarted.terminal.buffer.active.baseY);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).toBeNull();
 });
