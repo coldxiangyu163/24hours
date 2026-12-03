@@ -454,7 +454,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     }
   });
 
-  it('persists terminalRenderer in GeneralSection with symmetric bilingual labels and safe normalization', () => {
+  it('persists terminalRenderer in GeneralSection with symmetric bilingual labels and safe normalization', async () => {
     expect(normalizeTerminalRendererMode('auto')).toBe('auto');
     expect(normalizeTerminalRendererMode('webgl')).toBe('webgl');
     expect(normalizeTerminalRendererMode('dom')).toBe('dom');
@@ -469,6 +469,16 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     act(() => {
       root.render(createElement(GeneralSection));
     });
+
+    const advToggle = host.querySelector<HTMLButtonElement>('[data-testid="general-advanced-toggle"]')!;
+    expect(advToggle).not.toBeNull();
+    expect(advToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[data-testid="terminal-renderer-auto"]')).toBeNull();
+
+    act(() => {
+      advToggle.click();
+    });
+    expect(advToggle.getAttribute('aria-expanded')).toBe('true');
 
     const autoBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-renderer-auto"]')!;
     const webglBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-renderer-webgl"]')!;
@@ -498,5 +508,36 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     expect(autoBtn.textContent).toBe('Auto');
     expect(webglBtn.textContent).toBe('WebGL');
     expect(domBtn.textContent).toBe('DOM');
+
+    // Expandable tray-suspend-toggle is also housed inside L3 when Electron desktop bridge exists
+    const prevBridge = window.twentyFourHours;
+    window.twentyFourHours = {
+      isElectron: true,
+      getDesktopPreferences: vi
+        .fn()
+        .mockResolvedValue({ minimizeToTrayOnClose: true, suspendWindowInTray: true }),
+      setDesktopPreferences: vi
+        .fn()
+        .mockResolvedValue({ minimizeToTrayOnClose: true, suspendWindowInTray: true }),
+    };
+    try {
+      await act(async () => {
+        root.unmount();
+        root = createRoot(host);
+        root.render(createElement(GeneralSection));
+        await Promise.resolve();
+      });
+      expect(host.querySelector('[data-testid="tray-close-toggle"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="tray-suspend-toggle"]')).toBeNull();
+      expect(host.querySelector('[data-testid="general-advanced-summary"]')?.textContent).toContain(
+        'Tray sleep: On',
+      );
+      act(() => {
+        host.querySelector<HTMLButtonElement>('[data-testid="general-advanced-toggle"]')!.click();
+      });
+      expect(host.querySelector('[data-testid="tray-suspend-toggle"]')).not.toBeNull();
+    } finally {
+      window.twentyFourHours = prevBridge;
+    }
   });
 });

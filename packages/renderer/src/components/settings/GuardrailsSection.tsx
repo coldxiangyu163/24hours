@@ -21,6 +21,7 @@ import {
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 
@@ -79,6 +80,7 @@ function parseStrictIntegerInput(raw: string): number | null {
 export function GuardrailsSection() {
   const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const inspectRepo = useAppStore((s) => s.inspectRepo);
   const updateWorkspace = useAppStore((s) => s.updateWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
   const setSettingsGuardrailsDirty = useAppStore((s) => s.setSettingsGuardrailsDirty);
@@ -145,6 +147,7 @@ export function GuardrailsSection() {
   );
   const [saving, setSaving] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [recommendedVerifyCommands, setRecommendedVerifyCommands] = useState<string[]>([]);
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
@@ -183,6 +186,31 @@ export function GuardrailsSection() {
     syncFromWorkspace(activeWorkspace);
   }, [activeWorkspace, guardrailsDiscardSeq, syncFromWorkspace]);
 
+  useEffect(() => {
+    const repoPath = activeWorkspace?.repoPath?.trim();
+    if (!repoPath) {
+      setRecommendedVerifyCommands([]);
+      return;
+    }
+    let cancelled = false;
+    setRecommendedVerifyCommands([]);
+    void inspectRepo(repoPath)
+      .then((result) => {
+        if (cancelled) return;
+        setRecommendedVerifyCommands(
+          result.valid && Array.isArray(result.recommendedVerifyCommands)
+            ? result.recommendedVerifyCommands
+            : [],
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setRecommendedVerifyCommands([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspace?.id, activeWorkspace?.repoPath, inspectRepo]);
+
   const linkPathsValidation = useMemo(
     () => normalizeWorktreeLinkPaths(parseRawWorktreeLinkPaths(worktreeLinkPathsText)),
     [worktreeLinkPathsText],
@@ -208,6 +236,21 @@ export function GuardrailsSection() {
   const hasValidationErrors =
     (worktreeEnabled && (!linkPathsValidation.ok || setupCommandTooLong)) ||
     (advisorWatchdogEnabled && (!advisorWatchdogIntervalValid || !advisorWatchdogCooldownValid));
+
+  useEffect(() => {
+    if (hasValidationErrors) {
+      setAdvancedOpen(true);
+    }
+  }, [hasValidationErrors]);
+
+  const existingCommandSet = useMemo(
+    () => new Set(verifyCommands.map((v) => v.command.trim()).filter(Boolean)),
+    [verifyCommands],
+  );
+  const missingRecommendedCommands = useMemo(
+    () => recommendedVerifyCommands.filter((cmd) => !existingCommandSet.has(cmd.trim())),
+    [recommendedVerifyCommands, existingCommandSet],
+  );
 
   const isDirty = useMemo(() => {
     if (!activeWorkspace) return false;
@@ -321,7 +364,18 @@ export function GuardrailsSection() {
     stallTimeoutMinutes <= 0
       ? t('settings.policy.summaryWatchdogOff')
       : t('settings.policy.summaryWatchdog', { minutes: stallTimeoutMinutes }),
-  ].join(' · ');
+    !blockGitPush ? t('settings.policy.summaryPushUnblocked') : undefined,
+  ]
+    .filter((item): item is string => Boolean(item))
+    .join(' · ');
+
+  const enableRecommendedVerifyCommands = () => {
+    if (missingRecommendedCommands.length === 0) return;
+    setVerifyCommands((prev) => [
+      ...prev,
+      ...toVerifyCommandConfigs(missingRecommendedCommands, prev),
+    ]);
+  };
 
   const addVerifyCommand = () => {
     setVerifyCommands((prev) => [
@@ -460,176 +514,21 @@ export function GuardrailsSection() {
               </div>
             </div>
 
-            {/* Row 2: Worktree Isolation + Pre-warm & Setup Hook */}
-            <div className="space-y-3.5 px-4 py-3.5">
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">
-                    {t('settings.policy.worktreeIsolation')}
-                  </div>
-                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                    {t('settings.policy.worktreeIsolationHint')}
-                  </p>
-                </div>
-                <Switch
-                  data-testid="guardrails-worktree-enabled-switch"
-                  checked={worktreeEnabled}
-                  onChange={setWorktreeEnabled}
-                  aria-label={t('settings.policy.worktreeIsolation')}
-                />
-              </div>
-
-              {worktreeEnabled && (
-                <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40 p-3">
-                  <div>
-                    <label
-                      htmlFor="guardrails-worktree-link-paths-input"
-                      className="block text-xs font-medium text-[var(--text-primary)]"
-                    >
-                      {t('settings.policy.worktreeLinkPaths')}
-                    </label>
-                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                      {t('settings.policy.worktreeLinkPathsHint')}
-                    </p>
-                    <textarea
-                      id="guardrails-worktree-link-paths-input"
-                      data-testid="guardrails-worktree-link-paths"
-                      rows={2}
-                      value={worktreeLinkPathsText}
-                      onChange={(e) => setWorktreeLinkPathsText(e.target.value)}
-                      placeholder={t('settings.policy.worktreeLinkPathsPlaceholder')}
-                      aria-invalid={!linkPathsValidation.ok}
-                      className={`mt-1.5 font-mono-code resize-y ${INPUT_CLASS} ${
-                        !linkPathsValidation.ok
-                          ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
-                          : ''
-                      }`}
-                    />
-                    {!linkPathsValidation.ok && (
-                      <p
-                        data-testid="guardrails-worktree-link-paths-error"
-                        role="alert"
-                        className="mt-1 text-[0.6875rem] leading-relaxed [overflow-wrap:anywhere] text-rose-600 dark:text-rose-400"
-                      >
-                        {t('settings.policy.worktreeLinkPathInvalid', {
-                          detail: linkPathsValidation.errors[0] ?? '',
-                        })}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="guardrails-worktree-setup-command-input"
-                      className="block text-xs font-medium text-[var(--text-primary)]"
-                    >
-                      {t('settings.policy.worktreeSetupCommand')}
-                    </label>
-                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                      {t('settings.policy.worktreeSetupCommandHint')}
-                    </p>
-                    <input
-                      id="guardrails-worktree-setup-command-input"
-                      type="text"
-                      data-testid="guardrails-worktree-setup-command"
-                      value={worktreeSetupCommand}
-                      onChange={(e) => {
-                        setWorktreeSetupCommand(e.target.value);
-                        setWorktreeSetupCommandDirty(true);
-                      }}
-                      placeholder={t('settings.policy.worktreeSetupCommandPlaceholder')}
-                      aria-invalid={setupCommandTooLong}
-                      className={`mt-1.5 font-mono-code ${INPUT_CLASS} ${
-                        setupCommandTooLong
-                          ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
-                          : ''
-                      }`}
-                    />
-                    {setupCommandTooLong && (
-                      <p
-                        data-testid="guardrails-worktree-setup-command-error"
-                        role="alert"
-                        className="mt-1 text-[0.6875rem] leading-relaxed text-rose-600 dark:text-rose-400"
-                      >
-                        {t('settings.policy.worktreeSetupCommandTooLong', {
-                          max: MAX_WORKTREE_SETUP_COMMAND_LENGTH,
-                        })}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Row 3: Auto-isolate short TMPDIR */}
+            {/* Row 2: Worktree Isolation (top-level L2 toggle; advanced link/setup/tmpdir/push moved to L3) */}
             <div className="flex items-center justify-between gap-4 px-4 py-3.5">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('settings.policy.shortTmpDir')}
+                  {t('settings.policy.worktreeIsolation')}
                 </div>
                 <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('settings.policy.shortTmpDirHint')}
+                  {t('settings.policy.worktreeIsolationHint')}
                 </p>
               </div>
               <Switch
-                data-testid="guardrails-short-tmpdir-switch"
-                checked={shortTmpDirEnabled}
-                onChange={setShortTmpDirEnabled}
-                aria-label={t('settings.policy.shortTmpDir')}
-              />
-            </div>
-
-            {/* Row 3: Block git push in managed panes */}
-            <div className="space-y-3 px-4 py-3.5">
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">
-                    {t('settings.policy.blockGitPush')}
-                  </div>
-                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                    {t('settings.policy.blockGitPushHint')}
-                  </p>
-                </div>
-                <Switch
-                  data-testid="guardrails-block-git-push-switch"
-                  checked={blockGitPush}
-                  onChange={(checked) => {
-                    setBlockGitPush(checked);
-                    setBlockGitPushDirty(true);
-                  }}
-                  aria-label={t('settings.policy.blockGitPush')}
-                />
-              </div>
-
-              {!blockGitPush && (
-                <div
-                  data-testid="guardrails-block-git-push-warning"
-                  role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[0.6875rem] leading-relaxed text-amber-800 dark:text-amber-200"
-                >
-                  <AlertTriangle
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                    aria-hidden="true"
-                  />
-                  <span>{t('settings.policy.blockGitPushDisabledWarning')}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Row 4: Auto-start Squad Panes */}
-            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('settings.policy.autoStartPanes')}
-                </div>
-                <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('settings.policy.autoStartPanesHint')}
-                </p>
-              </div>
-              <Switch
-                checked={autoStartPanes}
-                onChange={setAutoStartPanes}
-                aria-label={t('settings.policy.autoStartPanes')}
+                data-testid="guardrails-worktree-enabled-switch"
+                checked={worktreeEnabled}
+                onChange={setWorktreeEnabled}
+                aria-label={t('settings.policy.worktreeIsolation')}
               />
             </div>
           </div>
@@ -706,6 +605,38 @@ export function GuardrailsSection() {
                   <span>{t('settings.policy.addCommand')}</span>
                 </button>
               </div>
+
+              {missingRecommendedCommands.length > 0 && (
+                <div
+                  data-testid="guardrails-recommended-verify-panel"
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                      {t('settings.policy.recommendedVerifyTitle')}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {missingRecommendedCommands.map((cmd) => (
+                        <code
+                          key={cmd}
+                          className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-primary)]"
+                        >
+                          {cmd}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="guardrails-enable-recommended-verify"
+                    onClick={enableRecommendedVerifyCommands}
+                    className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-xs font-medium text-[var(--accent-fg)] transition hover:brightness-95 dark:hover:brightness-110"
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t('settings.policy.enableRecommendedVerify')}</span>
+                  </button>
+                </div>
+              )}
 
               <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
                 {verifyCommands.length > 0 ? (
@@ -815,9 +746,233 @@ export function GuardrailsSection() {
                 />
                 <span>{t('settings.policy.advisorWatchdogBoundary')}</span>
               </div>
+            </div>
+          </div>
+        </div>
 
+        {/* Collapsible Card 4: L3 Advanced guardrails & tuning (collapsed by default) */}
+        <div
+          className={`overflow-hidden rounded-xl border bg-[var(--bg-surface)] ${
+            hasValidationErrors ? 'border-rose-500/50' : 'border-[var(--border-subtle)]'
+          }`}
+        >
+          <button
+            type="button"
+            data-testid="guardrails-advanced-toggle"
+            aria-expanded={advancedOpen}
+            aria-controls="guardrails-advanced-panel"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50"
+          >
+            <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <ChevronRight
+                className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
+                  advancedOpen ? 'rotate-90' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>{t('settings.policy.advancedSafeguards')}</span>
+              {hasValidationErrors && (
+                <span
+                  data-testid="guardrails-advanced-error-indicator"
+                  className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-px text-[0.625rem] font-medium text-rose-600 dark:text-rose-400"
+                >
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t('settings.policy.advancedErrorBadge')}</span>
+                </span>
+              )}
+            </span>
+
+            {!advancedOpen && (
+              <span
+                data-testid="guardrails-advanced-summary"
+                className="font-mono-code tabular-nums max-w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] [overflow-wrap:anywhere] text-[var(--text-muted)]"
+              >
+                {advancedSummary}
+              </span>
+            )}
+          </button>
+
+          {advancedOpen && (
+            <div
+              id="guardrails-advanced-panel"
+              className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]"
+            >
+              {/* Worktree Link Paths, Setup Hook & Base Directory */}
+              {worktreeEnabled && (
+                <div className="space-y-3.5 px-4 py-3.5">
+                  <div>
+                    <label
+                      htmlFor="guardrails-worktree-link-paths-input"
+                      className="block text-xs font-medium text-[var(--text-primary)]"
+                    >
+                      {t('settings.policy.worktreeLinkPaths')}
+                    </label>
+                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                      {t('settings.policy.worktreeLinkPathsHint')}
+                    </p>
+                    <textarea
+                      id="guardrails-worktree-link-paths-input"
+                      data-testid="guardrails-worktree-link-paths"
+                      rows={2}
+                      value={worktreeLinkPathsText}
+                      onChange={(e) => setWorktreeLinkPathsText(e.target.value)}
+                      placeholder={t('settings.policy.worktreeLinkPathsPlaceholder')}
+                      aria-invalid={!linkPathsValidation.ok}
+                      className={`mt-1.5 font-mono-code resize-y ${INPUT_CLASS} ${
+                        !linkPathsValidation.ok
+                          ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
+                          : ''
+                      }`}
+                    />
+                    {!linkPathsValidation.ok && (
+                      <p
+                        data-testid="guardrails-worktree-link-paths-error"
+                        role="alert"
+                        className="mt-1 text-[0.6875rem] leading-relaxed [overflow-wrap:anywhere] text-rose-600 dark:text-rose-400"
+                      >
+                        {t('settings.policy.worktreeLinkPathInvalid', {
+                          detail: linkPathsValidation.errors[0] ?? '',
+                        })}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="guardrails-worktree-setup-command-input"
+                      className="block text-xs font-medium text-[var(--text-primary)]"
+                    >
+                      {t('settings.policy.worktreeSetupCommand')}
+                    </label>
+                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                      {t('settings.policy.worktreeSetupCommandHint')}
+                    </p>
+                    <input
+                      id="guardrails-worktree-setup-command-input"
+                      type="text"
+                      data-testid="guardrails-worktree-setup-command"
+                      value={worktreeSetupCommand}
+                      onChange={(e) => {
+                        setWorktreeSetupCommand(e.target.value);
+                        setWorktreeSetupCommandDirty(true);
+                      }}
+                      placeholder={t('settings.policy.worktreeSetupCommandPlaceholder')}
+                      aria-invalid={setupCommandTooLong}
+                      className={`mt-1.5 font-mono-code ${INPUT_CLASS} ${
+                        setupCommandTooLong
+                          ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/20'
+                          : ''
+                      }`}
+                    />
+                    {setupCommandTooLong && (
+                      <p
+                        data-testid="guardrails-worktree-setup-command-error"
+                        role="alert"
+                        className="mt-1 text-[0.6875rem] leading-relaxed text-rose-600 dark:text-rose-400"
+                      >
+                        {t('settings.policy.worktreeSetupCommandTooLong', {
+                          max: MAX_WORKTREE_SETUP_COMMAND_LENGTH,
+                        })}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-3 @[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between">
+                    <div className="min-w-0">
+                      <label className="block text-xs font-medium text-[var(--text-primary)]">
+                        {t('settings.policy.worktreeBaseDir')}
+                      </label>
+                      <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                        {t('settings.policy.worktreeBaseDirHint')}
+                      </p>
+                    </div>
+                    <input
+                      type="text"
+                      value={worktreeBaseDir}
+                      onChange={(e) => setWorktreeBaseDir(e.target.value)}
+                      placeholder=".24hours/worktrees"
+                      className={`font-mono-code ${INPUT_CLASS} shrink-0 @[34rem]:w-80`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Auto-isolate short TMPDIR */}
+              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {t('settings.policy.shortTmpDir')}
+                  </div>
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.policy.shortTmpDirHint')}
+                  </p>
+                </div>
+                <Switch
+                  data-testid="guardrails-short-tmpdir-switch"
+                  checked={shortTmpDirEnabled}
+                  onChange={setShortTmpDirEnabled}
+                  aria-label={t('settings.policy.shortTmpDir')}
+                />
+              </div>
+
+              {/* Block git push in managed panes */}
+              <div className="space-y-3 px-4 py-3.5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      {t('settings.policy.blockGitPush')}
+                    </div>
+                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                      {t('settings.policy.blockGitPushHint')}
+                    </p>
+                  </div>
+                  <Switch
+                    data-testid="guardrails-block-git-push-switch"
+                    checked={blockGitPush}
+                    onChange={(checked) => {
+                      setBlockGitPush(checked);
+                      setBlockGitPushDirty(true);
+                    }}
+                    aria-label={t('settings.policy.blockGitPush')}
+                  />
+                </div>
+
+                {!blockGitPush && (
+                  <div
+                    data-testid="guardrails-block-git-push-warning"
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[0.6875rem] leading-relaxed text-amber-800 dark:text-amber-200"
+                  >
+                    <AlertTriangle
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                      aria-hidden="true"
+                    />
+                    <span>{t('settings.policy.blockGitPushDisabledWarning')}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Auto-start Squad Panes */}
+              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {t('settings.policy.autoStartPanes')}
+                  </div>
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.policy.autoStartPanesHint')}
+                  </p>
+                </div>
+                <Switch
+                  checked={autoStartPanes}
+                  onChange={setAutoStartPanes}
+                  aria-label={t('settings.policy.autoStartPanes')}
+                />
+              </div>
+
+              {/* Advisor Watchdog interval & cooldown tuning */}
               {advisorWatchdogEnabled && (
-                <div className="grid grid-cols-1 gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40 p-3 @[25rem]:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 px-4 py-3.5 @[25rem]:grid-cols-2">
                   <div>
                     <label
                       htmlFor="guardrails-advisor-watchdog-interval-input"
@@ -915,61 +1070,6 @@ export function GuardrailsSection() {
                       </p>
                     )}
                   </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Collapsible Card 4: Advanced Safeguards (collapsed by default) */}
-        <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          <button
-            type="button"
-            data-testid="guardrails-advanced-toggle"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50"
-          >
-            <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
-              <ChevronRight
-                className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
-                  advancedOpen ? 'rotate-90' : ''
-                }`}
-                aria-hidden="true"
-              />
-              <span>{t('settings.policy.advancedSafeguards')}</span>
-            </span>
-
-            {!advancedOpen && (
-              <span
-                data-testid="guardrails-advanced-summary"
-                className="font-mono-code tabular-nums max-w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] [overflow-wrap:anywhere] text-[var(--text-muted)]"
-              >
-                {advancedSummary}
-              </span>
-            )}
-          </button>
-
-          {advancedOpen && (
-            <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-              {/* Worktree Base Directory (when worktreeEnabled) */}
-              {worktreeEnabled && (
-                <div className="flex flex-col gap-3 px-4 py-3.5 @[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between">
-                  <div className="min-w-0">
-                    <label className="block text-xs font-medium text-[var(--text-primary)]">
-                      {t('settings.policy.worktreeBaseDir')}
-                    </label>
-                    <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                      {t('settings.policy.worktreeBaseDirHint')}
-                    </p>
-                  </div>
-                  <input
-                    type="text"
-                    value={worktreeBaseDir}
-                    onChange={(e) => setWorktreeBaseDir(e.target.value)}
-                    placeholder=".24hours/worktrees"
-                    className={`font-mono-code ${INPUT_CLASS} shrink-0 @[34rem]:w-80`}
-                  />
                 </div>
               )}
 

@@ -2,7 +2,7 @@ export const PATROLS_EN = {
   // Header
   'patrols.header.title': '24h Patrols & Triggers',
   'patrols.header.subtitle':
-    'Quiet by default · 0 tokens when nothing changes — SHA-256 output-hash dedup.',
+    'Quiet by default · 0 tokens when nothing changes — automatic output-change detection.',
   'patrols.header.newPatrol': 'New Patrol',
   'patrols.header.inboxFindings': '{count} inbox finding(s)',
   'patrols.header.inboxFindingsTitle': 'Review patrol-generated findings in Kanban Inbox',
@@ -68,22 +68,20 @@ export const PATROLS_EN = {
   'patrols.runs.filterByPatrolAria': 'Filter runs by patrol',
   'patrols.runs.allPatrols': 'All patrols',
   'patrols.runs.emptyNoRuns':
-    'No patrol ticks recorded yet. Click "Run" on any patrol to verify quiet vs triggered SHA-256 deduplication.',
+    'No patrol ticks recorded yet. Click "Run" on any patrol to verify quiet vs triggered detection.',
   'patrols.runs.emptyFiltered': 'No patrol runs match the selected filters.',
   'patrols.runs.resetFilters': 'Reset filters',
   'patrols.runs.colTime': 'Time',
   'patrols.runs.colPatrol': 'Patrol',
   'patrols.runs.colOutcome': 'Outcome',
-  'patrols.runs.colSha256': 'SHA-256',
   'patrols.runs.colDuration': 'Duration',
   'patrols.runs.colOutput': 'Output / Summary',
   'patrols.runs.colInspect': 'Inspect',
   'patrols.runs.exitCodeBadge': '· exit {code}',
   'patrols.runs.errorBadge': '· error',
-  'patrols.runs.hashDedupTooltip':
-    'SHA-256 {hash} — matches immediately prior run for this patrol; deduplicated so 0 LLM tokens were spent.',
-  'patrols.runs.hashTooltip': 'SHA-256 {hash}',
   'patrols.runs.dedupBadge': '= dedup',
+  'patrols.runs.dedupTooltip':
+    'Output matched immediately prior check — deduplicated so 0 LLM tokens were spent.',
   'patrols.runs.noOutputDiff': 'No output diff',
   'patrols.runs.inspectAria': 'Inspect output for {name}',
   'patrols.runs.inspectOutputTitle': 'Inspect run output',
@@ -151,20 +149,23 @@ export const PATROLS_EN = {
   'patrols.modal.cadencePresetsAria': 'Quick cadence presets',
   'patrols.modal.intervalLabel': 'Interval (sec)',
   'patrols.modal.dedupLabel': 'Dedup Window (sec)',
+  'patrols.modal.dedupHint':
+    'Skip re-triggering identical output inside this cooldown window (0 disables).',
   'patrols.modal.dedupOff': 'off',
+  'patrols.modal.advancedToggle': 'Advanced options',
+  'patrols.modal.advancedSummaryDedup': 'Dedup window: {window}',
   'patrols.modal.targetPaneLabel': 'Target Pane',
   'patrols.modal.targetPaneNone': 'None',
   'patrols.modal.enabledLabel': 'Enabled',
   'patrols.modal.enabledDesc': 'Run automatically on the configured schedule',
   'patrols.modal.wakeLabel': 'Wake pane on trigger',
-  'patrols.modal.wakeDesc':
-    'Deliver wake prompt to the target pane only when output hash changes',
+  'patrols.modal.wakeDesc': 'Deliver wake prompt to the target pane only when output changes',
   'patrols.modal.createTaskLabel': 'Create task on trigger',
   'patrols.modal.createTaskDesc':
     'Open a deduplicated Inbox task when new output is detected',
   'patrols.modal.promptLabel': 'Natural-Language Wake Prompt (optional)',
   'patrols.modal.promptPlaceholder':
-    'Concise 1-2 line prompt sent only when output hash changes...',
+    'Concise 1-2 line prompt sent only when new changes are detected...',
   'patrols.modal.validation.nameRequired': 'Please enter a patrol name.',
   'patrols.modal.validation.commandRequired':
     'Please enter a shell command for this probe.',

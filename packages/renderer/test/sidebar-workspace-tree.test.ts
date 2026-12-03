@@ -596,4 +596,14 @@ describe('sidebar workspace tree', () => {
     expect(visited).toContain(item('sidebar-workspace-menu-delete-alpha'));
     expect(visited).toContain(brandBtn);
   });
+
+  it('keeps nav-patrols visible and accessible in SidebarRail even with zero patrols', () => {
+    render();
+    const patrolNav = item('nav-patrols') as HTMLButtonElement;
+    expect(patrolNav.disabled).toBe(false);
+    expect(patrolNav.textContent).toContain('Patrols');
+
+    act(() => useAppStore.setState({ locale: 'zh-CN' }));
+    expect(item('nav-patrols').textContent).toContain('24h 巡检');
+  });
 });

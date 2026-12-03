@@ -545,6 +545,9 @@ describe('terminal status bar', () => {
     const patrolsRoot = createRoot(patrolsHost);
     await act(() => patrolsRoot.render(createElement(PatrolsView)));
 
+    // Main Recent Patrol Runs table omits SHA-256 column while Inspector modal retains it
+    expect(patrolsHost.querySelector('thead')?.textContent).not.toContain('SHA-256');
+
     // 1. Patrol card target pane chip jumps to the current patrol config targetPaneId (Advisor)
     const cardPaneBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-target-pane-pat-1"]')!;
     expect(cardPaneBtn).not.toBeNull();
@@ -584,6 +587,10 @@ describe('terminal status bar', () => {
     });
     const liveRow = patrolsHost.querySelector<HTMLTableRowElement>('[data-testid="patrol-run-row-run-live"]')!;
     await act(() => liveRow.click());
+    // Output Inspector modal preserves technical SHA-256 digest + Copy hash action
+    const inspectorModal = patrolsHost.querySelector('[role="dialog"]');
+    expect(inspectorModal?.textContent).toContain('SHA-256');
+    expect(inspectorModal?.querySelector('button[title="Copy full SHA-256 hash"]')).not.toBeNull();
     const inspectorJumpHistorical = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-jump-pane"]')!;
     expect(inspectorJumpHistorical.textContent).toContain(review.name);
     await act(() => inspectorJumpHistorical.click());

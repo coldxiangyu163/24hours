@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Keyboard, Minus, Moon, Plus, Sun } from 'lucide-react';
+import { Check, ChevronRight, Keyboard, Minus, Moon, Plus, Sun } from 'lucide-react';
 import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
@@ -118,6 +118,7 @@ export function GeneralSection() {
   const [launchAtLogin, setLaunchAtLogin] = useState<boolean>(false);
   const [trayPrefLoading, setTrayPrefLoading] = useState<boolean>(hasDesktopPrefsBridge);
   const [trayPrefSaving, setTrayPrefSaving] = useState<boolean>(false);
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
 
   useEffect(() => {
     const getPrefs = window.twentyFourHours?.getDesktopPreferences;
@@ -256,6 +257,21 @@ export function GeneralSection() {
         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
     }`;
 
+  const rendererLabel =
+    terminalRenderer === 'auto'
+      ? t('settings.general.terminalRendererAuto')
+      : terminalRenderer === 'webgl'
+        ? t('settings.general.terminalRendererWebgl')
+        : t('settings.general.terminalRendererDom');
+  const traySleepSummary = !minimizeToTrayOnClose
+    ? t('settings.general.summaryTraySuspendPaused')
+    : suspendWindowInTray
+      ? t('settings.general.summaryTraySuspendOn')
+      : t('settings.general.summaryTraySuspendOff');
+  const advancedSummary = hasDesktopPrefsBridge
+    ? `${t('settings.general.summaryRenderer', { mode: rendererLabel })} · ${traySleepSummary}`
+    : t('settings.general.summaryRenderer', { mode: rendererLabel });
+
   return (
     <section id="settings-general" data-testid="general-section" className="max-w-5xl space-y-5">
       <div>
@@ -376,48 +392,6 @@ export function GeneralSection() {
             adjust={adjustTerminalFontSize}
             reset={resetTerminalFontSize}
           />
-
-          {/* Terminal Renderer */}
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.general.terminalRenderer')}
-              </div>
-              <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.general.terminalRendererHint')}
-              </p>
-            </div>
-            <div
-              className={segmentedTrackClass}
-              role="group"
-              aria-label={t('settings.general.terminalRenderer')}
-            >
-              {(
-                [
-                  { value: 'auto', labelKey: 'settings.general.terminalRendererAuto' },
-                  { value: 'webgl', labelKey: 'settings.general.terminalRendererWebgl' },
-                  { value: 'dom', labelKey: 'settings.general.terminalRendererDom' },
-                ] as const satisfies readonly {
-                  value: TerminalRendererMode;
-                  labelKey:
-                    | 'settings.general.terminalRendererAuto'
-                    | 'settings.general.terminalRendererWebgl'
-                    | 'settings.general.terminalRendererDom';
-                }[]
-              ).map(({ value, labelKey }) => (
-                <button
-                  key={value}
-                  type="button"
-                  data-testid={`terminal-renderer-${value}`}
-                  aria-pressed={terminalRenderer === value}
-                  onClick={() => setTerminalRenderer(value)}
-                  className={getSegmentClass(terminalRenderer === value)}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
 
@@ -449,35 +423,6 @@ export function GeneralSection() {
                   checked={minimizeToTrayOnClose}
                   onChange={(next) => void handleToggleTrayClose(next)}
                   aria-label={t('settings.general.minimizeToTray')}
-                />
-              </div>
-
-              <div
-                className={`flex items-center justify-between gap-4 px-4 py-3.5 transition-opacity ${
-                  minimizeToTrayOnClose ? '' : 'opacity-55'
-                }`}
-              >
-                <div className="min-w-0">
-                  <label
-                    htmlFor="tray-suspend-toggle-input"
-                    className={`text-xs font-medium text-[var(--text-primary)] ${
-                      minimizeToTrayOnClose ? 'cursor-pointer' : 'cursor-not-allowed'
-                    }`}
-                  >
-                    {t('settings.general.suspendInTray')}
-                  </label>
-                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                    {t('settings.general.suspendInTrayHint')}
-                  </p>
-                </div>
-
-                <Switch
-                  id="tray-suspend-toggle-input"
-                  data-testid="tray-suspend-toggle"
-                  disabled={trayPrefLoading || trayPrefSaving || !minimizeToTrayOnClose}
-                  checked={suspendWindowInTray}
-                  onChange={(next) => void handleToggleTraySuspend(next)}
-                  aria-label={t('settings.general.suspendInTray')}
                 />
               </div>
 
@@ -532,6 +477,119 @@ export function GeneralSection() {
             </button>
           </div>
         </div>
+      </div>
+
+      {/* L3: Advanced Performance & Compatibility (default collapsed) */}
+      <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <button
+          type="button"
+          data-testid="general-advanced-toggle"
+          aria-expanded={advancedOpen}
+          aria-controls="general-advanced-panel"
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <ChevronRight
+              className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                advancedOpen ? 'rotate-90' : ''
+              }`}
+              aria-hidden="true"
+            />
+            <span className="truncate text-xs font-medium text-[var(--text-secondary)]">
+              {t('settings.general.advancedPerf')}
+            </span>
+          </div>
+          {!advancedOpen && (
+            <span
+              data-testid="general-advanced-summary"
+              className="truncate text-[0.6875rem] text-[var(--text-muted)]"
+            >
+              {advancedSummary}
+            </span>
+          )}
+        </button>
+
+        {advancedOpen && (
+          <div
+            id="general-advanced-panel"
+            data-testid="general-advanced-panel"
+            className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]"
+          >
+            {/* Terminal Renderer */}
+            <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  {t('settings.general.terminalRenderer')}
+                </div>
+                <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('settings.general.terminalRendererHint')}
+                </p>
+              </div>
+              <div
+                className={segmentedTrackClass}
+                role="group"
+                aria-label={t('settings.general.terminalRenderer')}
+              >
+                {(
+                  [
+                    { value: 'auto', labelKey: 'settings.general.terminalRendererAuto' },
+                    { value: 'webgl', labelKey: 'settings.general.terminalRendererWebgl' },
+                    { value: 'dom', labelKey: 'settings.general.terminalRendererDom' },
+                  ] as const satisfies readonly {
+                    value: TerminalRendererMode;
+                    labelKey:
+                      | 'settings.general.terminalRendererAuto'
+                      | 'settings.general.terminalRendererWebgl'
+                      | 'settings.general.terminalRendererDom';
+                  }[]
+                ).map(({ value, labelKey }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    data-testid={`terminal-renderer-${value}`}
+                    aria-pressed={terminalRenderer === value}
+                    onClick={() => setTerminalRenderer(value)}
+                    className={getSegmentClass(terminalRenderer === value)}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {hasDesktopPrefsBridge && (
+              <div
+                className={`flex items-center justify-between gap-4 px-4 py-3.5 transition-opacity ${
+                  minimizeToTrayOnClose ? '' : 'opacity-55'
+                }`}
+              >
+                <div className="min-w-0">
+                  <label
+                    htmlFor="tray-suspend-toggle-input"
+                    className={`text-xs font-medium text-[var(--text-primary)] ${
+                      minimizeToTrayOnClose ? 'cursor-pointer' : 'cursor-not-allowed'
+                    }`}
+                  >
+                    {t('settings.general.suspendInTray')}
+                  </label>
+                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.general.suspendInTrayHint')}
+                  </p>
+                </div>
+
+                <Switch
+                  id="tray-suspend-toggle-input"
+                  data-testid="tray-suspend-toggle"
+                  disabled={trayPrefLoading || trayPrefSaving || !minimizeToTrayOnClose}
+                  checked={suspendWindowInTray}
+                  onChange={(next) => void handleToggleTraySuspend(next)}
+                  aria-label={t('settings.general.suspendInTray')}
+                />
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

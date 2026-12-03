@@ -35,6 +35,7 @@ import {
   stripManaged24hoursGitConfigEnv,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { detectRecommendedVerifyCommands } from '../src/gitManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -1654,5 +1655,142 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     });
     expect(body.summaries?.[wsB.id]?.panes).toHaveLength(3);
     expect(body.summaries?.[wsB.id]?.panes?.every((p) => p.status === 'exited')).toBe(true);
+  });
+
+  it('detectRecommendedVerifyCommands and POST /api/workspaces/inspect-repo passively detect stack commands without executing repo scripts', async () => {
+    const dataDir = makeTempDir('24h-rec-verify-');
+    const daemon = await startDaemonServer({
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: ':memory:',
+      dataDir,
+      staticDir: null,
+    });
+    handles.push(daemon);
+
+    // 1. pnpm Node repo: respects priority order (typecheck -> test -> build), capped at 3
+    const pnpmRepo = initTempGitRepo('main');
+    writeFileSync(join(pnpmRepo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n', 'utf8');
+    writeFileSync(
+      join(pnpmRepo, 'package.json'),
+      JSON.stringify({
+        name: 'pnpm-sample',
+        scripts: {
+          lint: 'eslint .',
+          build: 'tsc -b',
+          test: 'vitest run',
+          typecheck: 'tsc --noEmit',
+          start: 'node dist/index.js',
+        },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(pnpmRepo)).toEqual([
+      'pnpm typecheck',
+      'pnpm test',
+      'pnpm build',
+    ]);
+
+    const inspectRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES_INSPECT_REPO}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: pnpmRepo }),
+    });
+    expect(inspectRes.status).toBe(200);
+    const inspectBody = (await inspectRes.json()) as InspectRepoResponse;
+    expect(inspectBody.valid).toBe(true);
+    expect(inspectBody.recommendedVerifyCommands).toEqual([
+      'pnpm typecheck',
+      'pnpm test',
+      'pnpm build',
+    ]);
+
+    // 2. npm fallback ignores npm init's placeholder test script and formats test vs run <script>
+    const npmRepo = initTempGitRepo('main');
+    writeFileSync(
+      join(npmRepo, 'package.json'),
+      JSON.stringify({
+        scripts: {
+          test: 'echo "Error: no test specified" && exit 1',
+          typecheck: 'tsc --noEmit',
+          lint: 'eslint .',
+        },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(npmRepo)).toEqual([
+      'npm run typecheck',
+      'npm run lint',
+    ]);
+
+    // Real npm test script uses `npm test`, NOT `npm run test`, and NEVER executes scripts
+    const npmSentinelRepo = initTempGitRepo('main');
+    const sentinelFile = join(npmSentinelRepo, 'should-not-exist.txt');
+    writeFileSync(
+      join(npmSentinelRepo, 'package.json'),
+      JSON.stringify({
+        scripts: {
+          test: 'touch should-not-exist.txt && exit 1',
+        },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(npmSentinelRepo)).toEqual(['npm test']);
+    await fetch(`${daemon.url}${API_ROUTES.WORKSPACES_INSPECT_REPO}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: npmSentinelRepo }),
+    });
+    expect(existsSync(sentinelFile)).toBe(false);
+
+    // 3. yarn & bun packageManager/lockfile detection
+    const yarnRepo = makeTempDir('24h-yarn-');
+    writeFileSync(
+      join(yarnRepo, 'package.json'),
+      JSON.stringify({
+        packageManager: 'yarn@4.1.0',
+        scripts: { test: 'vitest run', build: 'vite build' },
+      }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(yarnRepo)).toEqual(['yarn test', 'yarn build']);
+
+    const bunRepo = makeTempDir('24h-bun-');
+    writeFileSync(join(bunRepo, 'bun.lock'), '', 'utf8');
+    writeFileSync(
+      join(bunRepo, 'package.json'),
+      JSON.stringify({ scripts: { typecheck: 'tsc --noEmit', test: 'bun test' } }),
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(bunRepo)).toEqual(['bun run typecheck', 'bun run test']);
+
+    // 4. Cargo.toml, pyproject.toml, Makefile, and malformed package.json resilience
+    const cargoRepo = makeTempDir('24h-cargo-');
+    writeFileSync(join(cargoRepo, 'Cargo.toml'), '[package]\nname = "demo"\n', 'utf8');
+    expect(detectRecommendedVerifyCommands(cargoRepo)).toEqual(['cargo test', 'cargo check']);
+
+    const pyRepo = makeTempDir('24h-py-');
+    writeFileSync(
+      join(pyRepo, 'pyproject.toml'),
+      '[project]\ndependencies = ["ruff"]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+      'utf8',
+    );
+    expect(detectRecommendedVerifyCommands(pyRepo)).toEqual(['pytest', 'ruff check .']);
+
+    const uvRepo = makeTempDir('24h-uv-');
+    writeFileSync(join(uvRepo, 'uv.lock'), '', 'utf8');
+    writeFileSync(join(uvRepo, 'pyproject.toml'), '[project]\ndependencies = ["ruff"]\n', 'utf8');
+    expect(detectRecommendedVerifyCommands(uvRepo)).toEqual([
+      'uv run pytest',
+      'uv run ruff check .',
+    ]);
+
+    const makeRepo = makeTempDir('24h-make-');
+    writeFileSync(join(makeRepo, 'Makefile'), '.PHONY: test lint\ntest:\n\techo ok\nlint:\n\techo lint\n', 'utf8');
+    expect(detectRecommendedVerifyCommands(makeRepo)).toEqual(['make test', 'make lint']);
+
+    const badJsonRepo = makeTempDir('24h-badjson-');
+    writeFileSync(join(badJsonRepo, 'package.json'), '{not valid json', 'utf8');
+    expect(detectRecommendedVerifyCommands(badJsonRepo)).toEqual([]);
   });
 });

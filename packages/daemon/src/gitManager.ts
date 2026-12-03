@@ -1071,6 +1071,155 @@ function assertExpectedMergeHead(expectedHeadSha: string, actualHeadSha: string)
   );
 }
 
+const MAX_PASSIVE_MANIFEST_BYTES = 512 * 1024;
+type NodePackageManager = 'pnpm' | 'yarn' | 'bun' | 'npm';
+
+function readTextFileSafely(filePath: string): string | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    const st = statSync(filePath);
+    if (!st.isFile() || st.size > MAX_PASSIVE_MANIFEST_BYTES) return null;
+    return readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function detectNodePackageManager(repoRoot: string, rawPackageManager?: unknown): NodePackageManager {
+  if (existsSync(join(repoRoot, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (existsSync(join(repoRoot, 'yarn.lock'))) return 'yarn';
+  if (existsSync(join(repoRoot, 'bun.lock')) || existsSync(join(repoRoot, 'bun.lockb'))) {
+    return 'bun';
+  }
+  if (typeof rawPackageManager === 'string') {
+    const normalized = rawPackageManager.trim().toLowerCase();
+    if (normalized.startsWith('pnpm@')) return 'pnpm';
+    if (normalized.startsWith('yarn@')) return 'yarn';
+    if (normalized.startsWith('bun@')) return 'bun';
+    if (normalized.startsWith('npm@')) return 'npm';
+  }
+  return 'npm';
+}
+
+function formatNodeScriptCommand(pm: NodePackageManager, scriptName: string): string {
+  switch (pm) {
+    case 'pnpm':
+      return `pnpm ${scriptName}`;
+    case 'yarn':
+      return `yarn ${scriptName}`;
+    case 'bun':
+      return `bun run ${scriptName}`;
+    case 'npm':
+    default:
+      return scriptName === 'test' ? 'npm test' : `npm run ${scriptName}`;
+  }
+}
+
+/**
+ * Purely read-only manifest scanner that suggests up to 3 repository verification commands
+ * without ever executing any repository scripts or external build tools.
+ */
+export function detectRecommendedVerifyCommands(repoRoot: string): string[] {
+  const recommendations: string[] = [];
+  const pushUnique = (cmd: string) => {
+    const normalized = cmd.trim();
+    if (!normalized || recommendations.includes(normalized) || recommendations.length >= 3) {
+      return;
+    }
+    recommendations.push(normalized);
+  };
+
+  // 1. Node / JS / TS via package.json + lockfile / packageManager heuristic
+  const pkgRaw = readTextFileSafely(join(repoRoot, 'package.json'));
+  if (pkgRaw !== null) {
+    try {
+      const parsed: unknown = JSON.parse(pkgRaw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const pkg = parsed as { packageManager?: unknown; scripts?: unknown };
+        const scripts =
+          pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
+            ? (pkg.scripts as Record<string, unknown>)
+            : null;
+        if (scripts) {
+          const pm = detectNodePackageManager(repoRoot, pkg.packageManager);
+          const hasScript = (name: string): boolean => {
+            const val = scripts[name];
+            if (typeof val !== 'string' || !val.trim()) return false;
+            if (name === 'test' && /Error:\s*no test specified/i.test(val)) return false;
+            return true;
+          };
+
+          for (const coreScript of ['typecheck', 'test', 'build'] as const) {
+            if (hasScript(coreScript)) {
+              pushUnique(formatNodeScriptCommand(pm, coreScript));
+            }
+          }
+          if (recommendations.length < 3 && hasScript('lint')) {
+            pushUnique(formatNodeScriptCommand(pm, 'lint'));
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON safely and continue scanning other manifests.
+    }
+  }
+
+  // 2. Rust via Cargo.toml
+  if (recommendations.length < 3 && existsSync(join(repoRoot, 'Cargo.toml'))) {
+    pushUnique('cargo test');
+    if (recommendations.length < 3) {
+      pushUnique('cargo check');
+    }
+  }
+
+  // 3. Python via pyproject.toml (pytest / uv / ruff)
+  const pyprojectRaw =
+    recommendations.length < 3 ? readTextFileSafely(join(repoRoot, 'pyproject.toml')) : null;
+  if (pyprojectRaw !== null) {
+    const usesUv =
+      existsSync(join(repoRoot, 'uv.lock')) || /\[tool\.uv\b/i.test(pyprojectRaw);
+    const hasPytest =
+      /\bpytest\b/i.test(pyprojectRaw) ||
+      existsSync(join(repoRoot, 'pytest.ini')) ||
+      existsSync(join(repoRoot, 'tests')) ||
+      usesUv;
+    const hasRuff =
+      /\bruff\b/i.test(pyprojectRaw) ||
+      existsSync(join(repoRoot, 'ruff.toml')) ||
+      existsSync(join(repoRoot, '.ruff.toml'));
+
+    if (hasPytest) {
+      pushUnique(usesUv ? 'uv run pytest' : 'pytest');
+    }
+    if (hasRuff) {
+      pushUnique(usesUv ? 'uv run ruff check .' : 'ruff check .');
+    }
+  }
+
+  // 4. Makefile static top-level target scan (never invokes `make`)
+  if (recommendations.length < 3) {
+    const makefileRaw =
+      readTextFileSafely(join(repoRoot, 'Makefile')) ??
+      readTextFileSafely(join(repoRoot, 'makefile'));
+    if (makefileRaw !== null) {
+      const targets = new Set<string>();
+      for (const line of makefileRaw.split(/\r?\n/)) {
+        const match = /^([A-Za-z0-9_-]+)\s*:(?![:=])/.exec(line);
+        if (match?.[1]) {
+          targets.add(match[1]);
+        }
+      }
+      for (const candidate of ['typecheck', 'test', 'check', 'build', 'lint'] as const) {
+        if (targets.has(candidate)) {
+          pushUnique(`make ${candidate}`);
+        }
+      }
+    }
+  }
+
+  return recommendations;
+}
+
 export class GitManager {
   private readonly store: DaemonStore;
   private readonly callbacks: GitManagerCallbacks;
@@ -1401,6 +1550,7 @@ export class GitManager {
     const repoRoot = resolve(topRes.stdout.trim());
     const defaultBranch = await this.detectDefaultBranch(repoRoot);
     const cfgInspection = inspectRepoWorkspaceConfig(repoRoot);
+    const recommendedVerifyCommands = detectRecommendedVerifyCommands(repoRoot);
 
     return {
       valid: true,
@@ -1411,6 +1561,7 @@ export class GitManager {
       hasRepoConfig: cfgInspection.hasRepoConfig,
       repoConfigHasExecFields: cfgInspection.hasExecFields,
       repoConfigSummary: cfgInspection.summary,
+      ...(recommendedVerifyCommands.length > 0 ? { recommendedVerifyCommands } : {}),
     };
   }
 

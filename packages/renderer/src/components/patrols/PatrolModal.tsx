@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
+  ChevronRight,
   GitBranch,
   Globe,
   Info,
@@ -123,12 +124,14 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
   const [enabled, setEnabled] = useState(true);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setSelectedPresetId(null);
     setValidationError(null);
+    setAdvancedOpen(false);
     if (editingPatrol) {
       setName(editingPatrol.name);
       setKind(editingPatrol.kind);
@@ -517,28 +520,6 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               </div>
 
               <div>
-                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-1">
-                  <label
-                    htmlFor="patrol-dedup-input"
-                    className="text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    {t('patrols.modal.dedupLabel')}
-                  </label>
-                  <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
-                    {dedupDisplay}
-                  </span>
-                </div>
-                <input
-                  id="patrol-dedup-input"
-                  type="number"
-                  min={0}
-                  value={dedupWindowSeconds}
-                  onChange={(e) => setDedupWindowSeconds(Number(e.target.value))}
-                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-                />
-              </div>
-
-              <div>
                 <label
                   htmlFor="patrol-target-pane-select"
                   className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
@@ -644,6 +625,69 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               placeholder={t('patrols.modal.promptPlaceholder')}
               className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
             />
+          </div>
+
+          {/* L3: Advanced Options (default collapsed) */}
+          <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]">
+            <button
+              type="button"
+              data-testid="patrol-modal-advanced-toggle"
+              aria-expanded={advancedOpen}
+              aria-controls="patrol-modal-advanced-panel"
+              onClick={() => setAdvancedOpen((prev) => !prev)}
+              className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-elevated)]/45"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <ChevronRight
+                  className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                    advancedOpen ? 'rotate-90' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate text-xs font-medium text-[var(--text-secondary)]">
+                  {t('patrols.modal.advancedToggle')}
+                </span>
+              </div>
+              {!advancedOpen && (
+                <span
+                  data-testid="patrol-modal-advanced-summary"
+                  className="font-mono-code tabular-nums truncate text-[0.6875rem] text-[var(--text-muted)]"
+                >
+                  {t('patrols.modal.advancedSummaryDedup', { window: dedupDisplay })}
+                </span>
+              )}
+            </button>
+
+            {advancedOpen && (
+              <div
+                id="patrol-modal-advanced-panel"
+                data-testid="patrol-modal-advanced-panel"
+                className="border-t border-[var(--border-subtle)] px-3 py-2.5"
+              >
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2">
+                  <label
+                    htmlFor="patrol-dedup-input"
+                    className="text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    {t('patrols.modal.dedupLabel')}
+                  </label>
+                  <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
+                    {dedupDisplay}
+                  </span>
+                </div>
+                <input
+                  id="patrol-dedup-input"
+                  type="number"
+                  min={0}
+                  value={dedupWindowSeconds}
+                  onChange={(e) => setDedupWindowSeconds(Number(e.target.value))}
+                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
+                />
+                <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('patrols.modal.dedupHint')}
+                </p>
+              </div>
+            )}
           </div>
 
           {validationError && (

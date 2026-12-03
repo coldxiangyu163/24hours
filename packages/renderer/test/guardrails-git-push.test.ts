@@ -80,6 +80,13 @@ describe('GuardrailsSection blockGitPush switch and SecurityBanners disablesBloc
 
     await act(async () => root.render(createElement(GuardrailsSection)));
 
+    expect(get('guardrails-advanced-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(query('guardrails-block-git-push-switch')).toBeNull();
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-advanced-toggle').click();
+    });
+    expect(get('guardrails-advanced-toggle').getAttribute('aria-expanded')).toBe('true');
+
     const toggle = get<HTMLButtonElement>('guardrails-block-git-push-switch');
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(query('guardrails-block-git-push-warning')).toBeNull();
@@ -138,7 +145,10 @@ describe('GuardrailsSection blockGitPush switch and SecurityBanners disablesBloc
     expect(firstPayload.defaultBranch).toBe('release');
     expect('blockGitPush' in firstPayload).toBe(false);
 
-    // Toggling the switch explicitly includes blockGitPush in the next submit
+    // Expand L3 and toggle the switch explicitly -> includes blockGitPush in the next submit
+    await act(async () => {
+      get<HTMLButtonElement>('guardrails-advanced-toggle').click();
+    });
     await act(async () => {
       get<HTMLButtonElement>('guardrails-block-git-push-switch').click();
     });

@@ -283,6 +283,7 @@ export interface InspectRepoResponse {
   hasRepoConfig: boolean;
   repoConfigHasExecFields: boolean;
   repoConfigSummary?: RepoConfigTrustSummary | null;
+  recommendedVerifyCommands?: string[];
   error?: string;
 }
 

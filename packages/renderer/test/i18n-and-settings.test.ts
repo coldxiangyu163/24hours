@@ -350,6 +350,12 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain(`24hours v${APP_VERSION}`);
     expect(enHtml).toContain('data-testid="open-shortcuts-button"');
     expect(enHtml).toContain('Keyboard Shortcuts');
+    // L3 Advanced performance & compatibility collapsed by default with 1-line summary
+    expect(enHtml).toContain('data-testid="general-advanced-toggle"');
+    expect(enHtml).toContain('aria-expanded="false"');
+    expect(enHtml).toContain('data-testid="general-advanced-summary"');
+    expect(enHtml).toContain('Renderer: Auto');
+    expect(enHtml).not.toContain('data-testid="terminal-renderer-auto"');
     // Web mode omits tray toggles
     expect(enHtml).not.toContain('data-testid="tray-close-toggle"');
     expect(enHtml).not.toContain('data-testid="tray-suspend-toggle"');
@@ -391,8 +397,11 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(zhSettingsHtml).toContain('桌面端与快捷键');
     expect(zhSettingsHtml).toContain('关闭窗口时最小化到托盘');
     expect(zhSettingsHtml).toContain('data-testid="tray-close-toggle"');
-    expect(zhSettingsHtml).toContain('托盘低内存休眠');
-    expect(zhSettingsHtml).toContain('data-testid="tray-suspend-toggle"');
+    // tray-suspend-toggle is demoted inside collapsed L3 card, reflected in summary line
+    expect(zhSettingsHtml).toContain('data-testid="general-advanced-toggle"');
+    expect(zhSettingsHtml).toContain('高级性能与兼容');
+    expect(zhSettingsHtml).toContain('渲染器：自动 · 托盘休眠：开启');
+    expect(zhSettingsHtml).not.toContain('data-testid="tray-suspend-toggle"');
     expect(zhSettingsHtml).toContain('开机自动启动（静默驻留托盘）');
     expect(zhSettingsHtml).toContain('data-testid="launch-at-login-toggle"');
     expect(zhSettingsHtml).toContain('data-testid="open-shortcuts-button"');
@@ -416,16 +425,24 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain('data-testid="guardrails-branch-input"');
     expect(enHtml).toContain('data-testid="guardrails-merge-authority"');
     expect(enHtml).toContain('data-testid="add-verify-command"');
+    expect(enHtml).toContain('data-testid="guardrails-advisor-watchdog-switch"');
+    expect(enHtml).toContain('data-testid="guardrails-advisor-watchdog-boundary"');
     expect(enHtml).toContain('data-testid="delete-workspace-button"');
     expect(enHtml).toContain('data-testid="guardrails-advanced-toggle"');
     expect(enHtml).toContain('aria-expanded="false"');
     expect(enHtml).toContain('data-testid="guardrails-advanced-summary"');
     expect(enHtml).toContain('Single · 2 rounds · 15s shield · 10m watchdog');
-    // Advanced fields hidden while collapsed
+    // All L3 advanced fields (including worktree setup/paths, tmpdir, git push, watchdog intervals) hidden while collapsed
     expect(enHtml).not.toContain('data-testid="guardrails-review-mode"');
     expect(enHtml).not.toContain('data-testid="guardrails-max-rounds"');
     expect(enHtml).not.toContain('data-testid="guardrails-draft-wait"');
     expect(enHtml).not.toContain('data-testid="guardrails-stall-timeout"');
+    expect(enHtml).not.toContain('data-testid="guardrails-worktree-link-paths"');
+    expect(enHtml).not.toContain('data-testid="guardrails-worktree-setup-command"');
+    expect(enHtml).not.toContain('data-testid="guardrails-short-tmpdir-switch"');
+    expect(enHtml).not.toContain('data-testid="guardrails-block-git-push-switch"');
+    expect(enHtml).not.toContain('data-testid="guardrails-advisor-watchdog-interval"');
+    expect(enHtml).not.toContain('data-testid="guardrails-advisor-watchdog-cooldown"');
     expect(enHtml).not.toContain('data-testid="guardrails-dirty-bar"');
 
     // Chinese with custom watchdog off & dual consensus
@@ -444,7 +461,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(zhHtml).toContain('Worktree 隔离');
     expect(zhHtml).toContain('合并权限');
     expect(zhHtml).toContain('校验命令');
-    expect(zhHtml).toContain('高级防护参数');
+    expect(zhHtml).toContain('高级护栏与调优');
     expect(zhHtml).toContain('aria-expanded="false"');
     expect(zhHtml).toContain('双人共识 · 4 轮 · 30s 防打断 · 看门狗关闭');
     expect(zhHtml).toContain('危险操作');

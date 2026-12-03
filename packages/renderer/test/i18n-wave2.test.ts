@@ -803,6 +803,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('1 条待分拣发现');
     expect(html).toContain('24h 巡检与触发器');
     expect(html).toContain('默认静默 · 无变化时零 Token 消耗');
+    expect(html).not.toContain('SHA-256 输出哈希');
     expect(html).toContain('新建巡检');
     expect(html).toContain('零 Token 静默率');
     expect(html).toContain('Agent 唤醒');
@@ -825,9 +826,10 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('>时间<');
     expect(html).toContain('>巡检项<');
     expect(html).toContain('>结果<');
-    expect(html).toContain('>SHA-256<');
+    expect(html).not.toContain('>SHA-256<');
     expect(html).toContain('>耗时<');
     expect(html).toContain('>输出摘要<');
+    expect(html).toContain('data-testid="patrol-run-dedup-run-2"');
     expect(html).toContain('= 去重');
     expect(html).toContain('无输出变化');
 
@@ -864,8 +866,13 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(modalHtml).toContain('Git / 状态监控');
     expect(modalHtml).toContain('Issue 轮询');
     expect(modalHtml).toContain('轮询频率');
-    expect(modalHtml).toContain('去重窗口（秒）');
+    expect(modalHtml).toContain('data-testid="patrol-modal-advanced-toggle"');
+    expect(modalHtml).toContain('aria-expanded="false"');
+    expect(modalHtml).toContain('高级选项');
+    expect(modalHtml).toContain('去重窗口：10m');
+    expect(modalHtml).not.toContain('id="patrol-dedup-input"');
     expect(modalHtml).toContain('触发时唤醒窗格');
+    expect(modalHtml).not.toContain('输出哈希');
     expect(modalHtml).toContain('触发时创建任务');
     expect(modalHtml).toContain('唤醒提示词（可选）');
     expect(modalHtml).toContain('创建巡检');
