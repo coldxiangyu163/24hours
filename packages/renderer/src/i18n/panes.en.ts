@@ -58,6 +58,15 @@ export const PANES_EN = {
   'panes.card.startSession': 'Start Session',
   'panes.card.unseenDoneBadge': 'Done',
   'panes.card.unseenDoneTitle': 'Completed while unfocused — focus pane to mark as seen',
+  'panes.card.waitingInputFallback': 'Waiting for input',
+  'panes.card.blockedFallback': 'Blocked — needs attention',
+  'panes.card.expandStatusDetail': 'Expand status detail',
+  'panes.card.collapseStatusDetail': 'Collapse status detail',
+  'panes.card.focusInput': 'Focus',
+  'panes.card.focusInputTitle': 'Focus terminal input',
+  'panes.card.sendEnterTitle': 'Send Enter (\\r) to terminal',
+  'panes.card.sendEscTitle': 'Send Esc (\\x1b) to terminal',
+  'panes.card.sendCtrlCTitle': 'Send Ctrl+C (\\x03) to terminal',
   'panes.tab.unseenDoneTitle': 'Has unseen completed pane',
 
   // TerminalView — Search bar & scroll overlay

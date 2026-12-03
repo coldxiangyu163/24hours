@@ -23,6 +23,8 @@ import {
   type MergePreview,
   type PaneConfig,
   type PaneRole,
+  type PaneRuntimeState,
+  type PaneStatus,
   type ReviewMode,
   type ReviewVerdict,
   type Task,
@@ -31,7 +33,14 @@ import {
 import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { isTaskEscalated } from '../../utils/briefing';
-import { formatRelativeTime, getPriorityLabel, shortSha } from '../../utils/format';
+import {
+  formatCompactDuration,
+  formatRelativeTime,
+  getPaneStatusLabel,
+  getPriorityLabel,
+  PANE_STATUS_META,
+  shortSha,
+} from '../../utils/format';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 
 interface TaskCardProps {
@@ -42,6 +51,9 @@ interface TaskCardProps {
   reviewMode?: ReviewMode;
   activeReviewRequestRound?: number;
   panes: PaneConfig[];
+  paneRuntimes?: readonly PaneRuntimeState[];
+  paneStatusSince?: Readonly<Record<string, number>>;
+  nowMs?: number;
   isSelected: boolean;
   isDragging?: boolean;
   hasDevPane: boolean;
@@ -109,6 +121,56 @@ function getRoleShortLabel(role: PaneRole, t: TranslateFn): string {
     case 'custom':
       return t('board.card.roleShort.custom');
   }
+}
+
+const TASK_LIVE_RUNTIME_STATUSES = new Set<PaneStatus>([
+  'working',
+  'waiting_input',
+  'blocked',
+  'exited',
+]);
+
+const TASK_LIVE_RUNTIME_PRIORITY: Record<PaneStatus, number> = {
+  blocked: 0,
+  waiting_input: 1,
+  working: 2,
+  exited: 3,
+  idle: 4,
+  done: 5,
+};
+
+export function resolveTaskLiveRuntimes(
+  task: Pick<Task, 'id' | 'status' | 'assignedPaneId'>,
+  panes: readonly PaneConfig[],
+  paneRuntimes: readonly PaneRuntimeState[],
+): PaneRuntimeState[] {
+  if ((task.status !== 'active' && task.status !== 'review') || paneRuntimes.length === 0) {
+    return [];
+  }
+
+  let matched = paneRuntimes.filter((rt) => rt.activeTaskId === task.id);
+  if (matched.length === 0) {
+    const runtimeById = new Map(paneRuntimes.map((rt) => [rt.paneId, rt]));
+    const assignedPane = task.assignedPaneId
+      ? panes.find((p) => p.id === task.assignedPaneId) ?? null
+      : null;
+    if (assignedPane) {
+      const rt = runtimeById.get(assignedPane.id);
+      if (rt && (!rt.activeTaskId || rt.activeTaskId === task.id)) {
+        matched = [rt];
+      }
+    } else {
+      const fallbackPane = resolveTaskTargetPane(task, panes);
+      const rt = fallbackPane ? runtimeById.get(fallbackPane.id) : undefined;
+      if (rt && (!rt.activeTaskId || rt.activeTaskId === task.id)) {
+        matched = [rt];
+      }
+    }
+  }
+
+  return matched
+    .filter((rt) => TASK_LIVE_RUNTIME_STATUSES.has(rt.status))
+    .sort((a, b) => TASK_LIVE_RUNTIME_PRIORITY[a.status] - TASK_LIVE_RUNTIME_PRIORITY[b.status]);
 }
 
 function getVerdictDecisionLabel(
@@ -367,6 +429,9 @@ export function TaskCard({
   reviewMode = DEFAULT_REVIEW_MODE,
   activeReviewRequestRound,
   panes,
+  paneRuntimes = [],
+  paneStatusSince = {},
+  nowMs,
   isSelected,
   isDragging = false,
   hasDevPane,
@@ -388,7 +453,12 @@ export function TaskCard({
   const [mergePhase, setMergePhase] = useState<InlineMergePhase>({ kind: 'idle' });
   const actionsMenu = taskActions && <TaskActionsMenu task={task} {...taskActions} />;
 
+  const assignedPane = task.assignedPaneId
+    ? panes.find((p) => p.id === task.assignedPaneId) ?? null
+    : null;
   const targetPane = resolveTaskTargetPane(task, panes);
+  const effectiveNowMs = nowMs ?? Date.now();
+  const liveRuntimes = resolveTaskLiveRuntimes(task, panes, paneRuntimes);
   const escalated = isTaskEscalated(task);
   const isReady = task.status === 'ready';
   const isReview = task.status === 'review';
@@ -540,9 +610,17 @@ export function TaskCard({
   const visibleLabels = hasReviewOrVerdictChips ? [] : task.labels.slice(0, 2);
   const showMetaRow = hasStatusSignals || visibleLabels.length > 0;
 
-  const targetRoleShort = targetPane
-    ? getRoleShortLabel(targetPane.role, t) || targetPane.name.slice(0, 3)
+  const assignedPaneLabel = assignedPane
+    ? panes.filter((p) => p.role === assignedPane.role).length > 1
+      ? assignedPane.name
+      : getRoleShortLabel(assignedPane.role, t) || assignedPane.name.slice(0, 3)
     : null;
+  const jumpButtonLabel = assignedPane ? assignedPaneLabel : t('board.card.openTerminalShort');
+  const jumpButtonTitle = assignedPane
+    ? `${t('board.card.assignedToTitle', { name: assignedPane.name })} · ${t('board.card.jumpPaneTitle', { name: assignedPane.name })}`
+    : targetPane
+      ? t('board.card.unassignedJumpPaneTitle', { name: targetPane.name })
+      : '';
 
   const showActionFooter =
     showQuickDispatch ||
@@ -550,7 +628,7 @@ export function TaskCard({
     showQuickAdvisor ||
     showQuickVerdict ||
     showQuickMerge ||
-    Boolean(targetPane && onJumpToPane);
+    Boolean(targetPane && jumpButtonLabel && onJumpToPane);
 
   const conclusionAccentClass = escalated
     ? 'border-l-rose-500 text-rose-700 dark:text-rose-300'
@@ -689,6 +767,86 @@ export function TaskCard({
               #{label}
             </span>
           ))}
+        </div>
+      )}
+
+      {/* Row 4b: Live pane runtime strip for in-flight active / review tasks */}
+      {liveRuntimes.length > 0 && (
+        <div
+          data-testid={`task-live-runtimes-${task.id}`}
+          className="flex min-w-0 flex-wrap items-center gap-1"
+        >
+          {liveRuntimes.map((rt) => {
+            const statusMeta = PANE_STATUS_META[rt.status] ?? PANE_STATUS_META.exited;
+            const statusLabel = getPaneStatusLabel(rt.status, locale);
+            const duration =
+              rt.status === 'working' ||
+              rt.status === 'waiting_input' ||
+              rt.status === 'blocked'
+                ? formatCompactDuration(paneStatusSince[rt.paneId], effectiveNowMs)
+                : null;
+            const detail = rt.statusDetail?.trim() || '';
+            const statusText = duration ? `${statusLabel} ${duration}` : statusLabel;
+            const tooltip = detail
+              ? t('board.card.paneRuntimeDetailTitle', {
+                  name: rt.name,
+                  status: statusText,
+                  detail,
+                })
+              : t('board.card.paneRuntimeTitle', { name: rt.name, status: statusText });
+            const pillToneClass =
+              rt.status === 'blocked'
+                ? 'border-rose-500/30 bg-rose-500/[0.08] text-rose-700 dark:text-rose-300'
+                : rt.status === 'waiting_input'
+                  ? 'border-amber-500/30 bg-amber-500/[0.09] text-amber-800 dark:text-amber-300'
+                  : rt.status === 'exited'
+                    ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 text-[var(--text-muted)]'
+                    : 'border-[var(--accent-border)] bg-[var(--accent-soft)]/70 text-[var(--text-primary)]';
+
+            const content = (
+              <>
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} aria-hidden="true" />
+                <span className="max-w-20 truncate font-medium">{rt.name}</span>
+                <span aria-hidden="true" className="opacity-50">·</span>
+                <span className="whitespace-nowrap">{statusLabel}</span>
+                {duration && (
+                  <span
+                    data-testid={`task-pane-runtime-duration-${task.id}-${rt.paneId}`}
+                    className="font-mono-code tabular-nums opacity-80"
+                  >
+                    {duration}
+                  </span>
+                )}
+              </>
+            );
+
+            return onJumpToPane ? (
+              <button
+                key={rt.paneId}
+                type="button"
+                data-testid={`task-pane-runtime-${task.id}-${rt.paneId}`}
+                data-pane-status={rt.status}
+                title={tooltip}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onJumpToPane(rt.paneId);
+                }}
+                className={`focus-ring inline-flex max-w-full cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-[0.625rem] leading-none transition hover:brightness-95 dark:hover:brightness-110 ${pillToneClass}`}
+              >
+                {content}
+              </button>
+            ) : (
+              <span
+                key={rt.paneId}
+                data-testid={`task-pane-runtime-${task.id}-${rt.paneId}`}
+                data-pane-status={rt.status}
+                title={tooltip}
+                className={`inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[0.625rem] leading-none ${pillToneClass}`}
+              >
+                {content}
+              </span>
+            );
+          })}
         </div>
       )}
 
@@ -839,18 +997,19 @@ export function TaskCard({
               ))}
           </div>
 
-          {targetPane && targetRoleShort && onJumpToPane && (
+          {targetPane && jumpButtonLabel && onJumpToPane && (
             <button
               type="button"
               data-testid={`task-jump-pane-${task.id}`}
-              title={t('board.card.jumpPaneTitle', { name: targetPane.name })}
+              data-assigned={assignedPane ? 'true' : 'false'}
+              title={jumpButtonTitle}
               onClick={(e) => {
                 e.stopPropagation();
                 onJumpToPane(targetPane.id);
               }}
               className="ml-auto inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
-              <span>{targetRoleShort}</span>
+              <span>{jumpButtonLabel}</span>
               <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" />
             </button>
           )}

@@ -19,8 +19,8 @@ import {
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { getGlobalUnackedAlertCount, useAppStore } from '../../store/appStore';
-import { getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
+import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import {
   getWindowControlsOverlay,
   hasWindowsLeftOverlay,
@@ -39,6 +39,8 @@ interface WorkspaceAgent {
   name: string;
   status: PaneStatus;
   statusSince?: number;
+  activeTaskId?: string;
+  statusDetail?: string;
 }
 
 type WorkspaceAggregateStatus = 'blocked' | 'waiting_input' | 'working';
@@ -92,16 +94,6 @@ function getWorkspaceInitial(name: string): string {
   return trimmed ? trimmed.charAt(0).toUpperCase() : 'W';
 }
 
-function formatCompactDuration(sinceMs: number | undefined, nowMs: number): string | null {
-  if (!sinceMs) return null;
-  const elapsedSec = Math.floor((nowMs - sinceMs) / 1000);
-  if (elapsedSec < 60) return null;
-  const mins = Math.floor(elapsedSec / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  return `${hrs}h`;
-}
-
 export function buildWorkspaceAgentGroups({
   workspaces,
   displayedWorkspaceId,
@@ -130,6 +122,8 @@ export function buildWorkspaceAgentGroups({
           name: runtime?.name ?? pane.name,
           status: runtime?.status ?? 'exited',
           statusSince: paneStatusSince[pane.id],
+          activeTaskId: runtime?.activeTaskId,
+          statusDetail: runtime?.statusDetail?.trim() || undefined,
         };
       });
 
@@ -139,6 +133,8 @@ export function buildWorkspaceAgentGroups({
         name: pane.name,
         status: pane.status,
         statusSince: paneStatusSince[pane.paneId],
+        activeTaskId: pane.activeTaskId,
+        statusDetail: pane.statusDetail?.trim() || undefined,
       });
     }
 
@@ -265,6 +261,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     }),
     [effectiveWorkspaces, displayedWorkspaceId, panes, workspaceSummaries, paneStatusSince],
   );
+  const taskById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
 
   const toggleWorkspaceExpanded = (workspaceId: string) => {
     setExpandedWorkspaces((previous) => ({
@@ -646,15 +643,41 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       {isExpanded && (agents.length > 0 ? agents.map((agent) => {
                         const statusMeta = PANE_STATUS_META[agent.status];
                         const statusLabel = getPaneStatusLabel(agent.status, locale);
-                        const duration = agent.status === 'working'
-                          ? formatCompactDuration(agent.statusSince, nowMs)
-                          : null;
+                        const duration =
+                          agent.status === 'working' ||
+                          agent.status === 'waiting_input' ||
+                          agent.status === 'blocked'
+                            ? formatCompactDuration(agent.statusSince, nowMs)
+                            : null;
+                        const boundTask =
+                          isSelected && agent.activeTaskId
+                            ? taskById.get(agent.activeTaskId)
+                            : undefined;
+                        const taskSeqLabel = boundTask
+                          ? boundTask.seq !== undefined
+                            ? `#${boundTask.seq}`
+                            : `#${boundTask.id.slice(0, 6)}`
+                          : agent.activeTaskId
+                            ? `#${agent.activeTaskId.slice(0, 6)}`
+                            : null;
+                        const secondarySummary = agent.statusDetail || boundTask?.title || '';
                         const isFocused = activeView === 'panes' && isSelected && focusedPaneId === agent.paneId;
+                        const statusSummary = duration ? `${statusLabel} · ${duration}` : statusLabel;
                         const label = t('shell.jumpToAgentTitle', {
                           name: agent.name,
                           workspace: ws.name,
-                          status: statusLabel,
+                          status: statusSummary,
                         });
+                        const tooltipLines = [label];
+                        if (taskSeqLabel) {
+                          tooltipLines.push(
+                            boundTask?.title ? `${taskSeqLabel} ${boundTask.title}` : taskSeqLabel,
+                          );
+                        }
+                        if (agent.statusDetail) {
+                          tooltipLines.push(agent.statusDetail);
+                        }
+                        const tooltip = tooltipLines.join('\n');
                         const statusClass = agent.status === 'blocked'
                           ? 'font-semibold text-rose-700 dark:text-rose-300'
                           : agent.status === 'waiting_input'
@@ -668,30 +691,61 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                             data-testid={`live-agent-${agent.paneId}`}
                             aria-current={isFocused || undefined}
                             aria-label={label}
-                            title={label}
+                            title={tooltip}
                             onClick={() => {
                               closeDrawer();
                               void jumpToWorkspacePane(ws.id, agent.paneId);
                             }}
-                            className={`flex min-h-11 w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left transition md:min-h-7 md:pointer-coarse:min-h-11 ${
+                            className={`flex min-h-11 w-full flex-col justify-center gap-0.5 rounded-md px-2 py-1.5 text-left transition md:min-h-7 md:pointer-coarse:min-h-11 ${
                               isFocused
                                 ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                                 : 'hover:bg-[var(--bg-elevated)]/65'
                             }`}
                           >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span aria-hidden="true" className={`size-[7px] shrink-0 rounded-full ${statusMeta.dotClass}`} />
-                              <span className={`truncate text-xs leading-tight ${
-                                agent.status === 'exited'
-                                  ? 'text-[var(--text-muted)]'
-                                  : 'font-medium text-[var(--text-primary)]'
-                              }`}>
-                                {agent.name}
+                            <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <span aria-hidden="true" className={`size-[0.4375rem] shrink-0 rounded-full ${statusMeta.dotClass}`} />
+                                <span className={`truncate text-xs leading-tight ${
+                                  agent.status === 'exited'
+                                    ? 'text-[var(--text-muted)]'
+                                    : 'font-medium text-[var(--text-primary)]'
+                                }`}>
+                                  {agent.name}
+                                </span>
+                                {taskSeqLabel && (
+                                  <span
+                                    data-testid={`live-agent-task-${agent.paneId}`}
+                                    className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1 text-[0.59375rem] font-medium leading-snug text-[var(--text-secondary)]"
+                                  >
+                                    {taskSeqLabel}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-mono-code tabular-nums flex shrink-0 items-center gap-1 text-[0.625rem]">
+                                <span
+                                  data-testid={`live-agent-status-${agent.paneId}`}
+                                  className={statusClass}
+                                >
+                                  {statusLabel}
+                                </span>
+                                {duration && (
+                                  <span
+                                    data-testid={`live-agent-duration-${agent.paneId}`}
+                                    className="text-[var(--text-faint)]"
+                                  >
+                                    {duration}
+                                  </span>
+                                )}
                               </span>
                             </span>
-                            <span className={`font-mono-code tabular-nums shrink-0 text-[0.625rem] ${statusClass}`}>
-                              {duration ?? statusLabel}
-                            </span>
+                            {secondarySummary && (
+                              <span
+                                data-testid={`live-agent-detail-${agent.paneId}`}
+                                className="w-full truncate pl-[0.8125rem] text-[0.625rem] leading-tight text-[var(--text-muted)]"
+                              >
+                                {secondarySummary}
+                              </span>
+                            )}
                           </button>
                         );
                       }) : (
