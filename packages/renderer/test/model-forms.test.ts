@@ -282,6 +282,7 @@ describe('workspace pane model overrides', () => {
         repoConfigHasExecFields: false,
       });
       await pendingInspect.promise;
+      await Promise.resolve();
     });
     expect(host.querySelector('[data-testid="repo-validating-status"]')).toBeNull();
     expect(field('workspace-customize-summary').textContent).toContain('streamlined-app · trunk');
@@ -303,6 +304,98 @@ describe('workspace pane model overrides', () => {
     await type('workspace-name-input', 'Custom Name');
     await type('workspace-repo-input', '/repos/another-repo');
     expect(field<HTMLInputElement>('workspace-name-input').value).toBe('Custom Name');
+  });
+
+  it('awaits pending repo inspection on immediate Enter/Submit before 400ms debounce, saving detected release branch and keeping manual overrides', async () => {
+    const delayedRelease = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedRelease.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    // Type path and submit immediately before the 400ms debounce timer fires
+    await type('workspace-repo-input', '/repos/release-service');
+    expect(inspectRepo).not.toHaveBeenCalled();
+
+    const submitPromise = act(async () => {
+      field('workspace-repo-input').closest('form')!.requestSubmit();
+      await Promise.resolve();
+    });
+    await submitPromise;
+    expect(inspectRepo).toHaveBeenCalledExactlyOnceWith('/repos/release-service');
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    await act(async () => {
+      delayedRelease.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedRelease.promise;
+      await Promise.resolve();
+    });
+    expect(inspectRepo).toHaveBeenCalledTimes(1);
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'release-service',
+      repoPath: '/repos/release-service',
+      defaultBranch: 'release',
+    }));
+
+    // When defaultBranch was manually edited in L1, immediate submit preserves the user override
+    createWorkspace.mockClear();
+    const delayedOther = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectOverride = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedOther.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo: inspectOverride });
+    await mount(createElement(NewWorkspaceModal));
+    await expandCustomize();
+    await type('workspace-branch-input', 'custom-main');
+    await type('workspace-repo-input', '/repos/override-service');
+    await act(async () => {
+      field('create-workspace-submit').click();
+      await Promise.resolve();
+    });
+    expect(inspectOverride).toHaveBeenCalledExactlyOnceWith('/repos/override-service');
+    await act(async () => {
+      delayedOther.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedOther.promise;
+    });
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'override-service',
+      defaultBranch: 'custom-main',
+    }));
+  });
+
+  it('cancels workspace creation and displays error if awaited immediate inspection fails validation', async () => {
+    const delayedInvalid = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedInvalid.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+    await type('workspace-repo-input', '/repos/missing-git');
+    await act(async () => {
+      field('create-workspace-submit').click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      delayedInvalid.resolve({
+        valid: false,
+        exists: true,
+        isGitRepo: false,
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedInvalid.promise;
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(field('workspace-form-error').textContent).toContain('Directory is not a valid Git repository.');
   });
 
   it('submits independent model selections for duplicate review roles during onboarding', async () => {

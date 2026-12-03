@@ -500,4 +500,81 @@ describe('sidebar workspace tree', () => {
     });
     expect(deleteWorkspace).toHaveBeenCalledExactlyOnceWith('gamma');
   });
+
+  it('supports keyboard ArrowDown/Enter opening, rAF first-item focus, drawer Tab looping & Escape restoration in mobile drawer', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const flushRaf = () =>
+      act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      });
+    const sendKey = (target: EventTarget, key: string, init: KeyboardEventInit = {}) => {
+      let evt!: KeyboardEvent;
+      act(() => {
+        evt = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+        target.dispatchEvent(evt);
+      });
+      return evt;
+    };
+
+    render(true);
+    const triggerAlpha = item('sidebar-workspace-menu-trigger-alpha');
+    act(() => triggerAlpha.focus());
+
+    // Opening via ArrowDown reveals menu and focuses first menuitem (Rename)
+    sendKey(triggerAlpha, 'ArrowDown');
+    await flushRaf();
+    const renameBtn = item('sidebar-workspace-menu-rename-alpha');
+    const policyBtn = item('sidebar-workspace-menu-policy-alpha');
+    const deleteBtn = item('sidebar-workspace-menu-delete-alpha');
+    expect(document.activeElement).toBe(renameBtn);
+
+    // ArrowDown / ArrowUp / Home / End navigate menu items cleanly
+    sendKey(renameBtn, 'ArrowDown');
+    expect(document.activeElement).toBe(policyBtn);
+    sendKey(policyBtn, 'ArrowDown');
+    expect(document.activeElement).toBe(deleteBtn);
+    sendKey(deleteBtn, 'ArrowDown');
+    expect(document.activeElement).toBe(renameBtn);
+    sendKey(renameBtn, 'ArrowUp');
+    expect(document.activeElement).toBe(deleteBtn);
+    sendKey(deleteBtn, 'Home');
+    expect(document.activeElement).toBe(renameBtn);
+    sendKey(renameBtn, 'End');
+    expect(document.activeElement).toBe(deleteBtn);
+
+    // Unified drawer Tab/Shift+Tab traverses trigger -> Rename -> Policy -> Delete -> next drawer control without leaving drawer
+    act(() => triggerAlpha.focus());
+    sendKey(triggerAlpha, 'Tab');
+    expect(document.activeElement).toBe(renameBtn);
+    sendKey(renameBtn, 'Tab');
+    expect(document.activeElement).toBe(policyBtn);
+    sendKey(policyBtn, 'Tab');
+    expect(document.activeElement).toBe(deleteBtn);
+    sendKey(deleteBtn, 'Tab');
+    expect(item('sidebar-rail').contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(deleteBtn);
+    // Shift+Tab from Rename steps cleanly back to trigger inside drawer
+    act(() => renameBtn.focus());
+    sendKey(renameBtn, 'Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(triggerAlpha);
+
+    // Escape closes menu without propagating to close drawer and restores focus to trigger
+    const drawerKeySpy = vi.fn();
+    item('sidebar-rail').parentElement?.addEventListener('keydown', drawerKeySpy);
+    act(() => policyBtn.focus());
+    const escEvt = sendKey(policyBtn, 'Escape');
+    expect(escEvt.defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-testid="sidebar-workspace-menu-alpha"]')).toBeNull();
+    expect(document.activeElement).toBe(triggerAlpha);
+    expect(drawerKeySpy).not.toHaveBeenCalled();
+
+    // Clicking (Enter) trigger also opens menu and focuses first menuitem via rAF
+    click('sidebar-workspace-menu-trigger-alpha');
+    await flushRaf();
+    expect(document.activeElement).toBe(item('sidebar-workspace-menu-rename-alpha'));
+  });
 });

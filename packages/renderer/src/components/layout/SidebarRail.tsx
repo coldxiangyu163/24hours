@@ -182,15 +182,33 @@ function loadWorkspaceExpansion(): Record<string, boolean> {
   return {};
 }
 
-function wrapDrawerTab(event: KeyboardEvent<HTMLElement>) {
-  if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)').matches) return;
-  const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled:not([tabindex="-1"])');
-  const first = buttons[0];
-  const last = buttons[buttons.length - 1];
-  if (document.activeElement === (event.shiftKey ? first : last)) {
-    event.preventDefault();
-    (event.shiftKey ? last : first).focus();
+function collectDrawerFocusables(
+  drawer: HTMLElement | null,
+  menu: HTMLElement | null,
+  trigger: HTMLButtonElement | null,
+): HTMLElement[] {
+  const drawerItems = drawer
+    ? Array.from(
+        drawer.querySelectorAll<HTMLElement>(
+          'button:enabled:not([tabindex="-1"]), input:enabled:not([tabindex="-1"])',
+        ),
+      )
+    : [];
+  const menuItems = menu
+    ? Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled:not([tabindex="-1"])'))
+    : [];
+  if (menuItems.length === 0) return drawerItems;
+  if (trigger) {
+    const triggerIndex = drawerItems.indexOf(trigger);
+    if (triggerIndex !== -1) {
+      return [
+        ...drawerItems.slice(0, triggerIndex + 1),
+        ...menuItems,
+        ...drawerItems.slice(triggerIndex + 1),
+      ];
+    }
   }
+  return [...drawerItems, ...menuItems];
 }
 
 export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailProps) {
@@ -356,6 +374,116 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   };
 
   useEffect(() => {
+    if (!workspaceMenuState) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const firstItem = workspaceMenuRef.current?.querySelector<HTMLButtonElement>(
+        '[role="menuitem"]:enabled:not([tabindex="-1"])',
+      );
+      firstItem?.focus();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [workspaceMenuState]);
+
+  const handleDrawerOrMenuTab = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)')?.matches) return;
+    const focusables = collectDrawerFocusables(
+      drawerRef.current,
+      workspaceMenuState ? workspaceMenuRef.current : null,
+      workspaceMenuTriggerRef.current,
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    if (workspaceMenuState) {
+      event.preventDefault();
+      const currentIdx = focusables.indexOf(document.activeElement as HTMLElement);
+      const nextIdx =
+        currentIdx === -1
+          ? event.shiftKey
+            ? focusables.length - 1
+            : 0
+          : (currentIdx + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
+      focusables[nextIdx]?.focus();
+      return;
+    }
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
+
+  const openWorkspaceMenuForTrigger = (
+    workspaceId: string,
+    triggerEl: HTMLButtonElement,
+    toggleIfOpen = true,
+  ) => {
+    const rect = triggerEl.getBoundingClientRect();
+    const menuHeightEstimate = 124;
+    const menuWidth = 192;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const top =
+      rect.bottom + 4 + menuHeightEstimate > viewportH
+        ? Math.max(8, rect.top - menuHeightEstimate - 4)
+        : rect.bottom + 4;
+    const left = Math.max(8, Math.min(rect.left, viewportW - menuWidth - 8));
+    workspaceMenuTriggerRef.current = triggerEl;
+    setWorkspaceMenuState((prev) =>
+      toggleIfOpen && prev?.workspaceId === workspaceId
+        ? null
+        : { workspaceId, top, left },
+    );
+  };
+
+  const handleWorkspaceMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setWorkspaceMenuState(null);
+      workspaceMenuTriggerRef.current?.focus();
+      return;
+    }
+    if (event.key === 'Tab') {
+      if (mobileOpen && !window.matchMedia?.('(min-width: 48rem)')?.matches) {
+        handleDrawerOrMenuTab(event);
+        return;
+      }
+      const items = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'),
+      );
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if ((event.shiftKey && idx <= 0) || (!event.shiftKey && idx >= items.length - 1)) {
+        setWorkspaceMenuState(null);
+        workspaceMenuTriggerRef.current?.focus();
+      }
+      return;
+    }
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'),
+    );
+    if (items.length === 0) return;
+    event.preventDefault();
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowDown'
+            ? (index + 1) % items.length
+            : (index - 1 + items.length) % items.length;
+    items[nextIndex]?.focus();
+  };
+
+  useEffect(() => {
     if (renamingWorkspaceId) {
       workspaceRenameInputRef.current?.focus();
       workspaceRenameInputRef.current?.select();
@@ -484,7 +612,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         aria-modal={mobileOpen || undefined}
         aria-label={mobileOpen ? t('shell.primaryNav') : undefined}
         data-testid="sidebar-rail"
-        onKeyDown={mobileOpen ? wrapDrawerTab : undefined}
+        onKeyDown={mobileOpen ? handleDrawerOrMenuTab : undefined}
         className={`${
           mobileOpen
             ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
@@ -825,20 +953,14 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                             title={t('shell.workspaceActionsTitle')}
                             onClick={(e) => {
                               e.stopPropagation();
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              const menuHeightEstimate = 124;
-                              const menuWidth = 192;
-                              const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
-                              const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-                              const top =
-                                rect.bottom + 4 + menuHeightEstimate > viewportH
-                                  ? Math.max(8, rect.top - menuHeightEstimate - 4)
-                                  : rect.bottom + 4;
-                              const left = Math.max(8, Math.min(rect.left, viewportW - menuWidth - 8));
-                              workspaceMenuTriggerRef.current = e.currentTarget;
-                              setWorkspaceMenuState((prev) =>
-                                prev?.workspaceId === ws.id ? null : { workspaceId: ws.id, top, left },
-                              );
+                              openWorkspaceMenuForTrigger(ws.id, e.currentTarget, true);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
+                              }
                             }}
                             className={`focus-ring flex w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-6 pointer-coarse:min-w-11 pointer-coarse:opacity-100 ${
                               isMenuOpen
@@ -1263,6 +1385,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           role="menu"
           data-testid={`sidebar-workspace-menu-${activeMenuWorkspace.id}`}
           aria-label={t('shell.workspaceActionsAria', { workspace: activeMenuWorkspace.name })}
+          onKeyDown={handleWorkspaceMenuKeyDown}
           style={{ top: workspaceMenuState.top, left: workspaceMenuState.left }}
           className="fixed z-[75] w-48 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
         >

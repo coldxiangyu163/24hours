@@ -170,39 +170,55 @@ export function WorkspaceCreatorForm({
   } | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const inspectReqIdRef = useRef(0);
+  const inFlightInspectRef = useRef<{
+    path: string;
+    promise: Promise<InspectRepoResponse | null>;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const runInspectRepo = useCallback(
-    async (rawPath: string) => {
+    async (rawPath: string): Promise<InspectRepoResponse | null> => {
       const trimmed = rawPath.trim();
       if (!trimmed) {
         inspectReqIdRef.current += 1;
+        inFlightInspectRef.current = null;
         setInspecting(false);
         setInspectedRepo(null);
         setInspectError(null);
-        return;
+        return null;
+      }
+
+      if (inFlightInspectRef.current?.path === trimmed) {
+        return inFlightInspectRef.current.promise;
       }
 
       const reqId = ++inspectReqIdRef.current;
       setInspecting(true);
       setInspectError(null);
-      try {
-        const result = await inspectRepo(trimmed);
-        if (inspectReqIdRef.current !== reqId) return;
-        setInspectedRepo({ path: trimmed, result });
-        if (result.valid && result.defaultBranch && !branchManuallyEditedRef.current) {
-          setDefaultBranch(result.defaultBranch);
+      const promise = (async (): Promise<InspectRepoResponse | null> => {
+        try {
+          const result = await inspectRepo(trimmed);
+          if (inspectReqIdRef.current !== reqId) return null;
+          setInspectedRepo({ path: trimmed, result });
+          if (result.valid && result.defaultBranch && !branchManuallyEditedRef.current) {
+            setDefaultBranch(result.defaultBranch);
+          }
+          return result;
+        } catch (err) {
+          if (inspectReqIdRef.current !== reqId) return null;
+          setInspectedRepo(null);
+          setInspectError(err instanceof Error ? err.message : String(err));
+          return null;
+        } finally {
+          if (inspectReqIdRef.current === reqId) {
+            inFlightInspectRef.current = null;
+            setInspecting(false);
+          }
         }
-      } catch (err) {
-        if (inspectReqIdRef.current !== reqId) return;
-        setInspectedRepo(null);
-        setInspectError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (inspectReqIdRef.current === reqId) {
-          setInspecting(false);
-        }
-      }
+      })();
+      inFlightInspectRef.current = { path: trimmed, promise };
+      return promise;
     },
     [inspectRepo],
   );
@@ -304,7 +320,9 @@ export function WorkspaceCreatorForm({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!name.trim()) {
+    const resolvedName =
+      name.trim() || (!nameManuallyEditedRef.current ? inferWorkspaceNameFromPath(trimmedRepoPath) : '');
+    if (!resolvedName) {
       setCustomizeOpen(true);
       setError(t('newWorkspace.errNameRequired'));
       return;
@@ -320,13 +338,39 @@ export function WorkspaceCreatorForm({
 
     setSubmitting(true);
     try {
+      const inspection = currentInspection ?? (await runInspectRepo(trimmedRepoPath));
+      if (inspection && !inspection.valid) {
+        const invalidMsg =
+          inspection.error ||
+          (!inspection.exists
+            ? t('newWorkspace.errDirNotFound')
+            : !inspection.isGitRepo
+              ? t('newWorkspace.errNotGitRepo')
+              : t('newWorkspace.errInvalidRepoPath'));
+        setError(invalidMsg);
+        return;
+      }
+
+      const resolvedDefaultBranch = branchManuallyEditedRef.current
+        ? defaultBranch.trim() || 'main'
+        : inspection?.valid && inspection.defaultBranch
+          ? inspection.defaultBranch
+          : defaultBranch.trim() || 'main';
+      const untrustedExec = Boolean(
+        inspection?.valid && inspection.hasRepoConfig && inspection.repoConfigHasExecFields,
+      );
+      const customRepoPanes = Boolean(
+        untrustedExec && inspection?.repoConfigSummary?.hasCustomPaneCommands,
+      );
+      const trustedRepoPanes = customRepoPanes && trustRepoConfig && !panesManuallyEdited;
+
       await createWorkspace({
-        name: name.trim(),
+        name: resolvedName,
         repoPath: trimmedRepoPath,
-        defaultBranch: defaultBranch.trim() || 'main',
-        squadTemplateId: useTrustedRepoPanes ? undefined : selectedTemplate?.id,
-        reviewMode: useTrustedRepoPanes ? undefined : selectedTemplate?.defaultReviewMode,
-        panes: useTrustedRepoPanes
+        defaultBranch: resolvedDefaultBranch,
+        squadTemplateId: trustedRepoPanes ? undefined : selectedTemplate?.id,
+        reviewMode: trustedRepoPanes ? undefined : selectedTemplate?.defaultReviewMode,
+        panes: trustedRepoPanes
           ? undefined
           : paneDrafts.map(({ model, ...pane }) => {
               const modelId = pane.adapterId === 'shell' ? '' : model?.trim();
@@ -336,7 +380,7 @@ export function WorkspaceCreatorForm({
         maxReviewRounds: Math.max(1, Math.min(10, Number(maxReviewRounds) || 2)),
         draftWaitMs: DEFAULT_DRAFT_WAIT_MS,
         autoStartPanes,
-        trustRepoConfig: hasUntrustedExecConfig ? trustRepoConfig : undefined,
+        trustRepoConfig: untrustedExec ? trustRepoConfig : undefined,
       });
       onSuccess?.();
     } catch (err) {
