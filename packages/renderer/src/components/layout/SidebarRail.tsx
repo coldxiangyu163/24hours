@@ -78,10 +78,42 @@ function WorkspaceStatusIndicator({ status, label, avatar = false }: {
   );
 }
 
+/**
+ * Concentric status beacon slot aligned to the 15px sidebar icon column.
+ */
+function DaemonStatusBeacon({ isOnline, isWsLive }: { isOnline: boolean; isWsLive: boolean }) {
+  const haloClass = isOnline && isWsLive
+    ? 'bg-emerald-500/[0.13] dark:bg-emerald-400/[0.12]'
+    : isOnline
+      ? 'animate-pulse bg-amber-500/20'
+      : 'bg-rose-500/18';
+  const dotClass = isOnline && isWsLive
+    ? 'bg-emerald-600 shadow-[0_0_6px_rgb(16_185_129/0.35)] dark:bg-emerald-400 dark:shadow-[0_0_8px_rgb(52_211_153/0.45)]'
+    : isOnline
+      ? 'bg-amber-600 dark:bg-amber-400'
+      : 'bg-rose-600 dark:bg-rose-400';
+
+  return (
+    <span aria-hidden="true" className="relative flex size-[15px] shrink-0 items-center justify-center">
+      <span className={`size-[13px] rounded-full ${haloClass}`} />
+      <span data-testid="daemon-status-dot" className={`absolute size-[6px] rounded-full ${dotClass}`} />
+    </span>
+  );
+}
+
 const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
 
 const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
   'size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
+
+const SIDEBAR_FOOTER_ITEM_BASE =
+  'group focus-ring-inset relative w-full cursor-pointer items-center rounded-md text-xs font-medium transition-colors';
+const SIDEBAR_FOOTER_EXPANDED_CLASS =
+  `${SIDEBAR_FOOTER_ITEM_BASE} flex min-h-11 justify-between gap-2.5 px-2 md:min-h-8 md:pointer-coarse:min-h-11`;
+const SIDEBAR_FOOTER_COLLAPSED_CLASS =
+  `${SIDEBAR_FOOTER_ITEM_BASE} flex h-11 justify-center px-0 md:h-8 md:pointer-coarse:h-11`;
+const SIDEBAR_FOOTER_ACTIVE_SURFACE =
+  'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]';
 
 const WORKSPACE_AVATAR_TONES = [
   'bg-emerald-500/[0.12] text-emerald-800 dark:text-emerald-300 border-emerald-500/20',
@@ -376,6 +408,16 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
   const showDaemonStatus = !isDefaultLocalDaemonUrl(daemonUrl) || !isOnline || !isWsLive;
+  const daemonTooltip = t('shell.daemonTooltip', {
+    url: daemonUrl,
+    httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
+    wsStatus:
+      wsStatus === 'connected'
+        ? t('settings.daemon.wsConnected')
+        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+          ? t('settings.daemon.wsReconnecting')
+          : t('settings.daemon.wsDisconnected'),
+  });
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
@@ -1220,158 +1262,169 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         </section>
 
         <div
-          className={`shrink-0 space-y-0.5 border-t border-[var(--border-subtle)] ${
-            effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
+          data-testid="sidebar-footer"
+          className={`sidebar-footer-dock shrink-0 ${
+            effectiveCollapsed ? 'px-1.5 pb-2 pt-1.5' : 'px-2 pb-2 pt-1.5'
           }`}
         >
-          {/* Desktop expand toggle when rail is collapsed */}
-          {effectiveCollapsed && (
+          <div
+            aria-hidden="true"
+            className={`mb-1.5 h-px bg-[var(--border-subtle)] ${effectiveCollapsed ? 'mx-1.5' : 'mx-2'}`}
+          />
+
+          <div className="space-y-0.5">
+            {/* Desktop expand toggle when rail is collapsed */}
+            {effectiveCollapsed && (
+              <button
+                type="button"
+                onClick={toggleRailCollapsed}
+                className="focus-ring-inset hidden h-11 w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:flex md:h-8 md:pointer-coarse:h-11"
+                title={t('shell.expandSidebar')}
+                aria-label={t('shell.expandSidebar')}
+              >
+                <PanelLeftOpen className="size-[15px]" strokeWidth={1.6} />
+              </button>
+            )}
+
+            {/* 24h Patrols */}
             <button
               type="button"
-              onClick={toggleRailCollapsed}
-              className="hidden w-full items-center justify-center rounded-md py-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:flex"
-              title={t('shell.expandSidebar')}
-              aria-label={t('shell.expandSidebar')}
-            >
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            </button>
-          )}
-
-          {/* 24h Patrols */}
-          <button
-            type="button"
-            data-testid="nav-patrols"
-            onClick={() => {
-              setActiveView('patrols');
-              closeDrawer();
-            }}
-            title={t('nav.patrols')}
-            className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between gap-1.5 px-2'
-            } ${
-              activeView === 'patrols'
-                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {activeView === 'patrols' && !effectiveCollapsed && (
-              <span
-                aria-hidden="true"
-                className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-              />
-            )}
-            <div className="flex min-w-0 items-center gap-2">
-              <Radar
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  activeView === 'patrols'
-                    ? 'text-[var(--text-primary)]'
-                    : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-                }`}
-              />
-              {!effectiveCollapsed && <span className="truncate">{t('nav.patrols')}</span>}
-            </div>
-            {!effectiveCollapsed && enabledPatrolCount > 0 && (
-              <span
-                title={t('shell.activePatrolsCount', { count: enabledPatrolCount })}
-                className="font-mono-code tabular-nums inline-flex min-w-[16px] shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] px-1 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]"
-              >
-                {enabledPatrolCount}
-              </span>
-            )}
-          </button>
-
-          {/* Alerts trigger */}
-          <button
-            type="button"
-            data-testid="alerts-button"
-            aria-haspopup="dialog"
-            aria-expanded={alertsPopoverOpen}
-            onClick={() => {
-              setAlertsPopoverOpen(!alertsPopoverOpen);
-              closeDrawer();
-            }}
-            className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between px-2'
-            } ${
-              alertsPopoverOpen
-                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                : unackedAlertCount > 0
-                  ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+              data-testid="nav-patrols"
+              aria-current={activeView === 'patrols' ? 'page' : undefined}
+              onClick={() => {
+                setActiveView('patrols');
+                closeDrawer();
+              }}
+              title={t('nav.patrols')}
+              className={`${
+                effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
+              } ${
+                activeView === 'patrols'
+                  ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-            }`}
-            title={t('shell.alertsAndEscalations')}
-          >
-            <div className="flex items-center gap-2">
-              <Bell
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  unackedAlertCount > 0
-                    ? 'text-amber-500'
-                    : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-                }`}
-              />
-              {!effectiveCollapsed && <span>{t('shell.alerts')}</span>}
-            </div>
-            {unackedAlertCount > 0 &&
-              (effectiveCollapsed ? (
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Radar
+                  className={`size-[15px] shrink-0 ${
+                    activeView === 'patrols'
+                      ? 'text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                  }`}
+                  strokeWidth={1.6}
+                />
+                {!effectiveCollapsed && <span className="truncate">{t('nav.patrols')}</span>}
+              </div>
+              {!effectiveCollapsed && enabledPatrolCount > 0 && (
                 <span
-                  data-testid="alerts-count"
-                  className="font-mono-code tabular-nums absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[0.5625rem] font-semibold leading-none text-amber-800 ring-1 ring-inset ring-amber-500/40 dark:bg-amber-500/22 dark:text-amber-300"
+                  data-testid="patrols-count"
+                  title={t('shell.activePatrolsCount', { count: enabledPatrolCount })}
+                  className="font-mono-code tabular-nums inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[5px] bg-[var(--text-primary)]/[0.045] px-1.5 text-[0.625rem] font-medium leading-none text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
                 >
-                  {unackedAlertCount}
+                  {enabledPatrolCount}
                 </span>
-              ) : (
-                <span
-                  data-testid="alerts-count"
-                  className="font-mono-code tabular-nums inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500/18 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-none text-amber-800 ring-1 ring-inset ring-amber-500/35 dark:bg-amber-500/20 dark:text-amber-300"
-                >
-                  {unackedAlertCount}
-                </span>
-              ))}
-          </button>
+              )}
+            </button>
 
-          {/* Settings */}
-          <button
-            type="button"
-            data-testid="nav-settings"
-            onClick={() => {
-              setActiveView('settings');
-              closeDrawer();
-            }}
-            title={`${t('nav.settings')} (${modKey},)`}
-            className={`group relative flex w-full items-center rounded-md py-1.5 text-xs font-medium transition ${
-              effectiveCollapsed ? 'justify-center px-0' : 'justify-between gap-1.5 px-2'
-            } ${
-              activeView === 'settings'
-                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {activeView === 'settings' && !effectiveCollapsed && (
-              <span
-                aria-hidden="true"
-                className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-              />
-            )}
-            <div className="flex min-w-0 items-center gap-2">
-              <Settings
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  activeView === 'settings'
-                    ? 'text-[var(--text-primary)]'
-                    : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-                }`}
-              />
-              {!effectiveCollapsed && <span className="text-left leading-tight wrap-anywhere">{t('nav.settings')}</span>}
-            </div>
-            {!effectiveCollapsed && (
-              <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
-                {modKey},
-              </span>
-            )}
-          </button>
+            {/* Alerts trigger */}
+            <button
+              type="button"
+              data-testid="alerts-button"
+              aria-haspopup="dialog"
+              aria-expanded={alertsPopoverOpen}
+              onClick={() => {
+                setAlertsPopoverOpen(!alertsPopoverOpen);
+                closeDrawer();
+              }}
+              className={`${
+                effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
+              } ${
+                alertsPopoverOpen
+                  ? SIDEBAR_FOOTER_ACTIVE_SURFACE
+                  : unackedAlertCount > 0
+                    ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/70'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
+              }`}
+              title={t('shell.alertsAndEscalations')}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Bell
+                  className={`size-[15px] shrink-0 ${
+                    unackedAlertCount > 0
+                      ? 'text-amber-600/85 dark:text-amber-300/85'
+                      : alertsPopoverOpen
+                        ? 'text-[var(--accent-fg)]'
+                        : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                  }`}
+                  strokeWidth={1.6}
+                />
+                {!effectiveCollapsed && <span className="truncate">{t('shell.alerts')}</span>}
+              </div>
+              {unackedAlertCount > 0 &&
+                (effectiveCollapsed ? (
+                  <span
+                    data-testid="alerts-count"
+                    className="font-mono-code tabular-nums absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-[5px] bg-amber-500/18 px-1 text-[0.5625rem] font-semibold leading-none text-amber-800 shadow-[inset_0_0_0_1px_rgb(245_158_11/0.28)] dark:bg-amber-300/18 dark:text-amber-200 dark:shadow-[inset_0_0_0_1px_rgb(252_211_77/0.24)]"
+                  >
+                    {unackedAlertCount}
+                  </span>
+                ) : (
+                  <span
+                    data-testid="alerts-count"
+                    className="font-mono-code tabular-nums inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[5px] bg-amber-500/12 px-1.5 text-[0.625rem] font-semibold leading-none text-amber-800 shadow-[inset_0_0_0_1px_rgb(245_158_11/0.22)] dark:bg-amber-300/[0.11] dark:text-amber-200 dark:shadow-[inset_0_0_0_1px_rgb(252_211_77/0.20)]"
+                  >
+                    {unackedAlertCount}
+                  </span>
+                ))}
+            </button>
+
+            {/* Settings */}
+            <button
+              type="button"
+              data-testid="nav-settings"
+              aria-current={activeView === 'settings' ? 'page' : undefined}
+              onClick={() => {
+                setActiveView('settings');
+                closeDrawer();
+              }}
+              title={`${t('nav.settings')} (${modKey},)`}
+              className={`${
+                effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
+              } ${
+                activeView === 'settings'
+                  ? SIDEBAR_FOOTER_ACTIVE_SURFACE
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Settings
+                  className={`size-[15px] shrink-0 ${
+                    activeView === 'settings'
+                      ? 'text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                  }`}
+                  strokeWidth={1.6}
+                />
+                {!effectiveCollapsed && <span className="text-left leading-tight wrap-anywhere">{t('nav.settings')}</span>}
+              </div>
+              {!effectiveCollapsed && (
+                <kbd className="font-mono-code tabular-nums inline-flex h-[18px] shrink-0 items-center justify-center gap-[2px] rounded-[5px] bg-[var(--text-primary)]/[0.04] px-1.5 text-[0.625rem] font-medium leading-none text-[var(--text-faint)] shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors group-hover:bg-[var(--text-primary)]/[0.06] group-hover:text-[var(--text-muted)]">
+                  {isMac ? (
+                    <>
+                      <span>⌘</span>
+                      <span>,</span>
+                    </>
+                  ) : (
+                    `${modKey},`
+                  )}
+                </kbd>
+              )}
+            </button>
+          </div>
 
           {/* Daemon status (silent when healthy & local default) and theme chooser */}
           {effectiveCollapsed ? (
-            <>
+            <div className="mt-2 space-y-0.5">
               <SidebarThemeMenu collapsed />
               {showDaemonStatus && (
                 <button
@@ -1381,33 +1434,15 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     openSettingsTab('daemon');
                     closeDrawer();
                   }}
-                  className="flex w-full items-center justify-center rounded-md py-1.5 transition hover:bg-[var(--bg-elevated)]"
-                  title={t('shell.daemonTooltip', {
-                    url: daemonUrl,
-                    httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
-                    wsStatus:
-                      wsStatus === 'connected'
-                        ? t('settings.daemon.wsConnected')
-                        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
-                          ? t('settings.daemon.wsReconnecting')
-                          : t('settings.daemon.wsDisconnected'),
-                  })}
+                  className="focus-ring-inset flex h-11 w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)]/70 md:h-8 md:pointer-coarse:h-11"
+                  title={daemonTooltip}
                 >
-                  <span
-                    data-testid="daemon-status-dot"
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isOnline && isWsLive
-                        ? 'bg-emerald-500'
-                        : isOnline
-                          ? 'bg-amber-500 animate-pulse'
-                          : 'bg-rose-500'
-                    }`}
-                  />
+                  <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
                 </button>
               )}
-            </>
+            </div>
           ) : (
-            <div className={`flex items-center gap-1 pt-0.5 ${showDaemonStatus ? 'justify-between' : 'justify-end'}`}>
+            <div className="mt-2 flex min-w-0 items-center justify-between gap-1">
               {showDaemonStatus && (
                 <button
                   type="button"
@@ -1416,30 +1451,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     openSettingsTab('daemon');
                     closeDrawer();
                   }}
-                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-[0.6875rem] transition hover:bg-[var(--bg-elevated)]"
-                  title={t('shell.daemonTooltip', {
-                    url: daemonUrl,
-                    httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
-                    wsStatus:
-                      wsStatus === 'connected'
-                        ? t('settings.daemon.wsConnected')
-                        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
-                          ? t('settings.daemon.wsReconnecting')
-                          : t('settings.daemon.wsDisconnected'),
-                  })}
+                  className="focus-ring-inset flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2 text-left text-[0.6875rem] font-medium transition-colors hover:bg-[var(--bg-elevated)]/70 md:min-h-8 md:pointer-coarse:min-h-11"
+                  title={daemonTooltip}
                 >
-                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                    <span
-                      data-testid="daemon-status-dot"
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        isOnline && isWsLive
-                          ? 'bg-emerald-500'
-                          : isOnline
-                            ? 'bg-amber-500 animate-pulse'
-                            : 'bg-rose-500'
-                      }`}
-                    />
-                  </span>
+                  <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
                   <span
                     className={`truncate ${
                       isOnline && isWsLive
@@ -1458,7 +1473,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 </button>
               )}
 
-              <SidebarThemeMenu />
+              <SidebarThemeMenu key="sidebar-theme-menu" showLabel={!showDaemonStatus} />
             </div>
           )}
         </div>
