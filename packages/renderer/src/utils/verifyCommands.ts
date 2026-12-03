@@ -41,6 +41,7 @@ export function toVerifyCommandConfigs(
       command: cmd,
       timeoutMs: 120_000,
       optional: false,
+      cwdScope: 'workspace',
     });
   }
   return added;

@@ -286,6 +286,10 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(query('guardrails-recommended-verify-panel')).toBeNull();
     expect(get('guardrails-dirty-bar')).toBeTruthy();
 
+    // Adding a manual row leaves cwdScope undefined while adopted recommendations carry cwdScope: 'workspace'
+    await act(async () => {
+      get<HTMLButtonElement>('add-verify-command').click();
+    });
     await act(async () => {
       get<HTMLButtonElement>('save-guardrails-button').click();
     });
@@ -293,11 +297,15 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
       expect.objectContaining({
         verifyCommands: [
           expect.objectContaining({ command: 'pnpm test' }),
-          expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck', timeoutMs: 120_000 }),
-          expect.objectContaining({ name: 'build', command: 'pnpm build', timeoutMs: 120_000 }),
+          expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck', timeoutMs: 120_000, cwdScope: 'workspace' }),
+          expect.objectContaining({ name: 'build', command: 'pnpm build', timeoutMs: 120_000, cwdScope: 'workspace' }),
+          expect.objectContaining({ command: 'pnpm test' }),
         ],
       }),
     );
+    const submittedVerify = (updateWorkspaceMock.mock.calls[0]?.[0] as { verifyCommands: Array<{ cwdScope?: string }> }).verifyCommands;
+    expect(submittedVerify[0]?.cwdScope).toBeUndefined();
+    expect(submittedVerify[3]?.cwdScope).toBeUndefined();
 
     // Expanding L3 and entering invalid link path shows error indicator even if collapsed manually
     await act(async () => {

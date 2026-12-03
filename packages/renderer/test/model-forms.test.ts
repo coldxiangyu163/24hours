@@ -674,8 +674,8 @@ describe('workspace pane model overrides', () => {
     expect(field<HTMLInputElement>('adopt-recommended-verify-checkbox').checked).toBe(true);
     await click('create-workspace-submit');
     expect(createWorkspace.mock.calls[1][0].verifyCommands).toEqual([
-      expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck', timeoutMs: 120_000 }),
-      expect.objectContaining({ name: 'test', command: 'pnpm test', timeoutMs: 120_000 }),
+      expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck', timeoutMs: 120_000, cwdScope: 'workspace' }),
+      expect.objectContaining({ name: 'test', command: 'pnpm test', timeoutMs: 120_000, cwdScope: 'workspace' }),
     ]);
   });
 });

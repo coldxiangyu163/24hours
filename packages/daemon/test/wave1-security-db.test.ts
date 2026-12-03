@@ -1880,9 +1880,14 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     expect(appInspect.valid).toBe(true);
     expect(appInspect.recommendedVerifyCommands).toEqual(['make test']);
 
-    const verifyCommand = [{ id: 'v-make', name: 'test', command: 'make test', timeoutMs: 30_000 }];
+    const adoptedVerifyCommand = [
+      { id: 'v-make', name: 'test', command: 'make test', timeoutMs: 30_000, cwdScope: 'workspace' as const },
+    ];
+    const legacyRootVerifyCommand = [
+      { id: 'v-legacy-root', name: 'test', command: 'make test', timeoutMs: 30_000 },
+    ];
 
-    // 3. Non-worktree mode (`worktreeEnabled: false`): runs `make test` in packages/app-pkg (NOT root)
+    // 3. Non-worktree mode (`worktreeEnabled: false`) + adopted `cwdScope: 'workspace'`: runs `make test` in packages/app-pkg
     const wsNoWtRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1890,7 +1895,7 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
         name: 'App Subdir (No Worktree)',
         repoPath: appSubdir,
         worktreeEnabled: false,
-        verifyCommands: verifyCommand,
+        verifyCommands: adoptedVerifyCommand,
       }),
     });
     expect(wsNoWtRes.status).toBe(201);
@@ -1911,7 +1916,28 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     expect(vNoWtBody.result.passed).toBe(true);
     expect(vNoWtBody.task.verifiedSha).toBeTruthy();
 
-    // 4. Worktree mode (`worktreeEnabled: true`): provisions worktree and runs `make test` inside mirrored worktree/packages/app-pkg
+    //    Explicit `cwdScope: 'repoRoot'` in non-worktree mode executes against monoRepo root (`Makefile` exit 2)
+    const patchNoWtRootRes = await fetch(`${daemon.url}${API_ROUTES.workspace(wsNoWt.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        verifyCommands: [
+          { id: 'v-explicit-root', name: 'test', command: 'make test', timeoutMs: 30_000, cwdScope: 'repoRoot' },
+        ],
+      }),
+    });
+    expect(patchNoWtRootRes.status).toBe(200);
+    const vNoWtRootRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsNoWt.id, taskNoWt.id)}`, {
+      method: 'POST',
+    });
+    expect(vNoWtRootRes.status).toBe(200);
+    const vNoWtRootBody = (await vNoWtRootRes.json()) as VerifyTaskResponse;
+    expect(vNoWtRootBody.result.passed).toBe(false);
+    expect(vNoWtRootBody.result.steps[0]?.exitCode).toBe(2);
+    expect(vNoWtRootBody.task.verifiedSha).toBeUndefined();
+
+    // 4. Worktree mode (`worktreeEnabled: true`):
+    //    (a) legacy/manual command without cwdScope preserves checkout-root execution (`task.worktreePath`), failing root Makefile & leaving verifiedSha unset
     const wsWtRes = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1919,7 +1945,7 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
         name: 'App Subdir (Worktree)',
         repoPath: appSubdir,
         worktreeEnabled: true,
-        verifyCommands: verifyCommand,
+        verifyCommands: legacyRootVerifyCommand,
       }),
     });
     expect(wsWtRes.status).toBe(201);
@@ -1928,12 +1954,29 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     const ensured = await daemon.gitManager.ensureTaskWorktree(wsWt, taskWt);
     expect(existsSync(ensured.worktreePath)).toBe(true);
 
-    const vWtRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsWt.id, taskWt.id)}`, {
+    const vLegacyRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsWt.id, taskWt.id)}`, {
       method: 'POST',
     });
-    expect(vWtRes.status).toBe(200);
-    const vWtBody = (await vWtRes.json()) as VerifyTaskResponse;
-    expect(vWtBody.result.passed).toBe(true);
-    expect(vWtBody.task.verifiedSha).toBeTruthy();
+    expect(vLegacyRes.status).toBe(200);
+    const vLegacyBody = (await vLegacyRes.json()) as VerifyTaskResponse;
+    expect(vLegacyBody.result.passed).toBe(false);
+    expect(vLegacyBody.result.steps[0]?.exitCode).toBe(2);
+    expect(vLegacyBody.task.verifiedSha).toBeUndefined();
+
+    //    (b) adopted command with `cwdScope: 'workspace'` executes inside mirrored worktree/packages/app-pkg & sets verifiedSha
+    const patchWtRes = await fetch(`${daemon.url}${API_ROUTES.workspace(wsWt.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ verifyCommands: adoptedVerifyCommand }),
+    });
+    expect(patchWtRes.status).toBe(200);
+
+    const vAdoptedRes = await fetch(`${daemon.url}${API_ROUTES.taskVerify(wsWt.id, taskWt.id)}`, {
+      method: 'POST',
+    });
+    expect(vAdoptedRes.status).toBe(200);
+    const vAdoptedBody = (await vAdoptedRes.json()) as VerifyTaskResponse;
+    expect(vAdoptedBody.result.passed).toBe(true);
+    expect(vAdoptedBody.task.verifiedSha).toBeTruthy();
   });
 });

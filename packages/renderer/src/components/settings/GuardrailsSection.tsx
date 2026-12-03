@@ -47,7 +47,8 @@ function areVerifyCommandsEqual(
       left.name !== right.name ||
       left.command !== right.command ||
       Boolean(left.optional) !== Boolean(right.optional) ||
-      left.timeoutMs !== right.timeoutMs
+      left.timeoutMs !== right.timeoutMs ||
+      (left.cwdScope ?? '') !== (right.cwdScope ?? '')
     ) {
       return false;
     }

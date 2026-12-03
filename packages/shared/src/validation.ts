@@ -187,6 +187,13 @@ function validateVerifyCommands(value: unknown, errors: string[]): void {
     if (entry.optional !== undefined && typeof entry.optional !== 'boolean') {
       errors.push(`verifyCommands[${index}].optional must be a boolean.`);
     }
+    if (
+      entry.cwdScope !== undefined &&
+      entry.cwdScope !== 'repoRoot' &&
+      entry.cwdScope !== 'workspace'
+    ) {
+      errors.push(`verifyCommands[${index}].cwdScope must be "repoRoot" or "workspace".`);
+    }
   });
 }
 

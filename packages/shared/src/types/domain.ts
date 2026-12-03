@@ -215,6 +215,13 @@ export interface PaneRuntimeState {
 }
 
 /**
+ * Execution directory scope for a deterministic verification command.
+ * - `'repoRoot'`: repository checkout / worktree root (legacy default when omitted).
+ * - `'workspace'`: the registered `workspace.repoPath` directory (or mirrored subdir in worktree).
+ */
+export type VerifyCommandCwdScope = 'repoRoot' | 'workspace';
+
+/**
  * Optional deterministic verification step run in the task's isolated worktree.
  */
 export interface VerifyCommandConfig {
@@ -223,6 +230,8 @@ export interface VerifyCommandConfig {
   command: string;
   timeoutMs?: number;
   optional?: boolean;
+  /** Execution cwd scope (`'workspace'` for adopted recommendations; omitted preserves checkout-root default). */
+  cwdScope?: VerifyCommandCwdScope;
 }
 
 export interface VerifyStepResult {

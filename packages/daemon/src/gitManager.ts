@@ -2412,28 +2412,68 @@ export class GitManager {
     return worktreeDir;
   }
 
+  private async resolveRepoRootWorkingDirectory(fallbackDir: string): Promise<string> {
+    const realFallback = realpathOrResolve(fallbackDir);
+    if (existsSync(realFallback)) {
+      const topRes = await this.git(realFallback, ['rev-parse', '--show-toplevel']);
+      if (topRes.exitCode === 0 && topRes.stdout.trim()) {
+        const candidate = realpathOrResolve(topRes.stdout.trim());
+        try {
+          if (existsSync(candidate) && statSync(candidate).isDirectory()) {
+            return candidate;
+          }
+        } catch {
+          // Fall back cleanly if top-level stat fails.
+        }
+      }
+    }
+    return fallbackDir;
+  }
+
   /**
-   * Executes optional workspace `verifyCommands` inside the task's worktree (or matching
-   * monorepo subdirectory when `workspace.repoPath` points beneath repo root) with
+   * Executes optional workspace `verifyCommands` inside the task's checkout (or matching
+   * monorepo subdirectory when `cmd.cwdScope === 'workspace'`) with
    * cross-platform process-tree timeout termination and binds the result to `headSha`.
    */
   async verifyTask(
     workspace: WorkspaceConfig,
     task: Task,
   ): Promise<{ result: VerifyRunResult; task: Task }> {
-    const cwd = await this.resolveVerifyWorkingDirectory(workspace, task);
+    const defaultCwd =
+      task.worktreePath && existsSync(task.worktreePath)
+        ? task.worktreePath
+        : resolve(workspace.repoPath);
 
-    if (!(await this.isGitRepo(cwd))) {
-      throw new DaemonHttpError(400, 'NOT_A_GIT_REPO', `Directory is not a Git repository: ${cwd}`);
+    if (!(await this.isGitRepo(defaultCwd))) {
+      throw new DaemonHttpError(
+        400,
+        'NOT_A_GIT_REPO',
+        `Directory is not a Git repository: ${defaultCwd}`,
+      );
     }
 
-    const headSha = await this.getHeadSha(cwd);
+    const headSha = await this.getHeadSha(defaultCwd);
     const startedAt = new Date().toISOString();
     const steps: VerifyStepResult[] = [];
+    let workspaceCwd: string | undefined;
+    let repoRootCwd: string | undefined;
 
     for (const cmd of workspace.verifyCommands) {
+      let stepCwd = defaultCwd;
+      if (cmd.cwdScope === 'workspace') {
+        workspaceCwd ??= await this.resolveVerifyWorkingDirectory(workspace, task);
+        stepCwd = workspaceCwd;
+      } else if (cmd.cwdScope === 'repoRoot') {
+        if (task.worktreePath && existsSync(task.worktreePath)) {
+          stepCwd = defaultCwd;
+        } else {
+          repoRootCwd ??= await this.resolveRepoRootWorkingDirectory(defaultCwd);
+          stepCwd = repoRootCwd;
+        }
+      }
+
       const timeoutMs = cmd.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS;
-      const run = await runShellCommand(cmd.command, { cwd, timeoutMs });
+      const run = await runShellCommand(cmd.command, { cwd: stepCwd, timeoutMs });
       const passed = !run.timedOut && run.exitCode === 0;
       steps.push({
         commandId: cmd.id,

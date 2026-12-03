@@ -1738,4 +1738,29 @@ describe('@24hours/shared contracts', () => {
       parseWsClientMessage(JSON.stringify({ type: 'pty:visibility', paneId: 'p1', active: true, cols: 90, rows: 28 })).ok,
     ).toBe(true);
   });
+
+  it('validates verifyCommands optional cwdScope ("workspace" | "repoRoot") cleanly', () => {
+    const valid = validateCreateWorkspaceRequest({
+      name: 'Mono',
+      repoPath: '/tmp/mono/packages/app',
+      verifyCommands: [
+        { id: 'v1', name: 'sub', command: 'make test', cwdScope: 'workspace' },
+        { id: 'v2', name: 'root', command: 'make lint', cwdScope: 'repoRoot' },
+        { id: 'v3', name: 'legacy', command: 'pnpm test' },
+      ],
+    });
+    expect(valid.ok).toBe(true);
+
+    const invalid = validateCreateWorkspaceRequest({
+      name: 'Mono',
+      repoPath: '/tmp/mono/packages/app',
+      verifyCommands: [
+        { id: 'v1', name: 'bad', command: 'make test', cwdScope: 'subdir' },
+      ],
+    });
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(invalid.errors.join('\n')).toContain('cwdScope');
+    }
+  });
 });
