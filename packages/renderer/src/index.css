@@ -446,8 +446,7 @@ body,
   }
 
   .win-titlebar-header :is(button, input, .h-7):not(
-      [data-testid='topbar-squad-menu'] *,
-      [data-testid='topbar-split-compare-menu'] *
+      [data-testid='topbar-squad-menu'] *
     ) {
     max-height: 32px;
   }

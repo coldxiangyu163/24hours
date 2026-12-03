@@ -395,4 +395,205 @@ describe('sidebar workspace tree', () => {
     expect(item('live-agent-status-alpha-dev').textContent).toBe('Idle');
     expect(host.querySelector('[data-testid="live-agent-duration-alpha-dev"]')).toBeNull();
   });
+
+  it('hides daemon-status when local default daemon is healthy and reveals it on offline, ws disconnect, or remote URL', () => {
+    useAppStore.setState({
+      daemonUrl: 'http://127.0.0.1:24042',
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+      railCollapsed: false,
+    });
+    render();
+    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    expect(item('theme-toggle')).toBeTruthy();
+
+    act(() => useAppStore.setState({ railCollapsed: true }));
+    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    expect(item('theme-toggle')).toBeTruthy();
+
+    // WS reconnecting reveals status
+    act(() => useAppStore.setState({ railCollapsed: false, wsStatus: 'reconnecting' }));
+    expect(item('daemon-status').textContent).toContain('WS reconnecting');
+
+    // Offline reveals status
+    act(() => useAppStore.setState({ health: { ok: false, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 }, wsStatus: 'connected' }));
+    expect(item('daemon-status').textContent).toContain('Daemon offline');
+
+    // Non-default remote URL reveals status even when healthy
+    act(() => useAppStore.setState({
+      daemonUrl: 'http://10.0.0.8:24042',
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+    }));
+    expect(item('daemon-status').textContent).toContain('Daemon live');
+  });
+
+  it('provides fixed-slot 0px-shift workspace quick menu with inline rename, policy navigation, and ConfirmDialog delete', async () => {
+    const promptSpy = vi.fn();
+    vi.stubGlobal('prompt', promptSpy);
+    const openSettingsTab = vi.fn();
+    const renameWorkspace = vi.fn().mockResolvedValue(undefined);
+    const deleteWorkspace = vi.fn().mockResolvedValue(undefined);
+    const navigateToWorkspace = vi.fn(async (_wsId: string | undefined, navigate: () => void) => {
+      navigate();
+    });
+    useAppStore.setState({
+      openSettingsTab,
+      renameWorkspace,
+      deleteWorkspace,
+      navigateToWorkspace,
+    });
+
+    render();
+
+    // Menu trigger reserves fixed width slot & reveals by opacity only (0px text jump)
+    const triggerA = item('sidebar-workspace-menu-trigger-alpha');
+    expect(triggerA.className).toContain('opacity-0');
+    expect(triggerA.className).toContain('group-hover/ws:opacity-100');
+    expect(triggerA.className).toContain('group-focus-within/ws:opacity-100');
+    expect(triggerA.className).toContain('pointer-coarse:opacity-100');
+    expect(triggerA.className).not.toMatch(/\bmax-w-0\b|\bw-0\b/);
+
+    // 1. Inline rename (never window.prompt)
+    click('sidebar-workspace-menu-trigger-alpha');
+    expect(item('sidebar-workspace-menu-alpha').getAttribute('role')).toBe('menu');
+    click('sidebar-workspace-menu-rename-alpha');
+    expect(promptSpy).not.toHaveBeenCalled();
+
+    const renameInput = item('sidebar-workspace-rename-input-alpha') as HTMLInputElement;
+    expect(document.activeElement).toBe(renameInput);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(renameInput, 'Alpha Renamed');
+      renameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      item('sidebar-workspace-rename-save-alpha').click();
+      await Promise.resolve();
+    });
+    expect(renameWorkspace).toHaveBeenCalledExactlyOnceWith('alpha', 'Alpha Renamed');
+
+    // 2. Open Guardrails & Policy (both active and inactive workspace)
+    click('sidebar-workspace-menu-trigger-alpha');
+    await act(async () => {
+      item('sidebar-workspace-menu-policy-alpha').click();
+      await Promise.resolve();
+    });
+    expect(openSettingsTab).toHaveBeenCalledWith('policy');
+
+    openSettingsTab.mockClear();
+    click('sidebar-workspace-menu-trigger-beta');
+    await act(async () => {
+      item('sidebar-workspace-menu-policy-beta').click();
+      await Promise.resolve();
+    });
+    expect(navigateToWorkspace).toHaveBeenCalledWith('beta', expect.any(Function));
+    expect(openSettingsTab).toHaveBeenCalledWith('policy');
+
+    // 3. Delete workspace via ConfirmDialog
+    click('sidebar-workspace-menu-trigger-gamma');
+    click('sidebar-workspace-menu-delete-gamma');
+    const dialog = item('confirm-dialog');
+    expect(dialog.textContent).toContain('Gamma');
+    await act(async () => {
+      item('confirm-dialog-confirm').click();
+      await Promise.resolve();
+    });
+    expect(deleteWorkspace).toHaveBeenCalledExactlyOnceWith('gamma');
+  });
+
+  it('supports keyboard ArrowDown/Enter opening, rAF first-item focus, drawer Tab looping & Escape restoration in mobile drawer', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const flushRaf = () =>
+      act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      });
+    const sendKey = (target: EventTarget, key: string, init: KeyboardEventInit = {}) => {
+      let evt!: KeyboardEvent;
+      act(() => {
+        evt = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+        target.dispatchEvent(evt);
+      });
+      return evt;
+    };
+
+    render(true);
+    const triggerAlpha = item('sidebar-workspace-menu-trigger-alpha');
+    act(() => triggerAlpha.focus());
+
+    // Opening via ArrowDown reveals menu and focuses first menuitem (Rename)
+    sendKey(triggerAlpha, 'ArrowDown');
+    await flushRaf();
+    const renameBtn = item('sidebar-workspace-menu-rename-alpha');
+    const policyBtn = item('sidebar-workspace-menu-policy-alpha');
+    const deleteBtn = item('sidebar-workspace-menu-delete-alpha');
+    expect(document.activeElement).toBe(renameBtn);
+
+    // ArrowDown / ArrowUp / Home / End navigate menu items cleanly
+    sendKey(renameBtn, 'ArrowDown');
+    expect(document.activeElement).toBe(policyBtn);
+    sendKey(policyBtn, 'ArrowDown');
+    expect(document.activeElement).toBe(deleteBtn);
+    sendKey(deleteBtn, 'ArrowDown');
+    expect(document.activeElement).toBe(renameBtn);
+    sendKey(renameBtn, 'ArrowUp');
+    expect(document.activeElement).toBe(deleteBtn);
+    sendKey(deleteBtn, 'Home');
+    expect(document.activeElement).toBe(renameBtn);
+    sendKey(renameBtn, 'End');
+    expect(document.activeElement).toBe(deleteBtn);
+
+    // Unified drawer Tab/Shift+Tab traverses trigger -> Rename -> Policy -> Delete -> next drawer control without leaving drawer
+    act(() => triggerAlpha.focus());
+    sendKey(triggerAlpha, 'Tab');
+    expect(document.activeElement).toBe(renameBtn);
+    sendKey(renameBtn, 'Tab');
+    expect(document.activeElement).toBe(policyBtn);
+    sendKey(policyBtn, 'Tab');
+    expect(document.activeElement).toBe(deleteBtn);
+    sendKey(deleteBtn, 'Tab');
+    expect(item('sidebar-rail').contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(deleteBtn);
+    // Shift+Tab from Rename steps cleanly back to trigger inside drawer
+    act(() => renameBtn.focus());
+    sendKey(renameBtn, 'Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(triggerAlpha);
+
+    // Escape closes menu without propagating to close drawer and restores focus to trigger
+    const drawerKeySpy = vi.fn();
+    item('sidebar-rail').parentElement?.addEventListener('keydown', drawerKeySpy);
+    act(() => policyBtn.focus());
+    const escEvt = sendKey(policyBtn, 'Escape');
+    expect(escEvt.defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-testid="sidebar-workspace-menu-alpha"]')).toBeNull();
+    expect(document.activeElement).toBe(triggerAlpha);
+    expect(drawerKeySpy).not.toHaveBeenCalled();
+
+    // Clicking (Enter) trigger also opens menu and focuses first menuitem via rAF
+    click('sidebar-workspace-menu-trigger-alpha');
+    await flushRaf();
+    expect(document.activeElement).toBe(item('sidebar-workspace-menu-rename-alpha'));
+
+    // Tabbing from sidebar-brand-button skips hidden desktop collapse button (`hidden md:inline-flex`) and visits full loop
+    const brandBtn = item('sidebar-brand-button');
+    const collapseBtn = item('sidebar-collapse-button');
+    expect(collapseBtn.classList.contains('hidden')).toBe(true);
+    act(() => brandBtn.focus());
+    const visited: Element[] = [];
+    for (let step = 0; step < 30; step += 1) {
+      sendKey(document.activeElement!, 'Tab');
+      const active = document.activeElement!;
+      expect(active).not.toBe(collapseBtn);
+      if (visited.includes(active)) break;
+      visited.push(active);
+    }
+    expect(visited).toContain(item('mobile-nav-close'));
+    expect(visited).toContain(item('sidebar-workspace-menu-rename-alpha'));
+    expect(visited).toContain(item('sidebar-workspace-menu-policy-alpha'));
+    expect(visited).toContain(item('sidebar-workspace-menu-delete-alpha'));
+    expect(visited).toContain(brandBtn);
+  });
 });

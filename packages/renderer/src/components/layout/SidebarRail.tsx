@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   Bell,
+  Check,
   ChevronRight,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Radar,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -19,7 +24,7 @@ import {
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
+import { isDefaultLocalDaemonUrl, useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
 import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import {
   getWindowControlsOverlay,
@@ -27,6 +32,7 @@ import {
   isWindowsElectronDesktop,
   resolveWindowTitleBarLayout,
 } from '../../utils/windowChrome';
+import { ConfirmDialog } from './ConfirmDialog';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
 
 interface SidebarRailProps {
@@ -176,15 +182,74 @@ function loadWorkspaceExpansion(): Record<string, boolean> {
   return {};
 }
 
-function wrapDrawerTab(event: KeyboardEvent<HTMLElement>) {
-  if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)').matches) return;
-  const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled:not([tabindex="-1"])');
-  const first = buttons[0];
-  const last = buttons[buttons.length - 1];
-  if (document.activeElement === (event.shiftKey ? first : last)) {
-    event.preventDefault();
-    (event.shiftKey ? last : first).focus();
+function isVisibleFocusable(el: HTMLElement, boundary: HTMLElement | null): boolean {
+  const isNarrowViewport =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia) &&
+    !window.matchMedia('(min-width: 48rem)').matches;
+
+  let node: HTMLElement | null = el;
+  while (node) {
+    if (
+      node.hasAttribute('hidden') ||
+      node.hasAttribute('inert') ||
+      node.getAttribute('aria-hidden') === 'true'
+    ) {
+      return false;
+    }
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        return false;
+      }
+    }
+    // In test environments without parsed Tailwind media queries, desktop-only `hidden md:*` buttons are not rendered via CSS.
+    if (isNarrowViewport && node.classList.contains('hidden')) {
+      const hasDesktopReveal = Array.from(node.classList).some((cls) =>
+        /^(md|lg|xl|2xl):(inline-flex|inline-block|inline|flex|block|grid)$/.test(cls),
+      );
+      const hasMobileReveal = Array.from(node.classList).some((cls) =>
+        /^sm:(inline-flex|inline-block|inline|flex|block|grid)$/.test(cls),
+      );
+      if (hasDesktopReveal && !hasMobileReveal) {
+        return false;
+      }
+    }
+    if (node === boundary) break;
+    node = node.parentElement;
   }
+  return true;
+}
+
+function collectDrawerFocusables(
+  drawer: HTMLElement | null,
+  menu: HTMLElement | null,
+  trigger: HTMLButtonElement | null,
+): HTMLElement[] {
+  const drawerItems = drawer
+    ? Array.from(
+        drawer.querySelectorAll<HTMLElement>(
+          'button:enabled:not([tabindex="-1"]), input:enabled:not([tabindex="-1"])',
+        ),
+      ).filter((el) => isVisibleFocusable(el, drawer))
+    : [];
+  const menuItems = menu
+    ? Array.from(
+        menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled:not([tabindex="-1"])'),
+      ).filter((el) => isVisibleFocusable(el, menu))
+    : [];
+  if (menuItems.length === 0) return drawerItems;
+  if (trigger) {
+    const triggerIndex = drawerItems.indexOf(trigger);
+    if (triggerIndex !== -1) {
+      return [
+        ...drawerItems.slice(0, triggerIndex + 1),
+        ...menuItems,
+        ...drawerItems.slice(triggerIndex + 1),
+      ];
+    }
+  }
+  return [...drawerItems, ...menuItems];
 }
 
 export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailProps) {
@@ -202,6 +267,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
+  const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
+  const renameWorkspace = useAppStore((s) => s.renameWorkspace);
+  const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
@@ -219,9 +287,22 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expandedWorkspaces, setExpandedWorkspaces] = useState(loadWorkspaceExpansion);
+  const [workspaceMenuState, setWorkspaceMenuState] = useState<{
+    workspaceId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
+  const [renameWorkspaceDraft, setRenameWorkspaceDraft] = useState('');
+  const [savingWorkspaceRename, setSavingWorkspaceRename] = useState(false);
+  const [pendingDeleteWorkspace, setPendingDeleteWorkspace] = useState<WorkspaceConfig | null>(null);
+  const [deletingWorkspace, setDeletingWorkspace] = useState(false);
   const lastSavedExpansion = useRef(expandedWorkspaces);
   const drawerRef = useRef<HTMLElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const workspaceMenuRef = useRef<HTMLDivElement>(null);
+  const workspaceMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const workspaceRenameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!mobileOpen || window.matchMedia?.('(min-width: 48rem)').matches) return;
@@ -290,6 +371,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
+  const showDaemonStatus = !isDefaultLocalDaemonUrl(daemonUrl) || !isOnline || !isWsLive;
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
@@ -332,6 +414,229 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
     onCloseMobile?.();
   };
 
+  useEffect(() => {
+    if (!workspaceMenuState) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const firstItem = workspaceMenuRef.current?.querySelector<HTMLButtonElement>(
+        '[role="menuitem"]:enabled:not([tabindex="-1"])',
+      );
+      firstItem?.focus();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [workspaceMenuState]);
+
+  const handleDrawerOrMenuTab = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)')?.matches) return;
+    const focusables = collectDrawerFocusables(
+      drawerRef.current,
+      workspaceMenuState ? workspaceMenuRef.current : null,
+      workspaceMenuTriggerRef.current,
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    if (workspaceMenuState) {
+      event.preventDefault();
+      const currentIdx = focusables.indexOf(document.activeElement as HTMLElement);
+      const nextIdx =
+        currentIdx === -1
+          ? event.shiftKey
+            ? focusables.length - 1
+            : 0
+          : (currentIdx + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
+      focusables[nextIdx]?.focus();
+      return;
+    }
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
+
+  const openWorkspaceMenuForTrigger = (
+    workspaceId: string,
+    triggerEl: HTMLButtonElement,
+    toggleIfOpen = true,
+  ) => {
+    const rect = triggerEl.getBoundingClientRect();
+    const menuHeightEstimate = 124;
+    const menuWidth = 192;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const top =
+      rect.bottom + 4 + menuHeightEstimate > viewportH
+        ? Math.max(8, rect.top - menuHeightEstimate - 4)
+        : rect.bottom + 4;
+    const left = Math.max(8, Math.min(rect.left, viewportW - menuWidth - 8));
+    workspaceMenuTriggerRef.current = triggerEl;
+    setWorkspaceMenuState((prev) =>
+      toggleIfOpen && prev?.workspaceId === workspaceId
+        ? null
+        : { workspaceId, top, left },
+    );
+  };
+
+  const handleWorkspaceMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setWorkspaceMenuState(null);
+      workspaceMenuTriggerRef.current?.focus();
+      return;
+    }
+    if (event.key === 'Tab') {
+      if (mobileOpen && !window.matchMedia?.('(min-width: 48rem)')?.matches) {
+        handleDrawerOrMenuTab(event);
+        return;
+      }
+      const items = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'),
+      );
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if ((event.shiftKey && idx <= 0) || (!event.shiftKey && idx >= items.length - 1)) {
+        setWorkspaceMenuState(null);
+        workspaceMenuTriggerRef.current?.focus();
+      }
+      return;
+    }
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'),
+    );
+    if (items.length === 0) return;
+    event.preventDefault();
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowDown'
+            ? (index + 1) % items.length
+            : (index - 1 + items.length) % items.length;
+    items[nextIndex]?.focus();
+  };
+
+  useEffect(() => {
+    if (renamingWorkspaceId) {
+      workspaceRenameInputRef.current?.focus();
+      workspaceRenameInputRef.current?.select();
+    }
+  }, [renamingWorkspaceId]);
+
+  useEffect(() => {
+    if (effectiveCollapsed) {
+      setWorkspaceMenuState(null);
+      setRenamingWorkspaceId(null);
+    }
+  }, [effectiveCollapsed]);
+
+  useEffect(() => {
+    if (!workspaceMenuState) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        (workspaceMenuRef.current && target && workspaceMenuRef.current.contains(target)) ||
+        (workspaceMenuTriggerRef.current && target && workspaceMenuTriggerRef.current.contains(target))
+      ) {
+        return;
+      }
+      setWorkspaceMenuState(null);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setWorkspaceMenuState(null);
+        workspaceMenuTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [workspaceMenuState]);
+
+  const startWorkspaceRename = (ws: WorkspaceConfig) => {
+    setWorkspaceMenuState(null);
+    setRenamingWorkspaceId(ws.id);
+    setRenameWorkspaceDraft(ws.name);
+  };
+
+  const cancelWorkspaceRename = () => {
+    setRenamingWorkspaceId(null);
+    setRenameWorkspaceDraft('');
+  };
+
+  const commitWorkspaceRename = async (ws: WorkspaceConfig) => {
+    const trimmed = renameWorkspaceDraft.trim();
+    if (!trimmed || trimmed === ws.name) {
+      cancelWorkspaceRename();
+      return;
+    }
+    setSavingWorkspaceRename(true);
+    try {
+      await renameWorkspace(ws.id, trimmed);
+      cancelWorkspaceRename();
+    } finally {
+      setSavingWorkspaceRename(false);
+    }
+  };
+
+  const handleOpenWorkspacePolicy = async (workspaceId: string) => {
+    setWorkspaceMenuState(null);
+    closeDrawer();
+    if (workspaceId === activeWorkspaceId && activeWorkspace?.id === workspaceId) {
+      openSettingsTab('policy');
+      return;
+    }
+    await navigateToWorkspace(workspaceId, () => {
+      openSettingsTab('policy');
+    });
+  };
+
+  const handleConfirmDeleteWorkspace = async () => {
+    if (!pendingDeleteWorkspace) return;
+    setDeletingWorkspace(true);
+    try {
+      if (renamingWorkspaceId === pendingDeleteWorkspace.id) {
+        cancelWorkspaceRename();
+      }
+      await deleteWorkspace(pendingDeleteWorkspace.id);
+      setPendingDeleteWorkspace(null);
+    } finally {
+      setDeletingWorkspace(false);
+    }
+  };
+
+  const pendingDeleteRunningCount = pendingDeleteWorkspace
+    ? pendingDeleteWorkspace.id === displayedWorkspaceId
+      ? panes.filter((pane) => pane.status !== 'exited').length
+      : (workspaceSummaries[pendingDeleteWorkspace.id]?.runningPaneCount ?? 0)
+    : 0;
+  const pendingDeleteDescription = pendingDeleteWorkspace
+    ? `${
+        pendingDeleteRunningCount > 0
+          ? t('settings.workspaces.deleteDialogRunningWarning', {
+              count: pendingDeleteRunningCount,
+            })
+          : ''
+      }${t('settings.workspaces.deleteDialogDesc', { name: pendingDeleteWorkspace.name })}`
+    : '';
+  const activeMenuWorkspace =
+    !effectiveCollapsed && workspaceMenuState
+      ? effectiveWorkspaces.find((ws) => ws.id === workspaceMenuState.workspaceId)
+      : undefined;
+
   return (
     <>
       {mobileOpen && (
@@ -348,7 +653,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
         aria-modal={mobileOpen || undefined}
         aria-label={mobileOpen ? t('shell.primaryNav') : undefined}
         data-testid="sidebar-rail"
-        onKeyDown={mobileOpen ? wrapDrawerTab : undefined}
+        onKeyDown={mobileOpen ? handleDrawerOrMenuTab : undefined}
         className={`${
           mobileOpen
             ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
@@ -497,10 +802,17 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             </div>
           )}
 
-          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain">
+          <div
+            onScroll={() => {
+              if (workspaceMenuState) setWorkspaceMenuState(null);
+            }}
+            className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain"
+          >
             {workspaceGroups.map(({ workspace: ws, agents }, idx) => {
               const isSelected = ws.id === displayedWorkspaceId;
               const isExpanded = isWorkspaceExpanded(ws.id, selectedWorkspaceId, expandedWorkspaces);
+              const isRenaming = !effectiveCollapsed && renamingWorkspaceId === ws.id;
+              const isMenuOpen = !effectiveCollapsed && workspaceMenuState?.workspaceId === ws.id;
               const summary = workspaceSummaries[ws.id];
               const readyCount = isSelected ? activeReadyCount : (summary?.readyTaskCount ?? 0);
               const runningPanes = !isSelected && summary && !summary.panes
@@ -529,7 +841,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
               return (
                 <div key={ws.id}>
-                  <div className="flex items-stretch gap-0.5">
+                  <div className="group/ws flex items-stretch gap-0.5">
                     {!effectiveCollapsed && (
                       <button
                         type="button"
@@ -548,81 +860,160 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      data-testid={`workspace-option-${ws.id}`}
-                      aria-current={isSelected || undefined}
-                      aria-label={workspaceLabel}
-                      title={tooltip}
-                      onClick={() => {
-                        closeDrawer();
-                        if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
-                          if (activeView === 'settings' || activeView === 'patrols') {
-                            setActiveView('panes');
-                          }
-                        } else {
-                          void selectWorkspace(ws.id);
-                        }
-                      }}
-                      className={`relative flex min-w-0 flex-1 items-center rounded-md text-left transition ${
-                        effectiveCollapsed
-                          ? 'justify-center p-1'
-                          : 'min-h-11 justify-between gap-1.5 px-2 py-1.5 md:min-h-8 md:pointer-coarse:min-h-11'
-                      } ${
-                        isSelected
-                          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {isSelected && !effectiveCollapsed && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
+                    {isRenaming ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void commitWorkspaceRename(ws);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-1.5 py-1"
+                      >
+                        <input
+                          ref={workspaceRenameInputRef}
+                          type="text"
+                          data-testid={`sidebar-workspace-rename-input-${ws.id}`}
+                          aria-label={t('settings.workspaces.renameInputAria', { name: ws.name })}
+                          value={renameWorkspaceDraft}
+                          disabled={savingWorkspaceRename}
+                          onChange={(e) => setRenameWorkspaceDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelWorkspaceRename();
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                         />
-                      )}
-
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className={`relative flex size-5 shrink-0 items-center justify-center rounded-[5px] border text-[0.65625rem] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
-                            isSelected && effectiveCollapsed
-                              ? 'ring-1 ring-[var(--accent-fg)] ring-offset-1 ring-offset-[var(--bg-rail)]'
-                              : ''
+                        <button
+                          type="submit"
+                          data-testid={`sidebar-workspace-rename-save-${ws.id}`}
+                          disabled={savingWorkspaceRename || !renameWorkspaceDraft.trim()}
+                          aria-label={t('settings.workspaces.saveRename')}
+                          title={t('settings.workspaces.saveRename')}
+                          className="focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded text-emerald-600 transition hover:bg-emerald-500/12 disabled:opacity-40 dark:text-emerald-400"
+                        >
+                          <Check className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`sidebar-workspace-rename-cancel-${ws.id}`}
+                          disabled={savingWorkspaceRename}
+                          onClick={cancelWorkspaceRename}
+                          aria-label={t('settings.workspaces.cancelRename')}
+                          title={t('settings.workspaces.cancelRename')}
+                          className="focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`workspace-option-${ws.id}`}
+                          aria-current={isSelected || undefined}
+                          aria-label={workspaceLabel}
+                          title={tooltip}
+                          onClick={() => {
+                            closeDrawer();
+                            if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
+                              if (activeView === 'settings' || activeView === 'patrols') {
+                                setActiveView('panes');
+                              }
+                            } else {
+                              void selectWorkspace(ws.id);
+                            }
+                          }}
+                          className={`relative flex min-w-0 flex-1 items-center rounded-md text-left transition ${
+                            effectiveCollapsed
+                              ? 'justify-center p-1'
+                              : 'min-h-11 justify-between gap-1.5 px-2 py-1.5 md:min-h-8 md:pointer-coarse:min-h-11'
+                          } ${
+                            isSelected
+                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
                           }`}
                         >
-                          {getWorkspaceInitial(ws.name)}
-                          {effectiveCollapsed && (aggregate || readyCount > 0) && (
-                            <WorkspaceStatusIndicator
-                              status={aggregate?.status ?? 'ready'}
-                              label={aggregate?.label ?? readyLabel}
-                              avatar
+                          {isSelected && !effectiveCollapsed && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
                             />
                           )}
-                        </span>
+
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className={`relative flex size-5 shrink-0 items-center justify-center rounded-[5px] border text-[0.65625rem] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
+                                isSelected && effectiveCollapsed
+                                  ? 'ring-1 ring-[var(--accent-fg)] ring-offset-1 ring-offset-[var(--bg-rail)]'
+                                  : ''
+                              }`}
+                            >
+                              {getWorkspaceInitial(ws.name)}
+                              {effectiveCollapsed && (aggregate || readyCount > 0) && (
+                                <WorkspaceStatusIndicator
+                                  status={aggregate?.status ?? 'ready'}
+                                  label={aggregate?.label ?? readyLabel}
+                                  avatar
+                                />
+                              )}
+                            </span>
+
+                            {!effectiveCollapsed && (
+                              <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
+                            )}
+                          </span>
+
+                          {!effectiveCollapsed && (
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
+                              {agents.length > 0 && (
+                                <span title={runningLabel} className="font-mono-code tabular-nums text-[0.625rem] text-[var(--text-muted)]">
+                                  {runningPanes}/{agents.length}
+                                </span>
+                              )}
+                              {readyCount > 0 && (
+                                <span
+                                  title={readyLabel}
+                                  className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-[var(--text-primary)]"
+                                >
+                                  {readyCount}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </button>
 
                         {!effectiveCollapsed && (
-                          <span className="truncate text-xs font-medium leading-tight">{ws.name}</span>
+                          <button
+                            type="button"
+                            data-testid={`sidebar-workspace-menu-trigger-${ws.id}`}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            aria-label={t('shell.workspaceActionsAria', workspaceParams)}
+                            title={t('shell.workspaceActionsTitle')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openWorkspaceMenuForTrigger(ws.id, e.currentTarget, true);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
+                              }
+                            }}
+                            className={`focus-ring flex w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:w-6 pointer-coarse:min-w-11 pointer-coarse:opacity-100 ${
+                              isMenuOpen
+                                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] opacity-100'
+                                : 'opacity-0 group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 focus-visible:opacity-100'
+                            }`}
+                          >
+                            <MoreHorizontal aria-hidden="true" className="size-3.5" />
+                          </button>
                         )}
-                      </span>
-
-                      {!effectiveCollapsed && (
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
-                          {agents.length > 0 && (
-                            <span title={runningLabel} className="font-mono-code tabular-nums text-[0.625rem] text-[var(--text-muted)]">
-                              {runningPanes}/{agents.length}
-                            </span>
-                          )}
-                          {readyCount > 0 && (
-                            <span
-                              title={readyLabel}
-                              className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-[var(--text-primary)]"
-                            >
-                              {readyCount}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                    </button>
+                      </>
+                    )}
                   </div>
 
                   {!effectiveCollapsed && (
@@ -934,63 +1325,30 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             )}
           </button>
 
-          {/* Daemon status and theme chooser */}
+          {/* Daemon status (silent when healthy & local default) and theme chooser */}
           {effectiveCollapsed ? (
             <>
               <SidebarThemeMenu collapsed />
-              <button
-                type="button"
-                data-testid="daemon-status"
-                onClick={() => {
-                  openSettingsTab('daemon');
-                  closeDrawer();
-                }}
-                className="flex w-full items-center justify-center rounded-md py-1.5 transition hover:bg-[var(--bg-elevated)]"
-                title={t('shell.daemonTooltip', {
-                  url: daemonUrl,
-                  httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
-                  wsStatus:
-                    wsStatus === 'connected'
-                      ? t('settings.daemon.wsConnected')
-                      : wsStatus === 'connecting' || wsStatus === 'reconnecting'
-                        ? t('settings.daemon.wsReconnecting')
-                        : t('settings.daemon.wsDisconnected'),
-                })}
-              >
-                <span
-                  data-testid="daemon-status-dot"
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isOnline && isWsLive
-                      ? 'bg-emerald-500'
-                      : isOnline
-                        ? 'bg-amber-500 animate-pulse'
-                        : 'bg-rose-500'
-                  }`}
-                />
-              </button>
-            </>
-          ) : (
-            <div className="flex items-center justify-between gap-1 pt-0.5">
-              <button
-                type="button"
-                data-testid="daemon-status"
-                onClick={() => {
-                  openSettingsTab('daemon');
-                  closeDrawer();
-                }}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-[0.6875rem] transition hover:bg-[var(--bg-elevated)]"
-                title={t('shell.daemonTooltip', {
-                  url: daemonUrl,
-                  httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
-                  wsStatus:
-                    wsStatus === 'connected'
-                      ? t('settings.daemon.wsConnected')
-                      : wsStatus === 'connecting' || wsStatus === 'reconnecting'
-                        ? t('settings.daemon.wsReconnecting')
-                        : t('settings.daemon.wsDisconnected'),
-                })}
-              >
-                <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+              {showDaemonStatus && (
+                <button
+                  type="button"
+                  data-testid="daemon-status"
+                  onClick={() => {
+                    openSettingsTab('daemon');
+                    closeDrawer();
+                  }}
+                  className="flex w-full items-center justify-center rounded-md py-1.5 transition hover:bg-[var(--bg-elevated)]"
+                  title={t('shell.daemonTooltip', {
+                    url: daemonUrl,
+                    httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
+                    wsStatus:
+                      wsStatus === 'connected'
+                        ? t('settings.daemon.wsConnected')
+                        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+                          ? t('settings.daemon.wsReconnecting')
+                          : t('settings.daemon.wsDisconnected'),
+                  })}
+                >
                   <span
                     data-testid="daemon-status-dot"
                     className={`h-1.5 w-1.5 rounded-full ${
@@ -1001,29 +1359,130 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           : 'bg-rose-500'
                     }`}
                   />
-                </span>
-                <span
-                  className={`truncate ${
-                    isOnline && isWsLive
-                      ? 'text-[var(--text-muted)]'
-                      : isOnline
-                        ? 'text-amber-800 dark:text-amber-400'
-                        : 'text-rose-700 dark:text-rose-400'
-                  }`}
+                </button>
+              )}
+            </>
+          ) : (
+            <div className={`flex items-center gap-1 pt-0.5 ${showDaemonStatus ? 'justify-between' : 'justify-end'}`}>
+              {showDaemonStatus && (
+                <button
+                  type="button"
+                  data-testid="daemon-status"
+                  onClick={() => {
+                    openSettingsTab('daemon');
+                    closeDrawer();
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-[0.6875rem] transition hover:bg-[var(--bg-elevated)]"
+                  title={t('shell.daemonTooltip', {
+                    url: daemonUrl,
+                    httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
+                    wsStatus:
+                      wsStatus === 'connected'
+                        ? t('settings.daemon.wsConnected')
+                        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+                          ? t('settings.daemon.wsReconnecting')
+                          : t('settings.daemon.wsDisconnected'),
+                  })}
                 >
-                  {isOnline
-                    ? isWsLive
-                      ? t('shell.daemonLive')
-                      : t('shell.wsReconnecting')
-                    : t('shell.daemonOffline')}
-                </span>
-              </button>
+                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                    <span
+                      data-testid="daemon-status-dot"
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isOnline && isWsLive
+                          ? 'bg-emerald-500'
+                          : isOnline
+                            ? 'bg-amber-500 animate-pulse'
+                            : 'bg-rose-500'
+                      }`}
+                    />
+                  </span>
+                  <span
+                    className={`truncate ${
+                      isOnline && isWsLive
+                        ? 'text-[var(--text-muted)]'
+                        : isOnline
+                          ? 'text-amber-800 dark:text-amber-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {isOnline
+                      ? isWsLive
+                        ? t('shell.daemonLive')
+                        : t('shell.wsReconnecting')
+                      : t('shell.daemonOffline')}
+                  </span>
+                </button>
+              )}
 
               <SidebarThemeMenu />
             </div>
           )}
         </div>
       </aside>
+
+      {activeMenuWorkspace && workspaceMenuState && (
+        <div
+          ref={workspaceMenuRef}
+          role="menu"
+          data-testid={`sidebar-workspace-menu-${activeMenuWorkspace.id}`}
+          aria-label={t('shell.workspaceActionsAria', { workspace: activeMenuWorkspace.name })}
+          onKeyDown={handleWorkspaceMenuKeyDown}
+          style={{ top: workspaceMenuState.top, left: workspaceMenuState.left }}
+          className="fixed z-[75] w-48 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`sidebar-workspace-menu-rename-${activeMenuWorkspace.id}`}
+            onClick={() => startWorkspaceRename(activeMenuWorkspace)}
+            className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <Pencil aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+            <span className="truncate">{t('settings.workspaces.renameTitle')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`sidebar-workspace-menu-policy-${activeMenuWorkspace.id}`}
+            onClick={() => {
+              void handleOpenWorkspacePolicy(activeMenuWorkspace.id);
+            }}
+            className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <ShieldCheck aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+            <span className="truncate">{t('shell.workspaceOpenPolicy')}</span>
+          </button>
+          <div className="my-1 h-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`sidebar-workspace-menu-delete-${activeMenuWorkspace.id}`}
+            onClick={() => {
+              setWorkspaceMenuState(null);
+              closeDrawer();
+              setPendingDeleteWorkspace(activeMenuWorkspace);
+            }}
+            className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-400"
+          >
+            <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="truncate">{t('settings.workspaces.removeTitle')}</span>
+          </button>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteWorkspace)}
+        title={t('settings.workspaces.deleteDialogTitle')}
+        description={pendingDeleteDescription}
+        confirmLabel={t('settings.workspaces.deleteConfirm')}
+        cancelLabel={t('common.cancel')}
+        destructive
+        busy={deletingWorkspace}
+        onConfirm={handleConfirmDeleteWorkspace}
+        onCancel={() => {
+          if (!deletingWorkspace) setPendingDeleteWorkspace(null);
+        }}
+      />
     </>
   );
 }

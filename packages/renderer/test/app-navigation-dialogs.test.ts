@@ -102,13 +102,13 @@ describe('app navigation dialogs on mobile', () => {
     act(() => item('mobile-nav-toggle').click());
     act(() => item('new-workspace-button').click());
     const workspaceDialog = item('new-workspace-modal');
-    const name = item('workspace-name-input');
-    act(() => name.focus());
+    const repoInput = item('workspace-repo-input');
+    act(() => repoInput.focus());
     expect(dialogs()).toEqual([workspaceDialog]);
 
-    press(name, 'k', { ctrlKey: true });
+    press(repoInput, 'k', { ctrlKey: true });
     expect(dialogs()).toEqual([workspaceDialog]);
-    expect(document.activeElement).toBe(name);
+    expect(document.activeElement).toBe(repoInput);
   });
 
   it('keeps PTY streaming active when document stays hidden for >5s and refreshes health on return', () => {

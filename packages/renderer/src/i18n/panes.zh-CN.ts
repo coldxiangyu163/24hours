@@ -30,8 +30,10 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.divider.resizeTitle': '拖动调整比例 · 双击重置',
 
   // PaneCard — Header, badges & controls
-  'panes.card.draftShieldTitle': '输入防打断已激活：检测到你正在输入，自动消息已暂缓投递',
-  'panes.card.draftShieldAria': '输入防打断已激活（剩余 {seconds}s）',
+  'panes.card.draftShieldTitle': '输入防打断暂缓：检测到你正在输入，自动交接消息正等待投递',
+  'panes.card.draftShieldAria': '自动交接已暂缓（剩余 {seconds}s）',
+  'panes.card.draftShieldDeferredAria': '检测到你正在输入，自动交接已暂缓',
+  'panes.card.draftShieldDeferredBadge': '已暂缓',
   'panes.card.headerTooltip': '{status}（{source}）',
   'panes.card.headerTooltipWithDetail': '{status}（{source}）— {detail}',
   'panes.card.stopped': '已停止',

@@ -156,9 +156,14 @@ async function chooseCatalogModel(input: HTMLInputElement) {
   await key(input, 'Enter');
 }
 
+async function expandCustomize() {
+  await click('workspace-customize-toggle');
+}
+
 async function nameWorkspace() {
-  await type('workspace-name-input', workspace.name);
   await type('workspace-repo-input', workspace.repoPath);
+  await expandCustomize();
+  await type('workspace-name-input', workspace.name);
 }
 
 describe('squad pane model overrides', () => {
@@ -232,6 +237,266 @@ describe('squad pane model overrides', () => {
 });
 
 describe('workspace pane model overrides', () => {
+  it('streamlines step-1 L0 onboarding, hides manual inspect, auto-derives workspace name, and reveals L1 customization', async () => {
+    const pendingInspect = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(pendingInspect.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    // Manual inspect button is removed and secondary controls stay collapsed in L0
+    expect(host.querySelector('[data-testid="workspace-inspect-repo-button"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-name-input"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-branch-input"]')).toBeNull();
+    expect(host.querySelector('[data-testid="role-model-dev"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-worktree-toggle"]')).toBeNull();
+    expect(field(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`)).toBeTruthy();
+
+    const toggle = field('workspace-customize-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(field('workspace-customize-summary').textContent).toContain('Worktree isolation');
+
+    await act(async () => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
+    expect(field('workspace-customize-summary').textContent).toContain('Worktree 隔离');
+    await act(async () => {
+      useAppStore.setState({ locale: 'en' });
+    });
+
+    // Entering path + blur triggers automatic inspection indicator & auto-derives name from path segment
+    await type('workspace-repo-input', '/repos/streamlined-app/');
+    await act(async () => {
+      field('workspace-repo-input').focus();
+      field('workspace-customize-toggle').focus();
+    });
+    expect(inspectRepo).toHaveBeenCalledWith('/repos/streamlined-app/');
+    expect(field('repo-validating-status')).toBeTruthy();
+
+    await act(async () => {
+      pendingInspect.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'trunk',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await pendingInspect.promise;
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="repo-validating-status"]')).toBeNull();
+    expect(field('workspace-customize-summary').textContent).toContain('streamlined-app · trunk');
+
+    // Submit directly from L0 using derived name & auto-detected branch
+    await click('create-workspace-submit');
+    expect(createWorkspace).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'streamlined-app',
+      repoPath: '/repos/streamlined-app/',
+      defaultBranch: 'trunk',
+      worktreeEnabled: true,
+    }));
+
+    // Editing custom name inside L1 prevents overwriting on subsequent path changes
+    useAppStore.setState({ newWorkspaceModalOpen: true });
+    await mount(createElement(NewWorkspaceModal));
+    await expandCustomize();
+    expect(field('workspace-customize-toggle').getAttribute('aria-expanded')).toBe('true');
+    await type('workspace-name-input', 'Custom Name');
+    await type('workspace-repo-input', '/repos/another-repo');
+    expect(field<HTMLInputElement>('workspace-name-input').value).toBe('Custom Name');
+  });
+
+  it('awaits pending repo inspection on immediate Enter/Submit before 400ms debounce, saving detected release branch and keeping manual overrides', async () => {
+    const delayedRelease = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedRelease.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    // Type path and submit immediately before the 400ms debounce timer fires
+    await type('workspace-repo-input', '/repos/release-service');
+    expect(inspectRepo).not.toHaveBeenCalled();
+
+    const submitPromise = act(async () => {
+      field('workspace-repo-input').closest('form')!.requestSubmit();
+      await Promise.resolve();
+    });
+    await submitPromise;
+    expect(inspectRepo).toHaveBeenCalledExactlyOnceWith('/repos/release-service');
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    await act(async () => {
+      delayedRelease.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedRelease.promise;
+      await Promise.resolve();
+    });
+    expect(inspectRepo).toHaveBeenCalledTimes(1);
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'release-service',
+      repoPath: '/repos/release-service',
+      defaultBranch: 'release',
+    }));
+
+    // When defaultBranch was manually edited in L1, immediate submit preserves the user override
+    createWorkspace.mockClear();
+    const delayedOther = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectOverride = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedOther.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo: inspectOverride });
+    await mount(createElement(NewWorkspaceModal));
+    await expandCustomize();
+    await type('workspace-branch-input', 'custom-main');
+    await type('workspace-repo-input', '/repos/override-service');
+    await act(async () => {
+      field('create-workspace-submit').click();
+      await Promise.resolve();
+    });
+    expect(inspectOverride).toHaveBeenCalledExactlyOnceWith('/repos/override-service');
+    await act(async () => {
+      delayedOther.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedOther.promise;
+    });
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'override-service',
+      defaultBranch: 'custom-main',
+    }));
+  });
+
+  it('cancels workspace creation and displays error if awaited immediate inspection fails validation', async () => {
+    const delayedInvalid = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedInvalid.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+    await type('workspace-repo-input', '/repos/missing-git');
+    await act(async () => {
+      field('create-workspace-submit').click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      delayedInvalid.resolve({
+        valid: false,
+        exists: true,
+        isGitRepo: false,
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedInvalid.promise;
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(field('workspace-form-error').textContent).toContain('Directory is not a valid Git repository.');
+  });
+
+  it('ignores pending inspection when cancelled and never closes a newly reopened workspace modal', async () => {
+    const delayedCancel = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedCancel.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    await type('workspace-repo-input', '/repos/cancelled-mid-flight');
+    await act(async () => {
+      field('workspace-repo-input').closest('form')!.requestSubmit();
+      await Promise.resolve();
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    // Cancel closes the modal cleanly while inspectRepo is still pending, then reopen a fresh modal
+    await click('create-workspace-cancel');
+    expect(useAppStore.getState().newWorkspaceModalOpen).toBe(false);
+    await act(async () => {
+      useAppStore.setState({ newWorkspaceModalOpen: true });
+    });
+    expect(host.querySelector('[data-testid="new-workspace-modal"]')).not.toBeNull();
+
+    // Delayed completion from cancelled submission must NOT create a workspace or dismiss the new modal
+    await act(async () => {
+      delayedCancel.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedCancel.promise;
+      await Promise.resolve();
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(useAppStore.getState().newWorkspaceModalOpen).toBe(true);
+    expect(host.querySelector('[data-testid="new-workspace-modal"]')).not.toBeNull();
+  });
+
+  it('aborts in-flight submission when repoPath changes mid-probe and submits only the updated path', async () => {
+    const delayedOld = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const delayedNew = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi
+      .fn<AppState['inspectRepo']>()
+      .mockReturnValueOnce(delayedOld.promise)
+      .mockReturnValueOnce(delayedNew.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    await type('workspace-repo-input', '/repos/stale-path');
+    await act(async () => {
+      field('workspace-repo-input').closest('form')!.requestSubmit();
+      await Promise.resolve();
+    });
+
+    // Change path while old inspect is still pending and immediately submit the updated path
+    await type('workspace-repo-input', '/repos/fresh-path');
+    expect(field<HTMLButtonElement>('create-workspace-submit').disabled).toBe(false);
+    await act(async () => {
+      field('create-workspace-submit').click();
+      await Promise.resolve();
+    });
+    expect(inspectRepo).toHaveBeenCalledTimes(2);
+
+    // Resolve stale inspection first -> must NOT submit stale-path
+    await act(async () => {
+      delayedOld.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'legacy-main',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedOld.promise;
+      await Promise.resolve();
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    // Resolve fresh inspection -> submits only fresh-path with its detected branch
+    await act(async () => {
+      delayedNew.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedNew.promise;
+      await Promise.resolve();
+    });
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'fresh-path',
+      repoPath: '/repos/fresh-path',
+      defaultBranch: 'release',
+    }));
+  });
+
   it('submits independent model selections for duplicate review roles during onboarding', async () => {
     await mount(createElement(OnboardingEmptyState));
     await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
@@ -275,6 +540,7 @@ describe('workspace pane model overrides', () => {
     useAppStore.setState({ locale, newWorkspaceModalOpen: true });
     await mount(createElement(NewWorkspaceModal));
     await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
+    await expandCustomize();
     await commitTypedModel('role-model-review', 'private/a');
     await commitTypedModel('role-model-review-3', 'private/b');
 
@@ -334,7 +600,10 @@ describe('workspace pane model overrides', () => {
     });
     await mount(createElement(NewWorkspaceModal));
     await nameWorkspace();
-    await click('workspace-inspect-repo-button');
+    await act(async () => {
+      field('workspace-repo-input').focus();
+      field('create-workspace-submit').focus();
+    });
     await click('trust-repo-config-checkbox');
     await selectAdapter('role-adapter-dev', 'claude');
     await click('create-workspace-submit');
@@ -347,6 +616,7 @@ describe('workspace pane model overrides', () => {
   it('ignores IME Escape and lets a model popup consume Escape before dismissing the modal', async () => {
     useAppStore.setState({ newWorkspaceModalOpen: true });
     await mount(createElement(NewWorkspaceModal));
+    await expandCustomize();
     const name = field<HTMLInputElement>('workspace-name-input');
     await act(async () => name.focus());
     await key(name, 'Escape', { isComposing: true });

@@ -800,12 +800,20 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
   });
 
   describe('4. Form micro-interactions & zh-CN adapter preset mapping', () => {
-    it('updates NewTaskModal submit button label dynamically according to dispatch route & column in en and zh-CN', async () => {
+    it('updates NewTaskModal submit & Queue only button labels cleanly without task-status-select in en and zh-CN', async () => {
       await act(async () => {
         root.render(createElement(NewTaskModal, { open: true, onClose: () => {} }));
       });
 
+      expect(host.querySelector('[data-testid="task-status-select"]')).toBeNull();
       expect(byId('create-task-submit').textContent).toContain('Create & Send to Advisor');
+      expect(byId('create-task-queue-only').textContent).toContain('Queue only');
+      expect(byId('new-task-more-options-toggle').getAttribute('aria-expanded')).toBe('false');
+
+      await act(async () => {
+        byId('new-task-more-options-toggle').click();
+      });
+      expect(byId('new-task-more-options-toggle').getAttribute('aria-expanded')).toBe('true');
 
       await act(async () => {
         byId<HTMLInputElement>('new-task-route-dev').click();
@@ -816,21 +824,136 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         byId<HTMLInputElement>('new-task-route-none').click();
       });
       expect(byId('create-task-submit').textContent).toContain('Save to Inbox');
-
-      await act(async () => {
-        setInputValue(byId<HTMLSelectElement>('task-status-select'), 'active');
-      });
-      expect(byId('create-task-submit').textContent).toContain('Save to In Progress');
+      expect(host.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
 
       await act(async () => {
         useAppStore.setState({ locale: 'zh-CN' });
       });
-      expect(byId('create-task-submit').textContent).toContain('仅保存到进行中');
+      expect(byId('create-task-submit').textContent).toContain('仅保存到待分配');
 
       await act(async () => {
         byId<HTMLInputElement>('new-task-route-advisor').click();
       });
       expect(byId('create-task-submit').textContent).toContain('创建并交给 Advisor');
+      expect(byId('create-task-queue-only').textContent).toContain('仅入队待分配');
+    });
+
+    it('hides DraftShield indicators during idle human typing and shows them only on waiting_draft_shield handoffs', async () => {
+      const futureIso = new Date(Date.now() + 12_000).toISOString();
+      const shieldedRuntime: PaneRuntimeState = {
+        ...runtimeDevExited,
+        status: 'working',
+        pid: 1234,
+        exitCode: null,
+        lastHumanInputAt: new Date().toISOString(),
+        draftProtectedUntil: futureIso,
+      };
+      useAppStore.setState({
+        panes: [shieldedRuntime],
+        handoffs: [],
+      });
+
+      await act(async () => {
+        root.render(
+          createElement('div', null,
+            createElement(TopBar, {
+              onQuickNewTask: () => {},
+              onOpenCommandPalette: () => {},
+              onOpenMobileNav: () => {},
+            }),
+            createElement(PaneCard, {
+              config: paneDev,
+              runtime: shieldedRuntime,
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: true,
+              isMaximized: false,
+              onFocus: () => {},
+            }),
+          ),
+        );
+      });
+
+      // Normal typing leaves both TopBar tab & PaneCard completely silent
+      expect(host.querySelector(`[data-testid="pane-shield-${paneDev.id}"]`)).toBeNull();
+      expect(host.querySelector(`[data-testid="tab-shield-pane:${paneDev.id}"]`)).toBeNull();
+
+      // Delivered handoff still remains silent
+      await act(async () => {
+        useAppStore.setState({
+          handoffs: [{
+            id: 'h-delivered',
+            workspaceId: workspaceA.id,
+            toPaneId: paneDev.id,
+            toRole: 'dev',
+            kind: 'assign',
+            message: 'Delivered',
+            escalatedToAdvisor: false,
+            deliveryStatus: 'delivered',
+            respectDraftShield: true,
+            createdAt: TS,
+          }],
+        });
+      });
+      expect(host.querySelector(`[data-testid="pane-shield-${paneDev.id}"]`)).toBeNull();
+      expect(host.querySelector(`[data-testid="tab-shield-pane:${paneDev.id}"]`)).toBeNull();
+
+      // Only waiting_draft_shield surfaces deferred countdown on both PaneCard & TopBar tab
+      await act(async () => {
+        useAppStore.setState({
+          handoffs: [{
+            id: 'h-deferred',
+            workspaceId: workspaceA.id,
+            toPaneId: paneDev.id,
+            toRole: 'dev',
+            kind: 'assign',
+            message: 'Wait for human typing',
+            escalatedToAdvisor: false,
+            deliveryStatus: 'waiting_draft_shield',
+            respectDraftShield: true,
+            createdAt: TS,
+          }],
+        });
+      });
+      expect(byId(`pane-shield-${paneDev.id}`).textContent).toMatch(/\d+s|Deferred/);
+      expect(byId(`tab-shield-pane:${paneDev.id}`)).toBeTruthy();
+    });
+
+    it('relocates side-by-side Compare inside topbar-squad-menu while keeping Changes & Files as separate topbar toggles', async () => {
+      await act(async () => {
+        root.render(
+          createElement(TopBar, {
+            onQuickNewTask: () => {},
+            onOpenCommandPalette: () => {},
+            onOpenMobileNav: () => {},
+          }),
+        );
+      });
+
+      expect(host.querySelector('[data-testid="topbar-split-compare-trigger"]')).toBeNull();
+      expect(byId('topbar-changes-toggle')).toBeTruthy();
+      expect(byId('topbar-files-toggle')).toBeTruthy();
+      expect(byId('topbar-changes-toggle').classList.contains('border')).toBe(false);
+      expect(byId('topbar-files-toggle').classList.contains('border')).toBe(false);
+
+      await act(async () => {
+        byId('topbar-squad-menu-trigger').click();
+      });
+      const menu = byId('topbar-squad-menu');
+      expect(menu.contains(byId(`compare-option-${paneAdvisor.id}`))).toBe(true);
+
+      await act(async () => {
+        byId(`compare-option-${paneAdvisor.id}`).click();
+      });
+      expect(useAppStore.getState().splitComparePaneId).toBe(paneAdvisor.id);
+
+      await act(async () => {
+        byId('topbar-squad-menu-trigger').click();
+      });
+      await act(async () => {
+        byId('topbar-split-compare-clear').click();
+      });
+      expect(useAppStore.getState().splitComparePaneId).toBeNull();
     });
 
     it('shows 1.5s Saved micro-feedback on inline TaskDetailDrawer updates and removes duplicate read-only Status/Priority rows', async () => {

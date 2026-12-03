@@ -42,23 +42,25 @@ function computeShieldUntilMs(
 
 function DraftShieldBadge({
   paneId,
+  deferred,
   draftProtectedUntil,
   lastHumanInputAt,
   draftWaitMs,
 }: {
   paneId: string;
+  deferred: boolean;
   draftProtectedUntil?: string;
   lastHumanInputAt?: string;
   draftWaitMs: number;
 }) {
   const { t } = useI18n();
-  const untilMs = computeShieldUntilMs(draftProtectedUntil, lastHumanInputAt, draftWaitMs);
+  const untilMs = deferred ? computeShieldUntilMs(draftProtectedUntil, lastHumanInputAt, draftWaitMs) : null;
   const [remainingSec, setRemainingSec] = useState<number>(() =>
     untilMs ? Math.max(0, Math.ceil((untilMs - Date.now()) / 1000)) : 0,
   );
 
   useEffect(() => {
-    if (!untilMs) {
+    if (!deferred || !untilMs) {
       setRemainingSec(0);
       return;
     }
@@ -78,19 +80,25 @@ function DraftShieldBadge({
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [untilMs]);
+  }, [deferred, untilMs]);
 
-  if (remainingSec <= 0) return null;
+  if (!deferred) return null;
 
   return (
     <span
       data-testid={`pane-shield-${paneId}`}
       className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-700 dark:text-amber-300"
       title={t('panes.card.draftShieldTitle')}
-      aria-label={t('panes.card.draftShieldAria', { seconds: remainingSec })}
+      aria-label={
+        remainingSec > 0
+          ? t('panes.card.draftShieldAria', { seconds: remainingSec })
+          : t('panes.card.draftShieldDeferredAria')
+      }
     >
       <Shield className="h-2.5 w-2.5 shrink-0" />
-      <span className="font-mono-code tabular-nums">{remainingSec}s</span>
+      <span className="font-mono-code tabular-nums">
+        {remainingSec > 0 ? `${remainingSec}s` : t('panes.card.draftShieldDeferredBadge')}
+      </span>
     </span>
   );
 }
@@ -161,6 +169,11 @@ export function PaneCard({
     activeTaskId ? s.tasks.find((t) => t.id === activeTaskId) : undefined,
   );
   const hasUnseenDone = useAppStore((s) => s.unseenCompletedPaneIds.includes(config.id));
+  const deferredByDraftShield = useAppStore((s) =>
+    s.handoffs.some(
+      (h) => h.toPaneId === config.id && h.deliveryStatus === 'waiting_draft_shield',
+    ),
+  );
 
   const [searchRequestSeq, setSearchRequestSeq] = useState(0);
   const [fitClaimRequestSeq, setFitClaimRequestSeq] = useState(0);
@@ -372,6 +385,7 @@ export function PaneCard({
 
                 <DraftShieldBadge
                   paneId={config.id}
+                  deferred={deferredByDraftShield}
                   draftProtectedUntil={runtime?.draftProtectedUntil}
                   lastHumanInputAt={runtime?.lastHumanInputAt}
                   draftWaitMs={draftWaitMs}
