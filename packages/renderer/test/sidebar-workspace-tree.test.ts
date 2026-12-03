@@ -606,4 +606,45 @@ describe('sidebar workspace tree', () => {
     act(() => useAppStore.setState({ locale: 'zh-CN' }));
     expect(item('nav-patrols').textContent).toContain('24h 巡检');
   });
+
+  it('merges workspace avatar and disclosure chevron into a single unified group/ws row with no duplicate monogram', () => {
+    render();
+
+    const toggleA = item('workspace-toggle-alpha');
+    const optionA = item('workspace-option-alpha');
+    const menuA = item('sidebar-workspace-menu-trigger-alpha');
+    const rowA = toggleA.parentElement!;
+    expect(rowA.className).toContain('group/ws');
+    expect(rowA.className).toContain('bg-[var(--bg-elevated)]');
+    expect(rowA.className).toContain('shadow-[inset_0_0_0_1px_var(--border-subtle)]');
+    expect(rowA.contains(optionA)).toBe(true);
+    expect(rowA.contains(menuA)).toBe(true);
+
+    // Non-selected row carries hover highlight on the unified row container
+    const toggleB = item('workspace-toggle-beta');
+    expect(toggleB.parentElement?.className).toContain('hover:bg-[var(--bg-elevated)]/65');
+
+    // Toggle hosts the single monogram + morphed ChevronRight; option omits duplicate monogram
+    const monogram = toggleA.querySelector('[class*="size-[18px]"]');
+    const chevron = toggleA.querySelector('svg');
+    expect(monogram?.textContent).toBe('A');
+    expect(monogram?.className).toContain('group-hover/ws:opacity-0');
+    expect(monogram?.className).toContain('group-focus-visible/toggle:opacity-0');
+    expect(chevron?.getAttribute('class')).toContain('group-hover/ws:opacity-100');
+    expect(chevron?.getAttribute('class')).toContain('pointer-coarse:opacity-100');
+    expect(optionA.querySelector('[class*="size-[18px]"]')).toBeNull();
+    expect(optionA.textContent).toContain('Alpha');
+
+    // Aligned child guide line toggles cleanly on click
+    const agentsA = document.getElementById('workspace-agents-alpha')!;
+    expect(agentsA.className).toContain('ml-[1.125rem]');
+    expect(agentsA.hidden).toBe(false);
+    click('workspace-toggle-alpha');
+    expect(agentsA.hidden).toBe(true);
+
+    // Collapsed mode removes workspace-toggle-* and preserves monogram on workspace-option-*
+    act(() => useAppStore.setState({ railCollapsed: true }));
+    expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
+    expect(item('workspace-option-alpha').querySelector('[class*="size-[18px]"]')?.textContent).toBe('A');
+  });
 });
