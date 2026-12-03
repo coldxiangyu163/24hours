@@ -784,10 +784,13 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(byId('pane-name-pane-focused').classList.contains('text-[var(--text-primary)]')).toBe(true);
 
       const searchBtn = byId(`pane-search-${paneDev.id}`);
-      const actionWrapper = searchBtn.parentElement!;
+      const actionWrapper = byId(`pane-header-actions-${paneDev.id}`);
+      expect(searchBtn.parentElement).toBe(actionWrapper);
+      expect(actionWrapper.className).toContain('opacity-0');
       expect(actionWrapper.className).toContain('group-hover:opacity-100');
       expect(actionWrapper.className).toContain('group-focus-within:opacity-100');
       expect(actionWrapper.className).toContain('pointer-coarse:opacity-100');
+      expect(actionWrapper.className).not.toMatch(/\bmax-w-0\b|group-hover:max-w-|group-focus-within:max-w-|pointer-coarse:max-w-/);
 
       const boardTab = byId('topbar-tab-board');
       expect(boardTab.classList.contains('border')).toBe(false);
