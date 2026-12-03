@@ -197,6 +197,8 @@ export function PaneCard({
   const roleLabel = getRoleLabel(config.role, locale);
   const isRunning = status !== 'exited';
   const isReadOnly = config.permissionScope === 'read-only';
+  const showDistinctRoleLabel =
+    config.name.trim().toLowerCase() !== roleLabel.trim().toLowerCase();
 
   const effectiveDir = runtime?.worktreePath || config.cwd || workspaceRepoPath || '';
   const dirBasename = getPathBasename(effectiveDir);
@@ -290,10 +292,10 @@ export function PaneCard({
         title={headerTooltip}
         className={`flex shrink-0 items-center border-b px-0.5 @[9rem]:gap-x-2 @[9rem]:py-0.5 ${
           flush
-            ? 'border-[var(--border-subtle)] @[9rem]:px-3'
-            : 'border-[var(--border-subtle)]/55 @[9rem]:px-2'
-        } ${
-          headerMutedDeemphasis ? 'bg-[var(--bg-rail)]/55' : 'bg-[var(--bg-surface)]'
+            ? 'border-[var(--border-subtle)]/65 bg-[var(--bg-terminal)] @[9rem]:px-3'
+            : headerMutedDeemphasis
+              ? 'border-[var(--border-subtle)]/55 bg-[var(--bg-rail)]/55 @[9rem]:px-2'
+              : 'border-[var(--border-subtle)]/55 bg-[var(--bg-surface)] @[9rem]:px-2'
         }`}
         style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}
       >
@@ -433,7 +435,9 @@ export function PaneCard({
                 )}
 
                 <span
-                  className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${statusMeta.textClass}`}
+                  className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${
+                    status === 'exited' ? 'text-[var(--text-faint)]' : statusMeta.textClass
+                  }`}
                   title={headerTooltip}
                 >
                   {statusLabel}
@@ -693,11 +697,11 @@ export function PaneCard({
           >
             <div
               data-testid={`pane-empty-card-${config.id}`}
-              className="pane-empty-card pointer-events-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 shadow-lg backdrop-blur-xs"
+              className="pane-empty-card pointer-events-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 shadow-[var(--shadow-card)] backdrop-blur-xs"
             >
               <div className="pane-empty-meta">
-                <span className="pane-empty-stopped-pill inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 dark:bg-zinc-500" aria-hidden="true" />
+                <span className="pane-empty-stopped-pill inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)]/80 px-2.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-faint)]" aria-hidden="true" />
                   <span>
                     {t('panes.card.paneStopped')}
                     {runtime?.exitCode !== undefined && runtime.exitCode !== null ? (
@@ -708,16 +712,33 @@ export function PaneCard({
                     ) : null}
                   </span>
                 </span>
-                <div className="pane-empty-name text-xs font-semibold text-[var(--text-primary)]">
+                <div className="pane-empty-name text-[0.875rem] font-semibold text-[var(--text-primary)]">
                   {config.name}
                 </div>
-                <div className="pane-empty-role font-mono-code flex flex-wrap items-center justify-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
-                  <span>{roleLabel}</span>
-                  <span aria-hidden="true">·</span>
+                <div className="pane-empty-role font-mono-code flex flex-wrap items-center justify-center gap-1.5 text-[0.6875rem] text-[var(--text-muted)]">
+                  {showDistinctRoleLabel && (
+                    <>
+                      <span>{roleLabel}</span>
+                      <span aria-hidden="true" className="opacity-50">·</span>
+                    </>
+                  )}
                   <span>
                     {config.adapterId}
                     {config.model ? ` / ${config.model}` : ''}
                   </span>
+                  {dirBasename && (
+                    <>
+                      <span aria-hidden="true" className="opacity-50">·</span>
+                      <span className="inline-flex items-center gap-1 text-[var(--text-faint)]">
+                        {isWorktree ? (
+                          <GitBranch className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+                        ) : (
+                          <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="max-w-[9rem] truncate">{dirBasename}</span>
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
               <button
@@ -728,9 +749,9 @@ export function PaneCard({
                   e.stopPropagation();
                   void paneAction(config.id, 'start');
                 }}
-                className="pane-empty-cta focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110"
+                className="pane-empty-cta focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] pl-3 pr-3.5 py-1.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110"
               >
-                <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <Play className="h-3 w-3 shrink-0 translate-x-[0.5px]" aria-hidden="true" />
                 <span className="truncate">{t('panes.card.startSession')}</span>
               </button>
             </div>

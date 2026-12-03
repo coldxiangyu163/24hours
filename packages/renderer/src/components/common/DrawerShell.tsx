@@ -154,7 +154,7 @@ export function DrawerShell({
             requestClose();
           }
         }}
-        className={`fixed z-40 flex ${side === 'left' ? 'justify-start' : 'justify-end'} bg-black/45 backdrop-blur-[1px] outline-none ${positioningClass} ${
+        className={`fixed z-40 flex ${side === 'left' ? 'justify-start' : 'justify-end'} bg-black/45 backdrop-blur-[1px] focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] ${positioningClass} ${
           backdropClassName ?? ''
         }`}
       >

@@ -18,7 +18,7 @@ export function ToastContainer() {
   return (
     <div
       data-testid="toast-container"
-      className={`pointer-events-none fixed z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 transition-all ${positionClass}`}
+      className={`pointer-events-none fixed z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 transition-[right,left,opacity] duration-150 ease-out ${positionClass}`}
     >
       {toasts.map((toast) => {
         const Icon =

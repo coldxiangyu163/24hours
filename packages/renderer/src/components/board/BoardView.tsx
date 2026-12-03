@@ -19,10 +19,10 @@ import {
   Filter,
   Loader2,
   Paperclip,
+  Plus,
   Radar,
   Search,
   Send,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -80,7 +80,7 @@ const ACTIVE_COLUMNS: Array<{
   {
     id: 'active',
     subtitleKey: 'board.col.active.subtitle',
-    dotClass: 'bg-emerald-500',
+    dotClass: 'bg-sky-500',
   },
   {
     id: 'review',
@@ -90,7 +90,7 @@ const ACTIVE_COLUMNS: Array<{
   {
     id: 'ready',
     subtitleKey: 'board.col.ready.subtitle',
-    dotClass: 'bg-cyan-500',
+    dotClass: 'bg-emerald-500',
   },
 ];
 
@@ -673,11 +673,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   quickInputRef.current?.focus();
                 }
               }}
-              className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 transition focus-within:border-[var(--accent-fg)]"
+              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 shadow-[var(--shadow-card)] transition-colors focus-within:border-[var(--accent-fg)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)]"
             >
-              <Sparkles
+              <Plus
                 aria-hidden="true"
-                className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)] opacity-80"
+                className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
               />
               <input
                 type="text"
@@ -699,7 +699,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     : t('board.quickCreate.submitTitle')
                 }
                 aria-label={t('board.quickCreate.aria')}
-                className="min-w-[5rem] flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="min-w-[5rem] flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none"
               />
               {showQuickCreateHintSlot && (
                 <span
@@ -812,7 +812,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 data-testid="board-attention-ready"
                 onClick={() => handleOpenMergeGate(boardReadyTasks[0]!)}
                 title={t('briefing.inspectReadyTitle', { title: boardReadyTasks[0]!.title })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-[var(--accent-soft)] px-1.5 text-[0.65625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
               >
                 <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1185,27 +1185,27 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               className={`flex min-h-[13.75rem] min-w-0 flex-col overflow-hidden rounded-lg transition-colors lg:@[46rem]:min-h-0 ${
                 isDropTarget
                   ? 'bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
-                  : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/55 dark:border-transparent'
+                  : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 dark:border-[var(--border-subtle)]/75 dark:bg-[var(--bg-rail)]/85'
               }`}
             >
-              {/* Single 32px Column Header */}
+              {/* Single Column Header */}
               <header
                 title={colSubtitle}
-                className="flex h-8 shrink-0 items-center justify-between gap-2 px-2.5 pt-1"
+                className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 px-3"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
-                  <h3 className="truncate text-[0.78125rem] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                  <h3 className="truncate text-[0.78125rem] font-medium text-[var(--text-primary)]">
                     {colTitle}
                   </h3>
-                  <span className="font-mono-code tabular-nums text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                  <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)]/80 px-1.5 py-px text-[0.65625rem] font-medium text-[var(--text-muted)]">
                     {colTasks.length}
                   </span>
                 </div>
               </header>
 
               {/* Card Stack */}
-              <div className="relative min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2.5 pt-1.5">
+              <div className="relative min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
                 {isDropTarget && (
                   <div
                     aria-hidden="true"
@@ -1264,17 +1264,17 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     {isInboxCol && patrolInboxTasks.length > 0 && (
                       <div
                         data-testid="inbox-patrol-section"
-                        className="mt-2 overflow-hidden rounded-lg border border-amber-500/20 bg-amber-500/[0.04]"
+                        className="mt-2.5 border-t border-[var(--border-subtle)] pt-2"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 px-1 pb-1.5">
                           <button
                             type="button"
                             onClick={() => setPatrolExpanded((v) => !v)}
-                            className="flex min-w-0 items-center gap-1.5 text-left text-[0.6875rem] font-semibold text-amber-700 dark:text-amber-300"
+                            className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[0.6875rem] font-medium text-amber-700 dark:text-amber-300"
                           >
                             <Radar className="h-3 w-3 shrink-0" />
                             <span className="truncate">{t('board.patrol.sectionTitle')}</span>
-                            <span className="font-mono-code tabular-nums shrink-0 opacity-80">
+                            <span className="font-mono-code tabular-nums shrink-0 rounded bg-amber-500/12 px-1 py-px text-[0.625rem]">
                               {patrolInboxTasks.length}
                             </span>
                             {patrolExpanded ? (
@@ -1290,19 +1290,19 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                             disabled={ackingPatrols}
                             title={t('board.patrol.ackAllTitle')}
                             onClick={() => void handleAckPatrolTasks(patrolInboxTasks)}
-                            className="shrink-0 rounded px-1.5 py-0.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/[0.14] disabled:opacity-50 dark:text-amber-300"
+                            className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                           >
                             {t('board.patrol.ackAll')}
                           </button>
                         </div>
 
                         {patrolExpanded && (
-                          <div className="space-y-1 border-t border-amber-500/15 p-1.5">
+                          <div className="space-y-1.5">
                             {patrolInboxTasks.map((pt) => (
                               <div
                                 key={pt.id}
                                 data-testid={`patrol-finding-${pt.id}`}
-                                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 transition hover:border-[var(--border-default)]"
+                                className="rounded-lg border border-amber-500/20 bg-[var(--bg-surface)] px-2.5 py-2 shadow-[var(--shadow-card)] transition-colors hover:border-amber-500/35"
                               >
                                 <button
                                   type="button"
@@ -1389,7 +1389,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     className="flex h-8 w-full shrink-0 items-center justify-between gap-2 px-2.5 text-left transition hover:bg-[var(--bg-hover)]/45"
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-sky-500" />
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500/55" />
                       <span className="truncate text-[0.71875rem] font-medium text-[var(--text-secondary)]">
                         {isDoneDropTarget
                           ? t('board.doneSection.dropHint')

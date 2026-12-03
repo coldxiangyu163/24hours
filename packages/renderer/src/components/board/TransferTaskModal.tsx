@@ -89,7 +89,7 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
       ariaBusy={submitting}
       backdropClassName="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/55 forced-colors:border-[CanvasText]"
     >
-      <form ref={formRef} tabIndex={-1} onSubmit={(event) => void submit(event)} className="space-y-4 p-5 outline-none">
+      <form ref={formRef} tabIndex={-1} onSubmit={(event) => void submit(event)} className="space-y-4 p-5 focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]">
         <div>
           <h2 id={titleId} className="text-sm font-semibold">{t('board.transferTask.title')}</h2>
           <p id={taskTitleId} className="mt-1 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{task.title}</p>

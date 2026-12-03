@@ -421,7 +421,7 @@ export function PatrolsView({
               type="button"
               data-testid="new-patrol-button"
               onClick={openNewPatrol}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+              className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>{t('patrols.header.newPatrol')}</span>
@@ -570,13 +570,13 @@ export function PatrolsView({
               <h3 className="mt-2.5 text-sm font-medium text-[var(--text-primary)]">
                 {t('patrols.configured.emptyTitle')}
               </h3>
-              <p className="mx-auto mt-1 max-w-md text-xs text-[var(--text-muted)]">
+              <p className="mx-auto mt-1.5 max-w-[32em] text-pretty text-xs leading-[1.7] text-[var(--text-muted)]">
                 {t('patrols.configured.emptyDesc')}
               </p>
               <button
                 type="button"
                 onClick={openNewPatrol}
-                className="mt-4 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-medium text-white transition hover:brightness-110"
+                className="focus-ring mt-4 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t('patrols.configured.emptyCta')}</span>
@@ -607,16 +607,16 @@ export function PatrolsView({
                 const borderAccentClass = !patrol.enabled
                   ? 'border-[var(--border-subtle)] hover:border-[var(--border-default)] opacity-65'
                   : patrol.lastOutcome === 'error'
-                    ? 'border-[var(--border-subtle)] border-l-2 border-l-rose-500 hover:border-y-[var(--border-default)] hover:border-r-[var(--border-default)]'
+                    ? 'border-rose-500/35 shadow-[inset_0_2px_0_0_rgb(244_63_94/0.55),var(--shadow-card)] hover:border-rose-500/50'
                     : patrol.lastOutcome === 'triggered'
-                      ? 'border-[var(--border-subtle)] border-l-2 border-l-amber-500 hover:border-y-[var(--border-default)] hover:border-r-[var(--border-default)]'
-                      : 'border-[var(--border-subtle)] hover:border-[var(--border-default)]';
+                      ? 'border-amber-500/35 shadow-[inset_0_2px_0_0_rgb(245_158_11/0.55),var(--shadow-card)] hover:border-amber-500/50'
+                      : 'border-[var(--border-subtle)] shadow-[var(--shadow-card)] hover:border-[var(--border-default)] hover:shadow-[var(--shadow-card-hover)]';
 
                 return (
                   <div
                     key={patrol.id}
                     data-testid={`patrol-item-${patrol.id}`}
-                    className={`group flex flex-col justify-between gap-2.5 rounded-lg border bg-[var(--bg-surface)] p-3.5 transition-colors ${borderAccentClass}`}
+                    className={`group flex flex-col justify-between gap-2.5 rounded-lg border bg-[var(--bg-surface)] p-3.5 transition-[border-color,box-shadow] duration-150 ${borderAccentClass}`}
                   >
                     {/* Header: Name + muted human-readable kind + Switch */}
                     <div className="flex items-center justify-between gap-3">

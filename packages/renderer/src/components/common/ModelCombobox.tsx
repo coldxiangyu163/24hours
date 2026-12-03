@@ -260,7 +260,7 @@ export function ModelCombobox({
           onChange={(event) => setSearch({ adapterId, query: event.target.value })}
           onKeyDown={onKeyDown}
           onBlur={() => { if (!pressingPopup.current) setSearch(null); }}
-          className={`font-mono-code min-w-0 flex-1 self-stretch bg-transparent py-1.5 pl-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${shell || value || query ? 'pr-2' : 'pr-7'}`}
+          className={`font-mono-code min-w-0 flex-1 self-stretch bg-transparent py-1.5 pl-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none ${shell || value || query ? 'pr-2' : 'pr-7'}`}
         />
         {/* A search draft is never submitted as the committed model override. */}
         {name && editingFormValue && <input type="hidden" name={name} value={value} />}

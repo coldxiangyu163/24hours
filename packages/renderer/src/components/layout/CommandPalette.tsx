@@ -882,7 +882,7 @@ export function CommandPalette({
             }
           }}
           placeholder={t('palette.placeholder')}
-          className="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none"
         />
         {query && (
           <button

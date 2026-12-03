@@ -924,26 +924,19 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                               void selectWorkspace(ws.id);
                             }
                           }}
-                          className={`relative flex min-w-0 flex-1 items-center rounded-md text-left transition ${
+                          className={`relative flex min-w-0 flex-1 items-center rounded-md text-left transition-colors ${
                             effectiveCollapsed
                               ? 'justify-center p-1'
                               : 'min-h-11 justify-between gap-1.5 px-2 py-1.5 md:min-h-8 md:pointer-coarse:min-h-11'
                           } ${
                             isSelected
-                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
                               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
                           }`}
                         >
-                          {isSelected && !effectiveCollapsed && (
+                          <span className="flex min-w-0 items-center gap-2">
                             <span
-                              aria-hidden="true"
-                              className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-                            />
-                          )}
-
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <span
-                              className={`relative flex size-5 shrink-0 items-center justify-center rounded-[5px] border text-[0.65625rem] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
+                              className={`relative flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border text-[0.625rem] font-semibold leading-none ${getWorkspaceAvatarTone(ws.id)} ${
                                 isSelected && effectiveCollapsed
                                   ? 'ring-1 ring-[var(--accent-fg)] ring-offset-1 ring-offset-[var(--bg-rail)]'
                                   : ''
@@ -968,14 +961,21 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                             <span className="flex shrink-0 items-center gap-1.5">
                               {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
                               {agents.length > 0 && (
-                                <span title={runningLabel} className="font-mono-code tabular-nums text-[0.625rem] text-[var(--text-muted)]">
+                                <span
+                                  title={runningLabel}
+                                  className={`font-mono-code tabular-nums text-[0.625rem] ${
+                                    runningPanes > 0
+                                      ? 'text-[var(--text-secondary)]'
+                                      : 'text-[var(--text-faint)]'
+                                  }`}
+                                >
                                   {runningPanes}/{agents.length}
                                 </span>
                               )}
                               {readyCount > 0 && (
                                 <span
                                   title={readyLabel}
-                                  className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-[var(--accent-fg)]"
+                                  className="font-mono-code tabular-nums inline-flex min-w-[16px] items-center justify-center rounded bg-emerald-500/15 px-1 py-0.5 text-[0.625rem] font-semibold leading-none text-emerald-700 dark:text-emerald-300"
                                 >
                                   {readyCount}
                                 </span>
@@ -1022,7 +1022,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       role="group"
                       aria-label={t('shell.workspaceAgents', workspaceParams)}
                       hidden={!isExpanded}
-                      className="ml-[9.5px] mt-0.5 mb-1 space-y-0.5 border-l border-[var(--border-subtle)] pl-2.5"
+                      className="ml-[1.1875rem] mt-0.5 mb-1.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-2.5"
                     >
                       {isExpanded && (agents.length > 0 ? agents.map((agent) => {
                         const statusMeta = PANE_STATUS_META[agent.status];
@@ -1066,7 +1066,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           ? 'font-semibold text-rose-700 dark:text-rose-300'
                           : agent.status === 'waiting_input'
                             ? 'font-semibold text-amber-800 dark:text-amber-300'
-                            : statusMeta.textClass;
+                            : agent.status === 'exited'
+                              ? 'text-[var(--text-faint)] opacity-75'
+                              : statusMeta.textClass;
 
                         return (
                           <button
@@ -1080,10 +1082,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                               closeDrawer();
                               void jumpToWorkspacePane(ws.id, agent.paneId);
                             }}
-                            className={`flex min-h-11 w-full flex-col justify-center gap-0.5 rounded-md px-2 py-1.5 text-left transition md:min-h-7 md:pointer-coarse:min-h-11 ${
+                            className={`flex min-h-11 w-full flex-col justify-center gap-0.5 rounded-md px-2 py-1 text-left transition-colors md:min-h-7 md:pointer-coarse:min-h-11 ${
                               isFocused
-                                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                                : 'hover:bg-[var(--bg-elevated)]/65'
+                                ? 'bg-[var(--bg-elevated)]/90 text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
+                                : 'hover:bg-[var(--bg-elevated)]/60'
                             }`}
                           >
                             <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
@@ -1091,7 +1093,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                                 <span aria-hidden="true" className={`size-[0.4375rem] shrink-0 rounded-full ${statusMeta.dotClass}`} />
                                 <span className={`truncate text-xs leading-tight ${
                                   agent.status === 'exited'
-                                    ? 'text-[var(--text-muted)]'
+                                    ? isFocused
+                                      ? 'font-medium text-[var(--text-primary)]'
+                                      : 'text-[var(--text-secondary)]'
                                     : 'font-medium text-[var(--text-primary)]'
                                 }`}>
                                   {agent.name}
@@ -1271,14 +1275,14 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               (effectiveCollapsed ? (
                 <span
                   data-testid="alerts-count"
-                  className="tabular-nums absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[0.5625rem] font-bold leading-none text-zinc-950"
+                  className="font-mono-code tabular-nums absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[0.5625rem] font-semibold leading-none text-amber-800 ring-1 ring-inset ring-amber-500/40 dark:bg-amber-500/22 dark:text-amber-300"
                 >
                   {unackedAlertCount}
                 </span>
               ) : (
                 <span
                   data-testid="alerts-count"
-                  className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.625rem] font-bold leading-none text-zinc-950"
+                  className="font-mono-code tabular-nums inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500/18 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-none text-amber-800 ring-1 ring-inset ring-amber-500/35 dark:bg-amber-500/20 dark:text-amber-300"
                 >
                   {unackedAlertCount}
                 </span>

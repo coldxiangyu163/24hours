@@ -50,20 +50,20 @@ function getLinePrefix(kind: DiffLine['kind']): string {
 function getGutterClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.16] text-emerald-700/80 dark:text-emerald-300/80';
+      return 'bg-emerald-500/[0.11] text-emerald-700/85 shadow-[inset_2px_0_0_rgb(16_185_129/0.55)] dark:text-emerald-300/85';
     case 'del':
-      return 'bg-rose-500/[0.16] text-rose-700/80 dark:text-rose-300/80';
+      return 'bg-rose-500/[0.11] text-rose-700/85 shadow-[inset_2px_0_0_rgb(244_63_94/0.55)] dark:text-rose-300/85';
     default:
-      return 'bg-[var(--bg-rail)]/60 text-[var(--text-faint)]';
+      return 'bg-[var(--bg-rail)]/55 text-[var(--text-faint)]';
   }
 }
 
 function getPrefixCellClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400';
+      return 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
     case 'del':
-      return 'bg-rose-500/[0.08] text-rose-700 dark:text-rose-400';
+      return 'bg-rose-500/[0.09] text-rose-700 dark:text-rose-400';
     case 'meta':
       return 'bg-[var(--bg-elevated)]/50 text-[var(--text-muted)]';
     default:
@@ -74,9 +74,9 @@ function getPrefixCellClass(kind: DiffLine['kind']): string {
 function getCodeCellClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.08] text-[var(--text-primary)]';
+      return 'bg-emerald-500/[0.09] text-[var(--text-primary)]';
     case 'del':
-      return 'bg-rose-500/[0.08] text-[var(--text-primary)]';
+      return 'bg-rose-500/[0.09] text-[var(--text-primary)]';
     case 'meta':
       return 'bg-[var(--bg-elevated)]/50 italic text-[var(--text-muted)]';
     default:
@@ -191,7 +191,7 @@ export function UnifiedDiffViewer({
               <div key={`${fileKey}-hunk-${hunkIdx}`}>
                 <div
                   data-diff-hunk-header=""
-                  className={`min-w-0 select-none border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)] ${
+                  className={`min-w-0 select-none border-y border-[var(--border-subtle)] bg-[var(--accent-soft)]/45 px-3 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] ${
                     effectiveWrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
                   }`}
                 >

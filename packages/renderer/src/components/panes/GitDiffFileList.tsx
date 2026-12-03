@@ -11,6 +11,15 @@ function ownGet<T>(record: Record<string, T> | undefined, key: string): T | unde
   return record && Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+function splitFilePath(filePath: string): { dir: string; name: string } {
+  const slashIdx = filePath.lastIndexOf('/');
+  if (slashIdx === -1) return { dir: '', name: filePath };
+  return {
+    dir: filePath.slice(0, slashIdx + 1),
+    name: filePath.slice(slashIdx + 1),
+  };
+}
+
 export const FILE_STATUS_BADGE: Record<
   GitChangeFileStatus,
   { code: string; className: string }
@@ -114,9 +123,17 @@ export function GitDiffFileList({
                 </span>
                 <span
                   title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                  className="font-mono-code min-w-0 truncate text-[0.6875rem] text-[var(--text-primary)]"
+                  className="font-mono-code min-w-0 truncate text-[0.6875rem]"
                 >
-                  {file.path}
+                  {(() => {
+                    const { dir, name } = splitFilePath(file.path);
+                    return (
+                      <>
+                        {dir && <span className="text-[var(--text-muted)]">{dir}</span>}
+                        <span className="font-medium text-[var(--text-primary)]">{name}</span>
+                      </>
+                    );
+                  })()}
                 </span>
               </div>
 

@@ -222,7 +222,7 @@ export function ModalShell({
       onKeyDown={handleKeyDown}
       onPointerDown={handlePointerDown}
       onMouseDown={handleMouseDown}
-      className={`fixed ${positioningClass} outline-none ${
+      className={`fixed ${positioningClass} focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] ${
         backdropClassName ??
         'z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs'
       }`}

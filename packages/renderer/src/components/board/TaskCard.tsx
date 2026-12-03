@@ -8,13 +8,13 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Compass,
   GitMerge,
   Loader2,
   Paperclip,
   Radar,
   Send,
   ShieldCheck,
-  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
@@ -635,14 +635,12 @@ export function TaskCard({
       onClick={onClick}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
-      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-1.5 overflow-hidden rounded-lg border p-2.5 text-left transition select-none active:cursor-grabbing ${
+      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2 overflow-hidden rounded-lg border p-3 text-left transition-[border-color,background-color,box-shadow] duration-150 select-none active:cursor-grabbing ${
         isSelected
-          ? `border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 ${
-              isReady ? 'border-l-2 border-l-emerald-500' : ''
-            }`
+          ? `border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 shadow-[var(--shadow-card-hover)]`
           : isReady
-            ? 'border-[var(--border-subtle)] border-l-2 border-l-emerald-500 bg-[var(--bg-surface)] hover:border-[var(--border-default)] hover:border-l-emerald-500'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]'
+            ? 'border-emerald-500/30 bg-[var(--bg-surface)] shadow-[inset_0_2px_0_0_rgb(16_185_129/0.45),var(--shadow-card)] hover:border-emerald-500/45 hover:shadow-[inset_0_2px_0_0_rgb(16_185_129/0.65),var(--shadow-card-hover)]'
+            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] hover:border-[var(--border-default)] hover:shadow-[var(--shadow-card-hover)]'
       } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''}`}
     >
       {/* Row 1: Header */}
@@ -660,7 +658,7 @@ export function TaskCard({
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <span className="tabular-nums whitespace-nowrap text-[0.65625rem] text-[var(--text-muted)]">
+          <span className="tabular-nums whitespace-nowrap text-[0.65625rem] text-[var(--text-faint)]">
             {formatRelativeTime(task.updatedAt, locale)}
           </span>
           {actionsMenu}
@@ -668,7 +666,7 @@ export function TaskCard({
       </div>
 
       {/* Row 2: Title (Hero element) */}
-      <h4 className="text-[0.8125rem] font-medium leading-[1.35] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
+      <h4 className="text-[0.8125rem] font-medium leading-[1.45] text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-fg)]">
         <button type="button" className="block w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]">
           {task.title}
         </button>
@@ -678,13 +676,13 @@ export function TaskCard({
       {trimmedConclusion ? (
         <p
           data-testid="task-card-conclusion"
-          className={`line-clamp-2 break-words [overflow-wrap:anywhere] border-l-2 pl-2 text-[0.71875rem] leading-[1.4] ${conclusionAccentClass}`}
+          className={`line-clamp-2 break-words [overflow-wrap:anywhere] border-l-2 pl-2 text-[0.71875rem] leading-[1.55] ${conclusionAccentClass}`}
         >
           {trimmedConclusion}
         </p>
       ) : (
         trimmedDescription && (
-          <p className="line-clamp-1 break-words [overflow-wrap:anywhere] text-[0.71875rem] leading-[1.4] text-[var(--text-muted)]">
+          <p className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.71875rem] leading-[1.55] text-[var(--text-muted)]">
             {trimmedDescription}
           </p>
         )
@@ -843,8 +841,8 @@ export function TaskCard({
 
       {/* Row 5: Persistent Non-Overlapping Action Footer (Primary CTA + Terminal Jump) */}
       {showActionFooter && (
-        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/75 pt-1.5">
-          <div className="flex min-w-0 max-w-full items-center gap-1">
+        <div className="mt-0.5 flex flex-nowrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/75 pt-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
             {showQuickDispatch && (
               <button
                 type="button"
@@ -859,10 +857,10 @@ export function TaskCard({
                   e.stopPropagation();
                   onQuickDispatch?.(task);
                 }}
-                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 px-2 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
-                <span className="[overflow-wrap:anywhere]">
+                <span className="truncate">
                   {dispatchTargetName
                     ? t('board.card.dispatchTo', { name: dispatchTargetName })
                     : t('board.card.dispatch')}
@@ -882,10 +880,10 @@ export function TaskCard({
                   e.stopPropagation();
                   onQuickReview?.(task);
                 }}
-                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 px-2 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <ArrowRight className="h-2.5 w-2.5 shrink-0 text-amber-500" />
-                <span>{t('board.card.sendToReview')}</span>
+                <span className="truncate">{t('board.card.sendToReview')}</span>
               </button>
             )}
 
@@ -898,10 +896,10 @@ export function TaskCard({
                   e.stopPropagation();
                   onQuickAdvisor?.(task);
                 }}
-                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-rose-700 transition hover:bg-rose-500/[0.15] dark:text-rose-300"
+                className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-2 text-left text-[0.6875rem] font-medium text-rose-700 transition-colors hover:bg-rose-500/[0.15] dark:text-rose-300"
               >
-                <Sparkles className="h-2.5 w-2.5 shrink-0" />
-                <span>{t('board.card.askAdvisor')}</span>
+                <Compass className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{t('board.card.askAdvisor')}</span>
               </button>
             )}
 
@@ -914,16 +912,16 @@ export function TaskCard({
                   e.stopPropagation();
                   onQuickVerdict?.(task);
                 }}
-                className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
+                className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 px-2 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
               >
                 <ClipboardCheck className="h-2.5 w-2.5 shrink-0 text-amber-500" />
-                <span>{t('board.card.recordVerdict')}</span>
+                <span className="truncate">{t('board.card.recordVerdict')}</span>
               </button>
             )}
 
             {showQuickMerge &&
               (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging' ? (
-                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                <div className="flex min-w-0 items-center gap-1">
                   <button
                     type="button"
                     data-testid={`task-confirm-merge-${task.id}`}
@@ -932,14 +930,14 @@ export function TaskCard({
                       e.stopPropagation();
                       void handleConfirmInlineMerge(mergePhase.preview);
                     }}
-                    className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-white shadow-2xs transition hover:brightness-110 disabled:opacity-60"
+                    className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 text-left text-[0.6875rem] font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:opacity-60"
                   >
                     {mergePhase.kind === 'merging' ? (
                       <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
                     ) : (
                       <Check className="h-2.5 w-2.5 shrink-0" />
                     )}
-                    <span className="font-mono-code tabular-nums [overflow-wrap:anywhere]">
+                    <span className="font-mono-code tabular-nums truncate">
                       {mergePhase.kind === 'merging'
                         ? t('board.card.mergeMerging')
                         : t('board.card.mergeConfirm', {
@@ -957,7 +955,7 @@ export function TaskCard({
                       e.stopPropagation();
                       setMergePhase({ kind: 'idle' });
                     }}
-                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -972,14 +970,14 @@ export function TaskCard({
                     e.stopPropagation();
                     void handleStartInlineMerge();
                   }}
-                  className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95 dark:hover:brightness-110 disabled:opacity-60"
+                  className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 text-left text-[0.6875rem] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 disabled:opacity-60 dark:text-emerald-300"
                 >
                   {mergePhase.kind === 'checking' ? (
                     <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
                   ) : (
                     <GitMerge className="h-2.5 w-2.5 shrink-0" />
                   )}
-                  <span className="[overflow-wrap:anywhere]">
+                  <span className="truncate">
                     {mergePhase.kind === 'checking'
                       ? t('board.card.mergeChecking')
                       : t('board.card.mergeMain', { branch: defaultBranch })}
@@ -998,7 +996,7 @@ export function TaskCard({
                 e.stopPropagation();
                 onJumpToPane(targetPane.id);
               }}
-              className="ml-auto inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="ml-auto inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <span>{jumpButtonLabel}</span>
               <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" />

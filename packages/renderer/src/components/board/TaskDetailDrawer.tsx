@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  Compass,
   FolderGit2,
   GitBranch,
   GitMerge,
@@ -18,7 +19,6 @@ import {
   Save,
   Send,
   ShieldCheck,
-  Sparkles,
   Terminal,
   X,
   XCircle,
@@ -87,10 +87,10 @@ type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
 const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
   inbox: 'bg-zinc-400 dark:bg-zinc-500',
-  active: 'bg-emerald-500',
+  active: 'bg-sky-500',
   review: 'bg-amber-500',
-  ready: 'bg-cyan-500',
-  done: 'bg-sky-500',
+  ready: 'bg-emerald-500',
+  done: 'bg-emerald-500/55',
 };
 
 const TASK_EVENT_TYPE_KEYS: Record<TaskEventType, TranslationKey> = {
@@ -806,9 +806,9 @@ export function TaskDetailDrawer({
             : null;
 
   const primaryBtnClass =
-    'inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45';
+    'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45';
   const secondaryBtnClass =
-    'inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
+    'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
 
   const conclusionBarClass = escalated
     ? 'border-l-rose-500 bg-rose-500/[0.06]'
@@ -894,7 +894,7 @@ export function TaskDetailDrawer({
                 aria-label={t('board.drawer.statusAria')}
                 value={status}
                 onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
-                className="h-7 cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-5 pr-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent-fg)] focus:outline-none"
+                className="focus-ring h-7 cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 pl-5 pr-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
               >
                 {KANBAN_COLUMNS.map((col) => (
                   <option key={col} value={col}>
@@ -910,7 +910,7 @@ export function TaskDetailDrawer({
               aria-label={t('board.drawer.priorityAria')}
               value={priority}
               onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
-              className="h-7 shrink-0 cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
+              className="focus-ring h-7 shrink-0 cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
               <option value="high">{getPriorityLabel('high', locale)}</option>
@@ -1118,7 +1118,7 @@ export function TaskDetailDrawer({
                   if ((e.metaKey || e.ctrlKey) && isDirty) void handleSave();
                 }}
                 aria-label={t('board.newTaskModal.titleAria')}
-                className="-mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content resize-none overflow-y-auto rounded-md bg-transparent px-1.5 py-1 text-[1.0625rem] font-semibold leading-snug wrap-anywhere tracking-[-0.015em] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
+                className="-mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content resize-none overflow-y-auto rounded-md bg-transparent px-1.5 py-1 text-[1.0625rem] font-semibold leading-[1.45] wrap-anywhere text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
               />
               <textarea
                 rows={1}
@@ -1133,7 +1133,7 @@ export function TaskDetailDrawer({
                 }}
                 placeholder={t('board.drawer.descPlaceholder')}
                 aria-label={t('board.newTaskModal.descAria')}
-                className="-mx-1.5 block min-h-[2.75rem] w-[calc(100%+0.75rem)] field-sizing-content resize-y rounded-md bg-transparent px-1.5 py-1 text-[0.8125rem] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
+                className="-mx-1.5 block min-h-[2.75rem] w-[calc(100%+0.75rem)] field-sizing-content resize-y rounded-md bg-transparent px-1.5 py-1 text-[0.8125rem] leading-[1.65] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
               />
 
               {isDirty && (
@@ -1239,7 +1239,7 @@ export function TaskDetailDrawer({
                     }
                   }}
                   placeholder={t('board.drawer.conclusionPlaceholder')}
-                  className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words bg-transparent py-0.5 text-[0.8125rem] font-medium leading-relaxed text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus:outline-none"
+                  className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words rounded-sm bg-transparent py-0.5 text-[0.8125rem] font-medium leading-[1.65] text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-fg)]/60"
                 />
               </div>
             </section>
@@ -1411,7 +1411,7 @@ export function TaskDetailDrawer({
               </dd>
             </dl>
 
-            {/* Streamlined Context-Aware Action Bar */}
+            {/* Streamlined Context-Aware Action Bar (Primary stage action first, secondary actions grouped) */}
             <section className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 {primaryActionKey === 'merge' && (
@@ -1435,9 +1435,9 @@ export function TaskDetailDrawer({
                       : t('board.drawer.action.noDevPane')
                   }
                   onClick={() => void handleDispatchDev()}
-                  className={
-                    primaryActionKey === 'dispatch' ? primaryBtnClass : secondaryBtnClass
-                  }
+                  className={`${
+                    primaryActionKey === 'dispatch' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
+                  }`}
                 >
                   <Send className="h-3.5 w-3.5" />
                   <span>{t('board.drawer.action.dispatchDev')}</span>
@@ -1455,9 +1455,9 @@ export function TaskDetailDrawer({
                       : t('board.drawer.action.noReviewPane')
                   }
                   onClick={() => void handleHandoffReview()}
-                  className={
-                    primaryActionKey === 'review' ? primaryBtnClass : secondaryBtnClass
-                  }
+                  className={`${
+                    primaryActionKey === 'review' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
+                  }`}
                 >
                   <ArrowRight className="h-3.5 w-3.5" />
                   <span className="tabular-nums">
@@ -1475,9 +1475,9 @@ export function TaskDetailDrawer({
                     setAdvisorPromptOpen(false);
                     setReviewFormOpen((v) => !v);
                   }}
-                  className={
-                    primaryActionKey === 'verdict' ? primaryBtnClass : secondaryBtnClass
-                  }
+                  className={`${
+                    primaryActionKey === 'verdict' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
+                  }`}
                 >
                   <ClipboardCheck className="h-3.5 w-3.5" />
                   <span>{t('board.drawer.action.recordVerdict')}</span>
@@ -1498,11 +1498,11 @@ export function TaskDetailDrawer({
                       setAdvisorPromptOpen((v) => !v);
                     }
                   }}
-                  className={
-                    primaryActionKey === 'advisor' ? primaryBtnClass : secondaryBtnClass
-                  }
+                  className={`${
+                    primaryActionKey === 'advisor' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
+                  }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Compass className="h-3.5 w-3.5" />
                   <span>{t('board.drawer.action.askAdvisor')}</span>
                 </button>
 

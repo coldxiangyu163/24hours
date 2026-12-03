@@ -406,9 +406,9 @@ export function TopBar({
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
           aria-label={t('topbar.openNavMenu')}
-          className="mac-titlebar-no-drag focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
+          className="mac-titlebar-no-drag focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
         >
-          <Menu className="h-3.5 w-3.5" />
+          <Menu className="h-4 w-4" />
         </button>
 
         {activeWorkspace ? (
@@ -492,7 +492,7 @@ export function TopBar({
                         setRenamingGroupName(null);
                       }
                     }}
-                    className="mac-titlebar-no-drag h-7 w-28 shrink-0 rounded-md border border-[var(--accent-fg)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                    className="mac-titlebar-no-drag h-7 w-28 shrink-0 rounded-md border border-[var(--accent-fg)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/45"
                   />
                 );
               }
@@ -535,7 +535,7 @@ export function TopBar({
                   title={renderTabTooltip(tab, aggStatus)}
                   className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
                     isTabActive
-                      ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-default),0_1px_2px_0_rgb(0_0_0/0.06)]'
+                      ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
                       : isPairedRight
                         ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)]'
                         : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
@@ -583,7 +583,7 @@ export function TopBar({
               title={t('palette.viewBoardSubtitle')}
               className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
                 activeView === 'board'
-                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-default),0_1px_2px_0_rgb(0_0_0/0.06)]'
+                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
                   : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
               }`}
             >
@@ -597,7 +597,7 @@ export function TopBar({
                 <span
                   className={`font-mono-code tabular-nums rounded px-1 text-[0.625rem] leading-4 ${
                     readyTaskCount > 0
-                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                      ? 'bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                   }`}
                 >
@@ -809,7 +809,7 @@ export function TopBar({
           onClick={onOpenCommandPalette}
           title={t('topbar.commandPaletteTitle', { shortcut: modKey })}
           aria-label={t('topbar.openCommandPalette')}
-          className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--bg-app)]/70 px-2 text-xs text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:ring-[var(--border-default)] ${MOBILE_ACTION_CLASS}`}
+          className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:bg-[var(--bg-app)]/70 md:ring-1 md:ring-inset md:ring-[var(--border-subtle)] md:hover:bg-[var(--bg-surface)] md:hover:ring-[var(--border-default)] ${MOBILE_ACTION_CLASS}`}
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
@@ -824,9 +824,9 @@ export function TopBar({
             data-testid="topbar-new-task"
             onClick={onQuickNewTask}
             title={t('topbar.newTaskTitle')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 sm:px-2.5 ${MOBILE_ACTION_CLASS}`}
+            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md bg-[var(--accent)] px-2 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 max-md:min-h-[36px] max-md:min-w-[36px] sm:pl-2 sm:pr-2.5`}
           >
-            <Plus className="h-3.5 w-3.5 text-white/90" />
+            <Plus className="h-3.5 w-3.5 text-white/95" />
             <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
           </button>
         ) : (
@@ -835,9 +835,9 @@ export function TopBar({
               type="button"
               data-testid="topbar-new-workspace"
               onClick={() => setNewWorkspaceModalOpen(true)}
-              className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white shadow-2xs transition hover:brightness-110 ${MOBILE_ACTION_CLASS}`}
+              className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 max-md:min-h-[36px] max-md:min-w-[36px]`}
             >
-              <Plus className="h-3.5 w-3.5 text-white/90" />
+              <Plus className="h-3.5 w-3.5 text-white/95" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>
             </button>
           )

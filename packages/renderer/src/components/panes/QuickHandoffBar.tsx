@@ -260,7 +260,7 @@ export function QuickHandoffBar() {
                 setSelectedTaskId(readyTasks[0]!.id);
                 setActiveView('board');
               }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
             >
               <CheckCircle2 className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
