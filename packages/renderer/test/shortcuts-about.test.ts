@@ -593,8 +593,11 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     expect(faviconSvg).toBe(buildSvg);
     expect(faviconSvg).toContain('viewBox="0 0 512 512"');
-    expect(faviconSvg).toContain('fill="#f6f6f7"');
-    expect(faviconSvg).toContain('fill="#0f0f0f"');
+    expect(faviconSvg).toContain('id="night-watch-bg"');
+    expect(faviconSvg).toContain('#f8f8f9');
+    expect(faviconSvg).toContain('#f3f3f4');
+    expect(faviconSvg).toContain('#ededef');
+    expect(faviconSvg).toContain('#0f0f0f');
     expect(faviconSvg).not.toMatch(/#10b981|#34d399|#071713|data:image\/|<image\b/i);
     expect(indexHtml).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />');
   });

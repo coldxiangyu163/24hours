@@ -136,8 +136,8 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /**
- * 16x16 Night Watch fallback bitmap on a light gray-white rounded squircle:
- * '.' = transparent rounded corner, 'L' = light gray-white (#f6f6f7), '#' = near-black (#0f0f0f).
+ * 16x16 Night Watch fallback bitmap on a soft pearl-gray rounded squircle:
+ * '.' = transparent rounded corner, 'L' = soft pearl-gray (#f3f3f4), '#' = near-black (#0f0f0f).
  */
 const FALLBACK_TRAY_ICON_BITMAP = [
   '..LLLLLLLLLLLL..',
@@ -178,9 +178,9 @@ export function createFallbackTrayIconPngBuffer(): Buffer {
         raw[px + 2] = 0;
         raw[px + 3] = 0;
       } else if (cell === 'L') {
-        raw[px] = 246;
-        raw[px + 1] = 246;
-        raw[px + 2] = 247;
+        raw[px] = 243;
+        raw[px + 1] = 243;
+        raw[px + 2] = 244;
         raw[px + 3] = 255;
       } else {
         raw[px] = 15;
