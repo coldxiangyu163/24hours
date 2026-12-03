@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -2233,6 +2233,147 @@ describe('Task #66: Proactive single-line file-pointer offload & TUI idle status
       expect(retriesB).toHaveLength(0);
     } finally {
       fxB.close();
+    }
+  });
+
+  it('fails explicitly without writing >300B pointers when both dataDir and shortTmpBaseDir are deep, and rejects pre-existing symlinks at shortBaseDir', () => {
+    vi.useFakeTimers();
+    const rootTmp = makeTempDir('24h-both-deep-');
+    const deepDataDir = join(
+      rootTmp,
+      'deep-data-dir-segment-alpha-000000000000000000000000000001',
+      'deep-data-dir-segment-beta-0000000000000000000000000000002',
+      'deep-data-dir-segment-gamma-000000000000000000000000000003',
+      'deep-data-dir-segment-delta-000000000000000000000000000004',
+      'deep-data-dir-segment-epsilon-0000000000000000000000000005',
+    );
+    const deepShortTmpDir = join(
+      rootTmp,
+      'deep-short-tmp-segment-alpha-00000000000000000000000000001',
+      'deep-short-tmp-segment-beta-000000000000000000000000000002',
+      'deep-short-tmp-segment-gamma-00000000000000000000000000003',
+      'deep-short-tmp-segment-delta-00000000000000000000000000004',
+      'deep-short-tmp-segment-epsilon-000000000000000000000000005',
+    );
+    mkdirSync(deepDataDir, { recursive: true });
+    mkdirSync(deepShortTmpDir, { recursive: true });
+
+    // Case 1: Both dataDir AND shortTmpBaseDir exceed the 300B pointer budget
+    const retriesDeep: DeliveryFallbackRetryInfo[] = [];
+    const unacksDeep: DeliveryUnacknowledgedInfo[] = [];
+    const fxDeep = createMockPtyFixture({
+      adapterId: 'agy',
+      dataDir: deepDataDir,
+      shortTmpBaseDir: deepShortTmpDir,
+      deliveryVerifyMs: 120,
+      onDeliveryFallbackRetry: (info) => retriesDeep.push(info),
+      onDeliveryUnacknowledged: (info) => unacksDeep.push(info),
+    });
+    try {
+      // 1a. Proactive offload refuses to write >300B pointer -> fails explicitly with 0 PTY writes
+      const proactiveUpdates: AutomatedSendUpdate[] = [];
+      const largeBody = Array.from({ length: 16 }, (_, i) => `Oversized line ${i + 1}`).join('\n');
+      const proactiveRes = fxDeep.ptyManager.sendAutomatedMessage({
+        workspaceId: fxDeep.workspace.id,
+        paneId: fxDeep.pane.id,
+        handoffId: 'hof_both_deep_proactive',
+        taskId: 'task_66',
+        text: largeBody,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => proactiveUpdates.push(u),
+      });
+      expect(proactiveRes.deliveryStatus).toBe('failed');
+      expect(proactiveRes.deliveryError).toContain('300-byte');
+      expect(fxDeep.writes).toHaveLength(0);
+      expect(existsSync(resolveHandoffFallbackFilePath(deepDataDir, 'hof_both_deep_proactive'))).toBe(false);
+
+      // 1b. Degraded fallback on a short inline prompt also fails explicitly without writing >300B pointer
+      const degradedUpdates: AutomatedSendUpdate[] = [];
+      const shortBody = 'Short inline prompt\nLine 2';
+      const degradedRes = fxDeep.ptyManager.sendAutomatedMessage({
+        workspaceId: fxDeep.workspace.id,
+        paneId: fxDeep.pane.id,
+        handoffId: 'hof_both_deep_degraded',
+        taskId: 'task_66',
+        text: shortBody,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => degradedUpdates.push(u),
+      });
+      expect(degradedRes.deliveryStatus).toBe('delivered');
+      // Advance past agy 220ms settle so primary inline prompt + \r are written
+      vi.advanceTimersByTime(240);
+      const writesAfterPrimary = fxDeep.writes.length;
+      expect(fxDeep.writes[writesAfterPrimary - 1]).toBe('\r');
+
+      // Advance past 120ms verify window -> degraded fallback fails cleanly with 0 extra PTY writes
+      vi.advanceTimersByTime(160);
+      expect(fxDeep.writes).toHaveLength(writesAfterPrimary);
+      expect(retriesDeep).toHaveLength(0);
+      expect(unacksDeep).toHaveLength(1);
+      expect(unacksDeep[0]!.handoffId).toBe('hof_both_deep_degraded');
+      expect(unacksDeep[0]!.reason).toContain('300-byte');
+      expect(degradedUpdates[degradedUpdates.length - 1]?.deliveryStatus).toBe('failed');
+    } finally {
+      fxDeep.close();
+    }
+
+    // Case 2: Pre-existing symlink at shortBaseDir is rejected cleanly without writing through symlink
+    if (process.platform !== 'win32') {
+      const shortTmpBaseDir = makeTempDir('24h-sym-');
+      const attackerTarget = makeTempDir('24h-evil-');
+      const uidPart = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
+      const symlinkPath = join(shortTmpBaseDir, `24h-hof${uidPart}`);
+      symlinkSync(attackerTarget, symlinkPath);
+
+      const retriesSym: DeliveryFallbackRetryInfo[] = [];
+      const unacksSym: DeliveryUnacknowledgedInfo[] = [];
+      const fxSym = createMockPtyFixture({
+        adapterId: 'agy',
+        dataDir: deepDataDir,
+        shortTmpBaseDir,
+        deliveryVerifyMs: 120,
+        onDeliveryFallbackRetry: (info) => retriesSym.push(info),
+        onDeliveryUnacknowledged: (info) => unacksSym.push(info),
+      });
+      try {
+        // 2a. Proactive offload rejects symlinked shortBaseDir
+        const resSym = fxSym.ptyManager.sendAutomatedMessage({
+          workspaceId: fxSym.workspace.id,
+          paneId: fxSym.pane.id,
+          handoffId: 'hof_symlink_proactive',
+          taskId: 'task_66',
+          text: Array.from({ length: 16 }, (_, i) => `Secret line ${i + 1}`).join('\n'),
+          submit: true,
+          respectDraftShield: false,
+          onUpdate: vi.fn(),
+        });
+        expect(resSym.deliveryStatus).toBe('failed');
+        expect(resSym.deliveryError).toContain('unsafe directory');
+        expect(fxSym.writes).toHaveLength(0);
+        expect(existsSync(join(attackerTarget, 'handoffs', 'hof_symlink_proactive.md'))).toBe(false);
+
+        // 2b. Degraded fallback also rejects symlinked shortBaseDir and reports unacknowledged
+        fxSym.ptyManager.sendAutomatedMessage({
+          workspaceId: fxSym.workspace.id,
+          paneId: fxSym.pane.id,
+          handoffId: 'hof_symlink_degraded',
+          taskId: 'task_66',
+          text: 'Short secret prompt\nLine 2',
+          submit: true,
+          respectDraftShield: false,
+          onUpdate: vi.fn(),
+        });
+        vi.advanceTimersByTime(400);
+        expect(retriesSym).toHaveLength(0);
+        expect(unacksSym).toHaveLength(1);
+        expect(unacksSym[0]!.handoffId).toBe('hof_symlink_degraded');
+        expect(unacksSym[0]!.reason).toContain('unsafe directory');
+        expect(existsSync(join(attackerTarget, 'handoffs', 'hof_symlink_degraded.md'))).toBe(false);
+      } finally {
+        fxSym.close();
+      }
     }
   });
 });

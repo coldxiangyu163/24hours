@@ -4,6 +4,7 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -5030,6 +5031,10 @@ export class PtyManager {
         filePath: persistedPath,
         taskId: pending.taskId,
       });
+      if (Buffer.byteLength(deliveryText, 'utf8') > MAX_DEGRADED_POINTER_BYTES) {
+        const msg = `Refusing to send >${MAX_DEGRADED_POINTER_BYTES}-byte proactive handoff pointer for ${pending.handoffId} (${Buffer.byteLength(deliveryText, 'utf8')} bytes)`;
+        return { deliveryStatus: 'failed', error: msg, deliveryError: msg };
+      }
     }
 
     // A new automated delivery supersedes any prior post-submit verification window.
@@ -5414,44 +5419,76 @@ export class PtyManager {
     return join(base, `24h-hof${uidPart}`);
   }
 
+  private assertSafeOwnedDirectory(dirPath: string): void {
+    let existing: ReturnType<typeof lstatSync> | undefined;
+    try {
+      existing = lstatSync(dirPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        throw new Error(
+          `Refusing to persist handoff into unsafe directory (symlink or non-directory): ${dirPath}`,
+        );
+      }
+    } else {
+      mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    }
+    const st = lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(
+        `Refusing to persist handoff into unsafe directory (symlink or non-directory): ${dirPath}`,
+      );
+    }
+    if (
+      this.platform !== 'win32' &&
+      typeof process.getuid === 'function' &&
+      st.uid !== process.getuid()
+    ) {
+      throw new Error(
+        `Refusing to persist handoff into directory not owned by current user: ${dirPath}`,
+      );
+    }
+    if (this.platform !== 'win32') {
+      try {
+        chmodSync(dirPath, 0o700);
+      } catch {
+        // ignore chmod errors on filesystems that do not support POSIX modes
+      }
+    }
+  }
+
   private persistHandoffForPointer(
     handoffId: string,
     content: string,
     taskId?: string,
   ): string {
+    const fitsWithinPointerLimit = (filePath: string): boolean => {
+      const proactive = buildProactiveHandoffPointerPrompt({ handoffId, filePath, taskId });
+      const degraded = buildDegradedHandoffPointerPrompt({ handoffId, filePath, taskId });
+      return (
+        Buffer.byteLength(proactive, 'utf8') <= MAX_DEGRADED_POINTER_BYTES &&
+        Buffer.byteLength(degraded, 'utf8') <= MAX_DEGRADED_POINTER_BYTES
+      );
+    };
+
     const primaryPath = resolveHandoffFallbackFilePath(this.dataDir, handoffId);
-    const primaryProactive = buildProactiveHandoffPointerPrompt({
-      handoffId,
-      filePath: primaryPath,
-      taskId,
-    });
-    const primaryDegraded = buildDegradedHandoffPointerPrompt({
-      handoffId,
-      filePath: primaryPath,
-      taskId,
-    });
-    if (
-      Buffer.byteLength(primaryProactive, 'utf8') <= MAX_DEGRADED_POINTER_BYTES &&
-      Buffer.byteLength(primaryDegraded, 'utf8') <= MAX_DEGRADED_POINTER_BYTES
-    ) {
+    if (fitsWithinPointerLimit(primaryPath)) {
       return persistHandoffFallbackFile(this.dataDir, handoffId, content);
     }
 
     const shortBaseDir = this.resolveShortHandoffBaseDir();
     const shortCandidatePath = resolveHandoffFallbackFilePath(shortBaseDir, handoffId);
-    if (Buffer.byteLength(shortCandidatePath, 'utf8') < Buffer.byteLength(primaryPath, 'utf8')) {
-      mkdirSync(shortBaseDir, { recursive: true, mode: 0o700 });
-      if (this.platform !== 'win32') {
-        try {
-          chmodSync(shortBaseDir, 0o700);
-        } catch {
-          // ignore chmod errors on filesystems that do not support POSIX modes
-        }
-      }
-      return persistHandoffFallbackFile(shortBaseDir, handoffId, content);
+    if (!fitsWithinPointerLimit(shortCandidatePath)) {
+      throw new Error(
+        `Cannot build <=${MAX_DEGRADED_POINTER_BYTES}-byte single-line handoff pointer for ${handoffId}: both dataDir and short tmp paths exceed the ${MAX_DEGRADED_POINTER_BYTES}-byte limit`,
+      );
     }
 
-    return persistHandoffFallbackFile(this.dataDir, handoffId, content);
+    this.assertSafeOwnedDirectory(shortBaseDir);
+    this.assertSafeOwnedDirectory(dirname(shortCandidatePath));
+    return persistHandoffFallbackFile(shortBaseDir, handoffId, content);
   }
 
   private clearDeliveryVerification(session: PaneSession): void {
@@ -5702,6 +5739,15 @@ export class PtyManager {
       filePath: fallbackPath,
       taskId: original.taskId,
     });
+    if (Buffer.byteLength(pointerPrompt, 'utf8') > MAX_DEGRADED_POINTER_BYTES) {
+      this.reportDeliveryUnacknowledged(
+        session,
+        original,
+        undefined,
+        `Refusing to send >${MAX_DEGRADED_POINTER_BYTES}-byte degraded handoff pointer for ${original.handoffId} (${Buffer.byteLength(pointerPrompt, 'utf8')} bytes)`,
+      );
+      return;
+    }
 
     const fallbackPending: PendingDelivery = {
       handoffId: original.handoffId,
