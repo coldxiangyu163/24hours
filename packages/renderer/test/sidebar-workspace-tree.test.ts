@@ -451,6 +451,9 @@ describe('sidebar workspace tree', () => {
     expect(triggerA.className).toContain('opacity-0');
     expect(triggerA.className).toContain('group-hover/ws:opacity-100');
     expect(triggerA.className).toContain('group-focus-within/ws:opacity-100');
+    expect(triggerA.className).toContain('min-h-11');
+    expect(triggerA.className).toContain('md:pointer-coarse:min-h-11');
+    expect(triggerA.className).toContain('pointer-coarse:min-w-11');
     expect(triggerA.className).toContain('pointer-coarse:opacity-100');
     expect(triggerA.className).not.toMatch(/\bmax-w-0\b|\bw-0\b/);
 

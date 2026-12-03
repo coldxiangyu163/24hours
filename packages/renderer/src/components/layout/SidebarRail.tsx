@@ -1020,7 +1020,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                                 openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
                               }
                             }}
-                            className={`focus-ring flex w-10 shrink-0 cursor-pointer items-center justify-center rounded-md py-1 text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)] md:w-6 pointer-coarse:min-w-11 pointer-coarse:opacity-100 ${
+                            className={`focus-ring flex min-h-11 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)] md:min-h-6 md:w-6 pointer-coarse:min-h-11 md:pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 ${
                               isMenuOpen
                                 ? 'bg-[var(--bg-hover)]/80 text-[var(--text-primary)] opacity-100'
                                 : 'opacity-0 group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 focus-visible:opacity-100'
