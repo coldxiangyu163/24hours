@@ -136,31 +136,31 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /**
- * 16x16 black-and-white sun-and-moon owl eyes fallback bitmap:
- * '.' = transparent rounded corner, '#' = solid black (#000000), 'W' = crisp white (#ffffff).
+ * 16x16 Night Watch fallback bitmap on a light gray-white rounded squircle:
+ * '.' = transparent rounded corner, 'L' = light gray-white (#f6f6f7), '#' = near-black (#0f0f0f).
  */
 const FALLBACK_TRAY_ICON_BITMAP = [
-  '...##########...',
-  '..############..',
-  '.##############.',
-  '################',
-  '################',
-  '#WW##########WW#',
-  '##WWWWW##WWWWW##',
-  '######WWWW######',
-  '##W#WW#WW#W##W##',
-  '##W#WW####WW#W##',
-  '###W########W###',
-  '####WWW##WWW####',
-  '################',
-  '.##############.',
-  '..############..',
-  '...##########...',
+  '..LLLLLLLLLLLL..',
+  '.LLLLLLLLLLLLLL.',
+  'LLLLLLLLLLLLLLLL',
+  'LL#LLLLLLLLLL#LL',
+  'LL###LLLLLL###LL',
+  'LL############LL',
+  'LLL##########LLL',
+  'LL##LLL#######LL',
+  'LL##L#L#######LL',
+  'LL##LLL##LLL##LL',
+  'LLL#LLL#######LL',
+  'LLL####LL####LLL',
+  'LLLL########LLLL',
+  'LLLLLL####LLLLLL',
+  '.LLLLLLLLLLLLLL.',
+  '..LLLLLLLLLLLL..',
 ] as const;
 
 /**
- * Encodes the self-contained 16x16 RGBA PNG fallback icon in pure black/white
- * owl-eyes branding with transparent rounded corners.
+ * Encodes the self-contained 16x16 RGBA PNG fallback icon in Night Watch
+ * silhouette branding with transparent rounded corners.
  */
 export function createFallbackTrayIconPngBuffer(): Buffer {
   const size = 16;
@@ -177,15 +177,15 @@ export function createFallbackTrayIconPngBuffer(): Buffer {
         raw[px + 1] = 0;
         raw[px + 2] = 0;
         raw[px + 3] = 0;
-      } else if (cell === 'W') {
-        raw[px] = 255;
-        raw[px + 1] = 255;
-        raw[px + 2] = 255;
+      } else if (cell === 'L') {
+        raw[px] = 246;
+        raw[px + 1] = 246;
+        raw[px + 2] = 247;
         raw[px + 3] = 255;
       } else {
-        raw[px] = 0;
-        raw[px + 1] = 0;
-        raw[px + 2] = 0;
+        raw[px] = 15;
+        raw[px + 1] = 15;
+        raw[px + 2] = 15;
         raw[px + 3] = 255;
       }
     }
@@ -299,7 +299,7 @@ export interface ApplyMacDockIconOptions {
 
 /**
  * Applies the 24hours app icon to the macOS Dock so both unpackaged dev launches
- * and packaged bundles consistently display the owl-eyes brand icon.
+ * and packaged bundles consistently display the Night Watch brand icon.
  */
 export function applyMacDockIcon(
   mainDir?: string,
