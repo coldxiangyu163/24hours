@@ -31,6 +31,14 @@ Match implementation, test, and review effort to change risk. For low-risk light
 - **Fast read-only review**: Reviewers perform a direct, concise check of the diff and verification evidence without spawning multiple subagents or heavyweight end-to-end rehearsals.
 - **Hard guardrails remain unchanged**: Always run the full 5-package verification gate (`pnpm typecheck && pnpm test && pnpm build`), work strictly inside the isolated task worktree, never touch the host `24hours` process, and never run `git push`.
 
+## Cross-Platform Parity & OS Adaptation（三端一致与原生差异适配）
+
+`24hours` is a multi-platform desktop/web workbench supporting **Linux**, **macOS**, and **Windows**. Keep product behavior and architecture unified while isolating genuine OS differences:
+
+- **Default to three-platform parity**: Features, information hierarchy, component structure, divider alignment, spacing rhythm, themes, and interaction semantics MUST stay consistent across Linux, macOS, and Windows. Never invent divergent layouts for a single OS without an explicit native constraint.
+- **Isolate intentional OS adaptations**: Limit platform-specific branches to genuine OS differences — window chrome & system button insets (macOS `hiddenInset` traffic lights/Dock squircle, Windows `titleBarOverlay` & overlay offsets, Linux native window decorations), modifier shortcuts (`Cmd` vs `Ctrl` without breaking PTY control keys), font/DPI rendering (e.g. Windows ClearType & symbol fallbacks), filesystem/path/PTY/shell runtime (`conpty`/`git.exe` shim, macOS `spawn-helper`/short tmpdir, Linux `/proc`), and tray/clipboard/file-picker behavior. Centralize adaptations in dedicated platform modules (`windowChrome.ts`, `windowAppearance.ts`, `shortcuts.ts`, `platform.ts`) rather than scattering ad-hoc `isMac`/`isWindows` checks across UI components.
+- **Verify all three platforms**: Whenever changing shell chrome, sidebar, topbar, shortcuts, terminal rendering, or path/PTY logic, cover `linux`, `darwin`, and `win32` states in tests/checks so fixing one OS never regresses another.
+
 ## Self-Hosting & Safety Guardrails
 
 1. **NEVER touch the host `24hours` process**:
