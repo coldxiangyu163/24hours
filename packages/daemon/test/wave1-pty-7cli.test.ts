@@ -137,6 +137,9 @@ process.stdout.write('\\x1b[?2004hRAW_PTY_READY ' + process.pid + '\\n');
     dbPath: ':memory:',
     enablePatrolScheduler: false,
     enableAutoStartPanes: false,
+    // Isolate raw Bracketed Paste framing & large-chunk replay mechanics from proactive file offload
+    inlineAutomatedMaxBytes: 0,
+    inlineAutomatedMaxLines: 0,
   });
   handles.push(daemon);
   const ws = daemon.store.createWorkspace({
