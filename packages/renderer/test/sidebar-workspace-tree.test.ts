@@ -8,7 +8,6 @@ import type { ListWorkspacesResponse, PaneRuntimeState, WorkspaceConfig } from '
 import { apiClient } from '../src/api/client';
 import { SidebarRail } from '../src/components/layout/SidebarRail';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
-import { getThemePreset } from '../src/theme/presets';
 
 function workspace(id: string, name: string): WorkspaceConfig {
   return {
@@ -814,7 +813,7 @@ describe('sidebar workspace tree', () => {
     expect(sectionHeaderRow?.className).toContain('pl-2 pr-0.5');
   });
 
-  it('renders sidebar-footer as an architectural utility dock with inset hairline, beveled chips, kbd keycap, theme swatch row, and collapsed parity', () => {
+  it('renders sidebar-footer as a minimalist 3-row dock with full-bleed hairline, frameless badges, icon-only theme button, and collapsed parity', () => {
     const mockAlerts = Array.from({ length: 9 }, (_, i) => ({
       id: `alt-${i}`,
       workspaceId: 'alpha',
@@ -852,104 +851,150 @@ describe('sidebar workspace tree', () => {
 
     const footer = item('sidebar-footer');
     expect(footer.className).toContain('sidebar-footer-dock');
-    expect(footer.classList.contains('border-t')).toBe(false);
-    expect(footer.className).toContain('px-2 pb-2 pt-1.5');
-    const divider = footer.firstElementChild as HTMLElement;
-    expect(divider.getAttribute('aria-hidden')).toBe('true');
-    expect(divider.className).toContain('mx-2');
-    expect(divider.className).toContain('h-px');
+    expect(footer.classList.contains('border-t')).toBe(true);
+    expect(footer.className).toContain('border-[var(--border-subtle)]');
+    expect(footer.className).toContain('px-2 py-1.5');
+    // No floating inset hairline element — first child is the 3-row stack itself
+    const stack = footer.firstElementChild as HTMLElement;
+    expect(stack.getAttribute('aria-hidden')).toBeNull();
+    expect(stack.className).not.toContain('h-px');
+    expect(stack.children).toHaveLength(3);
 
-    // Unified 15px icon scale & strokeWidth=1.6 + tactile active state (no w-0.5 orphan strip)
+    // Unified 15px icon scale & strokeWidth=1.6 + frameless active/inactive surfaces + physical 44px/30px cadence
     const patrolsBtn = item('nav-patrols');
     const alertsBtn = item('alerts-button');
+    const settingsRow = item('sidebar-settings-row');
     const settingsBtn = item('nav-settings');
+    expect(settingsRow.contains(settingsBtn)).toBe(true);
+    expect(settingsRow.classList.contains('gap-0')).toBe(true);
+    expect(settingsBtn.classList.contains('py-1')).toBe(true);
+    expect(settingsBtn.classList.contains('pl-2')).toBe(true);
+    expect(settingsBtn.classList.contains('pr-0.5')).toBe(true);
+    const settingsLabel = settingsBtn.querySelector('div > span');
+    expect(settingsLabel?.classList.contains('wrap-anywhere')).toBe(true);
+    expect(settingsLabel?.classList.contains('leading-tight')).toBe(true);
+    expect(settingsLabel?.classList.contains('truncate')).toBe(false);
     expect(patrolsBtn.getAttribute('aria-current')).toBe('page');
-    expect(patrolsBtn.className).toContain('shadow-[inset_0_0_0_1px_var(--border-subtle)]');
+    expect(patrolsBtn.className).toContain('bg-[var(--bg-elevated)]');
+    expect(patrolsBtn.className).not.toContain('shadow-[inset_');
     expect(patrolsBtn.querySelector('.w-0\\.5')).toBeNull();
     expect(settingsBtn.getAttribute('aria-current')).toBeNull();
+    expect(settingsBtn.className).toContain('text-[var(--text-primary)]/85');
     for (const btn of [patrolsBtn, alertsBtn, settingsBtn]) {
-      expect(btn.classList.contains('min-h-11')).toBe(true);
-      expect(btn.classList.contains('md:min-h-8')).toBe(true);
+      expect(btn.classList.contains('min-h-[44px]')).toBe(true);
+      expect(btn.classList.contains('md:min-h-[30px]')).toBe(true);
+      expect(btn.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
+      expect(btn.classList.contains('min-h-11')).toBe(false);
+      // Uniform icon-to-label gap-2 across all expanded footer rows
+      expect(btn.querySelector('div')?.classList.contains('gap-2')).toBe(true);
       const icon = btn.querySelector('svg');
       expect(icon?.getAttribute('class')).toContain('size-[15px]');
       expect(icon?.getAttribute('stroke-width')).toBe('1.6');
     }
 
-    // Beveled count badges & kbd shortcut pill
-    expect(item('patrols-count').className).toContain('h-[18px]');
-    expect(item('patrols-count').className).toContain('rounded-[5px]');
-    expect(item('patrols-count').textContent).toBe('1');
+    // Frameless quiet patrol count & soft frameless amber alerts pill
+    const patrolsCount = item('patrols-count');
+    expect(patrolsCount.textContent).toBe('1');
+    expect(patrolsCount.className).not.toContain('rounded-[5px]');
+    expect(patrolsCount.className).not.toContain('shadow-[');
 
     const alertsCount = item('alerts-count');
     expect(alertsCount.textContent).toBe('9');
-    expect(alertsCount.className).toContain('rounded-[5px]');
-    expect(alertsCount.className).not.toContain('rounded-full');
+    expect(alertsCount.className).toContain('rounded-full');
+    expect(alertsCount.className).not.toContain('border');
     expect(alertsCount.className).not.toContain('ring-1');
+    expect(alertsCount.className).not.toContain('shadow-[');
 
-    const kbd = settingsBtn.querySelector('kbd')!;
-    expect(kbd).not.toBeNull();
-    expect(kbd.className).toContain('h-[18px]');
-    expect(kbd.className).toContain('rounded-[5px]');
-    expect(kbd.textContent).toBe('⌘,');
-    expect(kbd.querySelectorAll('span')).toHaveLength(2);
+    // No <kbd> keycap box — frameless hover/focus-visible shortcut text only
+    expect(settingsBtn.querySelector('kbd')).toBeNull();
+    const shortcutHint = item('nav-settings-shortcut');
+    expect(shortcutHint.textContent).toBe('⌘,');
+    expect(shortcutHint.getAttribute('aria-hidden')).toBe('true');
+    expect(shortcutHint.className).toContain('text-[0.59375rem]');
+    expect(shortcutHint.className).toContain('tracking-[-0.02em]');
+    expect(shortcutHint.className).toContain('pointer-fine:opacity-0');
+    expect(shortcutHint.className).toContain('pointer-fine:group-hover:ml-0.5');
+    expect(shortcutHint.className).toContain('pointer-fine:group-hover:opacity-100');
+    expect(shortcutHint.className).toContain('pointer-fine:group-focus-visible:ml-0.5');
+    expect(shortcutHint.className).toContain('pointer-fine:group-focus-visible:opacity-100');
+    expect(shortcutHint.className).toContain('pointer-coarse:hidden');
 
-    // Default healthy local daemon shows full-row active theme preset label + 3-dot tonal swatch
+    // Healthy default local daemon hides daemon-status and pairs frameless icon-only theme button on Row 3
     expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
     const themeToggle = item('theme-toggle');
-    expect(themeToggle.classList.contains('w-full')).toBe(true);
-    expect(themeToggle.textContent).toContain('Tokyo Night');
+    expect(settingsRow.contains(themeToggle)).toBe(true);
+    expect(settingsBtn.contains(themeToggle)).toBe(false);
+    expect(themeToggle.parentElement?.classList.contains('relative')).toBe(true);
+    expect(themeToggle.textContent).toBe('');
+    expect(host.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
+    expect(themeToggle.className).not.toContain('shadow-[');
+    expect(themeToggle.classList.contains('min-h-[44px]')).toBe(true);
+    expect(themeToggle.classList.contains('min-w-[44px]')).toBe(true);
+    expect(themeToggle.classList.contains('md:min-h-[30px]')).toBe(true);
+    expect(themeToggle.classList.contains('md:min-w-[26px]')).toBe(true);
+    expect(themeToggle.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(themeToggle.classList.contains('md:pointer-coarse:min-w-[44px]')).toBe(true);
     expect(themeToggle.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
-    const swatch = item('theme-toggle-swatch');
-    expect(swatch.className).toContain('h-[18px]');
-    expect(swatch.className).toContain('rounded-[5px]');
-    const expectedPreset = getThemePreset('tokyo-night').xtermTheme;
-    const dotColors = Array.from(swatch.querySelectorAll<HTMLElement>('.rounded-full')).map(
-      (dot) => dot.style.backgroundColor,
-    );
-    expect(dotColors).toHaveLength(3);
-    expect(expectedPreset.green).toBeTruthy();
+    expect(themeToggle.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
 
-    // Non-default/unhealthy daemon reveals concentric beacon + switches theme toggle to compact micro-capsule
+    // Unhealthy/reconnecting daemon reveals optional Row 4 concentric beacon below Row 3
     act(() => useAppStore.setState({ wsStatus: 'reconnecting', activeView: 'settings' }));
+    expect(stack.children).toHaveLength(4);
     expect(item('nav-settings').getAttribute('aria-current')).toBe('page');
+    expect(item('nav-settings').className).toContain('bg-[var(--bg-elevated)]');
+    expect(item('nav-settings').className).not.toContain('shadow-[inset_');
     expect(item('nav-settings').querySelector('.w-0\\.5')).toBeNull();
     const daemonBtn = item('daemon-status');
-    expect(daemonBtn.classList.contains('min-h-11')).toBe(true);
-    expect(daemonBtn.classList.contains('md:min-h-8')).toBe(true);
+    expect(daemonBtn.classList.contains('gap-2')).toBe(true);
+    expect(daemonBtn.classList.contains('min-h-[44px]')).toBe(true);
+    expect(daemonBtn.classList.contains('md:min-h-[30px]')).toBe(true);
+    expect(daemonBtn.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
     expect(item('daemon-status-dot').parentElement?.className).toContain('size-[15px]');
-    const compactToggle = item('theme-toggle');
-    expect(compactToggle.classList.contains('w-full')).toBe(false);
-    expect(compactToggle.textContent).toBe('');
-    expect(compactToggle.querySelector('[data-testid="theme-toggle-swatch"]')?.className).toContain('h-[18px]');
+    expect(item('theme-toggle').textContent).toBe('');
+    expect(host.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
 
-    // Collapsed mode preserves aligned row heights, concentric beacon, compact alerts chip, and PanelLeftOpen
+    // Collapsed mode preserves full-bleed hairline, compact 30px/44px heights, concentric beacon, frameless alerts pill, and PanelLeftOpen
     act(() => useAppStore.setState({ railCollapsed: true }));
-    expect(footer.className).toContain('px-1.5 pb-2 pt-1.5');
-    expect((footer.firstElementChild as HTMLElement).className).toContain('mx-1.5');
+    expect(footer.classList.contains('border-t')).toBe(true);
+    expect(footer.className).toContain('p-1.5');
     const expandBtn = footer.querySelector<HTMLButtonElement>('button[aria-label="Expand sidebar"]')!;
     expect(expandBtn.classList.contains('hidden')).toBe(true);
     expect(expandBtn.classList.contains('md:flex')).toBe(true);
     expect(expandBtn.classList.contains('flex')).toBe(false);
+    expect(expandBtn.classList.contains('h-[44px]')).toBe(true);
+    expect(expandBtn.classList.contains('md:h-[30px]')).toBe(true);
+    expect(expandBtn.classList.contains('md:pointer-coarse:h-[44px]')).toBe(true);
     expect(expandBtn.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
-    for (const collapsedBtn of [item('nav-patrols'), item('theme-toggle'), item('daemon-status')]) {
-      expect(collapsedBtn.classList.contains('h-11')).toBe(true);
-      expect(collapsedBtn.classList.contains('md:h-8')).toBe(true);
+    for (const collapsedBtn of [
+      item('nav-patrols'),
+      item('alerts-button'),
+      item('nav-settings'),
+      item('theme-toggle'),
+      item('daemon-status'),
+    ]) {
+      expect(collapsedBtn.classList.contains('h-[44px]')).toBe(true);
+      expect(collapsedBtn.classList.contains('md:h-[30px]')).toBe(true);
+      expect(collapsedBtn.classList.contains('md:pointer-coarse:h-[44px]')).toBe(true);
+      expect(collapsedBtn.classList.contains('h-11')).toBe(false);
     }
-    expect(item('alerts-count').className).toContain('rounded-[5px]');
+    expect(item('alerts-count').className).toContain('rounded-full');
+    expect(item('alerts-count').className).not.toContain('shadow-[');
     expect(item('alerts-count').textContent).toBe('9');
     expect(item('theme-toggle').querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
 
-    // Non-Mac shortcut fallback renders Ctrl+, inside kbd
+    // Non-Mac shortcut fallback renders frameless Ctrl+,
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
     act(() => useAppStore.setState({ railCollapsed: false }));
-    expect(item('nav-settings').querySelector('kbd')?.textContent).toBe('Ctrl+,');
+    expect(item('nav-settings').querySelector('kbd')).toBeNull();
+    expect(item('nav-settings-shortcut').textContent).toBe('Ctrl+,');
 
-    // Forced-colors and footer focus-visible rules exist in index.css
+    // Forced-colors and footer focus-visible rules stay clean in index.css (stale swatch/kbd selectors removed)
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).toContain('.sidebar-footer-dock button:focus-visible');
     expect(css).toContain("[data-testid='sidebar-footer'] [aria-current]:not(:focus-visible)");
     expect(css).toContain("[data-testid='sidebar-footer'] [data-testid='alerts-count']");
-    expect(css).toContain("[data-testid='sidebar-footer'] kbd");
     expect(css).toContain("[data-testid='sidebar-footer'] [data-testid='daemon-status-dot']");
+    expect(css).not.toContain("[data-testid='sidebar-footer'] kbd");
+    expect(css).not.toContain("[data-testid='theme-toggle-swatch']");
   });
 });
