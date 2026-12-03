@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -95,6 +95,8 @@ afterEach(async () => {
 
 function createMockPtyFixture(options?: {
   adapterId?: PaneConfig['adapterId'];
+  dataDir?: string;
+  shortTmpBaseDir?: string;
   draftWaitMs?: number;
   automatedWriteChunkBytes?: number;
   automatedWriteChunkDelayMs?: number;
@@ -105,13 +107,14 @@ function createMockPtyFixture(options?: {
   onDeliveryFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
   onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
 }) {
-  const dataDir = makeTempDir('24h-rel-pty-');
+  const dataDir = options?.dataDir ?? makeTempDir('24h-rel-pty-');
   const db = openDaemonDatabase(':memory:');
   const store = new DaemonStore(db);
   const ptyManager = new PtyManager({
     store,
     scanner: new CliScanner(),
     dataDir,
+    shortTmpBaseDir: options?.shortTmpBaseDir,
     daemonUrl: 'http://127.0.0.1:24042',
     automatedWriteChunkBytes: options?.automatedWriteChunkBytes,
     automatedWriteChunkDelayMs: options?.automatedWriteChunkDelayMs,
@@ -249,20 +252,25 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
     expect(persistedPath).toBe(join(handoffsDir, 'hof_abc123.md'));
     expect(readFileSync(persistedPath, 'utf8')).toBe(fullMsg);
 
-    // Normal and ultra-long paths both stay single-line and <= 300 UTF-8 bytes
-    for (const candidatePath of [
-      persistedPath,
-      join(handoffsDir, `${'very-long-segment-'.repeat(20)}hof_long.md`),
-    ]) {
-      const pointer = buildDegradedHandoffPointerPrompt({
-        handoffId: 'hof_abc123\ninjected',
-        taskId: 'task_123\r\n',
-        filePath: candidatePath,
-      });
-      expect(pointer).not.toMatch(/[\r\n]/);
-      expect(Buffer.byteLength(pointer, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
-      expect(pointer.length).toBeGreaterThan(0);
-    }
+    // Normal path stays single-line and <= 300 UTF-8 bytes
+    const normalPointer = buildDegradedHandoffPointerPrompt({
+      handoffId: 'hof_abc123\ninjected',
+      taskId: 'task_123\r\n',
+      filePath: persistedPath,
+    });
+    expect(normalPointer).not.toMatch(/[\r\n]/);
+    expect(Buffer.byteLength(normalPointer, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
+    expect(normalPointer).toContain(persistedPath);
+
+    // Ultra-long path shrinks to shortest template and NEVER truncates the path
+    const ultraLongPath = join(handoffsDir, `${'very-long-segment-'.repeat(20)}hof_long.md`);
+    const longPointer = buildDegradedHandoffPointerPrompt({
+      handoffId: 'hof_abc123\ninjected',
+      taskId: 'task_123\r\n',
+      filePath: ultraLongPath,
+    });
+    expect(longPointer).not.toMatch(/[\r\n]/);
+    expect(longPointer).toBe(`Read handoff: ${ultraLongPath}`);
   });
 
   it('distinguishes paste echoes / border redraws / clocks from substantive non-echo agent output', () => {
@@ -1512,8 +1520,8 @@ describe('Task #66: Proactive single-line file-pointer offload & TUI idle status
       filePath: ultraLongPath,
     });
     expect(compactPointer).not.toMatch(/[\r\n]/);
-    expect(Buffer.byteLength(compactPointer, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
-    expect(compactPointer.length).toBeGreaterThan(0);
+    // Never truncates filePath even when caller supplies a >300B path directly
+    expect(compactPointer).toBe(`Read: ${ultraLongPath}`);
   });
 
   it('proactively offloads >1536B and >12-line submit=true handoffs across Agent CLIs while keeping short, shell, and submit=false inline', () => {
@@ -1954,6 +1962,277 @@ describe('Task #66: Proactive single-line file-pointer offload & TUI idle status
       } finally {
         fxC.close();
       }
+    }
+  });
+
+  it('automatically persists handoffs to a secure short directory under deep TWENTYFOUR_DATA_DIR (>300B) without truncating paths', () => {
+    vi.useFakeTimers();
+    const rootTmp = makeTempDir('24h-deep-root-');
+    const shortTmpBaseDir = makeTempDir('24h-s-');
+    // Build a deep dataDir (>300B) where `<dataDir>/handoffs/<id>.md` alone exceeds 300 UTF-8 bytes
+    const deepDataDir = join(
+      rootTmp,
+      'very-deep-nested-workspace-data-directory-segment-alpha-01',
+      'very-deep-nested-workspace-data-directory-segment-beta-02',
+      'very-deep-nested-workspace-data-directory-segment-gamma-03',
+      'very-deep-nested-workspace-data-directory-segment-delta-04',
+      'very-deep-nested-workspace-data-directory-segment-epsilon-05',
+    );
+    mkdirSync(deepDataDir, { recursive: true });
+    expect(Buffer.byteLength(resolveHandoffFallbackFilePath(deepDataDir, 'hof_deep_proactive'), 'utf8')).toBeGreaterThan(
+      MAX_DEGRADED_POINTER_BYTES,
+    );
+
+    const retries: DeliveryFallbackRetryInfo[] = [];
+    const fx = createMockPtyFixture({
+      adapterId: 'agy',
+      dataDir: deepDataDir,
+      shortTmpBaseDir,
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retries.push(info),
+    });
+    try {
+      // 1. Proactive offload under deep dataDir -> uses shortTmpBaseDir, pointer <=300B, exact file exists
+      const largeBody = Array.from({ length: 16 }, (_, i) => `Deep-dir line ${i + 1}: 完整指令内容`).join('\n');
+      const resProactive = fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_deep_proactive',
+        taskId: 'task_66',
+        text: largeBody,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      expect(resProactive.deliveryStatus).toBe('delivered');
+      vi.advanceTimersByTime(80);
+      expect(fx.writes).toHaveLength(2);
+      const proactivePointer = fx.writes[0]!;
+      expect(proactivePointer).not.toMatch(/[\r\n]/);
+      expect(Buffer.byteLength(proactivePointer, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
+      const proactiveMatch = /:\s+(\S+\.md)$/.exec(proactivePointer);
+      expect(proactiveMatch).not.toBeNull();
+      const proactivePath = proactiveMatch![1]!;
+      expect(proactivePath.startsWith(resolve(shortTmpBaseDir))).toBe(true);
+      expect(existsSync(proactivePath)).toBe(true);
+      expect(readFileSync(proactivePath, 'utf8')).toBe(largeBody);
+      if (process.platform !== 'win32') {
+        expect(statSync(proactivePath).mode & 0o777).toBe(0o600);
+      }
+
+      // Wake pane so proactive test completes cleanly before degraded test
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'working', 'osc');
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle', 'osc');
+
+      // 2. Degraded fallback on a short inline prompt under the same deep dataDir -> uses shortTmpBaseDir, <=300B, exact file exists
+      const shortBody = 'Short inline task under deep dataDir\nLine 2';
+      fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_deep_degraded',
+        taskId: 'task_66',
+        text: shortBody,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      // Advance past agy multiline settle (220ms) + verify (150ms) -> triggers degraded fallback
+      vi.advanceTimersByTime(420);
+      expect(retries).toHaveLength(1);
+      const retry = retries[0]!;
+      expect(retry.handoffId).toBe('hof_deep_degraded');
+      expect(retry.fallbackPath.startsWith(resolve(shortTmpBaseDir))).toBe(true);
+      expect(existsSync(retry.fallbackPath)).toBe(true);
+      expect(readFileSync(retry.fallbackPath, 'utf8')).toBe(shortBody);
+      expect(retry.pointerPrompt).not.toMatch(/[\r\n]/);
+      expect(Buffer.byteLength(retry.pointerPrompt, 'utf8')).toBeLessThanOrEqual(MAX_DEGRADED_POINTER_BYTES);
+      expect(retry.pointerPrompt).toContain(retry.fallbackPath);
+    } finally {
+      fx.close();
+    }
+  });
+
+  it('preserves same-row multi-column ANSI CUP/CHA status bars, spaced ratios, and bare telemetry prefixes without clearing verification', () => {
+    vi.useFakeTimers();
+
+    // Unit checks for spaced ratios and bare trailing-colon telemetry prefixes
+    for (const line of [
+      '12.4k / 200k (6%)',
+      'tokens 12.4k / 200k',
+      'context left:',
+      'tokens:',
+      'quota:',
+      'resets in:',
+      'cost:',
+    ]) {
+      expect(isTuiIdleStatusChromeLine(line), `expected idle chrome: ${line}`).toBe(true);
+      expect(isSubstantiveNonEchoOutput(line, 'Review task'), `expected non-substantive: ${line}`).toBe(false);
+    }
+
+    const retries: DeliveryFallbackRetryInfo[] = [];
+    const unacks: DeliveryUnacknowledgedInfo[] = [];
+    const fx = createMockPtyFixture({
+      adapterId: 'codex',
+      deliveryVerifyMs: 250,
+      onDeliveryFallbackRetry: (info) => retries.push(info),
+      onDeliveryUnacknowledged: (info) => unacks.push(info),
+    });
+    try {
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_same_row_cup_cha',
+        taskId: 'task_66',
+        text: 'Inspect ptyManager.ts',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(80);
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      // Same-row CHA and CUP multi-column status bars must stay joined on one row and NOT clear verification
+      fx.emitOutput('\x1b[44;1H\x1b[2KClaude Opus 4.6\x1b[60G82% context left');
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      fx.emitOutput('\x1b[44;1H\x1b[2Kgpt-5.3-codex\x1b[44;20Hhigh\x1b[44;60H82% context left');
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      fx.emitOutput('\x1b[44;1H\x1b[2K~/workspace/24hours (main)\x1b[60G43.6% ≈457k/1.05M');
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      fx.emitOutput('\x1b[44;1H\x1b[2KClaude Opus 4.6\x1b[60G12.4k / 200k (6%)');
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      // Verification expires cleanly -> 1x retry -> unacknowledged alert
+      vi.advanceTimersByTime(260);
+      expect(retries).toHaveLength(1);
+      vi.advanceTimersByTime(340);
+      expect(unacks).toHaveLength(1);
+      expect(unacks[0]!.handoffId).toBe('hof_same_row_cup_cha');
+    } finally {
+      fx.close();
+    }
+  });
+
+  it('coalesces split-chunk TUI status-bar writes without false confirmation while still confirming genuine standalone replies after coalesce', () => {
+    vi.useFakeTimers();
+
+    // A. Split-chunk status-bar writes stay unconfirmed and trigger fallback retry + unacknowledged alert
+    const retriesA: DeliveryFallbackRetryInfo[] = [];
+    const unacksA: DeliveryUnacknowledgedInfo[] = [];
+    const fxA = createMockPtyFixture({
+      adapterId: 'agy',
+      deliveryVerifyMs: 250,
+      onDeliveryFallbackRetry: (info) => retriesA.push(info),
+      onDeliveryUnacknowledged: (info) => unacksA.push(info),
+    });
+    try {
+      fxA.ptyManager.reportStatus(fxA.workspace.id, fxA.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      fxA.ptyManager.sendAutomatedMessage({
+        workspaceId: fxA.workspace.id,
+        paneId: fxA.pane.id,
+        handoffId: 'hof_split_status_chunks',
+        taskId: 'task_66',
+        text: 'Check status bar handling',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(80);
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(fxA.session.state.status).toBe('idle');
+
+      // Split 1: `'context left:'` followed by `' 82%'`
+      fxA.emitOutput('context left:');
+      vi.advanceTimersByTime(15);
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(fxA.session.state.status).toBe('idle');
+      fxA.emitOutput(' 82%');
+      vi.advanceTimersByTime(45);
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(fxA.session.state.status).toBe('idle');
+
+      // Split 2: `'\x1b[44;1H\x1b[2KClaude Opus 4.6'` followed by `'\x1b[60G82% context left'`
+      fxA.emitOutput('\x1b[44;1H\x1b[2KClaude Opus 4.6');
+      vi.advanceTimersByTime(15);
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(fxA.session.state.status).toBe('idle');
+      fxA.emitOutput('\x1b[60G82% context left');
+      vi.advanceTimersByTime(45);
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(fxA.session.state.status).toBe('idle');
+
+      // Split 3: `'tokens:'` followed by `' 12,345'`
+      fxA.emitOutput('tokens:');
+      vi.advanceTimersByTime(10);
+      fxA.emitOutput(' 12,345');
+      vi.advanceTimersByTime(45);
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(fxA.session.state.status).toBe('idle');
+
+      // Split 4: empty-visible CSI row prefix followed by same-row CUP cells
+      fxA.emitOutput('\x1b[44;1H\x1b[2K');
+      vi.advanceTimersByTime(5);
+      fxA.emitOutput('gpt-5.3-codex\x1b[44;20Hhigh\x1b[44;60H82% context left');
+      expect(fxA.session.deliveryVerification).toBeDefined();
+      expect(fxA.session.state.status).toBe('idle');
+      expect(retriesA).toHaveLength(0);
+
+      // Primary verify timer expires -> 1x degraded fallback -> unacknowledged alert
+      vi.advanceTimersByTime(120);
+      expect(retriesA).toHaveLength(1);
+      vi.advanceTimersByTime(360);
+      expect(unacksA).toHaveLength(1);
+      expect(unacksA[0]!.handoffId).toBe('hof_split_status_chunks');
+    } finally {
+      fxA.close();
+    }
+
+    // B. Genuine standalone model reply `'Claude Opus 4.6'` (no companion chunk) still confirms cleanly after coalesceMs
+    const retriesB: DeliveryFallbackRetryInfo[] = [];
+    const fxB = createMockPtyFixture({
+      adapterId: 'codex',
+      deliveryVerifyMs: 250,
+      onDeliveryFallbackRetry: (info) => retriesB.push(info),
+    });
+    try {
+      fxB.ptyManager.reportStatus(fxB.workspace.id, fxB.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      fxB.ptyManager.sendAutomatedMessage({
+        workspaceId: fxB.workspace.id,
+        paneId: fxB.pane.id,
+        handoffId: 'hof_standalone_model_reply',
+        text: 'Which model are you?',
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: vi.fn(),
+      });
+      vi.advanceTimersByTime(80);
+      expect(fxB.session.deliveryVerification).toBeDefined();
+
+      // Model name arrives without trailing newline -> deferred briefly, then confirms after coalesceMs (40ms)
+      fxB.emitOutput('Claude Opus 4.6');
+      expect(fxB.session.deliveryVerification).toBeDefined();
+      vi.advanceTimersByTime(50);
+      expect(fxB.session.deliveryVerification).toBeUndefined();
+      expect(fxB.session.state.status).toBe('working');
+
+      vi.advanceTimersByTime(500);
+      expect(retriesB).toHaveLength(0);
+    } finally {
+      fxB.close();
     }
   });
 });

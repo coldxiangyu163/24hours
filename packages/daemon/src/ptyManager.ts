@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -271,12 +271,11 @@ const DEC_PRIVATE_MODE_PATTERN = /\x1b\[\?([0-9;]+)([hl])/g;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
 // eslint-disable-next-line no-control-regex
 const NON_NEWLINE_CONTROL_CHARS_RE = /[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/g;
+// Matches literal newlines OR CSI cursor positioning/movement (CUP/HVP, CHA, CUU/CUD/CNL/CPL, CUF/CUB).
 // eslint-disable-next-line no-control-regex
-const CSI_CURSOR_ROW_BREAK_RE = /\x1b\[\d*(?:;\d*)?[HfABEFG]/g;
+const CSI_CURSOR_OR_NEWLINE_RE = /\r\n|\r|\n|\x1b\[(\d*)(?:;(\d*))?([HfABCDEFG])/g;
 // eslint-disable-next-line no-control-regex
-const CSI_CURSOR_WIDE_GAP_RE = /\x1b\[(?:[2-9]|\d{2,})C/g;
-// eslint-disable-next-line no-control-regex
-const CSI_CURSOR_SINGLE_SPACE_RE = /\x1b\[1?C/g;
+const HAS_CSI_CURSOR_RE = /\x1b\[\d*(?:;\d*)?[HfABCDEFG]/;
 // eslint-disable-next-line no-control-regex
 const CSI_ERASE_LINE_RE = /\x1b\[(?:0?K|2K)/;
 
@@ -687,23 +686,6 @@ export function splitAutomatedPtyPayload(
   return chunks.length > 0 ? chunks : [payload];
 }
 
-function sliceUtf8ByBytes(input: string, maxBytes: number): string {
-  if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input;
-  let out = '';
-  let bytes = 0;
-  for (let i = 0; i < input.length; ) {
-    const cp = input.codePointAt(i)!;
-    const unitLen = cp > 0xffff ? 2 : 1;
-    const ch = input.slice(i, i + unitLen);
-    const chBytes = Buffer.byteLength(ch, 'utf8');
-    if (bytes + chBytes > maxBytes) break;
-    out += ch;
-    bytes += chBytes;
-    i += unitLen;
-  }
-  return out;
-}
-
 /**
  * Resolves the safe fallback handoff file path under `<dataDir>/handoffs/<handoffId>.md`.
  */
@@ -731,6 +713,13 @@ export function persistHandoffFallbackFile(
 ): string {
   const targetPath = resolveHandoffFallbackFilePath(dataDir, handoffId);
   mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    try {
+      chmodSync(dirname(targetPath), 0o700);
+    } catch {
+      // ignore chmod errors on filesystems that do not support POSIX modes
+    }
+  }
   writeFileSync(targetPath, content, { encoding: 'utf8', mode: 0o600 });
   if (process.platform !== 'win32') {
     try {
@@ -743,8 +732,9 @@ export function persistHandoffFallbackFile(
 }
 
 /**
- * Builds a guaranteed single-line, newline-free pointer prompt (`<= 300` UTF-8 bytes)
+ * Builds a single-line, newline-free pointer prompt (targeting `<= 300` UTF-8 bytes)
  * referencing the persisted fallback handoff file so dropped bracketed pastes can wake the pane.
+ * Never truncates `filePath` even if the shortest candidate exceeds `MAX_DEGRADED_POINTER_BYTES`.
  */
 export function buildDegradedHandoffPointerPrompt(options: {
   handoffId: string;
@@ -766,7 +756,7 @@ export function buildDegradedHandoffPointerPrompt(options: {
       return candidate;
     }
   }
-  return sliceUtf8ByBytes(candidates[candidates.length - 1]!, MAX_DEGRADED_POINTER_BYTES);
+  return candidates[candidates.length - 1]!;
 }
 
 export interface ShouldOffloadAutomatedDeliveryOptions {
@@ -803,8 +793,9 @@ export function shouldOffloadAutomatedDeliveryToFile(
 }
 
 /**
- * Builds a guaranteed single-line, newline-free proactive pointer prompt (`<= 300` UTF-8 bytes)
+ * Builds a single-line, newline-free proactive pointer prompt (targeting `<= 300` UTF-8 bytes)
  * instructing the agent pane to read and execute the full persisted handoff file.
+ * Never truncates `filePath` even if the shortest candidate exceeds `MAX_DEGRADED_POINTER_BYTES`.
  */
 export function buildProactiveHandoffPointerPrompt(options: {
   handoffId: string;
@@ -827,7 +818,7 @@ export function buildProactiveHandoffPointerPrompt(options: {
       return candidate;
     }
   }
-  return sliceUtf8ByBytes(candidates[candidates.length - 1]!, MAX_DEGRADED_POINTER_BYTES);
+  return candidates[candidates.length - 1]!;
 }
 
 const PURE_CLOCK_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
@@ -853,6 +844,11 @@ const SHORTCUT_HINT_RE = new RegExp(
 
 const RESETS_IN_RE =
   /^(?:resets?|renews?|refreshes?)\s+(?:in\s+)?\d+\s*[dhms](?:\s*\d+\s*[dhms])*$/i;
+const BARE_TELEMETRY_PREFIX_RE =
+  /^(?:context(?:\s+left)?|ctx|tokens?|quota|usage|limit|resets?(?:\s+in)?|cost|spend)\s*:$/i;
+const PARTIAL_TELEMETRY_PREFIX_RE =
+  /^(?:(?:context(?:\s+left)?|ctx|tokens?|quota|usage|limit|resets?(?:\s+in)?|cost|spend)\s*:?|(?:resets?|renews?|refreshes?)\s+in|tip:|(?:press\s+)?(?:\?|(?:(?:ctrl|alt|cmd|meta|opt|shift)\s*\+\s*)[a-z0-9+]*|esc(?:ape)?|tab|enter)(?:\s+(?:to|for))?)$/i;
+const MAX_VERIFICATION_COALESCE_BYTES = 2048;
 const COMPOUND_DURATION_RE = /^\d+\s*[dh]\s*\d+\s*[hm](?:\s*\d+\s*[ms])?$/i;
 
 const STRONG_MODE_SEGMENT_RE =
@@ -965,8 +961,10 @@ function isMetricLabelToken(rawToken: string): { isLabel: boolean; isNamedMetric
 
 function isQuotaOrMetricSegment(segment: string): boolean {
   if (RESETS_IN_RE.test(segment)) return true;
+  if (BARE_TELEMETRY_PREFIX_RE.test(segment)) return true;
   const unwrapped = segment
     .replace(/\(([^()]*)\)/g, ' $1 ')
+    .replace(/(\d(?:[.,]\d+)?[kKmMbB]?)\s*\/\s*(\d(?:[.,]\d+)?[kKmMbB]?)/g, '$1/$2')
     .replace(/\s+/g, ' ')
     .trim();
   if (!unwrapped) return false;
@@ -1123,15 +1121,120 @@ export function isTuiIdleStatusChromeLine(cleanedLine: string): boolean {
 }
 
 function extractVisibleTextForVerification(rawChunk: string): string {
-  const withRowBreaks = rawChunk
-    .replace(CSI_CURSOR_ROW_BREAK_RE, '\n')
-    .replace(CSI_CURSOR_WIDE_GAP_RE, '  ')
-    .replace(CSI_CURSOR_SINGLE_SPACE_RE, ' ');
-  return stripAnsi(withRowBreaks)
-    .replace(/\r\n?/g, '\n')
+  let currentRow: number | null = null;
+  const withLayout = rawChunk.replace(
+    CSI_CURSOR_OR_NEWLINE_RE,
+    (match, p1: string | undefined, p2: string | undefined, cmd: string | undefined) => {
+      if (!cmd) {
+        if (match.includes('\n') && currentRow !== null) {
+          currentRow += 1;
+        }
+        return '\n';
+      }
+      const n1 = p1 ? Number.parseInt(p1, 10) : 0;
+      const n2 = p2 ? Number.parseInt(p2, 10) : 0;
+      switch (cmd) {
+        case 'H':
+        case 'f': {
+          const row = n1 > 0 ? n1 : 1;
+          const col = n2 > 0 ? n2 : 1;
+          if (currentRow !== null && row === currentRow && col > 1) {
+            return '  ';
+          }
+          currentRow = row;
+          return '\n';
+        }
+        case 'G': {
+          const col = n1 > 0 ? n1 : 1;
+          return col >= 2 ? '  ' : '\n';
+        }
+        case 'A':
+        case 'F': {
+          const delta = n1 > 0 ? n1 : 1;
+          if (currentRow !== null) currentRow = Math.max(1, currentRow - delta);
+          return '\n';
+        }
+        case 'B':
+        case 'E': {
+          const delta = n1 > 0 ? n1 : 1;
+          if (currentRow !== null) currentRow += delta;
+          return '\n';
+        }
+        case 'C': {
+          const delta = n1 > 0 ? n1 : 1;
+          return delta >= 2 ? '  ' : ' ';
+        }
+        case 'D':
+          return '';
+        default:
+          return match;
+      }
+    },
+  );
+  return stripAnsi(withLayout)
     .replace(/\t/g, '  ')
     .replace(NON_NEWLINE_CONTROL_CHARS_RE, '')
     .trim();
+}
+
+/**
+ * Returns `true` when an un-terminated (no trailing newline) PTY chunk could be the leading
+ * fragment of a split-write TUI status bar (e.g., `'context left:'`, `'\x1b[44;1HClaude Opus 4.6'`,
+ * or `'\x1b[44;1H~/workspace/24hours (main)'`) and should briefly coalesce with the next chunk
+ * before deciding whether `deliveryVerification` should clear.
+ */
+function isPotentialTuiStatusFragment(rawChunk: string, extractedText: string): boolean {
+  if (!rawChunk || !extractedText) return false;
+  if (Buffer.byteLength(rawChunk, 'utf8') > MAX_VERIFICATION_COALESCE_BYTES) return false;
+  if (/[\r\n]$/.test(rawChunk)) return false;
+
+  const hasCsiPositioning = HAS_CSI_CURSOR_RE.test(rawChunk);
+  const lines = extractedText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+
+  for (const line of lines) {
+    if (LEADING_ASSISTANT_BULLET_RE.test(line)) return false;
+    const cleaned = normalizePromptLineForEcho(line);
+    if (!cleaned) continue;
+    if (
+      PASTE_COLLAPSE_BADGE_RE.test(cleaned) ||
+      !ALPHA_NUM_RE.test(cleaned) ||
+      PURE_CLOCK_RE.test(cleaned) ||
+      isTuiIdleStatusChromeLine(line) ||
+      isTuiIdleStatusChromeLine(cleaned) ||
+      PARTIAL_TELEMETRY_PREFIX_RE.test(cleaned)
+    ) {
+      continue;
+    }
+
+    const stripped = line
+      .replace(BOX_DRAWING_NO_PIPE_RE, ' ')
+      .replace(PUA_ICON_RE, ' ')
+      .replace(/^[>❯$#%│┃|\s]+/, '')
+      .replace(/[│┃|\s]+$/, '')
+      .trim();
+    if (!stripped) continue;
+
+    const segments = stripped
+      .split(/\s*[│┃|·]\s*|\s+•\s+|\s{2,}/)
+      .map((seg) => seg.trim())
+      .filter(Boolean);
+    if (segments.length === 0) return false;
+
+    for (const seg of segments) {
+      const kind = classifyTuiStatusSegment(seg);
+      if (kind === 'none') {
+        if (!PARTIAL_TELEMETRY_PREFIX_RE.test(seg)) return false;
+      } else if (kind === 'branch' && !hasCsiPositioning && !/[\/~*(]/.test(seg)) {
+        // Never defer bare single-word responses like `OK` or `Done`.
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function normalizePromptLineForEcho(rawLine: string): string {
@@ -1593,6 +1696,8 @@ interface DeliveryVerificationState {
   fallbackPath?: string;
   echoReference: string;
   timer: NodeJS.Timeout;
+  pendingChunkBuf: string;
+  coalesceTimer?: NodeJS.Timeout;
 }
 
 type PaneDimensions = Pick<PaneRuntimeState, 'cols' | 'rows'>;
@@ -3873,13 +3978,7 @@ export class PtyManager {
         if (clearsViaSignal) {
           this.clearDeliveryVerification(session);
         } else if (!withinResizeGrace) {
-          const visibleWithOsc = extractVisibleTextForVerification(chunk);
-          if (
-            visibleWithOsc.length > 0 &&
-            isSubstantiveNonEchoOutput(visibleWithOsc, session.deliveryVerification.echoReference)
-          ) {
-            this.clearDeliveryVerification(session);
-          }
+          this.evaluateDeliveryVerificationChunk(session, session.deliveryVerification, chunk);
         }
       }
       const latest = oscSignals[oscSignals.length - 1];
@@ -3891,6 +3990,15 @@ export class PtyManager {
     // 1. Strip full ANSI/OSC/DCS sequences and ignore blank/control-only redraws.
     const visible = stripAnsi(chunk).replace(CONTROL_CHARS_RE, '').trim();
     if (visible.length === 0) {
+      if (
+        session.deliveryVerification &&
+        !withinResizeGrace &&
+        HAS_CSI_CURSOR_RE.test(chunk) &&
+        Buffer.byteLength(session.deliveryVerification.pendingChunkBuf + chunk, 'utf8') <=
+          MAX_VERIFICATION_COALESCE_BYTES
+      ) {
+        session.deliveryVerification.pendingChunkBuf += chunk;
+      }
       return;
     }
 
@@ -3903,15 +4011,15 @@ export class PtyManager {
       if (withinResizeGrace) {
         // Do not let SIGWINCH resize redraws clear delivery verification or flip pty_activity.
         suppressedPasteEcho = true;
-      } else if (
-        isSubstantiveNonEchoOutput(
-          extractVisibleTextForVerification(chunk),
-          session.deliveryVerification.echoReference,
-        )
-      ) {
-        this.clearDeliveryVerification(session);
       } else {
-        suppressedPasteEcho = true;
+        const confirmed = this.evaluateDeliveryVerificationChunk(
+          session,
+          session.deliveryVerification,
+          chunk,
+        );
+        if (!confirmed) {
+          suppressedPasteEcho = true;
+        }
       }
     }
 
@@ -3961,6 +4069,15 @@ export class PtyManager {
       }
     }
 
+    if (suppressedPasteEcho || withinResizeGrace) {
+      return;
+    }
+    this.promotePtyActivityWorkingIfEligible(session, nowMs);
+  }
+
+  private promotePtyActivityWorkingIfEligible(session: PaneSession, nowMs: number): void {
+    const isExplicitSignal =
+      session.state.statusSource === 'hook' || session.state.statusSource === 'osc';
     if (isExplicitSignal) {
       // Never let PTY activity clobber precise waiting_input / blocked / working hook/osc states
       if (
@@ -3982,10 +4099,18 @@ export class PtyManager {
       return;
     }
 
+    const resizedAfterLastPrompt =
+      session.lastResizeAtMs > session.lastPromptSubmitAtMs ||
+      (session.lastPromptSubmitAtMs === session.lastResizeAtMs && session.lastResizeAfterSubmit);
+    const withinResizeGrace =
+      session.lastResizeAtMs > 0 &&
+      nowMs - session.lastResizeAtMs < this.resizeRedrawGraceMs &&
+      resizedAfterLastPrompt;
+    if (withinResizeGrace) {
+      return;
+    }
+
     if (session.state.status === 'idle' || session.state.status === 'done') {
-      if (suppressedPasteEcho || withinResizeGrace) {
-        return;
-      }
       this.updateStatus(session, 'working', 'pty_activity');
     }
     if (session.state.status === 'working' && session.state.statusSource === 'pty_activity') {
@@ -4888,10 +5013,10 @@ export class PtyManager {
     ) {
       let persistedPath: string;
       try {
-        persistedPath = persistHandoffFallbackFile(
-          this.dataDir,
+        persistedPath = this.persistHandoffForPointer(
           pending.handoffId,
           pending.text,
+          pending.taskId,
         );
       } catch (err) {
         const msg = `Failed to persist proactive handoff file for ${pending.handoffId}: ${
@@ -5280,11 +5405,163 @@ export class PtyManager {
     this.drainPendingDeliveries(session);
   }
 
+  private resolveShortHandoffBaseDir(): string {
+    const base = this.shortTmpDirManager.baseDir || resolve(tmpdir());
+    const uidPart =
+      this.platform !== 'win32' && typeof process.getuid === 'function'
+        ? `-${process.getuid()}`
+        : '';
+    return join(base, `24h-hof${uidPart}`);
+  }
+
+  private persistHandoffForPointer(
+    handoffId: string,
+    content: string,
+    taskId?: string,
+  ): string {
+    const primaryPath = resolveHandoffFallbackFilePath(this.dataDir, handoffId);
+    const primaryProactive = buildProactiveHandoffPointerPrompt({
+      handoffId,
+      filePath: primaryPath,
+      taskId,
+    });
+    const primaryDegraded = buildDegradedHandoffPointerPrompt({
+      handoffId,
+      filePath: primaryPath,
+      taskId,
+    });
+    if (
+      Buffer.byteLength(primaryProactive, 'utf8') <= MAX_DEGRADED_POINTER_BYTES &&
+      Buffer.byteLength(primaryDegraded, 'utf8') <= MAX_DEGRADED_POINTER_BYTES
+    ) {
+      return persistHandoffFallbackFile(this.dataDir, handoffId, content);
+    }
+
+    const shortBaseDir = this.resolveShortHandoffBaseDir();
+    const shortCandidatePath = resolveHandoffFallbackFilePath(shortBaseDir, handoffId);
+    if (Buffer.byteLength(shortCandidatePath, 'utf8') < Buffer.byteLength(primaryPath, 'utf8')) {
+      mkdirSync(shortBaseDir, { recursive: true, mode: 0o700 });
+      if (this.platform !== 'win32') {
+        try {
+          chmodSync(shortBaseDir, 0o700);
+        } catch {
+          // ignore chmod errors on filesystems that do not support POSIX modes
+        }
+      }
+      return persistHandoffFallbackFile(shortBaseDir, handoffId, content);
+    }
+
+    return persistHandoffFallbackFile(this.dataDir, handoffId, content);
+  }
+
   private clearDeliveryVerification(session: PaneSession): void {
     if (session.deliveryVerification) {
       clearTimeout(session.deliveryVerification.timer);
+      if (session.deliveryVerification.coalesceTimer) {
+        clearTimeout(session.deliveryVerification.coalesceTimer);
+        session.deliveryVerification.coalesceTimer = undefined;
+      }
+      session.deliveryVerification.pendingChunkBuf = '';
       session.deliveryVerification = undefined;
     }
+  }
+
+  private getVerificationCoalesceMs(): number {
+    return Math.min(40, Math.max(10, Math.floor(this.deliveryVerifyMs / 5)));
+  }
+
+  /**
+   * Evaluates a PTY output chunk against an armed `deliveryVerification`.
+   * Returns `true` when substantive non-echo output is immediately confirmed (clearing verification),
+   * or `false` when the chunk is echo/idle-chrome OR deferred into the bounded coalesce buffer.
+   */
+  private evaluateDeliveryVerificationChunk(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+    chunk: string,
+  ): boolean {
+    const combinedRaw = verification.pendingChunkBuf
+      ? `${verification.pendingChunkBuf}${chunk}`
+      : chunk;
+    const extracted = extractVisibleTextForVerification(combinedRaw);
+
+    if (!extracted) {
+      if (Buffer.byteLength(combinedRaw, 'utf8') <= MAX_VERIFICATION_COALESCE_BYTES) {
+        verification.pendingChunkBuf = combinedRaw;
+      }
+      return false;
+    }
+
+    const isSubstantive = isSubstantiveNonEchoOutput(extracted, verification.echoReference);
+    if (!isSubstantive) {
+      // Non-substantive (echo or idle status chrome). Keep buffering briefly ONLY if this is an
+      // un-terminated potential status fragment (e.g. `tokens:` waiting for ` 12,345`), otherwise reset.
+      if (isPotentialTuiStatusFragment(combinedRaw, extracted)) {
+        verification.pendingChunkBuf = combinedRaw;
+        this.scheduleVerificationCoalesceFlush(session, verification);
+      } else {
+        if (verification.coalesceTimer) {
+          clearTimeout(verification.coalesceTimer);
+          verification.coalesceTimer = undefined;
+        }
+        verification.pendingChunkBuf = '';
+      }
+      return false;
+    }
+
+    if (isPotentialTuiStatusFragment(combinedRaw, extracted)) {
+      verification.pendingChunkBuf = combinedRaw;
+      this.scheduleVerificationCoalesceFlush(session, verification);
+      return false;
+    }
+
+    this.clearDeliveryVerification(session);
+    return true;
+  }
+
+  private scheduleVerificationCoalesceFlush(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+  ): void {
+    if (verification.coalesceTimer) {
+      clearTimeout(verification.coalesceTimer);
+    }
+    const timer = setTimeout(() => {
+      if (verification.coalesceTimer !== timer) return;
+      verification.coalesceTimer = undefined;
+      this.flushDeliveryVerificationCoalesce(session, verification);
+    }, this.getVerificationCoalesceMs());
+    timer.unref();
+    verification.coalesceTimer = timer;
+  }
+
+  private flushDeliveryVerificationCoalesce(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+  ): void {
+    if (verification.coalesceTimer) {
+      clearTimeout(verification.coalesceTimer);
+      verification.coalesceTimer = undefined;
+    }
+    const buffered = verification.pendingChunkBuf;
+    verification.pendingChunkBuf = '';
+    if (
+      !buffered ||
+      this.stopped ||
+      session.removing ||
+      session.ptyProcess !== verification.proc ||
+      session.deliveryVerification !== verification
+    ) {
+      return;
+    }
+
+    const extracted = extractVisibleTextForVerification(buffered);
+    if (!extracted || !isSubstantiveNonEchoOutput(extracted, verification.echoReference)) {
+      return;
+    }
+
+    this.clearDeliveryVerification(session);
+    this.promotePtyActivityWorkingIfEligible(session, Date.now());
   }
 
   private armDeliveryVerification(
@@ -5322,6 +5599,7 @@ export class PtyManager {
       fallbackPath: pending.fallbackPath,
       echoReference: echoText,
       timer: undefined as unknown as NodeJS.Timeout,
+      pendingChunkBuf: '',
     };
     const timer = setTimeout(() => {
       this.handleDeliveryVerificationTimeout(session, verification);
@@ -5342,6 +5620,20 @@ export class PtyManager {
       session.deliveryVerification !== verification
     ) {
       return;
+    }
+    if (verification.coalesceTimer) {
+      clearTimeout(verification.coalesceTimer);
+      verification.coalesceTimer = undefined;
+    }
+    if (verification.pendingChunkBuf) {
+      const buffered = verification.pendingChunkBuf;
+      verification.pendingChunkBuf = '';
+      const extracted = extractVisibleTextForVerification(buffered);
+      if (extracted && isSubstantiveNonEchoOutput(extracted, verification.echoReference)) {
+        this.clearDeliveryVerification(session);
+        this.promotePtyActivityWorkingIfEligible(session, Date.now());
+        return;
+      }
     }
     session.deliveryVerification = undefined;
 
@@ -5386,7 +5678,11 @@ export class PtyManager {
       fallbackPath = original.fallbackPath;
     } else {
       try {
-        fallbackPath = persistHandoffFallbackFile(this.dataDir, original.handoffId, original.text);
+        fallbackPath = this.persistHandoffForPointer(
+          original.handoffId,
+          original.text,
+          original.taskId,
+        );
       } catch (err) {
         this.reportDeliveryUnacknowledged(
           session,
