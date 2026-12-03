@@ -209,9 +209,27 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       hasWindowsOverlayInset: true,
       topBarWindowsOverlayInset: true,
       sidebarWindowsExpandedInset: true,
+      sidebarWindowsRtlExpandedSpacer: false,
       sidebarWindowsCollapsedSpacer: false,
       enableTopBarWindowDrag: true,
       enableSidebarWindowDrag: true,
+      drawerWindowsOverlayOffset: true,
+    });
+
+    // Windows expanded RTL relocates sidebar brand button below 40px strip to prevent crowding next to 138px controls
+    expect(
+      resolveWindowTitleBarLayout({
+        bridge: { isElectron: true, platform: 'win32' },
+        isFullScreen: false,
+        railCollapsed: false,
+        windowsLeftOverlay: true,
+      }),
+    ).toMatchObject({
+      isWindowsDesktop: true,
+      topBarWindowsOverlayInset: true,
+      sidebarWindowsExpandedInset: true,
+      sidebarWindowsRtlExpandedSpacer: true,
+      sidebarWindowsCollapsedSpacer: false,
       drawerWindowsOverlayOffset: true,
     });
 
@@ -227,6 +245,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       isWindowsDesktop: true,
       topBarWindowsOverlayInset: true,
       sidebarWindowsExpandedInset: false,
+      sidebarWindowsRtlExpandedSpacer: false,
       sidebarWindowsCollapsedSpacer: true,
       drawerWindowsOverlayOffset: true,
     });
@@ -260,6 +279,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       hasWindowsOverlayInset: false,
       topBarWindowsOverlayInset: false,
       sidebarWindowsExpandedInset: false,
+      sidebarWindowsRtlExpandedSpacer: false,
       sidebarWindowsCollapsedSpacer: false,
       enableTopBarWindowDrag: false,
       enableSidebarWindowDrag: false,
@@ -283,6 +303,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
         hasWindowsOverlayInset: false,
         topBarWindowsOverlayInset: false,
         sidebarWindowsExpandedInset: false,
+        sidebarWindowsRtlExpandedSpacer: false,
         sidebarWindowsCollapsedSpacer: false,
         drawerWindowsOverlayOffset: false,
       });
@@ -321,8 +342,14 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(sidebarHeader.classList.contains('win-titlebar-drag')).toBe(true);
     expect(sidebarHeader.classList.contains('win-titlebar-header')).toBe(true);
     expect(sidebarHeader.classList.contains('win-sidebar-overlay-inset')).toBe(true);
+    expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
+    expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
-    expect(sidebarHeader.classList.contains('pl-[76px]')).toBe(false);
+    expect(sidebarHeader.classList.contains('pl-[78px]')).toBe(false);
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]'),
+    ).toBeNull();
 
     // Interactive controls, draggable tabs, menus, and right action cluster remain no-drag
     const devTab = topBar.querySelector<HTMLButtonElement>('[data-testid="pane-pill-pane-dev"]')!;
@@ -343,12 +370,35 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(squadMenu?.closest('.mac-titlebar-no-drag')).not.toBeNull();
     expect(squadMenu?.className).toContain('--win-titlebar-overlay-right');
 
-    // 2. Collapsed rail in LTR keeps brand button in 40px header
-    act(() => useAppStore.setState({ railCollapsed: true }));
+    // 2. Switching to RTL geometry (titlebar-area-x = 138px) while expanded relocates brand below 40px strip and keeps only collapse button in header
+    overlayX = 138;
+    act(() => {
+      for (const cb of geometryListeners) cb();
+    });
+    expect(sidebarHeader.dataset.winTitlebarOverlayInset).toBe('expanded-rtl');
+    expect(sidebarHeader.classList.contains('win-sidebar-overlay-inset')).toBe(true);
+    expect(sidebarHeader.classList.contains('justify-end')).toBe(true);
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).toBeNull();
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-collapse-button"]')).not.toBeNull();
+    const relocatedExpandedBrand = host.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]',
+    );
+    expect(relocatedExpandedBrand).not.toBeNull();
+    expect(relocatedExpandedBrand!.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    act(() => useAppStore.setState({ activeView: 'settings' }));
+    act(() => relocatedExpandedBrand!.click());
+    expect(useAppStore.getState().activeView).toBe('panes');
+
+    // 3. Collapsed rail in LTR keeps brand button in 40px header
+    overlayX = 0;
+    act(() => {
+      for (const cb of geometryListeners) cb();
+      useAppStore.setState({ railCollapsed: true });
+    });
     expect(sidebarHeader.dataset.winTitlebarOverlayInset).toBe('none');
     expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();
 
-    // 3. Switching to RTL geometry (titlebar-area-x = 138px) relocates collapsed brand button below 40px strip
+    // 4. Switching to RTL geometry (titlebar-area-x = 138px) while collapsed relocates collapsed brand button below 40px strip
     overlayX = 138;
     act(() => {
       for (const cb of geometryListeners) cb();
@@ -559,10 +609,14 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(css).toContain('.win-titlebar-header');
     expect(css).toContain('height: 40px');
     expect(css).toContain('max-height: 32px');
+    expect(css).toContain(".win-titlebar-header [data-testid='top-pane-pills']");
+    expect(css).toContain(".win-titlebar-header [data-testid='top-pane-pills']::-webkit-scrollbar");
+    expect(css).toContain(".win-titlebar-header [data-testid='sidebar-collapse-button']");
     expect(css).toContain('--win-titlebar-overlay-left: clamp(0px, env(titlebar-area-x, 0px), 220px)');
     expect(css).toContain('--win-titlebar-overlay-right: clamp(\n    0px,');
     expect(css).toContain('env(titlebar-area-width, calc(100vw - 138px))');
     expect(css).toContain('.win-sidebar-overlay-inset');
+    expect(css).toContain('padding-left: calc(var(--win-titlebar-overlay-left) + 1rem);');
     expect(css).toContain('.win-drawer-overlay-offset');
     expect(css).toContain('env(titlebar-area-height, 40px)');
     expect(css).toContain(".win-titlebar-drag [draggable='true']");
