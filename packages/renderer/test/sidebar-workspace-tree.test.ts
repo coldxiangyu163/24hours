@@ -185,10 +185,11 @@ describe('sidebar workspace tree', () => {
     }));
     render();
 
-    const blocked = item('workspace-option-beta').querySelector('[title="Agent status: Blocked"]')!;
-    const waiting = item('workspace-option-gamma').querySelector('[title="Agent status: Waiting Input"]')!;
-    const working = item('workspace-option-alpha').querySelector('[title="Agent status: Working"]')!;
+    const blocked = item('workspace-row-beta').querySelector('[title="Agent status: Blocked"]')!;
+    const waiting = item('workspace-row-gamma').querySelector('[title="Agent status: Waiting Input"]')!;
+    const working = item('workspace-row-alpha').querySelector('[title="Agent status: Working"]')!;
     expect(blocked.classList.contains('rotate-45')).toBe(true);
+    expect(blocked.className).toContain(railCollapsed ? 'size-[8px]' : 'size-[7px]');
     expect(waiting.classList.contains('rounded-full')).toBe(true);
     expect(waiting.classList.contains('border-2')).toBe(true);
     expect(working.classList.contains('rounded-full')).toBe(true);
@@ -449,15 +450,23 @@ describe('sidebar workspace tree', () => {
 
     render();
 
-    // Menu trigger reserves fixed width slot & reveals by opacity only (0px text jump)
+    // Menu trigger crossfades concentrically over right slot on fine pointers & flows side-by-side at 44x44 on touch
     const triggerA = item('sidebar-workspace-menu-trigger-alpha');
-    expect(triggerA.className).toContain('opacity-0');
-    expect(triggerA.className).toContain('group-hover/ws:opacity-100');
-    expect(triggerA.className).toContain('group-focus-within/ws:opacity-100');
-    expect(triggerA.className).toContain('min-h-11');
-    expect(triggerA.className).toContain('md:pointer-coarse:min-h-11');
-    expect(triggerA.className).toContain('pointer-coarse:min-w-11');
-    expect(triggerA.className).toContain('pointer-coarse:opacity-100');
+    expect(triggerA.classList.contains('workspace-menu-trigger')).toBe(true);
+    expect(triggerA.classList.contains('opacity-0')).toBe(true);
+    expect(triggerA.classList.contains('pointer-events-none')).toBe(true);
+    expect(triggerA.classList.contains('group-hover/ws:opacity-100')).toBe(true);
+    expect(triggerA.classList.contains('group-hover/ws:pointer-events-auto')).toBe(true);
+    expect(triggerA.classList.contains('focus-visible:opacity-100')).toBe(true);
+    expect(triggerA.classList.contains('focus-visible:pointer-events-auto')).toBe(true);
+    expect(triggerA.classList.contains('group-focus-within/ws:opacity-100')).toBe(false);
+    expect(triggerA.className).toContain('absolute right-1 top-1/2');
+    expect(triggerA.classList.contains('pointer-coarse:static')).toBe(true);
+    expect(triggerA.classList.contains('pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(triggerA.classList.contains('pointer-coarse:min-w-[44px]')).toBe(true);
+    expect(triggerA.classList.contains('pointer-coarse:min-h-11')).toBe(false);
+    expect(triggerA.classList.contains('pointer-coarse:min-w-11')).toBe(false);
+    expect(triggerA.classList.contains('pointer-coarse:opacity-100')).toBe(true);
     expect(triggerA.className).not.toMatch(/\bmax-w-0\b|\bw-0\b/);
 
     // 1. Inline rename (never window.prompt)
@@ -616,45 +625,174 @@ describe('sidebar workspace tree', () => {
     expect(item('nav-patrols').textContent).toContain('24h 巡检');
   });
 
-  it('merges workspace avatar and disclosure chevron into a single unified group/ws row with no duplicate monogram', () => {
-    render();
+  it('renders unified workspace rows with permanent monogram, inline whisper chevron, crossfading metadata, tonal hierarchy, and math tree spine', () => {
+    useAppStore.setState({
+      tasks: [{
+        id: 't-64',
+        seq: 64,
+        workspaceId: 'alpha',
+        title: 'Sidebar craft',
+        description: '',
+        status: 'active',
+        priority: 'medium',
+        source: 'manual',
+        labels: [],
+        attachments: [],
+        archived: false,
+        reviewRound: 0,
+        maxReviewRounds: 3,
+        metadata: {},
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+      panes: [{
+        ...betaRuntime,
+        paneId: 'alpha-dev',
+        workspaceId: 'alpha',
+        status: 'working',
+        activeTaskId: 't-64',
+      }],
+      focusedPaneId: null,
+    });
+    render(true);
 
-    const toggleA = item('workspace-toggle-alpha');
+    const rowA = item('workspace-row-alpha');
     const optionA = item('workspace-option-alpha');
+    const toggleA = item('workspace-toggle-alpha');
     const menuA = item('sidebar-workspace-menu-trigger-alpha');
-    const rowA = toggleA.parentElement!;
-    expect(rowA.className).toContain('group/ws');
-    expect(rowA.className).toContain('bg-[var(--bg-elevated)]');
-    expect(rowA.className).toContain('shadow-[inset_0_0_0_1px_var(--border-subtle)]');
+    expect(rowA.classList.contains('sidebar-workspace-row')).toBe(true);
+    expect(rowA.classList.contains('group/ws')).toBe(true);
+    expect(rowA.classList.contains('px-2')).toBe(true);
+    expect(rowA.classList.contains('min-h-[44px]')).toBe(true);
+    expect(rowA.classList.contains('md:min-h-[30px]')).toBe(true);
+    expect(rowA.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(rowA.classList.contains('pointer-coarse:pr-1')).toBe(true);
     expect(rowA.contains(optionA)).toBe(true);
+    expect(rowA.contains(toggleA)).toBe(true);
     expect(rowA.contains(menuA)).toBe(true);
 
-    // Non-selected row carries hover highlight on the unified row container
-    const toggleB = item('workspace-toggle-beta');
-    expect(toggleB.parentElement?.className).toContain('hover:bg-[var(--bg-elevated)]/65');
-
-    // Toggle hosts the single monogram + morphed ChevronRight; option omits duplicate monogram
-    const monogram = toggleA.querySelector('[class*="size-[18px]"]');
-    const chevron = toggleA.querySelector('svg');
-    expect(monogram?.textContent).toBe('A');
-    expect(monogram?.className).toContain('group-hover/ws:opacity-0');
-    expect(monogram?.className).toContain('group-focus-visible/toggle:opacity-0');
-    expect(chevron?.getAttribute('class')).toContain('group-hover/ws:opacity-100');
-    expect(chevron?.getAttribute('class')).toContain('pointer-coarse:opacity-100');
-    expect(optionA.querySelector('[class*="size-[18px]"]')).toBeNull();
+    // Permanent frameless monogram sits inside workspace-option (never vanishes on hover, zero border/inset shadow), with full-row ::after stretch
+    expect(optionA.classList.contains('relative')).toBe(false);
+    expect(optionA.className).toContain("after:absolute after:inset-0 after:rounded-md after:content-['']");
+    expect(optionA.classList.contains('pointer-coarse:gap-1.5')).toBe(true);
+    const monogramA = optionA.querySelector<HTMLElement>('[data-workspace-monogram]')!;
+    expect(monogramA).not.toBeNull();
+    expect(monogramA.textContent).toBe('A');
+    expect(monogramA.className).toContain('size-[18px]');
+    expect(monogramA.className).toContain('rounded-[5px]');
+    expect(monogramA.className).not.toContain('border');
+    expect(monogramA.className).not.toContain('shadow-[');
+    expect(monogramA.className).not.toContain('group-hover/ws:opacity-0');
     expect(optionA.textContent).toContain('Alpha');
 
-    // Aligned child guide line toggles cleanly on click
+    // Inline whisper disclosure chevron sits directly after workspace-option with physical 44px touch targets
+    expect(optionA.nextElementSibling).toBe(toggleA);
+    expect(toggleA.getAttribute('aria-expanded')).toBe('true');
+    expect(toggleA.getAttribute('aria-controls')).toBe('workspace-agents-alpha');
+    expect(toggleA.querySelector('svg')?.getAttribute('class')).toContain('rotate-90');
+    expect(toggleA.classList.contains('pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(toggleA.classList.contains('pointer-coarse:min-w-[44px]')).toBe(true);
+    expect(toggleA.classList.contains('pointer-coarse:min-h-11')).toBe(false);
+    expect(toggleA.classList.contains('pointer-coarse:min-w-11')).toBe(false);
+    expect(toggleA.classList.contains('pointer-coarse:ml-0')).toBe(true);
+
+    const toggleB = item('workspace-toggle-beta');
+    expect(toggleB.getAttribute('aria-expanded')).toBe('false');
+    expect(toggleB.querySelector('svg')?.getAttribute('class')).not.toContain('rotate-90');
+    expect(item('workspace-row-beta').className).toContain('hover:bg-[var(--bg-elevated)]/55');
+
+    // Right metadata reserves min-w-5 on fine pointers (0px on coarse), and gates fade-out strictly via pointer-fine:
+    const metaB = item('workspace-row-beta').querySelector<HTMLElement>('[data-workspace-meta]')!;
+    expect(metaB).not.toBeNull();
+    expect(metaB.classList.contains('min-w-5')).toBe(true);
+    expect(metaB.classList.contains('pointer-coarse:min-w-0')).toBe(true);
+    expect(metaB.classList.contains('pointer-coarse:ml-0.5')).toBe(true);
+    expect(metaB.classList.contains('pointer-coarse:gap-1')).toBe(true);
+    expect(metaB.classList.contains('pointer-fine:group-hover/ws:opacity-0')).toBe(true);
+    expect(metaB.classList.contains('pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0')).toBe(true);
+    expect(metaB.classList.contains('group-hover/ws:opacity-0')).toBe(false);
+    expect(metaB.classList.contains('group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0')).toBe(false);
+    expect(metaB.className).not.toContain('group-focus-within/ws');
+    const readyB = item('workspace-ready-beta');
+    expect(readyB.textContent).toBe('2');
+    expect(readyB.className).toContain('h-[18px]');
+    expect(readyB.className).not.toContain('border');
+    expect(readyB.className).not.toContain('shadow-[');
+
+    // Open menu also gates metadata fade-out strictly to fine pointers (stays visible on coarse pointers)
+    click('sidebar-workspace-menu-trigger-beta');
+    expect(metaB.classList.contains('pointer-fine:opacity-0')).toBe(true);
+    expect(metaB.classList.contains('opacity-0')).toBe(false);
+    click('sidebar-workspace-menu-trigger-beta');
+
+    // Empty workspace (panes: [], readyCount: 0) still reserves right-slot min-w-5 on fine pointers so chevron stays disjoint from ⋯
+    const emptyWs = { ...workspace('empty-ws', 'very-long-empty-workspace-name'), panes: [] };
+    act(() => {
+      useAppStore.setState((s) => ({ workspaces: [...s.workspaces, emptyWs] }));
+    });
+    const emptyMeta = item('workspace-row-empty-ws').querySelector<HTMLElement>('[data-workspace-meta]')!;
+    expect(emptyMeta).not.toBeNull();
+    expect(emptyMeta.classList.contains('min-w-5')).toBe(true);
+    expect(emptyMeta.classList.contains('pointer-coarse:min-w-0')).toBe(true);
+
+    // Toggling Beta background workspace neither selects Beta nor closes mobile drawer
+    click('workspace-toggle-beta');
+    expect(toggleB.getAttribute('aria-expanded')).toBe('true');
+    expect(selectWorkspace).not.toHaveBeenCalled();
+    expect(onCloseMobile).not.toHaveBeenCalled();
+
+    // Parent/child tonal hierarchy: without focused child in view, selected row uses clean frameless elevated surface
+    expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
+    expect(rowA.className).not.toContain('shadow-[');
+
+    // When child pane is focused in panes view, parent workspace drops background box (pure text emphasis) while focused agent holds sole highlight
+    act(() => useAppStore.setState({ focusedPaneId: 'alpha-dev' }));
+    expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(false);
+    expect(rowA.classList.contains('text-[var(--text-primary)]')).toBe(true);
+    expect(rowA.className).not.toContain('shadow-[');
+    const focusedAgent = item('live-agent-alpha-dev');
+    expect(focusedAgent.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
+    expect(focusedAgent.className).not.toContain('shadow-[');
+    const taskChip = item('live-agent-task-alpha-dev');
+    expect(taskChip.textContent).toBe('#64');
+    expect(taskChip.className).not.toContain('border');
+    expect(taskChip.className).not.toContain('shadow-[');
+    expect(taskChip.className).not.toContain('bg-');
+
+    // Font-scale-invariant mathematical tree spine and selected vs unselected border tint
     const agentsA = document.getElementById('workspace-agents-alpha')!;
-    expect(agentsA.className).toContain('ml-[1.125rem]');
-    expect(agentsA.hidden).toBe(false);
+    const agentsB = document.getElementById('workspace-agents-beta')!;
+    expect(agentsA.className).toContain('ml-[calc(0.5rem+8.5px)]');
+    expect(agentsA.className).toContain('border-[var(--border-default)]');
+    expect(agentsB.className).toContain('border-[var(--border-subtle)]');
+
+    // Collapsing Alpha hides tree and restores clean elevated surface onto Alpha row
     click('workspace-toggle-alpha');
     expect(agentsA.hidden).toBe(true);
+    expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
+    expect(rowA.className).not.toContain('shadow-[');
 
-    // Collapsed mode removes workspace-toggle-* and preserves monogram on workspace-option-*
+    // Collapsed desktop rail removes workspace-toggle-* and preserves aligned h-11 md:h-8 rhythm & 15px Plus
+    render(false);
     act(() => useAppStore.setState({ railCollapsed: true }));
     expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
-    expect(item('workspace-option-alpha').querySelector('[class*="size-[18px]"]')?.textContent).toBe('A');
+    const collapsedOptA = item('workspace-option-alpha');
+    expect(collapsedOptA.classList.contains('h-11')).toBe(true);
+    expect(collapsedOptA.classList.contains('md:h-8')).toBe(true);
+    expect(collapsedOptA.className).not.toContain('shadow-[');
+    expect(collapsedOptA.querySelector('[data-workspace-monogram]')?.textContent).toBe('A');
+    const collapsedNewWs = item('new-workspace-button');
+    expect(collapsedNewWs.classList.contains('h-11')).toBe(true);
+    expect(collapsedNewWs.classList.contains('md:h-8')).toBe(true);
+    expect(collapsedNewWs.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
+
+    // Focus ring & forced-colors CSS contracts in index.css (system borders only in forced-colors)
+    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+    expect(css).toContain(".sidebar-workspace-row > [data-testid^='workspace-option-']:focus-visible");
+    expect(css).toContain(".sidebar-workspace-row:has(> [data-testid^='workspace-option-']:focus-visible)");
+    expect(css).toContain(".sidebar-workspace-row:has(> [data-testid^='workspace-option-'][aria-current='true']:not(:focus-visible))");
+    expect(css).toContain('[data-workspace-monogram]');
+    expect(css).toContain("[data-testid^='workspace-ready-']");
   });
 
   it('aligns Workspaces header actions to the same right plumb line as sidebar-collapse-button with refined 18px BrandIcon', () => {
