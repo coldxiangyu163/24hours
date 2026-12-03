@@ -4,6 +4,7 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -16,7 +17,7 @@ import {
 } from 'node:fs';
 import { readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -269,6 +270,13 @@ const OSC_PATTERN = /\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const DEC_PRIVATE_MODE_PATTERN = /\x1b\[\?([0-9;]+)([hl])/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
+// eslint-disable-next-line no-control-regex
+const NON_NEWLINE_CONTROL_CHARS_RE = /[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/g;
+// Matches literal newlines OR CSI cursor positioning/movement (CUP/HVP, CHA, CUU/CUD/CNL/CPL, CUF/CUB).
+// eslint-disable-next-line no-control-regex
+const CSI_CURSOR_OR_NEWLINE_RE = /\r\n|\r|\n|\x1b\[(\d*)(?:;(\d*))?([HfABCDEFG])/g;
+// eslint-disable-next-line no-control-regex
+const HAS_CSI_CURSOR_RE = /\x1b\[\d*(?:;\d*)?[HfABCDEFG]/;
 // eslint-disable-next-line no-control-regex
 const CSI_ERASE_LINE_RE = /\x1b\[(?:0?K|2K)/;
 
@@ -621,6 +629,8 @@ export const AGY_DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES = 384;
 export const DEFAULT_AUTOMATED_WRITE_CHUNK_DELAY_MS = 4;
 export const DEFAULT_DELIVERY_VERIFY_MS = 2_500;
 export const MAX_DEGRADED_POINTER_BYTES = 300;
+export const DEFAULT_INLINE_AUTOMATED_MAX_BYTES = 1536;
+export const DEFAULT_INLINE_AUTOMATED_MAX_LINES = 12;
 const CANCEL_INPUT_CLEANUP_PRE_DELAY_MS = 40;
 const CANCEL_INPUT_CLEANUP_SETTLE_MS = 60;
 
@@ -677,23 +687,6 @@ export function splitAutomatedPtyPayload(
   return chunks.length > 0 ? chunks : [payload];
 }
 
-function sliceUtf8ByBytes(input: string, maxBytes: number): string {
-  if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input;
-  let out = '';
-  let bytes = 0;
-  for (let i = 0; i < input.length; ) {
-    const cp = input.codePointAt(i)!;
-    const unitLen = cp > 0xffff ? 2 : 1;
-    const ch = input.slice(i, i + unitLen);
-    const chBytes = Buffer.byteLength(ch, 'utf8');
-    if (bytes + chBytes > maxBytes) break;
-    out += ch;
-    bytes += chBytes;
-    i += unitLen;
-  }
-  return out;
-}
-
 /**
  * Resolves the safe fallback handoff file path under `<dataDir>/handoffs/<handoffId>.md`.
  */
@@ -721,6 +714,13 @@ export function persistHandoffFallbackFile(
 ): string {
   const targetPath = resolveHandoffFallbackFilePath(dataDir, handoffId);
   mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    try {
+      chmodSync(dirname(targetPath), 0o700);
+    } catch {
+      // ignore chmod errors on filesystems that do not support POSIX modes
+    }
+  }
   writeFileSync(targetPath, content, { encoding: 'utf8', mode: 0o600 });
   if (process.platform !== 'win32') {
     try {
@@ -733,8 +733,9 @@ export function persistHandoffFallbackFile(
 }
 
 /**
- * Builds a guaranteed single-line, newline-free pointer prompt (`<= 300` UTF-8 bytes)
+ * Builds a single-line, newline-free pointer prompt (targeting `<= 300` UTF-8 bytes)
  * referencing the persisted fallback handoff file so dropped bracketed pastes can wake the pane.
+ * Never truncates `filePath` even if the shortest candidate exceeds `MAX_DEGRADED_POINTER_BYTES`.
  */
 export function buildDegradedHandoffPointerPrompt(options: {
   handoffId: string;
@@ -756,13 +757,486 @@ export function buildDegradedHandoffPointerPrompt(options: {
       return candidate;
     }
   }
-  return sliceUtf8ByBytes(candidates[candidates.length - 1]!, MAX_DEGRADED_POINTER_BYTES);
+  return candidates[candidates.length - 1]!;
+}
+
+export interface ShouldOffloadAutomatedDeliveryOptions {
+  adapterId: string;
+  submit: boolean;
+  text: string;
+  isDegradedFallback?: boolean;
+  maxBytes?: number;
+  maxLines?: number;
+}
+
+/**
+ * Determines whether an automated prompt delivery to an interactive Agent CLI should be
+ * proactively offloaded to a persisted markdown file + short single-line pointer prompt.
+ */
+export function shouldOffloadAutomatedDeliveryToFile(
+  options: ShouldOffloadAutomatedDeliveryOptions,
+): boolean {
+  if (!options.submit) return false;
+  if (options.isDegradedFallback) return false;
+  const adapter = options.adapterId.trim().toLowerCase();
+  if (!adapter || adapter === 'shell') return false;
+
+  const maxBytes = options.maxBytes ?? DEFAULT_INLINE_AUTOMATED_MAX_BYTES;
+  const maxLines = options.maxLines ?? DEFAULT_INLINE_AUTOMATED_MAX_LINES;
+
+  if (maxBytes > 0 && Buffer.byteLength(options.text, 'utf8') > maxBytes) {
+    return true;
+  }
+  if (maxLines > 0 && options.text.split(/\r?\n/).length > maxLines) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Builds a single-line, newline-free proactive pointer prompt (targeting `<= 300` UTF-8 bytes)
+ * instructing the agent pane to read and execute the full persisted handoff file.
+ * Never truncates `filePath` even if the shortest candidate exceeds `MAX_DEGRADED_POINTER_BYTES`.
+ */
+export function buildProactiveHandoffPointerPrompt(options: {
+  handoffId: string;
+  filePath: string;
+  taskId?: string;
+}): string {
+  const safePath = options.filePath.replace(/[\r\n]+/g, ' ').trim();
+  const safeHandoffId = options.handoffId.replace(/[\r\n]+/g, '').trim() || 'handoff';
+  const safeTaskId = options.taskId?.replace(/[\r\n]+/g, '').trim();
+  const taskPart = safeTaskId ? ` (${safeTaskId})` : '';
+
+  const candidates = [
+    `[24h handoff ${safeHandoffId}${taskPart}] Read and execute full handoff instructions in: ${safePath}`,
+    `[24h ${safeHandoffId}] Read and execute full handoff in: ${safePath}`,
+    `Read and execute handoff: ${safePath}`,
+    `Read: ${safePath}`,
+  ];
+  for (const candidate of candidates) {
+    if (Buffer.byteLength(candidate, 'utf8') <= MAX_DEGRADED_POINTER_BYTES) {
+      return candidate;
+    }
+  }
+  return candidates[candidates.length - 1]!;
 }
 
 const PURE_CLOCK_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
 const ALPHA_NUM_RE = /[\p{L}\p{N}]/u;
 const PASTE_COLLAPSE_BADGE_RE = /^\[(?:pasted\b[^\]]*|\d+\s+lines?\s+pasted[^\]]*)\]$/i;
 const MIN_SUBSTRING_ECHO_CHARS = 10;
+
+const PUA_ICON_RE = /[\uE000-\uF8FF]/g;
+const BOX_DRAWING_NO_PIPE_RE = /[\u2500-\u2501\u2504-\u257F]/g;
+const LEADING_ASSISTANT_BULLET_RE = /^[●•◆◇]\s/;
+const LEADING_TUI_FOOTER_GLYPH_RE = /^[⏵▸▹▶›»⏸⏱⚡💡ⓘℹ\s]+/;
+const TRAILING_TUI_FOOTER_GLYPH_RE = /[⏵▸▹▶›»⏸⏱⚡💡ⓘℹ\s]+$/;
+
+const TUI_TIP_LINE_RE =
+  /^tip:\s+.*(?:(?:^|\s)\/[a-z][a-z0-9_-]*\b|\b(?:ctrl|alt|cmd|meta|opt|shift)\s*\+|\b(?:shift\+tab|esc(?:ape)?)\b|\?\s+for\b|--[a-z][a-z0-9-]*|\b(?:shortcuts|plan mode|auto-accept|approval mode)\b)/i;
+
+const KEY_SPEC_PATTERN =
+  '(?:\\?|(?:(?:ctrl|alt|cmd|meta|opt|shift)\\s*\\+\\s*)+(?:[a-z0-9]|tab|enter|return|esc|escape|space|up|down|left|right)|(?:esc(?:ape)?|tab|enter|return)(?:\\s+(?:twice|again))?)';
+const SHORTCUT_HINT_RE = new RegExp(
+  `^(?:press\\s+)?${KEY_SPEC_PATTERN}\\s+(?:again\\s+)?(?:to|for)\\s+[a-z0-9/-]+(?:\\s+[a-z0-9/-]+){0,4}$`,
+  'i',
+);
+
+const RESETS_IN_RE =
+  /^(?:resets?|renews?|refreshes?)\s+(?:in\s+)?\d+\s*[dhms](?:\s*\d+\s*[dhms])*$/i;
+const BARE_TELEMETRY_PREFIX_RE =
+  /^(?:context(?:\s+left)?|ctx|tokens?|quota|usage|limit|resets?(?:\s+in)?|cost|spend)\s*:$/i;
+const PARTIAL_TELEMETRY_PREFIX_RE =
+  /^(?:(?:context(?:\s+left)?|ctx|tokens?|quota|usage|limit|resets?(?:\s+in)?|cost|spend)\s*:?|(?:resets?|renews?|refreshes?)\s+in|tip:|(?:press\s+)?(?:\?|(?:(?:ctrl|alt|cmd|meta|opt|shift)\s*\+\s*)[a-z0-9+]*|esc(?:ape)?|tab|enter)(?:\s+(?:to|for))?)$/i;
+const MAX_VERIFICATION_COALESCE_BYTES = 2048;
+const COMPOUND_DURATION_RE = /^\d+\s*[dh]\s*\d+\s*[hm](?:\s*\d+\s*[ms])?$/i;
+
+const STRONG_MODE_SEGMENT_RE =
+  /^(?:accept[- ]edits?(?:\s+on|\s+off)?|accepting\s+edits?|auto[- ]accept(?:\s+edits?)?(?:\s+on|\s+off)?|auto[- ]approve(?:\s+on|\s+off)?|auto[- ]edit(?:\s+on|\s+off)?|review[- ]edits?|ask[- ]before[- ]edits?|bypass\s+permissions(?:\s+on|\s+off)?|dangerously\s+skip\s+permissions|full[- ]auto|yolo(?:\s+mode)?|plan\s+mode(?:\s+on|\s+off)?|normal\s+mode|edit\s+mode|build\s+mode|agent\s+mode|ask\s+mode|default\s+mode|safe\s+mode|no\s+sandbox|sandbox(?:\s+on|\s+off)?|workspace-write|read-only|danger-full-access)$/i;
+const SUPPORTING_MODE_SEGMENT_RE = /^(?:plan|build|edit|agent|ask|normal|insert|vim|code)$/i;
+
+const STRONG_EFFORT_SEGMENT_RE =
+  /^(?:xhigh|effort:\s*(?:xhigh|high|medium|med|low|minimal|max|auto|off)|reasoning:\s*(?:xhigh|high|medium|med|low|minimal|max|auto|off)|thinking:\s*(?:xhigh|high|medium|med|low|minimal|max|auto|on|off))$/i;
+const SUPPORTING_EFFORT_SEGMENT_RE = /^(?:high|medium|med|low|minimal|max|auto)$/i;
+
+const EXPLICIT_MODEL_LABEL_RE =
+  /^(?:model:\s*[a-z0-9._:/+-]+(?:\s+[a-z0-9._:/+-]+){0,3}|(?:anthropic|openai|google|deepseek|xai|meta|mistral|qwen|moonshot|zhipu|minimax)\/[a-z0-9._:-]+)$/i;
+const MODEL_NAME_SEGMENT_RE =
+  /^(?:(?:gemini|claude|gpt|codex|opus|sonnet|haiku|deepseek|qwen|kimi|glm|minimax|llama|grok|mistral|o[134](?:-mini|-pro)?)(?:[-.\s/][a-z0-9._+-]+){0,4})$/i;
+
+const METRIC_LABEL_TOKENS = new Set([
+  'context',
+  'ctx',
+  'left',
+  'remaining',
+  'used',
+  'free',
+  'until',
+  'auto-compact',
+  'autocompact',
+  'compact',
+  'tokens',
+  'token',
+  'tok',
+  'quota',
+  'usage',
+  'limit',
+  'limits',
+  'cost',
+  'rate',
+  'in',
+  'out',
+  'input',
+  'output',
+  'cached',
+  'cache',
+  'total',
+  'session',
+  'weekly',
+  'daily',
+  'window',
+  'resets',
+  'reset',
+  'renews',
+  'gemini',
+  'claude',
+  'gpt',
+  'codex',
+  'openai',
+  'anthropic',
+  'google',
+  'opus',
+  'sonnet',
+  'haiku',
+  'deepseek',
+  'qwen',
+  'kimi',
+  'glm',
+  'minimax',
+  'pro',
+  'flash',
+]);
+
+const NAMED_METRIC_LABEL_TOKENS = new Set([
+  'context',
+  'ctx',
+  'tokens',
+  'token',
+  'tok',
+  'quota',
+  'usage',
+  'limit',
+  'limits',
+  'cost',
+  'cached',
+  'cache',
+  'auto-compact',
+  'autocompact',
+]);
+
+const METRIC_PCT_TOKEN_RE = /^[~≈]?\d+(?:\.\d+)?%$/;
+const METRIC_SCALED_RATIO_TOKEN_RE =
+  /^[~≈]?(?:\d+(?:[.,]\d+)?[kKmMbB]\/\d+(?:[.,]\d+)?[kKmMbB]?|\d+(?:[.,]\d+)?\/\d+(?:[.,]\d+)?[kKmMbB])$/;
+const METRIC_PLAIN_RATIO_TOKEN_RE = /^[~≈]?\d+(?:[.,]\d+)?\/\d+(?:[.,]\d+)?$/;
+const METRIC_KM_TOKEN_RE = /^[~≈↑↓↗↘]?\d+(?:[.,]\d+)?[kKmMbB]$/;
+const METRIC_DURATION_TOKEN_RE = /^\d+[dhms](?:\d+[dhms])*$/i;
+const METRIC_COST_TOKEN_RE = /^\$\d+(?:\.\d+)?$/;
+const METRIC_BAR_TOKEN_RE = /^[█▓▒░▆▅▄▃▂▁■□▪▫▰▱↑↓↗↘←→~≈-]+$/;
+const METRIC_PLAIN_INT_RE = /^[↑↓]?\d{1,3}(?:,\d{3})*$/;
+const SUPPORTING_BRANCH_OR_PATH_RE =
+  /^(?:~\/[^\s]{0,80}|\/[^\s]{1,80}|[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+){0,3}\*?)(?:\s*\([a-zA-Z0-9._/@-]+\*?\))?$/;
+
+function isMetricLabelToken(rawToken: string): { isLabel: boolean; isNamedMetric: boolean } {
+  const cleaned = rawToken.replace(/:$/, '').toLowerCase();
+  if (!cleaned) return { isLabel: false, isNamedMetric: false };
+  const parts = cleaned.split('/');
+  if (parts.every((part) => METRIC_LABEL_TOKENS.has(part))) {
+    return {
+      isLabel: true,
+      isNamedMetric: parts.some((part) => NAMED_METRIC_LABEL_TOKENS.has(part)),
+    };
+  }
+  return { isLabel: false, isNamedMetric: false };
+}
+
+function isQuotaOrMetricSegment(segment: string): boolean {
+  if (RESETS_IN_RE.test(segment)) return true;
+  if (BARE_TELEMETRY_PREFIX_RE.test(segment)) return true;
+  const unwrapped = segment
+    .replace(/\(([^()]*)\)/g, ' $1 ')
+    .replace(/(\d(?:[.,]\d+)?[kKmMbB]?)\s*\/\s*(\d(?:[.,]\d+)?[kKmMbB]?)/g, '$1/$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!unwrapped) return false;
+
+  const tokens = unwrapped.split(' ');
+  let hasStrongMetricValue = false;
+  let hasNamedMetricLabel = false;
+  let hasPlainNumeric = false;
+  let hasDuration = false;
+
+  for (const token of tokens) {
+    if (
+      METRIC_PCT_TOKEN_RE.test(token) ||
+      METRIC_SCALED_RATIO_TOKEN_RE.test(token) ||
+      METRIC_COST_TOKEN_RE.test(token) ||
+      COMPOUND_DURATION_RE.test(token) ||
+      PURE_CLOCK_RE.test(token)
+    ) {
+      hasStrongMetricValue = true;
+      continue;
+    }
+    if (METRIC_KM_TOKEN_RE.test(token)) {
+      hasStrongMetricValue = true;
+      continue;
+    }
+    if (METRIC_DURATION_TOKEN_RE.test(token)) {
+      hasDuration = true;
+      continue;
+    }
+    if (METRIC_BAR_TOKEN_RE.test(token)) {
+      continue;
+    }
+    if (METRIC_PLAIN_RATIO_TOKEN_RE.test(token) || METRIC_PLAIN_INT_RE.test(token)) {
+      hasPlainNumeric = true;
+      continue;
+    }
+    const labelInfo = isMetricLabelToken(token);
+    if (labelInfo.isLabel) {
+      if (labelInfo.isNamedMetric) hasNamedMetricLabel = true;
+      continue;
+    }
+    return false;
+  }
+
+  return hasStrongMetricValue || (hasNamedMetricLabel && (hasPlainNumeric || hasDuration));
+}
+
+function isShortcutHintSegment(segment: string): boolean {
+  const parts = segment
+    .split(/\s*,\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.length > 0 && parts.every((part) => SHORTCUT_HINT_RE.test(part));
+}
+
+type StatusSegmentKind = 'strong' | 'model' | 'effort' | 'mode' | 'branch' | 'none';
+
+function classifyTuiStatusSegment(rawSegment: string): StatusSegmentKind {
+  const segment = rawSegment
+    .replace(LEADING_TUI_FOOTER_GLYPH_RE, '')
+    .replace(TRAILING_TUI_FOOTER_GLYPH_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!segment) return 'none';
+
+  // Check trailing parenthesized chrome hint, e.g. `bypass permissions on (shift+tab to cycle)`
+  const parenMatch = /^(.+?)\s*\(([^()]+)\)$/.exec(segment);
+  if (parenMatch) {
+    const base = parenMatch[1]!.trim();
+    const inner = parenMatch[2]!.trim();
+    const innerIsChrome =
+      isShortcutHintSegment(inner) ||
+      RESETS_IN_RE.test(inner) ||
+      isQuotaOrMetricSegment(inner) ||
+      STRONG_EFFORT_SEGMENT_RE.test(inner) ||
+      SUPPORTING_EFFORT_SEGMENT_RE.test(inner) ||
+      /^see\s+\/[a-z0-9_-]+$/i.test(inner);
+    if (innerIsChrome) {
+      const baseKind = classifyTuiStatusSegment(base);
+      if (baseKind !== 'none') return 'strong';
+    }
+  }
+
+  if (
+    isShortcutHintSegment(segment) ||
+    RESETS_IN_RE.test(segment) ||
+    COMPOUND_DURATION_RE.test(segment) ||
+    PURE_CLOCK_RE.test(segment) ||
+    STRONG_MODE_SEGMENT_RE.test(segment) ||
+    STRONG_EFFORT_SEGMENT_RE.test(segment) ||
+    EXPLICIT_MODEL_LABEL_RE.test(segment) ||
+    isQuotaOrMetricSegment(segment)
+  ) {
+    return 'strong';
+  }
+  if (MODEL_NAME_SEGMENT_RE.test(segment)) return 'model';
+  if (SUPPORTING_EFFORT_SEGMENT_RE.test(segment)) return 'effort';
+  if (SUPPORTING_MODE_SEGMENT_RE.test(segment)) return 'mode';
+  if (SUPPORTING_BRANCH_OR_PATH_RE.test(segment)) return 'branch';
+  return 'none';
+}
+
+/**
+ * Recognizes non-substantive TUI idle bottom-bar / footer / status redraws across interactive
+ * Agent CLIs (shortcut hints, Tip lines, mode/model/effort footers, quota/context/token/countdown
+ * bars, and Nerd-Font/PUA status cells) while never matching genuine assistant output.
+ */
+export function isTuiIdleStatusChromeLine(cleanedLine: string): boolean {
+  const trimmed = cleanedLine.trim();
+  if (!trimmed) return false;
+  if (LEADING_ASSISTANT_BULLET_RE.test(trimmed)) return false;
+
+  const hadPuaIcon = PUA_ICON_RE.test(trimmed);
+  PUA_ICON_RE.lastIndex = 0;
+
+  const stripped = trimmed
+    .replace(BOX_DRAWING_NO_PIPE_RE, ' ')
+    .replace(PUA_ICON_RE, ' ')
+    .replace(/^[>❯$#%│┃|\s]+/, '')
+    .replace(/[│┃|\s]+$/, '')
+    .trim();
+
+  if (!stripped) return hadPuaIcon;
+
+  const collapsed = stripped
+    .replace(LEADING_TUI_FOOTER_GLYPH_RE, '')
+    .replace(TRAILING_TUI_FOOTER_GLYPH_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!collapsed) return hadPuaIcon;
+
+  if (TUI_TIP_LINE_RE.test(collapsed)) return true;
+
+  // Split status bar cells across pipe/dot delimiters and wide horizontal column gaps (`  `).
+  const segments = stripped
+    .split(/\s*[│┃|·]\s*|\s+•\s+|\s{2,}/)
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return false;
+
+  const kinds = segments.map(classifyTuiStatusSegment);
+  if (kinds.includes('none')) return false;
+
+  if (kinds.length === 1) {
+    const only = kinds[0]!;
+    if (only === 'strong') return true;
+    return hadPuaIcon && (only === 'model' || only === 'effort' || only === 'mode' || only === 'branch');
+  }
+
+  if (kinds.includes('strong')) return true;
+  const hasModel = kinds.includes('model');
+  const hasEffortOrMode = kinds.includes('effort') || kinds.includes('mode');
+  return hasModel && hasEffortOrMode;
+}
+
+function extractVisibleTextForVerification(rawChunk: string): string {
+  let currentRow: number | null = null;
+  const withLayout = rawChunk.replace(
+    CSI_CURSOR_OR_NEWLINE_RE,
+    (match, p1: string | undefined, p2: string | undefined, cmd: string | undefined) => {
+      if (!cmd) {
+        if (match.includes('\n') && currentRow !== null) {
+          currentRow += 1;
+        }
+        return '\n';
+      }
+      const n1 = p1 ? Number.parseInt(p1, 10) : 0;
+      const n2 = p2 ? Number.parseInt(p2, 10) : 0;
+      switch (cmd) {
+        case 'H':
+        case 'f': {
+          const row = n1 > 0 ? n1 : 1;
+          const col = n2 > 0 ? n2 : 1;
+          if (currentRow !== null && row === currentRow && col > 1) {
+            return '  ';
+          }
+          currentRow = row;
+          return '\n';
+        }
+        case 'G': {
+          const col = n1 > 0 ? n1 : 1;
+          return col >= 2 ? '  ' : '\n';
+        }
+        case 'A':
+        case 'F': {
+          const delta = n1 > 0 ? n1 : 1;
+          if (currentRow !== null) currentRow = Math.max(1, currentRow - delta);
+          return '\n';
+        }
+        case 'B':
+        case 'E': {
+          const delta = n1 > 0 ? n1 : 1;
+          if (currentRow !== null) currentRow += delta;
+          return '\n';
+        }
+        case 'C': {
+          const delta = n1 > 0 ? n1 : 1;
+          return delta >= 2 ? '  ' : ' ';
+        }
+        case 'D':
+          return '';
+        default:
+          return match;
+      }
+    },
+  );
+  return stripAnsi(withLayout)
+    .replace(/\t/g, '  ')
+    .replace(NON_NEWLINE_CONTROL_CHARS_RE, '')
+    .trim();
+}
+
+/**
+ * Returns `true` when an un-terminated (no trailing newline) PTY chunk could be the leading
+ * fragment of a split-write TUI status bar (e.g., `'context left:'`, `'\x1b[44;1HClaude Opus 4.6'`,
+ * or `'\x1b[44;1H~/workspace/24hours (main)'`) and should briefly coalesce with the next chunk
+ * before deciding whether `deliveryVerification` should clear.
+ */
+function isPotentialTuiStatusFragment(rawChunk: string, extractedText: string): boolean {
+  if (!rawChunk || !extractedText) return false;
+  if (Buffer.byteLength(rawChunk, 'utf8') > MAX_VERIFICATION_COALESCE_BYTES) return false;
+  if (/[\r\n]$/.test(rawChunk)) return false;
+
+  const hasCsiPositioning = HAS_CSI_CURSOR_RE.test(rawChunk);
+  const lines = extractedText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+
+  for (const line of lines) {
+    if (LEADING_ASSISTANT_BULLET_RE.test(line)) return false;
+    const cleaned = normalizePromptLineForEcho(line);
+    if (!cleaned) continue;
+    if (
+      PASTE_COLLAPSE_BADGE_RE.test(cleaned) ||
+      !ALPHA_NUM_RE.test(cleaned) ||
+      PURE_CLOCK_RE.test(cleaned) ||
+      isTuiIdleStatusChromeLine(line) ||
+      isTuiIdleStatusChromeLine(cleaned) ||
+      PARTIAL_TELEMETRY_PREFIX_RE.test(cleaned)
+    ) {
+      continue;
+    }
+
+    const stripped = line
+      .replace(BOX_DRAWING_NO_PIPE_RE, ' ')
+      .replace(PUA_ICON_RE, ' ')
+      .replace(/^[>❯$#%│┃|\s]+/, '')
+      .replace(/[│┃|\s]+$/, '')
+      .trim();
+    if (!stripped) continue;
+
+    const segments = stripped
+      .split(/\s*[│┃|·]\s*|\s+•\s+|\s{2,}/)
+      .map((seg) => seg.trim())
+      .filter(Boolean);
+    if (segments.length === 0) return false;
+
+    for (const seg of segments) {
+      const kind = classifyTuiStatusSegment(seg);
+      if (kind === 'none') {
+        if (!PARTIAL_TELEMETRY_PREFIX_RE.test(seg)) return false;
+      } else if (kind === 'branch' && !hasCsiPositioning && !/[\/~*(]/.test(seg)) {
+        // Never defer bare single-word responses like `OK` or `Done`.
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 function normalizePromptLineForEcho(rawLine: string): string {
   // Strip only terminal input-prompt / box-border glyphs (never assistant bullets like `•` or `●`).
@@ -775,8 +1249,8 @@ function normalizePromptLineForEcho(rawLine: string): string {
 
 /**
  * Determines whether visible PTY output (already stripped of ANSI escapes) represents
- * substantive non-echo agent output rather than TUI border/clock/paste-badge redraws or
- * terminal echo of the submitted prompt itself.
+ * substantive non-echo agent output rather than TUI border/clock/paste-badge/status-bar redraws
+ * or terminal echo of the submitted prompt itself.
  */
 export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: string): boolean {
   if (!visibleChunk) return false;
@@ -798,6 +1272,7 @@ export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: 
     if (PASTE_COLLAPSE_BADGE_RE.test(cleaned)) continue;
     if (!ALPHA_NUM_RE.test(cleaned)) continue;
     if (PURE_CLOCK_RE.test(cleaned)) continue;
+    if (isTuiIdleStatusChromeLine(rawLine) || isTuiIdleStatusChromeLine(cleaned)) continue;
     cleanedLines.push(cleaned);
   }
 
@@ -1222,6 +1697,8 @@ interface DeliveryVerificationState {
   fallbackPath?: string;
   echoReference: string;
   timer: NodeJS.Timeout;
+  pendingChunkBuf: string;
+  coalesceTimer?: NodeJS.Timeout;
 }
 
 type PaneDimensions = Pick<PaneRuntimeState, 'cols' | 'rows'>;
@@ -1335,6 +1812,10 @@ export interface PtyManagerOptions {
   automatedWriteChunkDelayMs?: number;
   /** Override post-submit verification window in ms before 1x degraded fallback retry (defaults to 2500ms; <=0 disables). */
   deliveryVerifyMs?: number;
+  /** Max UTF-8 bytes for inline automated prompt delivery before proactively offloading to a single-line file pointer (defaults to 1536B; <=0 disables byte threshold). */
+  inlineAutomatedMaxBytes?: number;
+  /** Max line count for inline automated prompt delivery before proactively offloading to a single-line file pointer (defaults to 12 lines; <=0 disables line threshold). */
+  inlineAutomatedMaxLines?: number;
   platform?: NodeJS.Platform;
   gitShimOptions?: EnsureGitShimOptions;
   shortTmpDirManager?: ShortTmpDirManager;
@@ -1932,6 +2413,8 @@ export class PtyManager {
   private readonly automatedWriteChunkBytes?: number;
   private readonly automatedWriteChunkDelayMs: number;
   private readonly deliveryVerifyMs: number;
+  private readonly inlineAutomatedMaxBytes: number;
+  private readonly inlineAutomatedMaxLines: number;
   private readonly callbacks: PtyManagerCallbacks;
   private readonly sessions = new Map<string, PaneSession>();
   private readonly worktreeRemovalLocks = new Set<{ paths: readonly string[]; removing: boolean }>();
@@ -1961,6 +2444,14 @@ export class PtyManager {
       options.deliveryVerifyMs !== undefined
         ? Math.max(0, Math.floor(options.deliveryVerifyMs))
         : DEFAULT_DELIVERY_VERIFY_MS;
+    this.inlineAutomatedMaxBytes =
+      options.inlineAutomatedMaxBytes !== undefined
+        ? Math.max(0, Math.floor(options.inlineAutomatedMaxBytes))
+        : DEFAULT_INLINE_AUTOMATED_MAX_BYTES;
+    this.inlineAutomatedMaxLines =
+      options.inlineAutomatedMaxLines !== undefined
+        ? Math.max(0, Math.floor(options.inlineAutomatedMaxLines))
+        : DEFAULT_INLINE_AUTOMATED_MAX_LINES;
     this.callbacks = options.callbacks ?? {};
 
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
@@ -3488,13 +3979,7 @@ export class PtyManager {
         if (clearsViaSignal) {
           this.clearDeliveryVerification(session);
         } else if (!withinResizeGrace) {
-          const visibleWithOsc = stripAnsi(chunk).replace(CONTROL_CHARS_RE, '').trim();
-          if (
-            visibleWithOsc.length > 0 &&
-            isSubstantiveNonEchoOutput(visibleWithOsc, session.deliveryVerification.echoReference)
-          ) {
-            this.clearDeliveryVerification(session);
-          }
+          this.evaluateDeliveryVerificationChunk(session, session.deliveryVerification, chunk);
         }
       }
       const latest = oscSignals[oscSignals.length - 1];
@@ -3506,6 +3991,15 @@ export class PtyManager {
     // 1. Strip full ANSI/OSC/DCS sequences and ignore blank/control-only redraws.
     const visible = stripAnsi(chunk).replace(CONTROL_CHARS_RE, '').trim();
     if (visible.length === 0) {
+      if (
+        session.deliveryVerification &&
+        !withinResizeGrace &&
+        HAS_CSI_CURSOR_RE.test(chunk) &&
+        Buffer.byteLength(session.deliveryVerification.pendingChunkBuf + chunk, 'utf8') <=
+          MAX_VERIFICATION_COALESCE_BYTES
+      ) {
+        session.deliveryVerification.pendingChunkBuf += chunk;
+      }
       return;
     }
 
@@ -3518,10 +4012,15 @@ export class PtyManager {
       if (withinResizeGrace) {
         // Do not let SIGWINCH resize redraws clear delivery verification or flip pty_activity.
         suppressedPasteEcho = true;
-      } else if (isSubstantiveNonEchoOutput(visible, session.deliveryVerification.echoReference)) {
-        this.clearDeliveryVerification(session);
       } else {
-        suppressedPasteEcho = true;
+        const confirmed = this.evaluateDeliveryVerificationChunk(
+          session,
+          session.deliveryVerification,
+          chunk,
+        );
+        if (!confirmed) {
+          suppressedPasteEcho = true;
+        }
       }
     }
 
@@ -3571,6 +4070,15 @@ export class PtyManager {
       }
     }
 
+    if (suppressedPasteEcho || withinResizeGrace) {
+      return;
+    }
+    this.promotePtyActivityWorkingIfEligible(session, nowMs);
+  }
+
+  private promotePtyActivityWorkingIfEligible(session: PaneSession, nowMs: number): void {
+    const isExplicitSignal =
+      session.state.statusSource === 'hook' || session.state.statusSource === 'osc';
     if (isExplicitSignal) {
       // Never let PTY activity clobber precise waiting_input / blocked / working hook/osc states
       if (
@@ -3592,10 +4100,18 @@ export class PtyManager {
       return;
     }
 
+    const resizedAfterLastPrompt =
+      session.lastResizeAtMs > session.lastPromptSubmitAtMs ||
+      (session.lastPromptSubmitAtMs === session.lastResizeAtMs && session.lastResizeAfterSubmit);
+    const withinResizeGrace =
+      session.lastResizeAtMs > 0 &&
+      nowMs - session.lastResizeAtMs < this.resizeRedrawGraceMs &&
+      resizedAfterLastPrompt;
+    if (withinResizeGrace) {
+      return;
+    }
+
     if (session.state.status === 'idle' || session.state.status === 'done') {
-      if (suppressedPasteEcho || withinResizeGrace) {
-        return;
-      }
       this.updateStatus(session, 'working', 'pty_activity');
     }
     if (session.state.status === 'working' && session.state.statusSource === 'pty_activity') {
@@ -4475,17 +4991,56 @@ export class PtyManager {
       };
     }
 
-    // 3. Deliver text directly into the interactive PTY (with Bracketed Paste framing + controlled chunking)
+    // 3. Deliver text directly into the interactive PTY (or proactively offload large/multiline
+    // prompts for Agent CLIs to a persisted file + short single-line pointer prompt)
     deliveries.delete(pending);
     this.clearPendingDeliveryTimers(pending);
-    // A new automated delivery supersedes any prior post-submit verification window.
-    this.clearDeliveryVerification(session);
 
     const preDeliveryStatus = session.state.status;
     const startExplicitActivitySeq = session.explicitActivitySeq;
     const adapterId = this.store.getPane(session.paneId)?.adapterId ?? session.state.adapterId ?? '';
     const bracketedPasteEnabled = session.bracketedPaste.isEnabled();
-    const payload = formatAutomatedPtyPayload(pending.text, bracketedPasteEnabled);
+
+    let deliveryText = pending.text;
+    if (
+      shouldOffloadAutomatedDeliveryToFile({
+        adapterId,
+        submit: pending.submit,
+        text: pending.text,
+        isDegradedFallback: pending.isDegradedFallback,
+        maxBytes: this.inlineAutomatedMaxBytes,
+        maxLines: this.inlineAutomatedMaxLines,
+      })
+    ) {
+      let persistedPath: string;
+      try {
+        persistedPath = this.persistHandoffForPointer(
+          pending.handoffId,
+          pending.text,
+          pending.taskId,
+        );
+      } catch (err) {
+        const msg = `Failed to persist proactive handoff file for ${pending.handoffId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+        return { deliveryStatus: 'failed', error: msg, deliveryError: msg };
+      }
+      pending.fallbackPath = persistedPath;
+      deliveryText = buildProactiveHandoffPointerPrompt({
+        handoffId: pending.handoffId,
+        filePath: persistedPath,
+        taskId: pending.taskId,
+      });
+      if (Buffer.byteLength(deliveryText, 'utf8') > MAX_DEGRADED_POINTER_BYTES) {
+        const msg = `Refusing to send >${MAX_DEGRADED_POINTER_BYTES}-byte proactive handoff pointer for ${pending.handoffId} (${Buffer.byteLength(deliveryText, 'utf8')} bytes)`;
+        return { deliveryStatus: 'failed', error: msg, deliveryError: msg };
+      }
+    }
+
+    // A new automated delivery supersedes any prior post-submit verification window.
+    this.clearDeliveryVerification(session);
+
+    const payload = formatAutomatedPtyPayload(deliveryText, bracketedPasteEnabled);
     const chunkBytes = this.resolveAutomatedWriteChunkBytes(adapterId);
     const chunks = splitAutomatedPtyPayload(payload, chunkBytes);
     let submitDelayMs: number | undefined;
@@ -4493,7 +5048,7 @@ export class PtyManager {
       submitDelayMs = computePromptSubmitDelayMs({
         baseDelayMs: getAdapterPreset(adapterId)?.promptSubmitDelayMs ?? 40,
         adapterId,
-        text: pending.text,
+        text: deliveryText,
         bracketedPasteEnabled,
       });
     }
@@ -4510,7 +5065,7 @@ export class PtyManager {
           submitDelayMs,
           preDeliveryStatus,
           startExplicitActivitySeq,
-          echoText: pending.text,
+          echoText: deliveryText,
           bracketedPasteOpen:
             firstChunk.includes(BRACKETED_PASTE.START) && !firstChunk.includes(BRACKETED_PASTE.END),
         };
@@ -4524,7 +5079,7 @@ export class PtyManager {
           submitDelayMs,
           preDeliveryStatus,
           startExplicitActivitySeq,
-          pending.text,
+          deliveryText,
         );
       }
     } catch (err) {
@@ -4855,11 +5410,195 @@ export class PtyManager {
     this.drainPendingDeliveries(session);
   }
 
+  private resolveShortHandoffBaseDir(): string {
+    const base = this.shortTmpDirManager.baseDir || resolve(tmpdir());
+    const uidPart =
+      this.platform !== 'win32' && typeof process.getuid === 'function'
+        ? `-${process.getuid()}`
+        : '';
+    return join(base, `24h-hof${uidPart}`);
+  }
+
+  private assertSafeOwnedDirectory(dirPath: string): void {
+    let existing: ReturnType<typeof lstatSync> | undefined;
+    try {
+      existing = lstatSync(dirPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        throw new Error(
+          `Refusing to persist handoff into unsafe directory (symlink or non-directory): ${dirPath}`,
+        );
+      }
+    } else {
+      mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    }
+    const st = lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(
+        `Refusing to persist handoff into unsafe directory (symlink or non-directory): ${dirPath}`,
+      );
+    }
+    if (
+      this.platform !== 'win32' &&
+      typeof process.getuid === 'function' &&
+      st.uid !== process.getuid()
+    ) {
+      throw new Error(
+        `Refusing to persist handoff into directory not owned by current user: ${dirPath}`,
+      );
+    }
+    if (this.platform !== 'win32') {
+      try {
+        chmodSync(dirPath, 0o700);
+      } catch {
+        // ignore chmod errors on filesystems that do not support POSIX modes
+      }
+    }
+  }
+
+  private persistHandoffForPointer(
+    handoffId: string,
+    content: string,
+    taskId?: string,
+  ): string {
+    const fitsWithinPointerLimit = (filePath: string): boolean => {
+      const proactive = buildProactiveHandoffPointerPrompt({ handoffId, filePath, taskId });
+      const degraded = buildDegradedHandoffPointerPrompt({ handoffId, filePath, taskId });
+      return (
+        Buffer.byteLength(proactive, 'utf8') <= MAX_DEGRADED_POINTER_BYTES &&
+        Buffer.byteLength(degraded, 'utf8') <= MAX_DEGRADED_POINTER_BYTES
+      );
+    };
+
+    const primaryPath = resolveHandoffFallbackFilePath(this.dataDir, handoffId);
+    if (fitsWithinPointerLimit(primaryPath)) {
+      return persistHandoffFallbackFile(this.dataDir, handoffId, content);
+    }
+
+    const shortBaseDir = this.resolveShortHandoffBaseDir();
+    const shortCandidatePath = resolveHandoffFallbackFilePath(shortBaseDir, handoffId);
+    if (!fitsWithinPointerLimit(shortCandidatePath)) {
+      throw new Error(
+        `Cannot build <=${MAX_DEGRADED_POINTER_BYTES}-byte single-line handoff pointer for ${handoffId}: both dataDir and short tmp paths exceed the ${MAX_DEGRADED_POINTER_BYTES}-byte limit`,
+      );
+    }
+
+    this.assertSafeOwnedDirectory(shortBaseDir);
+    this.assertSafeOwnedDirectory(dirname(shortCandidatePath));
+    return persistHandoffFallbackFile(shortBaseDir, handoffId, content);
+  }
+
   private clearDeliveryVerification(session: PaneSession): void {
     if (session.deliveryVerification) {
       clearTimeout(session.deliveryVerification.timer);
+      if (session.deliveryVerification.coalesceTimer) {
+        clearTimeout(session.deliveryVerification.coalesceTimer);
+        session.deliveryVerification.coalesceTimer = undefined;
+      }
+      session.deliveryVerification.pendingChunkBuf = '';
       session.deliveryVerification = undefined;
     }
+  }
+
+  private getVerificationCoalesceMs(): number {
+    return Math.min(40, Math.max(10, Math.floor(this.deliveryVerifyMs / 5)));
+  }
+
+  /**
+   * Evaluates a PTY output chunk against an armed `deliveryVerification`.
+   * Returns `true` when substantive non-echo output is immediately confirmed (clearing verification),
+   * or `false` when the chunk is echo/idle-chrome OR deferred into the bounded coalesce buffer.
+   */
+  private evaluateDeliveryVerificationChunk(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+    chunk: string,
+  ): boolean {
+    const combinedRaw = verification.pendingChunkBuf
+      ? `${verification.pendingChunkBuf}${chunk}`
+      : chunk;
+    const extracted = extractVisibleTextForVerification(combinedRaw);
+
+    if (!extracted) {
+      if (Buffer.byteLength(combinedRaw, 'utf8') <= MAX_VERIFICATION_COALESCE_BYTES) {
+        verification.pendingChunkBuf = combinedRaw;
+      }
+      return false;
+    }
+
+    const isSubstantive = isSubstantiveNonEchoOutput(extracted, verification.echoReference);
+    if (!isSubstantive) {
+      // Non-substantive (echo or idle status chrome). Keep buffering briefly ONLY if this is an
+      // un-terminated potential status fragment (e.g. `tokens:` waiting for ` 12,345`), otherwise reset.
+      if (isPotentialTuiStatusFragment(combinedRaw, extracted)) {
+        verification.pendingChunkBuf = combinedRaw;
+        this.scheduleVerificationCoalesceFlush(session, verification);
+      } else {
+        if (verification.coalesceTimer) {
+          clearTimeout(verification.coalesceTimer);
+          verification.coalesceTimer = undefined;
+        }
+        verification.pendingChunkBuf = '';
+      }
+      return false;
+    }
+
+    if (isPotentialTuiStatusFragment(combinedRaw, extracted)) {
+      verification.pendingChunkBuf = combinedRaw;
+      this.scheduleVerificationCoalesceFlush(session, verification);
+      return false;
+    }
+
+    this.clearDeliveryVerification(session);
+    return true;
+  }
+
+  private scheduleVerificationCoalesceFlush(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+  ): void {
+    if (verification.coalesceTimer) {
+      clearTimeout(verification.coalesceTimer);
+    }
+    const timer = setTimeout(() => {
+      if (verification.coalesceTimer !== timer) return;
+      verification.coalesceTimer = undefined;
+      this.flushDeliveryVerificationCoalesce(session, verification);
+    }, this.getVerificationCoalesceMs());
+    timer.unref();
+    verification.coalesceTimer = timer;
+  }
+
+  private flushDeliveryVerificationCoalesce(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+  ): void {
+    if (verification.coalesceTimer) {
+      clearTimeout(verification.coalesceTimer);
+      verification.coalesceTimer = undefined;
+    }
+    const buffered = verification.pendingChunkBuf;
+    verification.pendingChunkBuf = '';
+    if (
+      !buffered ||
+      this.stopped ||
+      session.removing ||
+      session.ptyProcess !== verification.proc ||
+      session.deliveryVerification !== verification
+    ) {
+      return;
+    }
+
+    const extracted = extractVisibleTextForVerification(buffered);
+    if (!extracted || !isSubstantiveNonEchoOutput(extracted, verification.echoReference)) {
+      return;
+    }
+
+    this.clearDeliveryVerification(session);
+    this.promotePtyActivityWorkingIfEligible(session, Date.now());
   }
 
   private armDeliveryVerification(
@@ -4897,6 +5636,7 @@ export class PtyManager {
       fallbackPath: pending.fallbackPath,
       echoReference: echoText,
       timer: undefined as unknown as NodeJS.Timeout,
+      pendingChunkBuf: '',
     };
     const timer = setTimeout(() => {
       this.handleDeliveryVerificationTimeout(session, verification);
@@ -4917,6 +5657,20 @@ export class PtyManager {
       session.deliveryVerification !== verification
     ) {
       return;
+    }
+    if (verification.coalesceTimer) {
+      clearTimeout(verification.coalesceTimer);
+      verification.coalesceTimer = undefined;
+    }
+    if (verification.pendingChunkBuf) {
+      const buffered = verification.pendingChunkBuf;
+      verification.pendingChunkBuf = '';
+      const extracted = extractVisibleTextForVerification(buffered);
+      if (extracted && isSubstantiveNonEchoOutput(extracted, verification.echoReference)) {
+        this.clearDeliveryVerification(session);
+        this.promotePtyActivityWorkingIfEligible(session, Date.now());
+        return;
+      }
     }
     session.deliveryVerification = undefined;
 
@@ -4957,18 +5711,27 @@ export class PtyManager {
   ): void {
     const original = verification.pending;
     let fallbackPath: string;
-    try {
-      fallbackPath = persistHandoffFallbackFile(this.dataDir, original.handoffId, original.text);
-    } catch (err) {
-      this.reportDeliveryUnacknowledged(
-        session,
-        original,
-        undefined,
-        `Failed to persist handoff fallback file for ${original.handoffId}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      return;
+    if (original.fallbackPath && existsSync(original.fallbackPath)) {
+      fallbackPath = original.fallbackPath;
+    } else {
+      try {
+        fallbackPath = this.persistHandoffForPointer(
+          original.handoffId,
+          original.text,
+          original.taskId,
+        );
+      } catch (err) {
+        this.reportDeliveryUnacknowledged(
+          session,
+          original,
+          undefined,
+          `Failed to persist handoff fallback file for ${original.handoffId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        return;
+      }
+      original.fallbackPath = fallbackPath;
     }
 
     const pointerPrompt = buildDegradedHandoffPointerPrompt({
@@ -4976,6 +5739,15 @@ export class PtyManager {
       filePath: fallbackPath,
       taskId: original.taskId,
     });
+    if (Buffer.byteLength(pointerPrompt, 'utf8') > MAX_DEGRADED_POINTER_BYTES) {
+      this.reportDeliveryUnacknowledged(
+        session,
+        original,
+        undefined,
+        `Refusing to send >${MAX_DEGRADED_POINTER_BYTES}-byte degraded handoff pointer for ${original.handoffId} (${Buffer.byteLength(pointerPrompt, 'utf8')} bytes)`,
+      );
+      return;
+    }
 
     const fallbackPending: PendingDelivery = {
       handoffId: original.handoffId,
