@@ -866,6 +866,9 @@ describe('sidebar workspace tree', () => {
     const settingsRow = item('sidebar-settings-row');
     const settingsBtn = item('nav-settings');
     expect(settingsRow.contains(settingsBtn)).toBe(true);
+    expect(settingsRow.classList.contains('gap-0')).toBe(true);
+    expect(settingsBtn.classList.contains('pl-2')).toBe(true);
+    expect(settingsBtn.classList.contains('pr-0.5')).toBe(true);
     expect(patrolsBtn.getAttribute('aria-current')).toBe('page');
     expect(patrolsBtn.className).toContain('bg-[var(--bg-elevated)]');
     expect(patrolsBtn.className).not.toContain('shadow-[inset_');
@@ -877,6 +880,8 @@ describe('sidebar workspace tree', () => {
       expect(btn.classList.contains('md:min-h-[30px]')).toBe(true);
       expect(btn.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
       expect(btn.classList.contains('min-h-11')).toBe(false);
+      // Uniform icon-to-label gap-2 across all expanded footer rows
+      expect(btn.querySelector('div')?.classList.contains('gap-2')).toBe(true);
       const icon = btn.querySelector('svg');
       expect(icon?.getAttribute('class')).toContain('size-[15px]');
       expect(icon?.getAttribute('stroke-width')).toBe('1.6');
@@ -900,8 +905,12 @@ describe('sidebar workspace tree', () => {
     const shortcutHint = item('nav-settings-shortcut');
     expect(shortcutHint.textContent).toBe('⌘,');
     expect(shortcutHint.getAttribute('aria-hidden')).toBe('true');
+    expect(shortcutHint.className).toContain('text-[0.59375rem]');
+    expect(shortcutHint.className).toContain('tracking-[-0.02em]');
     expect(shortcutHint.className).toContain('pointer-fine:opacity-0');
+    expect(shortcutHint.className).toContain('pointer-fine:group-hover:ml-0.5');
     expect(shortcutHint.className).toContain('pointer-fine:group-hover:opacity-100');
+    expect(shortcutHint.className).toContain('pointer-fine:group-focus-visible:ml-0.5');
     expect(shortcutHint.className).toContain('pointer-fine:group-focus-visible:opacity-100');
     expect(shortcutHint.className).toContain('pointer-coarse:hidden');
 
@@ -910,13 +919,14 @@ describe('sidebar workspace tree', () => {
     const themeToggle = item('theme-toggle');
     expect(settingsRow.contains(themeToggle)).toBe(true);
     expect(settingsBtn.contains(themeToggle)).toBe(false);
+    expect(themeToggle.parentElement?.classList.contains('relative')).toBe(true);
     expect(themeToggle.textContent).toBe('');
     expect(host.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
     expect(themeToggle.className).not.toContain('shadow-[');
     expect(themeToggle.classList.contains('min-h-[44px]')).toBe(true);
     expect(themeToggle.classList.contains('min-w-[44px]')).toBe(true);
     expect(themeToggle.classList.contains('md:min-h-[30px]')).toBe(true);
-    expect(themeToggle.classList.contains('md:min-w-[30px]')).toBe(true);
+    expect(themeToggle.classList.contains('md:min-w-[26px]')).toBe(true);
     expect(themeToggle.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
     expect(themeToggle.classList.contains('md:pointer-coarse:min-w-[44px]')).toBe(true);
     expect(themeToggle.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
@@ -930,6 +940,7 @@ describe('sidebar workspace tree', () => {
     expect(item('nav-settings').className).not.toContain('shadow-[inset_');
     expect(item('nav-settings').querySelector('.w-0\\.5')).toBeNull();
     const daemonBtn = item('daemon-status');
+    expect(daemonBtn.classList.contains('gap-2')).toBe(true);
     expect(daemonBtn.classList.contains('min-h-[44px]')).toBe(true);
     expect(daemonBtn.classList.contains('md:min-h-[30px]')).toBe(true);
     expect(daemonBtn.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);

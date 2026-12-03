@@ -111,7 +111,7 @@ const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
 const SIDEBAR_FOOTER_ITEM_BASE =
   'group focus-ring-inset relative w-full cursor-pointer items-center rounded-md text-xs font-medium transition-colors';
 const SIDEBAR_FOOTER_EXPANDED_CLASS =
-  `${SIDEBAR_FOOTER_ITEM_BASE} flex min-h-[44px] justify-between gap-2.5 px-2 md:min-h-[30px] md:pointer-coarse:min-h-[44px]`;
+  `${SIDEBAR_FOOTER_ITEM_BASE} flex min-h-[44px] justify-between gap-2 px-2 md:min-h-[30px] md:pointer-coarse:min-h-[44px]`;
 const SIDEBAR_FOOTER_COLLAPSED_CLASS =
   `${SIDEBAR_FOOTER_ITEM_BASE} flex h-[44px] justify-center px-0 md:h-[30px] md:pointer-coarse:h-[44px]`;
 const SIDEBAR_FOOTER_ACTIVE_SURFACE =
@@ -1331,7 +1331,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   : SIDEBAR_FOOTER_INACTIVE_SURFACE
               }`}
             >
-              <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex min-w-0 items-center gap-2">
                 <Radar
                   className={`size-[15px] shrink-0 ${
                     activeView === 'patrols'
@@ -1374,7 +1374,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               }`}
               title={t('shell.alertsAndEscalations')}
             >
-              <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex min-w-0 items-center gap-2">
                 <Bell
                   className={`size-[15px] shrink-0 ${
                     unackedAlertCount > 0
@@ -1450,7 +1450,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               </>
             ) : (
               <>
-                <div data-testid="sidebar-settings-row" className="flex min-w-0 items-center gap-0.5">
+                <div data-testid="sidebar-settings-row" className="flex min-w-0 items-center gap-0">
                   <button
                     type="button"
                     data-testid="nav-settings"
@@ -1460,13 +1460,13 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       closeDrawer();
                     }}
                     title={`${t('nav.settings')} (${modKey},)`}
-                    className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md px-2 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
+                    className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md pl-2 pr-0.5 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
                       activeView === 'settings'
                         ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                         : SIDEBAR_FOOTER_INACTIVE_SURFACE
                     }`}
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
                       <Settings
                         className={`size-[15px] shrink-0 ${
                           activeView === 'settings'
@@ -1480,7 +1480,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     <span
                       aria-hidden="true"
                       data-testid="nav-settings-shortcut"
-                      className="font-mono-code tabular-nums shrink-0 text-[0.625rem] font-normal text-[var(--text-faint)]/75 transition-opacity pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-1.5 pointer-fine:group-hover:max-w-14 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-1.5 pointer-fine:group-focus-visible:max-w-14 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
+                      className="font-mono-code tabular-nums shrink-0 text-[0.59375rem] font-normal tracking-[-0.02em] text-[var(--text-faint)]/75 transition-opacity pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-0.5 pointer-fine:group-hover:max-w-14 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-0.5 pointer-fine:group-focus-visible:max-w-14 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
                     >
                       {modKey},
                     </span>
@@ -1497,7 +1497,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       openSettingsTab('daemon');
                       closeDrawer();
                     }}
-                    className="focus-ring-inset mt-0.5 flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 text-left text-[0.6875rem] font-medium transition-colors hover:bg-[var(--bg-elevated)]/65 md:min-h-[30px] md:pointer-coarse:min-h-[44px]"
+                    className="focus-ring-inset mt-0.5 flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[0.6875rem] font-medium transition-colors hover:bg-[var(--bg-elevated)]/65 md:min-h-[30px] md:pointer-coarse:min-h-[44px]"
                     title={daemonTooltip}
                   >
                     <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
