@@ -138,7 +138,7 @@ function pixelAt(png: DecodedPng, x: number, y: number): [number, number, number
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const electronMainDir = join(repoRoot, 'packages', 'electron', 'out', 'main');
 
-describe('24hours owl-eyes brand icon assets & Electron icon loading', () => {
+describe('24hours Night Watch brand icon assets & Electron icon loading', () => {
   beforeEach(() => {
     commandLineSwitches.clear();
     createFromPathMock.mockReset();
@@ -164,7 +164,7 @@ describe('24hours owl-eyes brand icon assets & Electron icon loading', () => {
     });
   });
 
-  it('ships build/icon.png as a 512x512 RGBA owl-eyes PNG with transparent corners and black/white motif', () => {
+  it('ships build/icon.png as a 512x512 RGBA Night Watch PNG with transparent corners, light squircle, and dark silhouette', () => {
     const pngBuf = readFileSync(join(repoRoot, 'build', 'icon.png'));
     const decoded = decodeRgbaPng(pngBuf);
 
@@ -181,39 +181,45 @@ describe('24hours owl-eyes brand icon assets & Electron icon loading', () => {
       expect(pixelAt(decoded, cx, cy)[3]).toBe(0);
     }
 
-    // Opaque pure-black body above and below the owl eyes
+    // Light gray-white squircle background perimeter
+    for (const [lx, ly] of [
+      [256, 40],
+      [40, 256],
+      [470, 256],
+      [256, 470],
+    ] as const) {
+      const [r, g, b, a] = pixelAt(decoded, lx, ly);
+      expect(a).toBeGreaterThanOrEqual(250);
+      expect(r).toBeGreaterThan(235);
+      expect(g).toBeGreaterThan(235);
+      expect(b).toBeGreaterThan(235);
+    }
+
+    // Near-black Night Watch head, chin, and left-eye pupil
     for (const [bx, by] of [
-      [256, 80],
-      [256, 440],
-      [80, 380],
-      [432, 380],
+      [256, 200],
+      [256, 420],
+      [192, 286],
     ] as const) {
       const [r, g, b, a] = pixelAt(decoded, bx, by);
       expect(a).toBeGreaterThanOrEqual(250);
-      expect(r).toBeLessThan(16);
-      expect(g).toBeLessThan(16);
-      expect(b).toBeLessThan(16);
+      expect(r).toBeLessThan(25);
+      expect(g).toBeLessThan(25);
+      expect(b).toBeLessThan(25);
     }
 
-    // Bright white owl brow apex, left sun center, and right crescent moon body
+    // Light gray-white cutouts: open left eye sclera, horizontal right wink bar, and beak
     for (const [wx, wy] of [
-      [256, 272], // brow V apex
-      [176, 279], // left sun
-      [326, 286], // right crescent moon body
+      [150, 290], // left eye sclera
+      [336, 298], // right wink bar
+      [256, 360], // beak
     ] as const) {
       const [r, g, b, a] = pixelAt(decoded, wx, wy);
       expect(a).toBeGreaterThanOrEqual(250);
-      expect(r).toBeGreaterThan(220);
-      expect(g).toBeGreaterThan(220);
-      expect(b).toBeGreaterThan(220);
+      expect(r).toBeGreaterThan(235);
+      expect(g).toBeGreaterThan(235);
+      expect(b).toBeGreaterThan(235);
     }
-
-    // Right crescent moon cutout is dark black (confirming sun-left / moon-right asymmetry)
-    const [mr, mg, mb, ma] = pixelAt(decoded, 356, 272);
-    expect(ma).toBeGreaterThanOrEqual(250);
-    expect(mr).toBeLessThan(20);
-    expect(mg).toBeLessThan(20);
-    expect(mb).toBeLessThan(20);
 
     // Zero legacy emerald green pixels anywhere in the PNG
     let emeraldCount = 0;
@@ -229,7 +235,7 @@ describe('24hours owl-eyes brand icon assets & Electron icon loading', () => {
     expect(emeraldCount).toBe(0);
   });
 
-  it('keeps build/icon.svg and packages/renderer/public/favicon.svg synchronized as pure-path owl-eyes SVGs', () => {
+  it('keeps build/icon.svg and packages/renderer/public/favicon.svg synchronized as pure-path Night Watch SVGs', () => {
     const buildSvg = readFileSync(join(repoRoot, 'build', 'icon.svg'), 'utf8');
     const rendererFavicon = readFileSync(
       join(repoRoot, 'packages', 'renderer', 'public', 'favicon.svg'),
@@ -238,8 +244,10 @@ describe('24hours owl-eyes brand icon assets & Electron icon loading', () => {
 
     expect(buildSvg).toBe(rendererFavicon);
     expect(buildSvg).toContain('viewBox="0 0 512 512"');
-    expect(buildSvg).toContain('fill="#000000"');
-    expect(buildSvg).toContain('fill="#ffffff"');
+    expect(buildSvg).toContain('fill="#f6f6f7"');
+    expect(buildSvg).toContain('fill="#0f0f0f"');
+    expect(buildSvg).toContain('<rect ');
+    expect(buildSvg).toContain('<ellipse ');
     expect(buildSvg).toContain('<circle ');
     expect(buildSvg).toContain('<path ');
 
@@ -256,7 +264,7 @@ describe('24hours owl-eyes brand icon assets & Electron icon loading', () => {
     expect(builderYaml.match(/^\s*icon:\s*build\/icon\.png$/gm)).toHaveLength(3);
   });
 
-  it('builds a 16x16 black-and-white owl-eyes fallback tray PNG with transparent corners and zero legacy colors', () => {
+  it('builds a 16x16 Night Watch fallback tray PNG with transparent corners, light squircle, and dark silhouette', () => {
     const pngBuf = createFallbackTrayIconPngBuffer();
     const decoded = decodeRgbaPng(pngBuf);
 
@@ -271,34 +279,49 @@ describe('24hours owl-eyes brand icon assets & Electron icon loading', () => {
       [15, 15],
       [1, 0],
       [0, 1],
+      [14, 0],
+      [15, 1],
+      [0, 14],
+      [1, 15],
+      [15, 14],
+      [14, 15],
     ] as const) {
       expect(pixelAt(decoded, cx, cy)).toEqual([0, 0, 0, 0]);
     }
 
-    // Left eye solid 2x2 white sun
-    for (const [sx, sy] of [
-      [4, 8],
-      [5, 8],
-      [4, 9],
-      [5, 9],
+    // Light squircle perimeter, open left eye sclera, right horizontal wink bar, and beak
+    for (const [lx, ly] of [
+      [8, 0],
+      [4, 7],
+      [6, 8],
+      [9, 9],
+      [10, 9],
+      [11, 9],
+      [7, 11],
+      [8, 11],
     ] as const) {
-      expect(pixelAt(decoded, sx, sy)).toEqual([255, 255, 255, 255]);
+      expect(pixelAt(decoded, lx, ly)).toEqual([246, 246, 247, 255]);
     }
 
-    // Right eye crescent moon (upper-right pixel cut out black, remaining 3 pixels white)
-    expect(pixelAt(decoded, 10, 8)).toEqual([255, 255, 255, 255]);
-    expect(pixelAt(decoded, 10, 9)).toEqual([255, 255, 255, 255]);
-    expect(pixelAt(decoded, 11, 9)).toEqual([255, 255, 255, 255]);
-    expect(pixelAt(decoded, 11, 8)).toEqual([0, 0, 0, 255]);
+    // Near-black ear tufts, head/crown, left pupil, and chin
+    for (const [bx, by] of [
+      [2, 3],
+      [13, 3],
+      [8, 5],
+      [5, 8],
+      [8, 13],
+    ] as const) {
+      expect(pixelAt(decoded, bx, by)).toEqual([15, 15, 15, 255]);
+    }
 
-    // Every pixel is strictly transparent, pure black, or pure white (no old emerald/indigo)
+    // Every pixel is strictly transparent, light gray-white (#f6f6f7), or near-black (#0f0f0f)
     for (let y = 0; y < 16; y += 1) {
       for (let x = 0; x < 16; x += 1) {
         const [r, g, b, a] = pixelAt(decoded, x, y);
         const isTransparent = a === 0 && r === 0 && g === 0 && b === 0;
-        const isBlack = a === 255 && r === 0 && g === 0 && b === 0;
-        const isWhite = a === 255 && r === 255 && g === 255 && b === 255;
-        expect(isTransparent || isBlack || isWhite).toBe(true);
+        const isLightSquircle = a === 255 && r === 246 && g === 246 && b === 247;
+        const isNearBlack = a === 255 && r === 15 && g === 15 && b === 15;
+        expect(isTransparent || isLightSquircle || isNearBlack).toBe(true);
       }
     }
 

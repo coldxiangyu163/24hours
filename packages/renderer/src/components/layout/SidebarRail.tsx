@@ -32,6 +32,7 @@ import {
   isWindowsElectronDesktop,
   resolveWindowTitleBarLayout,
 } from '../../utils/windowChrome';
+import { BrandIcon } from '../common/BrandIcon';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
 
@@ -707,7 +708,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               className="mac-titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden text-left"
               title={`${APP_NAME} v${APP_VERSION}`}
             >
-              <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
+              <BrandIcon className="h-6 w-6 shrink-0" />
               {!effectiveCollapsed && (
                 <span className="truncate text-[0.8125rem] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                   {APP_NAME}
@@ -763,7 +764,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               className="mb-1.5 flex w-full shrink-0 items-center justify-center rounded-md py-1 transition hover:bg-[var(--bg-elevated)]"
               title={`${APP_NAME} v${APP_VERSION}`}
             >
-              <img src="./favicon.svg" alt="" className="h-6 w-6 shrink-0 rounded-md" />
+              <BrandIcon className="h-6 w-6 shrink-0" />
             </button>
           )}
           {!effectiveCollapsed && (

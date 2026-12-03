@@ -4,6 +4,7 @@ import { APP_NAME, APP_VERSION } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { isImeComposingEvent } from '../../utils/shortcuts';
+import { BrandIcon } from '../common/BrandIcon';
 import { ModalShell } from '../common/ModalShell';
 
 export interface ShortcutRow {
@@ -168,7 +169,7 @@ export function ShortcutsAboutModal({
       {/* Header */}
       <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
         <div className="flex min-w-0 items-center gap-3">
-          <img src="./favicon.svg" alt="" className="h-7 w-7 shrink-0 rounded-md" />
+          <BrandIcon className="h-7 w-7 shrink-0" />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]">

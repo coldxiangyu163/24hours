@@ -248,6 +248,11 @@ body,
 }
 
 @media (forced-colors: active) {
+  [data-brand-icon] {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+
   .focus-ring:focus-visible,
   .focus-ring-inset:focus-visible {
     outline-color: Highlight;
