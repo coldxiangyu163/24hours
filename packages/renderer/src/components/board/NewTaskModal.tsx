@@ -274,7 +274,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         }}
         className={`@container flex max-h-[min(86dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
           dragOver
-            ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/30'
+            ? 'border-[var(--accent-fg)] ring-2 ring-[var(--accent-fg)]/30'
             : 'border-[var(--border-default)]'
         }`}
       >
@@ -348,7 +348,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 aria-invalid={missingContent || undefined}
                 aria-describedby={missingContent ? 'new-task-content-error' : 'new-task-desc-hint'}
                 placeholder={t('board.newTaskModal.descPlaceholder')}
-                className="focus-ring mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="focus-ring mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
               />
               {missingContent ? (
                 <p id="new-task-content-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
@@ -375,7 +375,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={t('board.newTaskModal.titlePlaceholder')}
                 aria-describedby="new-task-title-hint"
-                className="focus-ring mt-1 block w-full rounded bg-transparent px-1.5 py-1 text-sm font-semibold text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)]"
+                className="focus-ring mt-1 block w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-sm font-semibold text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
               />
               <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
                 {t('board.newTaskModal.titleHint')}
@@ -417,7 +417,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setLabelsInput(e.target.value)}
                   placeholder={t('board.newTaskModal.labelsPlaceholder')}
                   aria-label={t('board.field.labels')}
-                  className="focus-ring h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)]"
+                  className="focus-ring h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
                 />
               </div>
 
@@ -432,7 +432,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onChange={(e) => setBranchName(e.target.value)}
                   placeholder={t('board.newTaskModal.branchPlaceholder')}
                   aria-label={t('board.newTaskModal.branchAria')}
-                  className="focus-ring font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)]"
+                  className="focus-ring font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
                 />
               </div>
             </div>

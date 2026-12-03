@@ -677,23 +677,52 @@ describe('BoardView quick create', () => {
     }));
     expect(handoffTask).not.toHaveBeenCalled();
   });
-  it('shows inline quick-create shortcut hint only before focus/input and filters board lanes & Done section by assignee and source', async () => {
+  it('shows non-overlapping flex inline & narrow quick-create hints only before focus/input, uses high-contrast focus borders, and filters board lanes & Done section by assignee and source', async () => {
+    const box = () => byId('board-quick-create-box');
     const hint = () => container.querySelector('[data-testid="board-quick-create-hint"]');
+    const narrowHint = () => container.querySelector('[data-testid="board-quick-create-hint-narrow"]');
+    const attach = () => byId('board-quick-create-attach');
+
+    expect(box().classList.contains('flex')).toBe(true);
+    expect(box().classList.contains('focus-within:border-[var(--accent-fg)]')).toBe(true);
+    expect(quick().classList.contains('flex-1')).toBe(true);
+    expect(quick().classList.contains('min-w-[5rem]')).toBe(true);
+    expect(box().contains(hint())).toBe(true);
+    expect(box().contains(narrowHint())).toBe(false);
+
+    // Wide-screen hint sits strictly after input and before attach button in flex flow (no absolute overlay),
+    // while narrow-screen hint wraps below the box with mutually exclusive @[34rem] visibility classes.
+    expect(quick().compareDocumentPosition(hint()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint()!.compareDocumentPosition(attach()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint()!.classList.contains('absolute')).toBe(false);
+    expect(hint()!.classList.contains('hidden')).toBe(true);
+    expect(hint()!.classList.contains('@[34rem]:inline')).toBe(true);
+    expect(hint()!.classList.contains('shrink-0')).toBe(true);
+    expect(attach().classList.contains('shrink-0')).toBe(true);
+    expect(narrowHint()!.classList.contains('@[34rem]:hidden')).toBe(true);
+    expect(narrowHint()!.classList.contains('absolute')).toBe(false);
+    expect(narrowHint()!.classList.contains('truncate')).toBe(false);
     expect(hint()?.textContent).toContain('Enter queue');
     expect(hint()?.textContent).toContain('+Enter dispatch');
+    expect(narrowHint()?.textContent).toContain('Enter queue');
+    expect(narrowHint()?.textContent).toContain('+Enter dispatch');
 
     await act(() => {
       quick().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
     expect(hint()).toBeNull();
+    expect(narrowHint()).toBeNull();
     await act(() => {
       quick().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     });
     expect(hint()).not.toBeNull();
+    expect(narrowHint()).not.toBeNull();
     await fill(quick(), 'x');
     expect(hint()).toBeNull();
+    expect(narrowHint()).toBeNull();
     await fill(quick(), '');
     expect(hint()).not.toBeNull();
+    expect(narrowHint()).not.toBeNull();
 
     // Seed tasks across lanes + Done with varied assignees and sources
     const manualDevActive: Task = {
@@ -715,6 +744,8 @@ describe('BoardView quick create', () => {
     });
 
     await click(byId('board-filter-trigger'));
+    expect(byId('board-search').classList.contains('focus:border-[var(--accent-fg)]')).toBe(true);
+    expect(byId('board-search').classList.contains('focus:border-[var(--accent)]')).toBe(false);
     expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
 
     // Filter by unassigned -> shows only Patrol Inbox Finding
