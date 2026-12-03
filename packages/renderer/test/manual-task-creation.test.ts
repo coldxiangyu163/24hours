@@ -134,13 +134,20 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 
 const title = () => byId<HTMLInputElement>('task-title-input');
 const description = () => byId<HTMLTextAreaElement>('task-desc-input');
-const column = () => byId<HTMLSelectElement>('task-status-select');
 const priority = () => byId<HTMLSelectElement>('task-priority-select');
 const submit = () => byId<HTMLButtonElement>('create-task-submit');
+const queueOnly = () => byId<HTMLButtonElement>('create-task-queue-only');
+const cancel = () => byId<HTMLButtonElement>('create-task-cancel');
+const moreOptionsToggle = () => byId<HTMLButtonElement>('new-task-more-options-toggle');
 const destination = () => byId<HTMLSelectElement>('new-task-workspace-select');
 const quick = () => byId<HTMLInputElement>('board-quick-create-input');
 const route = (name: 'none' | 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
 const namedInput = (key: TranslationKey) => get<HTMLInputElement>(`input[aria-label="${translate('en', key)}"]`);
+
+function openMoreOptions() {
+  if (moreOptionsToggle().getAttribute('aria-expanded') === 'true') return Promise.resolve();
+  return click(moreOptionsToggle());
+}
 
 function expectAccentAction(button: HTMLButtonElement) {
   const classes = [...button.classList];
@@ -198,19 +205,19 @@ const composingEnter: KeyboardEventInit[] = [
 ];
 
 describe('NewTaskModal', () => {
-  it('keeps the header and footer outside the scrollable form body and the routing controls inside it', async () => {
+  it('keeps the header and footer outside the scrollable form body, removes status select, and collapses secondary overrides in More options', async () => {
     await openModal();
     expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     const dialog = get('[role="dialog"]');
     const header = get('header', dialog);
     expect(header.textContent).toContain(workspace.name);
     expect(header.querySelector('[data-testid="new-task-workspace-select"]')).toBeNull();
+    expect(container.querySelector('[data-testid="task-status-select"]')).toBeNull();
     const footer = get('footer', dialog);
     const form = get<HTMLFormElement>('form', dialog);
     const overlay = header.closest<HTMLElement>('.fixed');
     const card = header.closest<HTMLElement>('[class*="max-h-"]');
     const body = title().closest<HTMLElement>('.overflow-y-auto, .overflow-auto');
-    const group = route('advisor').closest<HTMLElement>('fieldset, [role="radiogroup"]');
 
     expect(overlay?.matches('.overflow-y-auto, .overflow-auto')).toBe(true);
     expect(card?.className).toMatch(/\bmax-h-(?:\[[^\]]*vh[^\]]*\]|screen|[dls]vh|full)(?:\s|$)/);
@@ -227,26 +234,35 @@ describe('NewTaskModal', () => {
     expect(body?.contains(header)).toBe(false);
     expect(body?.contains(footer)).toBe(false);
     expect(body?.contains(description())).toBe(true);
-    expect(body?.contains(group)).toBe(true);
     expect(Number(description().rows)).toBe(5);
     expect(description().compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const routeFieldset = group!.closest('fieldset')!;
-    expect(routeFieldset.contains(column())).toBe(true);
-    expect(routeFieldset.contains(route('advisor'))).toBe(true);
-    expect(column().compareDocumentPosition(group!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
+    // L0 state hides secondary overrides & shows primary dispatch + independent Queue only button
+    expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="new-task-route-advisor"]')).toBeNull();
+    expect(container.querySelector(`input[aria-label="${translate('en', 'board.field.labels')}"]`)).toBeNull();
+    expect(container.querySelector('[data-testid="new-task-more-options-badge"]')).toBeNull();
+    expect(footer.querySelectorAll('button')).toHaveLength(3);
+    expect(footer.contains(cancel())).toBe(true);
+    expect(footer.contains(queueOnly())).toBe(true);
+    expect(footer.contains(submit())).toBe(true);
+    expect(queueOnly().disabled).toBe(false);
+
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    expect(document.activeElement).toBe(description());
+
+    // Expand More options to reveal labels, branch, and dispatch radios inside the scrollable body
+    await openMoreOptions();
+    expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('true');
+    const group = route('advisor').closest<HTMLElement>('fieldset, [role="radiogroup"]');
+    expect(body?.contains(group)).toBe(true);
     const radios = [...group!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
     expect(radios).toHaveLength(3);
     expect(new Set(radios.map((radio) => radio.name))).toEqual(new Set([route('advisor').name]));
     expect(route('advisor').name).toBeTruthy();
     expect(radios.filter((radio) => radio.checked)).toEqual([route('advisor')]);
-    expect(footer.querySelectorAll('button')).toHaveLength(2);
-    expect(footer.contains(submit())).toBe(true);
-    expect(footer.querySelector<HTMLButtonElement>('button[type="button"]')?.disabled).toBe(false);
-    const frame = Promise.withResolvers<void>();
-    requestAnimationFrame(() => frame.resolve());
-    await frame.promise;
-    expect(document.activeElement).toBe(description());
   });
 
   it('creates from a body-only click, using its first nonblank line and saving the full description', async () => {
@@ -268,16 +284,17 @@ describe('NewTaskModal', () => {
   it.each([
     { target: 'advisor', status: 'inbox', shortcut: { ctrlKey: true } },
     { target: 'dev', status: 'active', shortcut: { metaKey: true } },
-    { target: 'none', status: 'review', shortcut: null },
+    { target: 'none', status: 'inbox', shortcut: null },
   ] as const)('creates a manual task in $status when $target is selected', async ({ target, status, shortcut }) => {
     await openModal();
-    await click(route('none'));
-    expect(column().disabled).toBe(false);
-    await fill(column(), 'review');
+    await openMoreOptions();
     await click(route(target));
     expect(route(target).checked).toBe(true);
-    expect(column().value).toBe(status);
-    expect(column().disabled).toBe(target !== 'none');
+    if (target === 'none') {
+      expect(container.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
+    } else {
+      expect(queueOnly()).toBeTruthy();
+    }
     await fill(title(), '  Chosen title  ');
     await fill(description(), '  A different first line  ');
     if (shortcut) await enter(description(), shortcut);
@@ -295,6 +312,21 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('defaults to Dev dispatch in Dev-only workspaces and saves directly to Inbox via independent Queue only button', async () => {
+    const devOnly = makeWorkspace('workspace-dev-only', ['dev']);
+    await act(() => activate(devOnly));
+    await openModal();
+    expect(submit().textContent).toContain('Create & Send to dev');
+    expect(queueOnly().textContent).toContain('Queue only');
+    await fill(description(), 'Hold in backlog');
+    await click(queueOnly());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(devOnly.id, expect.objectContaining({
+      title: 'Hold in backlog', status: 'inbox', source: 'manual',
+    }));
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('uses the selected workspace’s current roles and creates and dispatches only there', async () => {
     const west = makeWorkspace('workspace-west', ['advisor']);
     west.panes[0]!.name = 'West Intake';
@@ -306,6 +338,7 @@ describe('NewTaskModal', () => {
     const refresh = vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces, summaries });
     await act(() => useAppStore.setState({ workspaces }));
     await openModal();
+    await openMoreOptions();
     expect(destination().value).toBe(workspace.id);
     expect(destination().getAttribute('aria-label')).toBe('Target workspace');
 
@@ -313,8 +346,10 @@ describe('NewTaskModal', () => {
     expect(route('dev').checked).toBe(true);
     expect(route('dev').closest('label')?.textContent).toContain('East Dev');
     expect(container.querySelector('[data-testid="new-task-route-advisor"]')).toBeNull();
+    expect(byId('new-task-more-options-badge').textContent).toBe('1');
     await fill(destination(), empty.id);
-    expect(column().disabled).toBe(false);
+    expect(container.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
+    expect(submit().textContent).toContain('Save to Inbox');
     await fill(destination(), west.id);
     expect(route('advisor').checked).toBe(true);
     expect(route('advisor').closest('label')?.textContent).toContain('West Intake');
@@ -339,6 +374,7 @@ describe('NewTaskModal', () => {
     const other = makeWorkspace('workspace-other');
     await act(() => useAppStore.setState({ workspaces: [workspace, other] }));
     await openModal();
+    await openMoreOptions();
     await click(route('none'));
     await fill(destination(), other.id);
     expect(route('none').checked).toBe(true);
@@ -406,9 +442,11 @@ describe('NewTaskModal', () => {
     await fill(title(), '  Investigate  ');
     await fill(description(), '  Details  ');
     await fill(priority(), 'high');
+    await openMoreOptions();
     await fill(namedInput('board.field.labels'), 'triage, ui');
     await fill(namedInput('board.newTaskModal.branchAria'), 'fix/board');
     await click(route('dev'));
+    expect(byId('new-task-more-options-badge').textContent).toBe('3');
     await click(byId('new-task-attachments-add-button'));
     await click(submit());
     expect(get('[role="alert"]', get('[role="dialog"]')).textContent?.trim()).toBeTruthy();
@@ -433,6 +471,7 @@ describe('NewTaskModal', () => {
     expect(useAppStore.getState().tasks).toHaveLength(1);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     await openModal();
+    await openMoreOptions();
     expect(title().value).toBe('');
     expect(description().value).toBe('');
     expect(priority().value).toBe('medium');
@@ -445,6 +484,7 @@ describe('NewTaskModal', () => {
 
   it('keeps route and error on a same-workspace pane refresh and resets both on reopen or workspace change', async () => {
     await openModal();
+    await openMoreOptions();
     await click(route('dev'));
     await click(submit());
     const error = get('[role="alert"]').textContent;
@@ -455,8 +495,9 @@ describe('NewTaskModal', () => {
     await act(() => activate(refreshed));
     expect(route('dev').checked).toBe(true);
     expect(get('[role="alert"]').textContent).toBe(error);
-    await click(get('footer button[type="button"]'));
+    await click(cancel());
     await openModal();
+    await openMoreOptions();
     expect(route('advisor').checked).toBe(true);
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
@@ -464,6 +505,7 @@ describe('NewTaskModal', () => {
     await click(submit());
     expect(container.querySelector('[role="alert"]')).not.toBeNull();
     await act(() => activate(makeWorkspace('workspace-b')));
+    await openMoreOptions();
     expect(route('advisor').checked).toBe(true);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
@@ -485,6 +527,7 @@ describe('NewTaskModal', () => {
       if (crossWorkspace) {
         vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [workspace, submitWorkspace] });
         await act(() => useAppStore.setState({ workspaces: [workspace, submitWorkspace] }));
+        await openMoreOptions();
         await fill(destination(), submitWorkspace.id);
       }
       await fill(title(), 'Original submission');
@@ -493,6 +536,7 @@ describe('NewTaskModal', () => {
       await show(workspace, true);
       expect(submit().disabled).toBe(false);
       await fill(title(), 'New draft');
+      await openMoreOptions();
       await click(route('none'));
       await click(submit());
 
@@ -800,6 +844,7 @@ it.each(['advisor', 'dev'] as const)('finishes the delayed %s dispatch in A afte
     toPaneId: `${workspace.id}-${role}`, kind: 'assign', message: 'Handle task A', respectDraftShield: true,
   };
   await openModal();
+  await openMoreOptions();
   await click(route(role));
   await fill(title(), taskA.title);
   await click(submit());

@@ -395,4 +395,109 @@ describe('sidebar workspace tree', () => {
     expect(item('live-agent-status-alpha-dev').textContent).toBe('Idle');
     expect(host.querySelector('[data-testid="live-agent-duration-alpha-dev"]')).toBeNull();
   });
+
+  it('hides daemon-status when local default daemon is healthy and reveals it on offline, ws disconnect, or remote URL', () => {
+    useAppStore.setState({
+      daemonUrl: 'http://127.0.0.1:24042',
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+      railCollapsed: false,
+    });
+    render();
+    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    expect(item('theme-toggle')).toBeTruthy();
+
+    act(() => useAppStore.setState({ railCollapsed: true }));
+    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    expect(item('theme-toggle')).toBeTruthy();
+
+    // WS reconnecting reveals status
+    act(() => useAppStore.setState({ railCollapsed: false, wsStatus: 'reconnecting' }));
+    expect(item('daemon-status').textContent).toContain('WS reconnecting');
+
+    // Offline reveals status
+    act(() => useAppStore.setState({ health: { ok: false, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 }, wsStatus: 'connected' }));
+    expect(item('daemon-status').textContent).toContain('Daemon offline');
+
+    // Non-default remote URL reveals status even when healthy
+    act(() => useAppStore.setState({
+      daemonUrl: 'http://10.0.0.8:24042',
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+    }));
+    expect(item('daemon-status').textContent).toContain('Daemon live');
+  });
+
+  it('provides fixed-slot 0px-shift workspace quick menu with inline rename, policy navigation, and ConfirmDialog delete', async () => {
+    const promptSpy = vi.fn();
+    vi.stubGlobal('prompt', promptSpy);
+    const openSettingsTab = vi.fn();
+    const renameWorkspace = vi.fn().mockResolvedValue(undefined);
+    const deleteWorkspace = vi.fn().mockResolvedValue(undefined);
+    const navigateToWorkspace = vi.fn(async (_wsId: string | undefined, navigate: () => void) => {
+      navigate();
+    });
+    useAppStore.setState({
+      openSettingsTab,
+      renameWorkspace,
+      deleteWorkspace,
+      navigateToWorkspace,
+    });
+
+    render();
+
+    // Menu trigger reserves fixed width slot & reveals by opacity only (0px text jump)
+    const triggerA = item('sidebar-workspace-menu-trigger-alpha');
+    expect(triggerA.className).toContain('opacity-0');
+    expect(triggerA.className).toContain('group-hover/ws:opacity-100');
+    expect(triggerA.className).toContain('group-focus-within/ws:opacity-100');
+    expect(triggerA.className).toContain('pointer-coarse:opacity-100');
+    expect(triggerA.className).not.toMatch(/\bmax-w-0\b|\bw-0\b/);
+
+    // 1. Inline rename (never window.prompt)
+    click('sidebar-workspace-menu-trigger-alpha');
+    expect(item('sidebar-workspace-menu-alpha').getAttribute('role')).toBe('menu');
+    click('sidebar-workspace-menu-rename-alpha');
+    expect(promptSpy).not.toHaveBeenCalled();
+
+    const renameInput = item('sidebar-workspace-rename-input-alpha') as HTMLInputElement;
+    expect(document.activeElement).toBe(renameInput);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(renameInput, 'Alpha Renamed');
+      renameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      item('sidebar-workspace-rename-save-alpha').click();
+      await Promise.resolve();
+    });
+    expect(renameWorkspace).toHaveBeenCalledExactlyOnceWith('alpha', 'Alpha Renamed');
+
+    // 2. Open Guardrails & Policy (both active and inactive workspace)
+    click('sidebar-workspace-menu-trigger-alpha');
+    await act(async () => {
+      item('sidebar-workspace-menu-policy-alpha').click();
+      await Promise.resolve();
+    });
+    expect(openSettingsTab).toHaveBeenCalledWith('policy');
+
+    openSettingsTab.mockClear();
+    click('sidebar-workspace-menu-trigger-beta');
+    await act(async () => {
+      item('sidebar-workspace-menu-policy-beta').click();
+      await Promise.resolve();
+    });
+    expect(navigateToWorkspace).toHaveBeenCalledWith('beta', expect.any(Function));
+    expect(openSettingsTab).toHaveBeenCalledWith('policy');
+
+    // 3. Delete workspace via ConfirmDialog
+    click('sidebar-workspace-menu-trigger-gamma');
+    click('sidebar-workspace-menu-delete-gamma');
+    const dialog = item('confirm-dialog');
+    expect(dialog.textContent).toContain('Gamma');
+    await act(async () => {
+      item('confirm-dialog-confirm').click();
+      await Promise.resolve();
+    });
+    expect(deleteWorkspace).toHaveBeenCalledExactlyOnceWith('gamma');
+  });
 });

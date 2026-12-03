@@ -2,11 +2,11 @@ import { useState, useEffect, useCallback, useId, useMemo, useRef, type FormEven
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronRight,
   FolderOpen,
   Layers,
   Loader2,
   Rocket,
-  SearchCheck,
   Sparkles,
   X,
   XCircle,
@@ -33,6 +33,13 @@ interface WorkspaceCreatorFormProps {
 }
 
 type PaneOverride = Pick<PaneConfig, 'adapterId' | 'model'>;
+
+function inferWorkspaceNameFromPath(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/[\\/]+$/, '');
+  if (!cleaned) return '';
+  const segments = cleaned.split(/[\\/]/).filter(Boolean);
+  return segments[segments.length - 1] ?? '';
+}
 
 const TEMPLATE_COPY_KEYS: Record<
   string,
@@ -143,6 +150,7 @@ export function WorkspaceCreatorForm({
     templates.length > 0 ? templates : SQUAD_TEMPLATES;
 
   const [name, setName] = useState('');
+  const nameManuallyEditedRef = useRef(false);
   const [repoPath, setRepoPath] = useState('');
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [branchManuallyEdited, setBranchManuallyEdited] = useState(false);
@@ -153,6 +161,7 @@ export function WorkspaceCreatorForm({
   const [worktreeEnabled, setWorktreeEnabled] = useState(true);
   const [maxReviewRounds, setMaxReviewRounds] = useState<number>(DEFAULT_MAX_REVIEW_ROUNDS);
   const [autoStartPanes, setAutoStartPanes] = useState(true);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
   const [trustRepoConfig, setTrustRepoConfig] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   const [inspectedRepo, setInspectedRepo] = useState<{
@@ -238,6 +247,9 @@ export function WorkspaceCreatorForm({
 
   const handleRepoPathChange = (nextPath: string) => {
     setRepoPath(nextPath);
+    if (!nameManuallyEditedRef.current) {
+      setName(inferWorkspaceNameFromPath(nextPath));
+    }
     setTrustRepoConfig(false);
     setInspectError(null);
     if (inspectedRepo && inspectedRepo.path !== nextPath.trim()) {
@@ -251,11 +263,6 @@ export function WorkspaceCreatorForm({
       const picked = await window.twentyFourHours.pickDirectory();
       if (picked) {
         handleRepoPathChange(picked);
-        if (!name.trim()) {
-          const segments = picked.replace(/[\\/]+$/, '').split(/[\\/]/);
-          const inferred = segments[segments.length - 1];
-          if (inferred) setName(inferred);
-        }
         void runInspectRepo(picked);
       }
     } catch {
@@ -298,6 +305,7 @@ export function WorkspaceCreatorForm({
     e.preventDefault();
     setError(null);
     if (!name.trim()) {
+      setCustomizeOpen(true);
       setError(t('newWorkspace.errNameRequired'));
       return;
     }
@@ -338,6 +346,20 @@ export function WorkspaceCreatorForm({
     }
   };
 
+  const worktreeSummary = worktreeEnabled
+    ? t('newWorkspace.summaryWorktreeOn')
+    : t('newWorkspace.summaryWorktreeOff');
+  const paneSummary = useTrustedRepoPanes
+    ? t('newWorkspace.summaryRepoPanes')
+    : Array.from(new Set(paneDrafts.map((pane) => pane.adapterId))).join(', ');
+  const customizeSummaryParts = [
+    name.trim() || undefined,
+    defaultBranch.trim() || 'main',
+    paneSummary || undefined,
+    worktreeSummary,
+  ].filter((part): part is string => Boolean(part));
+  const customizeSummary = customizeSummaryParts.join(' · ');
+
   return (
     <form onSubmit={handleSubmit} className={`@container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
       {error && (
@@ -349,58 +371,7 @@ export function WorkspaceCreatorForm({
         </div>
       )}
 
-      {/* Workspace Name + Branch */}
-      <div className="grid grid-cols-1 items-end gap-3 @[27rem]:grid-cols-3">
-        <div className="@[27rem]:col-span-2">
-          <label
-            htmlFor={`${formId}-name`}
-            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-          >
-            {t('newWorkspace.workspaceName')}
-          </label>
-          <input
-            id={`${formId}-name`}
-            name="workspaceName"
-            type="text"
-            data-testid="workspace-name-input"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t('newWorkspace.workspaceNamePlaceholder')}
-            className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
-          />
-        </div>
-        <div>
-          <label
-            htmlFor={`${formId}-branch`}
-            className="mb-1 flex flex-wrap items-center justify-between gap-x-1.5 text-xs font-medium text-[var(--text-secondary)]"
-          >
-            <span>{t('newWorkspace.defaultBranch')}</span>
-            {currentInspection?.valid &&
-              currentInspection.defaultBranch &&
-              !branchManuallyEdited && (
-                <span className="text-[0.625rem] font-normal text-[var(--accent-fg)]">
-                  {t('newWorkspace.autoDetected')}
-                </span>
-              )}
-          </label>
-          <input
-            id={`${formId}-branch`}
-            name="defaultBranch"
-            type="text"
-            data-testid="workspace-branch-input"
-            value={defaultBranch}
-            onChange={(e) => {
-              branchManuallyEditedRef.current = true;
-              setBranchManuallyEdited(true);
-              setDefaultBranch(e.target.value);
-            }}
-            placeholder="main"
-            className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[0.8125rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-          />
-        </div>
-      </div>
-
-      {/* Repo Path */}
+      {/* Primary Step 1 Decision A: Git Repository Path */}
       <div className="space-y-1.5">
         <label
           htmlFor={`${formId}-repo-path`}
@@ -430,27 +401,12 @@ export function WorkspaceCreatorForm({
                   : 'border-[var(--border-default)] focus:border-[var(--accent)]'
             }`}
           />
-          <button
-            type="button"
-            data-testid="workspace-inspect-repo-button"
-            disabled={!trimmedRepoPath || inspecting}
-            onClick={() => void runInspectRepo(repoPath)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
-            title={t('newWorkspace.inspectTitle')}
-          >
-            {inspecting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-muted)]" />
-            ) : (
-              <SearchCheck className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            )}
-            <span>{t('newWorkspace.inspect')}</span>
-          </button>
           {canBrowseDirectory && (
             <button
               type="button"
               data-testid="workspace-browse-button"
               onClick={handleBrowse}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              className="focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
               <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span>{t('newWorkspace.browse')}</span>
@@ -459,6 +415,16 @@ export function WorkspaceCreatorForm({
         </div>
 
         {/* Inline repo validation status */}
+        {inspecting && !repoInvalidMessage && (
+          <div
+            data-testid="repo-validating-status"
+            className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--text-muted)]"
+          >
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
+            <span>{t('newWorkspace.inspectingRepo')}</span>
+          </div>
+        )}
+
         {repoInvalidMessage && (
           <div
             data-testid="repo-validation-error"
@@ -619,162 +585,249 @@ export function WorkspaceCreatorForm({
         </div>
       </div>
 
-      {/* Per-role CLI Adapter mapping (unboxed section separated by hairline) */}
-      <div className="border-t border-[var(--border-subtle)] pt-4">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <div className="text-xs font-medium text-[var(--text-secondary)]">
-            {t('newWorkspace.roleCliMapping')}
-          </div>
-          <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-            {t('newWorkspace.detectedLocally', {
-              count: adapters.filter((a) => a.detected).length,
-            })}
+      {/* Secondary Roles & Policy (default-collapsed L1 disclosure) */}
+      <div className="border-t border-[var(--border-subtle)] pt-3">
+        <button
+          type="button"
+          data-testid="workspace-customize-toggle"
+          aria-expanded={customizeOpen}
+          aria-controls={`${formId}-customize-panel`}
+          onClick={() => setCustomizeOpen((prev) => !prev)}
+          className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--bg-elevated)]/60"
+        >
+          <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+            <ChevronRight
+              aria-hidden="true"
+              className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${
+                customizeOpen ? 'rotate-90' : ''
+              }`}
+            />
+            <span>{t('newWorkspace.customizeToggle')}</span>
           </span>
-        </div>
-        <div className="space-y-2">
-          {paneDrafts.map((pane, idx) => {
-            const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
-            const firstIdxForRole = paneDrafts.findIndex((p) => p.role === pane.role);
-            const roleSuffix = idx === firstIdxForRole ? pane.role : `${pane.role}-${idx}`;
-            const adapterFieldId = `${formId}-role-adapter-${idx}`;
-            const modelFieldId = `${formId}-role-model-${idx}`;
-            const modelLabel = t('newWorkspace.modelOverrideSrOnly', { name: pane.name });
-            return (
-              <div
-                key={`${pane.role}-${pane.name}-${idx}`}
-                className="grid grid-cols-1 items-center gap-2 @[22rem]:grid-cols-2 @[33rem]:grid-cols-12"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5 @[22rem]:col-span-2 @[33rem]:col-span-3">
-                  <span
-                    className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[0.625rem] font-medium uppercase ${roleMeta.badgeClass}`}
-                  >
-                    {roleMeta.shortLabel}
-                  </span>
-                  <span className="min-w-0 text-xs font-medium text-[var(--text-primary)]">
-                    {pane.name}
-                  </span>
-                  {pane.tab && (
-                    <span className="max-w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.5625rem] font-medium text-[var(--text-muted)]">
-                      {pane.tab}
-                    </span>
-                  )}
-                </div>
+          <span
+            data-testid="workspace-customize-summary"
+            className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]"
+          >
+            {customizeSummary}
+          </span>
+        </button>
 
-                <div className="min-w-0 @[33rem]:col-span-5">
-                  <label htmlFor={adapterFieldId} className="sr-only">
-                    {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
-                  </label>
-                  <select
-                    id={adapterFieldId}
-                    name={`paneAdapter-${idx}`}
-                    data-testid={`role-adapter-${roleSuffix}`}
-                    value={pane.adapterId}
-                    onChange={(e) => {
-                      const adapterId = e.target.value;
-                      if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
-                    }}
-                    className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                  >
-                    {adapters.length > 0 ? (
-                      adapters.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {formatAdapterOptionLabel(a, locale)}
-                        </option>
-                      ))
-                    ) : (
-                      <>
-                        <option value="claude">Claude Code</option>
-                        <option value="codex">Codex CLI</option>
-                        <option value="agy">Antigravity CLI (agy)</option>
-                        <option value="omp">Oh My Pi (omp)</option>
-                        <option value="opencode">OpenCode</option>
-                        <option value="gemini">Gemini CLI</option>
-                        <option value="pi">Pi Agent</option>
-                        <option value="shell">{t('newWorkspace.interactiveShell')}</option>
-                      </>
-                    )}
-                  </select>
-                </div>
-
-                <div className="min-w-0 @[33rem]:col-span-4">
-                  <label htmlFor={modelFieldId} className="sr-only">
-                    {modelLabel}
-                  </label>
-                  <ModelCombobox
-                    id={modelFieldId}
-                    name={`paneModel-${idx}`}
-                    testId={`role-model-${roleSuffix}`}
-                    label={modelLabel}
-                    contextLabel={pane.name}
-                    adapterId={pane.adapterId}
-                    value={pane.adapterId === 'shell' ? '' : pane.model ?? ''}
-                    onChange={(model) =>
-                      handlePaneOverride(idx, { adapterId: pane.adapterId, model })
-                    }
-                    placeholder={t('newWorkspace.modelPlaceholder')}
-                  />
-                </div>
+        {customizeOpen && (
+          <div id={`${formId}-customize-panel`} className="mt-3 space-y-4">
+            {/* Workspace Name + Branch */}
+            <div className="grid grid-cols-1 items-end gap-3 @[27rem]:grid-cols-3">
+              <div className="@[27rem]:col-span-2">
+                <label
+                  htmlFor={`${formId}-name`}
+                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  {t('newWorkspace.workspaceName')}
+                </label>
+                <input
+                  id={`${formId}-name`}
+                  name="workspaceName"
+                  type="text"
+                  data-testid="workspace-name-input"
+                  value={name}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    nameManuallyEditedRef.current = nextVal.trim().length > 0;
+                    setName(nextVal);
+                  }}
+                  placeholder={t('newWorkspace.workspaceNamePlaceholder')}
+                  className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent)] focus:outline-none"
+                />
               </div>
-            );
-          })}
-        </div>
-      </div>
+              <div>
+                <label
+                  htmlFor={`${formId}-branch`}
+                  className="mb-1 flex flex-wrap items-center justify-between gap-x-1.5 text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  <span>{t('newWorkspace.defaultBranch')}</span>
+                  {currentInspection?.valid &&
+                    currentInspection.defaultBranch &&
+                    !branchManuallyEdited && (
+                      <span className="text-[0.625rem] font-normal text-[var(--accent-fg)]">
+                        {t('newWorkspace.autoDetected')}
+                      </span>
+                    )}
+                </label>
+                <input
+                  id={`${formId}-branch`}
+                  name="defaultBranch"
+                  type="text"
+                  data-testid="workspace-branch-input"
+                  value={defaultBranch}
+                  onChange={(e) => {
+                    branchManuallyEditedRef.current = true;
+                    setBranchManuallyEdited(true);
+                    setDefaultBranch(e.target.value);
+                  }}
+                  placeholder="main"
+                  className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[0.8125rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+            </div>
 
-      {/* Guardrails row (unboxed section separated by hairline, monochrome icons) */}
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] items-center gap-3 border-t border-[var(--border-subtle)] pt-4">
-        <label
-          htmlFor={`${formId}-worktree-enabled`}
-          className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
-        >
-          <input
-            id={`${formId}-worktree-enabled`}
-            name="worktreeEnabled"
-            type="checkbox"
-            data-testid="workspace-worktree-toggle"
-            checked={worktreeEnabled}
-            onChange={(e) => setWorktreeEnabled(e.target.checked)}
-            className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-600"
-          />
-          <span className="flex items-center gap-1.5">
-            <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span>{t('newWorkspace.worktreeIsolation')}</span>
-          </span>
-        </label>
+            {/* Per-role CLI Adapter mapping (unboxed section separated by hairline) */}
+            <div className="border-t border-[var(--border-subtle)] pt-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
+                  {t('newWorkspace.roleCliMapping')}
+                </div>
+                <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('newWorkspace.detectedLocally', {
+                    count: adapters.filter((a) => a.detected).length,
+                  })}
+                </span>
+              </div>
+              <div className="space-y-2">
+                {paneDrafts.map((pane, idx) => {
+                  const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
+                  const firstIdxForRole = paneDrafts.findIndex((p) => p.role === pane.role);
+                  const roleSuffix = idx === firstIdxForRole ? pane.role : `${pane.role}-${idx}`;
+                  const adapterFieldId = `${formId}-role-adapter-${idx}`;
+                  const modelFieldId = `${formId}-role-model-${idx}`;
+                  const modelLabel = t('newWorkspace.modelOverrideSrOnly', { name: pane.name });
+                  return (
+                    <div
+                      key={`${pane.role}-${pane.name}-${idx}`}
+                      className="grid grid-cols-1 items-center gap-2 @[22rem]:grid-cols-2 @[33rem]:grid-cols-12"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 @[22rem]:col-span-2 @[33rem]:col-span-3">
+                        <span
+                          className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[0.625rem] font-medium uppercase ${roleMeta.badgeClass}`}
+                        >
+                          {roleMeta.shortLabel}
+                        </span>
+                        <span className="min-w-0 text-xs font-medium text-[var(--text-primary)]">
+                          {pane.name}
+                        </span>
+                        {pane.tab && (
+                          <span className="max-w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.5625rem] font-medium text-[var(--text-muted)]">
+                            {pane.tab}
+                          </span>
+                        )}
+                      </div>
 
-        <label
-          htmlFor={`${formId}-auto-start`}
-          className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
-        >
-          <input
-            id={`${formId}-auto-start`}
-            name="autoStartPanes"
-            type="checkbox"
-            checked={autoStartPanes}
-            onChange={(e) => setAutoStartPanes(e.target.checked)}
-            className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-600"
-          />
-          <span className="flex items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span>{t('newWorkspace.launchPanesImmediately')}</span>
-          </span>
-        </label>
+                      <div className="min-w-0 @[33rem]:col-span-5">
+                        <label htmlFor={adapterFieldId} className="sr-only">
+                          {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
+                        </label>
+                        <select
+                          id={adapterFieldId}
+                          name={`paneAdapter-${idx}`}
+                          data-testid={`role-adapter-${roleSuffix}`}
+                          value={pane.adapterId}
+                          onChange={(e) => {
+                            const adapterId = e.target.value;
+                            if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
+                          }}
+                          className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        >
+                          {adapters.length > 0 ? (
+                            adapters.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {formatAdapterOptionLabel(a, locale)}
+                              </option>
+                            ))
+                          ) : (
+                            <>
+                              <option value="claude">Claude Code</option>
+                              <option value="codex">Codex CLI</option>
+                              <option value="agy">Antigravity CLI (agy)</option>
+                              <option value="omp">Oh My Pi (omp)</option>
+                              <option value="opencode">OpenCode</option>
+                              <option value="gemini">Gemini CLI</option>
+                              <option value="pi">Pi Agent</option>
+                              <option value="shell">{t('newWorkspace.interactiveShell')}</option>
+                            </>
+                          )}
+                        </select>
+                      </div>
 
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <label htmlFor={`${formId}-max-rounds`} className="text-[var(--text-secondary)]">
-            {t('newWorkspace.maxReviewRounds')}
-          </label>
-          <input
-            id={`${formId}-max-rounds`}
-            name="maxReviewRounds"
-            type="number"
-            min={1}
-            max={10}
-            data-testid="workspace-max-rounds-input"
-            value={maxReviewRounds}
-            onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
-            className="font-mono-code tabular-nums w-14 shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-center text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-          />
-        </div>
+                      <div className="min-w-0 @[33rem]:col-span-4">
+                        <label htmlFor={modelFieldId} className="sr-only">
+                          {modelLabel}
+                        </label>
+                        <ModelCombobox
+                          id={modelFieldId}
+                          name={`paneModel-${idx}`}
+                          testId={`role-model-${roleSuffix}`}
+                          label={modelLabel}
+                          contextLabel={pane.name}
+                          adapterId={pane.adapterId}
+                          value={pane.adapterId === 'shell' ? '' : pane.model ?? ''}
+                          onChange={(model) =>
+                            handlePaneOverride(idx, { adapterId: pane.adapterId, model })
+                          }
+                          placeholder={t('newWorkspace.modelPlaceholder')}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Guardrails row (unboxed section separated by hairline, monochrome icons) */}
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] items-center gap-3 border-t border-[var(--border-subtle)] pt-3">
+              <label
+                htmlFor={`${formId}-worktree-enabled`}
+                className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
+              >
+                <input
+                  id={`${formId}-worktree-enabled`}
+                  name="worktreeEnabled"
+                  type="checkbox"
+                  data-testid="workspace-worktree-toggle"
+                  checked={worktreeEnabled}
+                  onChange={(e) => setWorktreeEnabled(e.target.checked)}
+                  className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-600"
+                />
+                <span className="flex items-center gap-1.5">
+                  <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <span>{t('newWorkspace.worktreeIsolation')}</span>
+                </span>
+              </label>
+
+              <label
+                htmlFor={`${formId}-auto-start`}
+                className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
+              >
+                <input
+                  id={`${formId}-auto-start`}
+                  name="autoStartPanes"
+                  type="checkbox"
+                  checked={autoStartPanes}
+                  onChange={(e) => setAutoStartPanes(e.target.checked)}
+                  className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-600"
+                />
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <span>{t('newWorkspace.launchPanesImmediately')}</span>
+                </span>
+              </label>
+
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <label htmlFor={`${formId}-max-rounds`} className="text-[var(--text-secondary)]">
+                  {t('newWorkspace.maxReviewRounds')}
+                </label>
+                <input
+                  id={`${formId}-max-rounds`}
+                  name="maxReviewRounds"
+                  type="number"
+                  min={1}
+                  max={10}
+                  data-testid="workspace-max-rounds-input"
+                  value={maxReviewRounds}
+                  onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
+                  className="font-mono-code tabular-nums w-14 shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-center text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Submit */}

@@ -649,7 +649,7 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
       item('new-workspace-button').click();
     });
     const modal = item('new-workspace-modal');
-    const nameInput = item('workspace-name-input');
+    const nameInput = item('workspace-repo-input');
     nameInput.focus();
     const selectWorkspaceSpy = vi
       .spyOn(useAppStore.getState(), 'selectWorkspace')

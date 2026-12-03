@@ -85,20 +85,21 @@ function resolveAggregateStatus(statuses: readonly PaneStatus[]): PaneStatus {
 }
 
 interface DraftShieldTimerProps {
+  tabId: string;
+  deferred: boolean;
   draftShieldUntil: number | null;
 }
 
 /**
- * Self-contained leaf countdown badge for the Human-Typing Shield.
- * Runs a local 1000ms interval ONLY while `draftShieldUntil` is in the future,
- * keeping TopBar and App completely free of idle 1Hz re-renders.
+ * Self-contained leaf countdown badge shown only when an automated handoff
+ * is actively deferred (`waiting_draft_shield`) while human typing is active.
  */
-function DraftShieldTimer({ draftShieldUntil }: DraftShieldTimerProps) {
+function DraftShieldTimer({ tabId, deferred, draftShieldUntil }: DraftShieldTimerProps) {
   const { t } = useI18n();
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    if (draftShieldUntil === null) return;
+    if (!deferred || draftShieldUntil === null) return;
     const current = Date.now();
     setNowMs(current);
     if (draftShieldUntil <= current) return;
@@ -112,22 +113,27 @@ function DraftShieldTimer({ draftShieldUntil }: DraftShieldTimerProps) {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [draftShieldUntil]);
+  }, [deferred, draftShieldUntil]);
 
-  if (draftShieldUntil === null) return null;
-  const remainingMs = draftShieldUntil - nowMs;
-  if (remainingMs <= 0) return null;
-
-  const remainingSec = Math.ceil(remainingMs / 1000);
+  if (!deferred) return null;
+  const remainingMs = draftShieldUntil !== null ? draftShieldUntil - nowMs : 0;
+  const remainingSec = remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
 
   return (
     <span
+      data-testid={`tab-shield-${tabId}`}
       className="inline-flex items-center gap-0.5 text-[0.625rem] font-medium text-amber-600 dark:text-amber-400"
-      title={t('topbar.draftShieldTitle', { seconds: remainingSec })}
+      title={
+        remainingSec > 0
+          ? t('topbar.draftShieldTitle', { seconds: remainingSec })
+          : t('topbar.draftShieldDeferredTitle')
+      }
       aria-label={t('topbar.draftShieldAria')}
     >
       <Shield className="h-3 w-3 text-amber-500" />
-      <span className="font-mono-code tabular-nums hidden sm:inline">{remainingSec}s</span>
+      <span className="font-mono-code tabular-nums hidden sm:inline">
+        {remainingSec > 0 ? `${remainingSec}s` : t('topbar.draftShieldDeferredBadge')}
+      </span>
     </span>
   );
 }
@@ -168,6 +174,7 @@ export function TopBar({
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const panes = useAppStore((s) => s.panes);
+  const handoffs = useAppStore((s) => s.handoffs);
   const unseenCompletedPaneIds = useAppStore((s) => s.unseenCompletedPaneIds);
   const tasks = useAppStore((s) => s.tasks);
   const activeView = useAppStore((s) => s.activeView);
@@ -190,28 +197,22 @@ export function TopBar({
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
   const [squadMenuOpen, setSquadMenuOpen] = useState(false);
-  const [compareMenuOpen, setCompareMenuOpen] = useState(false);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [renamingGroupName, setRenamingGroupName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
   const squadMenuRef = useRef<HTMLDivElement>(null);
-  const compareMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!squadMenuOpen && !compareMenuOpen) return;
+    if (!squadMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (squadMenuRef.current && !squadMenuRef.current.contains(e.target as Node)) {
         setSquadMenuOpen(false);
-      }
-      if (compareMenuRef.current && !compareMenuRef.current.contains(e.target as Node)) {
-        setCompareMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSquadMenuOpen(false);
-        setCompareMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -220,7 +221,7 @@ export function TopBar({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [squadMenuOpen, compareMenuOpen]);
+  }, [squadMenuOpen]);
 
   const draftWaitMs = activeWorkspace?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
   const workspaceId = activeWorkspace?.id ?? '';
@@ -391,7 +392,7 @@ export function TopBar({
             ? 'mac-topbar-mobile-inset '
             : ''
       }${
-        squadMenuOpen || compareMenuOpen ? 'z-[var(--z-sheet-docked)]' : 'z-[var(--z-nav)]'
+        squadMenuOpen ? 'z-[var(--z-sheet-docked)]' : 'z-[var(--z-nav)]'
       }`}
     >
       {/* Left: Mobile drawer trigger + Workspace breadcrumb (only when rail is collapsed or mobile) */}
@@ -442,17 +443,23 @@ export function TopBar({
                 tab.kind === 'pane' &&
                 Boolean(splitComparePaneId && tab.paneIds[0] === splitComparePaneId);
 
-              // Earliest active Draft Shield across panes in this tab
+              // Show Draft Shield countdown only when a handoff targeting a pane in this tab is deferred.
+              const tabPaneIdSet = new Set(tab.paneIds);
+              const hasDeferredHandoff = handoffs.some(
+                (h) => h.deliveryStatus === 'waiting_draft_shield' && tabPaneIdSet.has(h.toPaneId),
+              );
               let shieldUntil: number | null = null;
-              for (const pid of tab.paneIds) {
-                const rt = runtimeMap.get(pid);
-                const ts = resolveDraftShieldUntilMs(
-                  rt?.draftProtectedUntil,
-                  rt?.lastHumanInputAt,
-                  draftWaitMs,
-                );
-                if (ts !== null && (shieldUntil === null || ts > shieldUntil)) {
-                  shieldUntil = ts;
+              if (hasDeferredHandoff) {
+                for (const pid of tab.paneIds) {
+                  const rt = runtimeMap.get(pid);
+                  const ts = resolveDraftShieldUntilMs(
+                    rt?.draftProtectedUntil,
+                    rt?.lastHumanInputAt,
+                    draftWaitMs,
+                  );
+                  if (ts !== null && (shieldUntil === null || ts > shieldUntil)) {
+                    shieldUntil = ts;
+                  }
                 }
               }
 
@@ -545,7 +552,11 @@ export function TopBar({
                       {tab.paneIds.length}
                     </span>
                   )}
-                  <DraftShieldTimer draftShieldUntil={shieldUntil} />
+                  <DraftShieldTimer
+                    tabId={tab.id}
+                    deferred={hasDeferredHandoff}
+                    draftShieldUntil={shieldUntil}
+                  />
                   {isTabActive && (
                     <span
                       aria-hidden="true"
@@ -607,15 +618,14 @@ export function TopBar({
               data-testid="topbar-squad-menu-trigger"
               aria-expanded={squadMenuOpen}
               aria-label={t('topbar.squadMenuTitle')}
-              onClick={() => {
-                setCompareMenuOpen(false);
-                setSquadMenuOpen((v) => !v);
-              }}
+              onClick={() => setSquadMenuOpen((v) => !v)}
               title={t('topbar.squadMenuTitle')}
               className={`focus-ring inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
                 squadMenuOpen
                   ? 'bg-[var(--bg-surface)]/90 text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  : activeComparePane
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
               }`}
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
@@ -700,132 +710,73 @@ export function TopBar({
                   <Settings2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <span>{t('panes.manageSquadTitle')}</span>
                 </button>
+
+                {canSplitCompare && compareCandidates.length > 0 && (
+                  <>
+                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                    <div className="px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                      {t('topbar.compareMenuHeading')}
+                    </div>
+                    {compareCandidates.map((candidate) => {
+                      const rt = runtimeMap.get(candidate.id);
+                      const st = rt?.status ?? 'exited';
+                      const meta = PANE_STATUS_META[st] ?? PANE_STATUS_META.exited;
+                      const selected = splitComparePaneId === candidate.id;
+                      return (
+                        <button
+                          key={candidate.id}
+                          type="button"
+                          data-testid={`compare-option-${candidate.id}`}
+                          onClick={() => {
+                            setSplitComparePaneId(selected ? null : candidate.id);
+                            setSquadMenuOpen(false);
+                          }}
+                          className={`focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                            selected
+                              ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
+                            <span className="truncate">{candidate.name}</span>
+                          </span>
+                          <span className="font-mono-code shrink-0 text-[0.625rem] text-[var(--text-muted)]">
+                            {candidate.adapterId}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {activeComparePane && (
+                      <button
+                        type="button"
+                        data-testid="topbar-split-compare-clear"
+                        onClick={() => {
+                          setSplitComparePaneId(null);
+                          setSquadMenuOpen(false);
+                        }}
+                        className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        <span>{t('topbar.compareExitTitle')}</span>
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Right Utility Cluster: Split Compare (on panes) + Command Palette + Quick New Task */}
+      {/* Right Utility Cluster: Companion Drawers + Command Palette + Quick New Task */}
       <div className="mac-titlebar-no-drag ml-auto flex shrink-0 items-center gap-1 md:gap-1.5">
         {loadingSnapshot && (
           <RefreshCw
             className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]"
             aria-label={t('topbar.refreshingWorkspace')}
           />
-        )}
-
-        {/* On-Demand 50/50 Side-by-Side Split Compare Picker */}
-        {canSplitCompare && (
-          <div ref={compareMenuRef} className="md:@[32rem]:relative">
-            {activeComparePane ? (
-              <div className="inline-flex h-7 items-center overflow-hidden rounded-md bg-[var(--accent-soft)] text-xs font-medium text-[var(--accent-fg)] max-md:h-auto">
-                <button
-                  type="button"
-                  data-testid="topbar-split-compare-trigger"
-                  aria-expanded={compareMenuOpen}
-                  onClick={() => {
-                    setSquadMenuOpen(false);
-                    setCompareMenuOpen((v) => !v);
-                  }}
-                  title={t('topbar.compareChangeTitle')}
-                  className={`focus-ring inline-flex h-full cursor-pointer items-center gap-1 px-2 transition-colors hover:brightness-95 ${MOBILE_ACTION_CLASS}`}
-                >
-                  <Columns2 className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden max-w-20 truncate sm:@[26rem]:inline">
-                    {activeComparePane.name}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="topbar-split-compare-clear"
-                  onClick={() => setSplitComparePaneId(null)}
-                  title={t('topbar.compareExitTitle')}
-                  aria-label={t('topbar.compareExitTitle')}
-                  className={`focus-ring inline-flex h-full cursor-pointer items-center border-l border-[var(--accent-fg)]/20 px-1.5 transition-colors hover:bg-[var(--accent)]/15 ${MOBILE_ACTION_CLASS}`}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                data-testid="topbar-split-compare-trigger"
-                aria-expanded={compareMenuOpen}
-                onClick={() => {
-                  setSquadMenuOpen(false);
-                  setCompareMenuOpen((v) => !v);
-                }}
-                title={t('topbar.compareTitle')}
-                className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
-                  compareMenuOpen
-                    ? 'bg-[var(--bg-surface)]/90 text-[var(--text-primary)]'
-                    : 'bg-[var(--bg-surface)]/60 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                <span className="hidden lg:@[32rem]:inline">{t('topbar.compare')}</span>
-              </button>
-            )}
-
-            {compareMenuOpen && (
-              <div
-                ref={fitMenuToViewport}
-                data-testid="topbar-split-compare-menu"
-                className={`${MENU_PANEL_CLASS} w-52 md:@[32rem]:right-0`}
-              >
-                <div className="px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                  {t('topbar.compareMenuHeading')}
-                </div>
-                {compareCandidates.map((candidate) => {
-                  const rt = runtimeMap.get(candidate.id);
-                  const st = rt?.status ?? 'exited';
-                  const meta = PANE_STATUS_META[st] ?? PANE_STATUS_META.exited;
-                  const selected = splitComparePaneId === candidate.id;
-                  return (
-                    <button
-                      key={candidate.id}
-                      type="button"
-                      data-testid={`compare-option-${candidate.id}`}
-                      onClick={() => {
-                        setSplitComparePaneId(candidate.id);
-                        setCompareMenuOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                        selected
-                          ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
-                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
-                        <span className="truncate">{candidate.name}</span>
-                      </span>
-                      <span className="font-mono-code shrink-0 text-[0.625rem] text-[var(--text-muted)]">
-                        {candidate.adapterId}
-                      </span>
-                    </button>
-                  );
-                })}
-                {activeComparePane && (
-                  <>
-                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSplitComparePaneId(null);
-                        setCompareMenuOpen(false);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-3 w-3" />
-                      <span>{t('topbar.compareExitTitle')}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
         )}
 
         {activeWorkspace && COMPANION_TOGGLES.map(({ tab, label, title, icon: Icon, shortcut }) => (

@@ -156,9 +156,14 @@ async function chooseCatalogModel(input: HTMLInputElement) {
   await key(input, 'Enter');
 }
 
+async function expandCustomize() {
+  await click('workspace-customize-toggle');
+}
+
 async function nameWorkspace() {
-  await type('workspace-name-input', workspace.name);
   await type('workspace-repo-input', workspace.repoPath);
+  await expandCustomize();
+  await type('workspace-name-input', workspace.name);
 }
 
 describe('squad pane model overrides', () => {
@@ -232,6 +237,74 @@ describe('squad pane model overrides', () => {
 });
 
 describe('workspace pane model overrides', () => {
+  it('streamlines step-1 L0 onboarding, hides manual inspect, auto-derives workspace name, and reveals L1 customization', async () => {
+    const pendingInspect = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(pendingInspect.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    // Manual inspect button is removed and secondary controls stay collapsed in L0
+    expect(host.querySelector('[data-testid="workspace-inspect-repo-button"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-name-input"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-branch-input"]')).toBeNull();
+    expect(host.querySelector('[data-testid="role-model-dev"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-worktree-toggle"]')).toBeNull();
+    expect(field(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`)).toBeTruthy();
+
+    const toggle = field('workspace-customize-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(field('workspace-customize-summary').textContent).toContain('Worktree isolation');
+
+    await act(async () => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
+    expect(field('workspace-customize-summary').textContent).toContain('Worktree 隔离');
+    await act(async () => {
+      useAppStore.setState({ locale: 'en' });
+    });
+
+    // Entering path + blur triggers automatic inspection indicator & auto-derives name from path segment
+    await type('workspace-repo-input', '/repos/streamlined-app/');
+    await act(async () => {
+      field('workspace-repo-input').focus();
+      field('workspace-customize-toggle').focus();
+    });
+    expect(inspectRepo).toHaveBeenCalledWith('/repos/streamlined-app/');
+    expect(field('repo-validating-status')).toBeTruthy();
+
+    await act(async () => {
+      pendingInspect.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'trunk',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await pendingInspect.promise;
+    });
+    expect(host.querySelector('[data-testid="repo-validating-status"]')).toBeNull();
+    expect(field('workspace-customize-summary').textContent).toContain('streamlined-app · trunk');
+
+    // Submit directly from L0 using derived name & auto-detected branch
+    await click('create-workspace-submit');
+    expect(createWorkspace).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'streamlined-app',
+      repoPath: '/repos/streamlined-app/',
+      defaultBranch: 'trunk',
+      worktreeEnabled: true,
+    }));
+
+    // Editing custom name inside L1 prevents overwriting on subsequent path changes
+    useAppStore.setState({ newWorkspaceModalOpen: true });
+    await mount(createElement(NewWorkspaceModal));
+    await expandCustomize();
+    expect(field('workspace-customize-toggle').getAttribute('aria-expanded')).toBe('true');
+    await type('workspace-name-input', 'Custom Name');
+    await type('workspace-repo-input', '/repos/another-repo');
+    expect(field<HTMLInputElement>('workspace-name-input').value).toBe('Custom Name');
+  });
+
   it('submits independent model selections for duplicate review roles during onboarding', async () => {
     await mount(createElement(OnboardingEmptyState));
     await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
@@ -275,6 +348,7 @@ describe('workspace pane model overrides', () => {
     useAppStore.setState({ locale, newWorkspaceModalOpen: true });
     await mount(createElement(NewWorkspaceModal));
     await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
+    await expandCustomize();
     await commitTypedModel('role-model-review', 'private/a');
     await commitTypedModel('role-model-review-3', 'private/b');
 
@@ -334,7 +408,10 @@ describe('workspace pane model overrides', () => {
     });
     await mount(createElement(NewWorkspaceModal));
     await nameWorkspace();
-    await click('workspace-inspect-repo-button');
+    await act(async () => {
+      field('workspace-repo-input').focus();
+      field('create-workspace-submit').focus();
+    });
     await click('trust-repo-config-checkbox');
     await selectAdapter('role-adapter-dev', 'claude');
     await click('create-workspace-submit');
@@ -347,6 +424,7 @@ describe('workspace pane model overrides', () => {
   it('ignores IME Escape and lets a model popup consume Escape before dismissing the modal', async () => {
     useAppStore.setState({ newWorkspaceModalOpen: true });
     await mount(createElement(NewWorkspaceModal));
+    await expandCustomize();
     const name = field<HTMLInputElement>('workspace-name-input');
     await act(async () => name.focus());
     await key(name, 'Escape', { isComposing: true });

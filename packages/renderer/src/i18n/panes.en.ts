@@ -30,8 +30,10 @@ export const PANES_EN = {
 
   // PaneCard — Header, badges & controls
   'panes.card.draftShieldTitle':
-    'Draft Shield active: automated sends are deferred while you type',
-  'panes.card.draftShieldAria': 'Draft Shield active ({seconds}s remaining)',
+    'Draft Shield deferred: automated handoff waiting while you type',
+  'panes.card.draftShieldAria': 'Automated handoff deferred ({seconds}s remaining)',
+  'panes.card.draftShieldDeferredAria': 'Automated handoff deferred while you type',
+  'panes.card.draftShieldDeferredBadge': 'Deferred',
   'panes.card.headerTooltip': '{status} ({source})',
   'panes.card.headerTooltipWithDetail': '{status} ({source}) — {detail}',
   'panes.card.stopped': 'Stopped',
