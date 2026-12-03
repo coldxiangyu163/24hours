@@ -1115,11 +1115,24 @@ function formatNodeScriptCommand(pm: NodePackageManager, scriptName: string): st
   }
 }
 
+function hasExplicitPytestConfig(targetDir: string): boolean {
+  if (existsSync(join(targetDir, 'pytest.ini')) || existsSync(join(targetDir, '.pytest.ini'))) {
+    return true;
+  }
+  for (const fileName of ['setup.cfg', 'tox.ini'] as const) {
+    const content = readTextFileSafely(join(targetDir, fileName));
+    if (content && /(?:^|\r?\n)\s*\[(?:tool:)?pytest\]|\bpytest\b/i.test(content)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Purely read-only manifest scanner that suggests up to 3 repository verification commands
- * without ever executing any repository scripts or external build tools.
+ * Purely read-only manifest scanner that suggests up to 3 verification commands
+ * from the inspected directory without ever executing any repository scripts or external build tools.
  */
-export function detectRecommendedVerifyCommands(repoRoot: string): string[] {
+export function detectRecommendedVerifyCommands(targetDir: string): string[] {
   const recommendations: string[] = [];
   const pushUnique = (cmd: string) => {
     const normalized = cmd.trim();
@@ -1130,7 +1143,7 @@ export function detectRecommendedVerifyCommands(repoRoot: string): string[] {
   };
 
   // 1. Node / JS / TS via package.json + lockfile / packageManager heuristic
-  const pkgRaw = readTextFileSafely(join(repoRoot, 'package.json'));
+  const pkgRaw = readTextFileSafely(join(targetDir, 'package.json'));
   if (pkgRaw !== null) {
     try {
       const parsed: unknown = JSON.parse(pkgRaw);
@@ -1141,7 +1154,7 @@ export function detectRecommendedVerifyCommands(repoRoot: string): string[] {
             ? (pkg.scripts as Record<string, unknown>)
             : null;
         if (scripts) {
-          const pm = detectNodePackageManager(repoRoot, pkg.packageManager);
+          const pm = detectNodePackageManager(targetDir, pkg.packageManager);
           const hasScript = (name: string): boolean => {
             const val = scripts[name];
             if (typeof val !== 'string' || !val.trim()) return false;
@@ -1165,28 +1178,24 @@ export function detectRecommendedVerifyCommands(repoRoot: string): string[] {
   }
 
   // 2. Rust via Cargo.toml
-  if (recommendations.length < 3 && existsSync(join(repoRoot, 'Cargo.toml'))) {
+  if (recommendations.length < 3 && existsSync(join(targetDir, 'Cargo.toml'))) {
     pushUnique('cargo test');
     if (recommendations.length < 3) {
       pushUnique('cargo check');
     }
   }
 
-  // 3. Python via pyproject.toml (pytest / uv / ruff)
+  // 3. Python via pyproject.toml (requires explicit pytest/ruff evidence; uv only sets command prefix)
   const pyprojectRaw =
-    recommendations.length < 3 ? readTextFileSafely(join(repoRoot, 'pyproject.toml')) : null;
+    recommendations.length < 3 ? readTextFileSafely(join(targetDir, 'pyproject.toml')) : null;
   if (pyprojectRaw !== null) {
     const usesUv =
-      existsSync(join(repoRoot, 'uv.lock')) || /\[tool\.uv\b/i.test(pyprojectRaw);
-    const hasPytest =
-      /\bpytest\b/i.test(pyprojectRaw) ||
-      existsSync(join(repoRoot, 'pytest.ini')) ||
-      existsSync(join(repoRoot, 'tests')) ||
-      usesUv;
+      existsSync(join(targetDir, 'uv.lock')) || /\[tool\.uv\b/i.test(pyprojectRaw);
+    const hasPytest = /\bpytest\b/i.test(pyprojectRaw) || hasExplicitPytestConfig(targetDir);
     const hasRuff =
       /\bruff\b/i.test(pyprojectRaw) ||
-      existsSync(join(repoRoot, 'ruff.toml')) ||
-      existsSync(join(repoRoot, '.ruff.toml'));
+      existsSync(join(targetDir, 'ruff.toml')) ||
+      existsSync(join(targetDir, '.ruff.toml'));
 
     if (hasPytest) {
       pushUnique(usesUv ? 'uv run pytest' : 'pytest');
@@ -1199,8 +1208,8 @@ export function detectRecommendedVerifyCommands(repoRoot: string): string[] {
   // 4. Makefile static top-level target scan (never invokes `make`)
   if (recommendations.length < 3) {
     const makefileRaw =
-      readTextFileSafely(join(repoRoot, 'Makefile')) ??
-      readTextFileSafely(join(repoRoot, 'makefile'));
+      readTextFileSafely(join(targetDir, 'Makefile')) ??
+      readTextFileSafely(join(targetDir, 'makefile'));
     if (makefileRaw !== null) {
       const targets = new Set<string>();
       for (const line of makefileRaw.split(/\r?\n/)) {
@@ -1550,7 +1559,7 @@ export class GitManager {
     const repoRoot = resolve(topRes.stdout.trim());
     const defaultBranch = await this.detectDefaultBranch(repoRoot);
     const cfgInspection = inspectRepoWorkspaceConfig(repoRoot);
-    const recommendedVerifyCommands = detectRecommendedVerifyCommands(repoRoot);
+    const recommendedVerifyCommands = detectRecommendedVerifyCommands(resolved);
 
     return {
       valid: true,
@@ -2364,18 +2373,55 @@ export class GitManager {
     });
   }
 
+  private async resolveVerifyWorkingDirectory(
+    workspace: WorkspaceConfig,
+    task: Task,
+  ): Promise<string> {
+    const workspaceDir = resolve(workspace.repoPath);
+    if (!task.worktreePath || !existsSync(task.worktreePath)) {
+      return workspaceDir;
+    }
+
+    const worktreeDir = resolve(task.worktreePath);
+    const realWorktreeRoot = realpathOrResolve(worktreeDir);
+    const realWorkspaceDir = realpathOrResolve(workspaceDir);
+
+    if (existsSync(realWorkspaceDir)) {
+      const topRes = await this.git(realWorkspaceDir, ['rev-parse', '--show-toplevel']);
+      if (topRes.exitCode === 0 && topRes.stdout.trim()) {
+        const realRepoRoot = realpathOrResolve(topRes.stdout.trim());
+        const rel = relative(realRepoRoot, realWorkspaceDir);
+        if (rel && rel !== '.' && isInsideDirectory(realWorkspaceDir, realRepoRoot)) {
+          const candidate = resolve(worktreeDir, rel);
+          try {
+            const realCandidate = realpathSync.native(candidate);
+            if (
+              realCandidate !== realWorktreeRoot &&
+              isInsideDirectory(realCandidate, realWorktreeRoot) &&
+              statSync(realCandidate).isDirectory()
+            ) {
+              return realCandidate;
+            }
+          } catch {
+            // Fall back to worktree root when the mirrored subdirectory is absent.
+          }
+        }
+      }
+    }
+
+    return worktreeDir;
+  }
+
   /**
-   * Executes optional workspace `verifyCommands` inside the task's worktree with
+   * Executes optional workspace `verifyCommands` inside the task's worktree (or matching
+   * monorepo subdirectory when `workspace.repoPath` points beneath repo root) with
    * cross-platform process-tree timeout termination and binds the result to `headSha`.
    */
   async verifyTask(
     workspace: WorkspaceConfig,
     task: Task,
   ): Promise<{ result: VerifyRunResult; task: Task }> {
-    const cwd =
-      task.worktreePath && existsSync(task.worktreePath)
-        ? task.worktreePath
-        : resolve(workspace.repoPath);
+    const cwd = await this.resolveVerifyWorkingDirectory(workspace, task);
 
     if (!(await this.isGitRepo(cwd))) {
       throw new DaemonHttpError(400, 'NOT_A_GIT_REPO', `Directory is not a Git repository: ${cwd}`);
