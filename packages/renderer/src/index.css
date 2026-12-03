@@ -461,12 +461,34 @@ body,
   );
 }
 
+.mac-titlebar-header {
+  min-height: 42px;
+}
+
+@media (min-width: 48rem) {
+  .mac-titlebar-header {
+    height: 42px;
+    min-height: 42px;
+  }
+}
+
 .win-titlebar-header {
   min-height: 40px;
 }
 
 @media (min-width: 48rem) {
-  .win-titlebar-header {
+  .mac-titlebar-header {
+  min-height: 42px;
+}
+
+@media (min-width: 48rem) {
+  .mac-titlebar-header {
+    height: 42px;
+    min-height: 42px;
+  }
+}
+
+.win-titlebar-header {
     height: 40px;
     min-height: 40px;
   }

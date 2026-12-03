@@ -19,7 +19,7 @@ describe('Platform integrated titlebar options (macOS hiddenInset & Windows titl
     const macOpts = getWindowTitleBarOptions('darwin');
     expect(macOpts).toEqual({
       titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 14, y: 13 },
+      trafficLightPosition: { x: 16, y: 14 },
     });
     expect('trafficLightPosition' in macOpts && macOpts.trafficLightPosition).toEqual(
       MACOS_TRAFFIC_LIGHT_POSITION,

@@ -2,13 +2,13 @@ import type { TwentyFourHoursBridge } from '../vite-env';
 
 /**
  * Physical CSS pixels reserved on the left for macOS hiddenInset traffic lights
- * (`trafficLightPosition: { x: 14, y: 13 }`, 3×12px buttons ending at x=66px + 10px margin).
+ * (`trafficLightPosition: { x: 16, y: 14 }`, 3×12px buttons ending at x=68px + 8px margin).
  */
 export const MAC_TRAFFIC_LIGHT_SAFE_INSET_PX = 76;
 
 /**
  * Target horizontal start offset for TopBar content when the narrow collapsed rail
- * sits underneath the traffic lights (x=66px + 12px clearance).
+ * sits underneath the traffic lights (x=68px + 10px clearance).
  */
 export const MAC_COLLAPSED_TOPBAR_CLEARANCE_PX = 78;
 
@@ -35,11 +35,11 @@ export interface MacTitleBarLayout {
   isMacDesktop: boolean;
   /** Top bar blank space acts as a native macOS window drag region. */
   enableWindowDrag: boolean;
-  /** macOS traffic lights are embedded inside the 40px top bar (non-fullscreen). */
+  /** macOS traffic lights are embedded inside the 42px desktop titlebar strip (non-fullscreen). */
   hasTrafficLightInset: boolean;
-  /** Expanded SidebarRail reserves 76px on the left of its 40px header. */
+  /** Expanded SidebarRail reserves 76px on the left of its 42px header. */
   sidebarExpandedInset: boolean;
-  /** Collapsed narrow SidebarRail keeps its top 40px cell clear for traffic lights. */
+  /** Collapsed narrow SidebarRail keeps its top 42px cell clear for traffic lights. */
   sidebarCollapsedSpacer: boolean;
   /** TopBar adds left padding so content clears the rightmost traffic light when rail is collapsed. */
   topBarCollapsedInset: boolean;

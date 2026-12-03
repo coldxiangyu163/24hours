@@ -650,4 +650,16 @@ describe('sidebar workspace tree', () => {
     expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
     expect(item('workspace-option-alpha').querySelector('[class*="size-[18px]"]')?.textContent).toBe('A');
   });
+
+  it('aligns Workspaces header actions to the same right plumb line as sidebar-collapse-button with refined 18px BrandIcon', () => {
+    render();
+    expect(item('sidebar-brand-button').querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    expect(item('sidebar-collapse-button').className).toContain('size-6');
+    const newWsBtn = item('new-workspace-button');
+    const manageWsBtn = item('manage-workspaces-button');
+    expect(newWsBtn.className).toContain('size-6');
+    expect(manageWsBtn.className).toContain('size-6');
+    const sectionHeaderRow = manageWsBtn.parentElement?.parentElement;
+    expect(sectionHeaderRow?.className).toContain('pl-2 pr-0.5');
+  });
 });
