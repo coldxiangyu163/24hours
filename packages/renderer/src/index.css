@@ -296,10 +296,7 @@ body,
 
   [data-workspace-monogram],
   [data-testid^='workspace-ready-'],
-  [data-testid='sidebar-footer'] [data-testid='alerts-count'],
-  [data-testid='sidebar-footer'] [data-testid='patrols-count'],
-  [data-testid='sidebar-footer'] [data-testid='theme-toggle-swatch'],
-  [data-testid='sidebar-footer'] kbd {
+  [data-testid='sidebar-footer'] [data-testid='alerts-count'] {
     border: 1px solid ButtonText;
   }
 

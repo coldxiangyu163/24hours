@@ -75,9 +75,10 @@ describe('theme pickers', () => {
     click(setting('nord'));
 
     const trigger = button('[data-testid="theme-toggle"]');
-    expect(trigger.querySelector('svg')?.getAttribute('class')).toContain(
-      railCollapsed ? 'size-[15px]' : 'size-3',
-    );
+    expect(trigger.textContent).toBe('');
+    expect(document.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
+    expect(trigger.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
+    expect(trigger.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
     click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(trigger.getAttribute('aria-controls')).toBe(menu()?.id);
@@ -104,9 +105,16 @@ describe('theme pickers', () => {
   });
 
   it('keeps Tab and Shift+Tab inside the open mobile drawer after dismissing the theme menu', () => {
+    // 1. Healthy default local daemon (showDaemonStatus === false): theme-toggle is the last focusable button
+    useAppStore.setState({
+      daemonUrl: 'http://127.0.0.1:24042',
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+    });
     act(() => root.render(createElement(SidebarRail, { mobileOpen: true })));
     const trigger = button('[data-testid="theme-toggle"]');
     const first = button('aside button');
+    expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
     click(trigger);
     expect(document.activeElement).toBe(option('everforest-dark'));
 
@@ -115,6 +123,21 @@ describe('theme pickers', () => {
     expect(document.activeElement).toBe(first);
     expect(press(first, 'Tab', true).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(trigger);
+
+    // 2. Degraded/remote daemon (showDaemonStatus === true): daemon-status is the last focusable button after theme-toggle
+    act(() => useAppStore.setState({ wsStatus: 'reconnecting' }));
+    const daemonBtn = button('[data-testid="daemon-status"]');
+    click(trigger);
+    expect(document.activeElement).toBe(option('everforest-dark'));
+
+    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(false);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    act(() => daemonBtn.focus());
+    expect(press(daemonBtn, 'Tab').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+    expect(press(first, 'Tab', true).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(daemonBtn);
   });
 
   it('moves keyboard focus without applying a preset and returns focus on Escape', () => {
@@ -152,10 +175,11 @@ describe('theme pickers', () => {
     });
     act(() => root.render(createElement(SidebarRail)));
 
-    // Healthy default local daemon renders full-row label trigger (showDaemonStatus === false)
+    // Healthy default local daemon renders frameless icon-only trigger on Row 3 (showDaemonStatus === false)
     const initialTrigger = button('[data-testid="theme-toggle"]');
     expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
-    expect(initialTrigger.textContent).toContain('Everforest Dark');
+    expect(initialTrigger.textContent).toBe('');
+    expect(document.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
 
     // Open theme menu and move focus to another preset via ArrowDown
     click(initialTrigger);
@@ -171,7 +195,7 @@ describe('theme pickers', () => {
     expect(document.querySelector('[data-testid="daemon-status"]')).not.toBeNull();
     expect(button('[data-testid="theme-toggle"]')).toBe(initialTrigger);
     expect(initialTrigger.textContent).toBe('');
-    expect(initialTrigger.querySelector('[data-testid="theme-toggle-swatch"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
     expect(menu()).toBe(initialMenu);
     expect(document.activeElement).toBe(focusedOption);
 
@@ -179,7 +203,8 @@ describe('theme pickers', () => {
     act(() => useAppStore.setState({ wsStatus: 'connected' }));
     expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
     expect(button('[data-testid="theme-toggle"]')).toBe(initialTrigger);
-    expect(initialTrigger.textContent).toContain('Everforest Dark');
+    expect(initialTrigger.textContent).toBe('');
+    expect(document.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
     expect(menu()).toBe(initialMenu);
     expect(document.activeElement).toBe(focusedOption);
   });

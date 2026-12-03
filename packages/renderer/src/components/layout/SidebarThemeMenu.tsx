@@ -1,20 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { Check, ChevronsUpDown, Palette } from 'lucide-react';
+import { Check, Palette } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { getThemePreset, THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
+import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 
-const THEME_CAPSULE_CLASS =
-  'inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-[var(--text-primary)]/[0.04] px-1.5 shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors group-hover:bg-[var(--text-primary)]/[0.06]';
-
-export function SidebarThemeMenu({
-  collapsed = false,
-  showLabel = false,
-}: {
-  collapsed?: boolean;
-  showLabel?: boolean;
-}) {
+export function SidebarThemeMenu({ collapsed = false }: { collapsed?: boolean }) {
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
@@ -23,10 +14,7 @@ export function SidebarThemeMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const open = entryPreset !== null;
-  const activePresetName = t(`theme.preset.${themePreset}`);
-  const triggerLabel = t('theme.chooseCurrent', { name: activePresetName });
-  const { xtermTheme } = getThemePreset(themePreset);
-  const swatchColors = [xtermTheme.green, xtermTheme.yellow, xtermTheme.blue] as const;
+  const triggerLabel = t('theme.chooseCurrent', { name: t(`theme.preset.${themePreset}`) });
 
   useEffect(() => {
     const container = containerRef.current;
@@ -86,25 +74,15 @@ export function SidebarThemeMenu({
   };
 
   const triggerClasses = collapsed
-    ? `group focus-ring-inset flex h-11 w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:h-8 md:pointer-coarse:h-11 ${
-        open
-          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
-          : 'text-[var(--text-muted)]'
+    ? `focus-ring-inset flex h-[44px] w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)] md:h-[30px] md:pointer-coarse:h-[44px] ${
+        open ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
       }`
-    : showLabel
-      ? `group focus-ring-inset flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-xs font-medium transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:min-h-8 md:pointer-coarse:min-h-11 ${
-          open
-            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
-            : 'text-[var(--text-secondary)]'
-        }`
-      : `group focus-ring-inset inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md px-2 transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:min-h-8 md:pointer-coarse:min-h-11 ${
-          open
-            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]'
-            : 'text-[var(--text-muted)]'
-        }`;
+    : `focus-ring-inset flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)] md:min-h-[30px] md:min-w-[30px] md:pointer-coarse:min-h-[44px] md:pointer-coarse:min-w-[44px] ${
+        open ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+      }`;
 
   return (
-    <div ref={containerRef} className={collapsed || showLabel ? 'min-w-0 w-full' : 'shrink-0'}>
+    <div ref={containerRef} className={collapsed ? 'w-full' : 'shrink-0'}>
       <button
         ref={triggerRef}
         type="button"
@@ -124,41 +102,7 @@ export function SidebarThemeMenu({
         }}
         className={triggerClasses}
       >
-        {collapsed ? (
-          <Palette className="size-[15px]" strokeWidth={1.6} aria-hidden="true" />
-        ) : showLabel ? (
-          <>
-            <span className="flex min-w-0 items-center gap-2.5">
-              <Palette
-                className={`size-[15px] shrink-0 transition-colors ${
-                  open
-                    ? 'text-[var(--accent-fg)]'
-                    : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-                }`}
-                strokeWidth={1.6}
-                aria-hidden="true"
-              />
-              <span className="truncate">{activePresetName}</span>
-            </span>
-            <span aria-hidden="true" data-testid="theme-toggle-swatch" className={`${THEME_CAPSULE_CLASS} gap-1.5`}>
-              <span className="inline-flex items-center gap-[3px]">
-                {swatchColors.map((color, idx) => (
-                  <span
-                    key={idx}
-                    className="size-[5px] shrink-0 rounded-full"
-                    style={{ backgroundColor: color }}
-                  />
-                ))}
-              </span>
-              <ChevronsUpDown className="size-2.5 shrink-0 text-[var(--text-faint)]" strokeWidth={1.75} />
-            </span>
-          </>
-        ) : (
-          <span aria-hidden="true" data-testid="theme-toggle-swatch" className={`${THEME_CAPSULE_CLASS} gap-1`}>
-            <Palette className="size-3 shrink-0" strokeWidth={1.6} />
-            <span className="size-[5px] shrink-0 rounded-full bg-[var(--accent-fg)]" />
-          </span>
-        )}
+        <Palette className="size-[15px]" strokeWidth={1.6} aria-hidden="true" />
       </button>
       {open && (
         <div
