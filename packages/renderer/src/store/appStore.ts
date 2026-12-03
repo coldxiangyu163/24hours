@@ -432,6 +432,7 @@ export interface AppState {
   terminalRenderer: TerminalRendererMode;
   focusedPaneId: string | null;
   explicitPaneFocus: ExplicitPaneFocusSignal | null;
+  explicitPatrolsFocusSeq: number;
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
   newWorkspaceModalOpen: boolean;
@@ -710,6 +711,11 @@ function nextExplicitPaneFocus(
 ): ExplicitPaneFocusSignal {
   explicitPaneFocusSeq = Math.max(explicitPaneFocusSeq, prev?.seq ?? 0) + 1;
   return { paneId, seq: explicitPaneFocusSeq };
+}
+let explicitPatrolsFocusCounter = 0;
+function nextExplicitPatrolsFocusSeq(prev: number): number {
+  explicitPatrolsFocusCounter = Math.max(explicitPatrolsFocusCounter, prev) + 1;
+  return explicitPatrolsFocusCounter;
 }
 // Only the current selection has waiters. A new selection releases them before advancing the sequence.
 const selectionCommitWaiters = new Set<() => void>();
@@ -1509,6 +1515,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   terminalRenderer: resolveInitialTerminalRenderer(),
   focusedPaneId: null,
   explicitPaneFocus: null,
+  explicitPatrolsFocusSeq: 0,
   maximizedPaneId: null,
   selectedTaskId: null,
   newWorkspaceModalOpen: false,
@@ -2043,7 +2050,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
       if (target.view && VALID_NAV_VIEWS.has(target.view)) {
-        set({ activeView: target.view as NavViewId });
+        const nextView = target.view as NavViewId;
+        set((state) => ({
+          activeView: nextView,
+          ...(nextView === 'patrols'
+            ? { explicitPatrolsFocusSeq: nextExplicitPatrolsFocusSeq(state.explicitPatrolsFocusSeq) }
+            : {}),
+        }));
       }
     }),
 

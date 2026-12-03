@@ -456,6 +456,88 @@ describe('P2 keyboard focus & accessibility flows', () => {
       });
       expect(document.activeElement).toBe(byTestId('patrols-view'));
     });
+
+    // Dirty Settings draft -> click same-workspace patrol alert -> ConfirmDialog opens -> confirm discard -> focus lands on [data-testid="patrols-view"]
+    act(() => {
+      useAppStore.setState({
+        activeView: 'settings',
+        settingsTab: 'policy',
+        settingsGuardrailsDirty: true,
+        activeWorkspaceId: wsA.id,
+        activeWorkspace: wsA,
+        alerts: [localPatrolAlert],
+        workspaceSummaries: {
+          [wsB.id]: {
+            workspaceId: wsB.id,
+            panes: [makeRuntime(devB)],
+            tasks: [],
+            alerts: [remotePatrolAlert],
+            unackedAlertCount: 1,
+          },
+        },
+      });
+    });
+    const seqBeforeSameDiscard = useAppStore.getState().explicitPatrolsFocusSeq;
+    act(() => {
+      mobileNavToggle.click();
+    });
+    act(() => {
+      byTestId('alerts-button').click();
+    });
+    await act(async () => {
+      byTestId(`alert-open-patrols-${localPatrolAlert.id}`).click();
+    });
+    // Guard dialog blocks immediate jump and does not increment explicitPatrolsFocusSeq yet
+    expect(byTestId('confirm-dialog')).toBeTruthy();
+    expect(useAppStore.getState().activeView).toBe('settings');
+    expect(useAppStore.getState().explicitPatrolsFocusSeq).toBe(seqBeforeSameDiscard);
+
+    await act(async () => {
+      byTestId('confirm-dialog-confirm').click();
+    });
+    await vi.waitFor(() => {
+      expect(useAppStore.getState()).toMatchObject({
+        activeWorkspaceId: wsA.id,
+        activeView: 'patrols',
+        settingsGuardrailsDirty: false,
+      });
+      expect(useAppStore.getState().explicitPatrolsFocusSeq).toBeGreaterThan(seqBeforeSameDiscard);
+      expect(document.activeElement).toBe(byTestId('patrols-view'));
+    });
+
+    // Dirty Settings draft -> click cross-workspace patrol alert -> confirm discard -> async workspace switch completes and focus lands on [data-testid="patrols-view"]
+    act(() => {
+      useAppStore.setState({
+        activeView: 'settings',
+        settingsTab: 'policy',
+        settingsGuardrailsDirty: true,
+      });
+    });
+    const seqBeforeCrossDiscard = useAppStore.getState().explicitPatrolsFocusSeq;
+    act(() => {
+      mobileNavToggle.click();
+    });
+    act(() => {
+      byTestId('alerts-button').click();
+    });
+    await act(async () => {
+      byTestId(`alert-open-patrols-${remotePatrolAlert.id}`).click();
+    });
+    expect(byTestId('confirm-dialog')).toBeTruthy();
+    expect(useAppStore.getState().explicitPatrolsFocusSeq).toBe(seqBeforeCrossDiscard);
+
+    await act(async () => {
+      byTestId('confirm-dialog-confirm').click();
+    });
+    await vi.waitFor(() => {
+      expect(useAppStore.getState()).toMatchObject({
+        activeWorkspaceId: wsB.id,
+        activeView: 'patrols',
+        settingsGuardrailsDirty: false,
+      });
+      expect(useAppStore.getState().explicitPatrolsFocusSeq).toBeGreaterThan(seqBeforeCrossDiscard);
+      expect(document.activeElement).toBe(byTestId('patrols-view'));
+    });
   });
 
   it('2) CommandPalette implements ARIA combobox/listbox/option, polite zero-match live announcements, and IME Enter guard', async () => {

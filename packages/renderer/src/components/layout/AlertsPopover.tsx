@@ -8,11 +8,7 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { formatRelativeTime } from '../../utils/format';
-import {
-  getFocusableElements,
-  hasExternalBlockingModal,
-  useOverlayLayer,
-} from '../common/overlayStack';
+import { getFocusableElements, useOverlayLayer } from '../common/overlayStack';
 
 type AlertFilterMode = 'all' | 'unread';
 type AlertsCloseReason = 'dismiss' | 'navigate' | 'outside';
@@ -78,47 +74,6 @@ export function AlertsPopover() {
   const popoverRef = useRef<HTMLDivElement>(null);
   const closeReasonRef = useRef<AlertsCloseReason>('dismiss');
   const wasOpenRef = useRef(false);
-  const mountedRef = useRef(true);
-  const patrolsFocusSeqRef = useRef(0);
-  const patrolsFocusRafRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      patrolsFocusSeqRef.current += 1;
-      if (patrolsFocusRafRef.current !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(patrolsFocusRafRef.current);
-        patrolsFocusRafRef.current = null;
-      }
-    };
-  }, []);
-
-  const schedulePatrolsViewFocus = (targetWorkspaceId: string, focusSeq: number) => {
-    const applyFocus = () => {
-      if (!mountedRef.current || focusSeq !== patrolsFocusSeqRef.current) return;
-      const state = useAppStore.getState();
-      const activeWsId = state.activeWorkspace?.id ?? state.activeWorkspaceId;
-      if (state.activeView !== 'patrols' || activeWsId !== targetWorkspaceId) return;
-      if (hasExternalBlockingModal(null)) return;
-      const patrolsView = document.querySelector<HTMLElement>('[data-testid="patrols-view"]');
-      if (!patrolsView || !patrolsView.isConnected) return;
-      if (patrolsView.contains(document.activeElement)) return;
-      patrolsView.focus({ preventScroll: true });
-    };
-
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      if (patrolsFocusRafRef.current !== null) {
-        window.cancelAnimationFrame(patrolsFocusRafRef.current);
-      }
-      patrolsFocusRafRef.current = window.requestAnimationFrame(() => {
-        patrolsFocusRafRef.current = null;
-        applyFocus();
-      });
-    } else {
-      applyFocus();
-    }
-  };
 
   const closePopover = (reason: AlertsCloseReason) => {
     closeReasonRef.current = reason;
@@ -157,11 +112,6 @@ export function AlertsPopover() {
     if (open) {
       wasOpenRef.current = true;
       closeReasonRef.current = 'dismiss';
-      patrolsFocusSeqRef.current += 1;
-      if (patrolsFocusRafRef.current !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(patrolsFocusRafRef.current);
-        patrolsFocusRafRef.current = null;
-      }
       const popover = popoverRef.current;
       if (popover) {
         const focusables = getFocusableElements(popover);
@@ -380,22 +330,11 @@ export function AlertsPopover() {
                       data-testid={`alert-open-patrols-${alert.id}`}
                       onClick={() => {
                         closeReasonRef.current = 'navigate';
-                        const focusSeq = ++patrolsFocusSeqRef.current;
-                        const targetWorkspaceId = alert.workspaceId;
+                        void handleNotificationTarget({
+                          workspaceId: alert.workspaceId,
+                          view: 'patrols',
+                        });
                         setOpen(false);
-                        void Promise.resolve(
-                          handleNotificationTarget({
-                            workspaceId: targetWorkspaceId,
-                            view: 'patrols',
-                          }),
-                        ).then(
-                          () => {
-                            schedulePatrolsViewFocus(targetWorkspaceId, focusSeq);
-                          },
-                          () => {
-                            // ignore failed navigation
-                          },
-                        );
                       }}
                       className="focus-ring inline-flex items-center gap-1 rounded-xs text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:underline"
                     >
