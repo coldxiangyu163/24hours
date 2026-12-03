@@ -398,6 +398,105 @@ describe('workspace pane model overrides', () => {
     expect(field('workspace-form-error').textContent).toContain('Directory is not a valid Git repository.');
   });
 
+  it('ignores pending inspection when cancelled and never closes a newly reopened workspace modal', async () => {
+    const delayedCancel = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockReturnValueOnce(delayedCancel.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    await type('workspace-repo-input', '/repos/cancelled-mid-flight');
+    await act(async () => {
+      field('workspace-repo-input').closest('form')!.requestSubmit();
+      await Promise.resolve();
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    // Cancel closes the modal cleanly while inspectRepo is still pending, then reopen a fresh modal
+    await click('create-workspace-cancel');
+    expect(useAppStore.getState().newWorkspaceModalOpen).toBe(false);
+    await act(async () => {
+      useAppStore.setState({ newWorkspaceModalOpen: true });
+    });
+    expect(host.querySelector('[data-testid="new-workspace-modal"]')).not.toBeNull();
+
+    // Delayed completion from cancelled submission must NOT create a workspace or dismiss the new modal
+    await act(async () => {
+      delayedCancel.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedCancel.promise;
+      await Promise.resolve();
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(useAppStore.getState().newWorkspaceModalOpen).toBe(true);
+    expect(host.querySelector('[data-testid="new-workspace-modal"]')).not.toBeNull();
+  });
+
+  it('aborts in-flight submission when repoPath changes mid-probe and submits only the updated path', async () => {
+    const delayedOld = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const delayedNew = Promise.withResolvers<Awaited<ReturnType<AppState['inspectRepo']>>>();
+    const inspectRepo = vi
+      .fn<AppState['inspectRepo']>()
+      .mockReturnValueOnce(delayedOld.promise)
+      .mockReturnValueOnce(delayedNew.promise);
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+
+    await type('workspace-repo-input', '/repos/stale-path');
+    await act(async () => {
+      field('workspace-repo-input').closest('form')!.requestSubmit();
+      await Promise.resolve();
+    });
+
+    // Change path while old inspect is still pending and immediately submit the updated path
+    await type('workspace-repo-input', '/repos/fresh-path');
+    expect(field<HTMLButtonElement>('create-workspace-submit').disabled).toBe(false);
+    await act(async () => {
+      field('create-workspace-submit').click();
+      await Promise.resolve();
+    });
+    expect(inspectRepo).toHaveBeenCalledTimes(2);
+
+    // Resolve stale inspection first -> must NOT submit stale-path
+    await act(async () => {
+      delayedOld.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'legacy-main',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedOld.promise;
+      await Promise.resolve();
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    // Resolve fresh inspection -> submits only fresh-path with its detected branch
+    await act(async () => {
+      delayedNew.resolve({
+        valid: true,
+        exists: true,
+        isGitRepo: true,
+        defaultBranch: 'release',
+        hasRepoConfig: false,
+        repoConfigHasExecFields: false,
+      });
+      await delayedNew.promise;
+      await Promise.resolve();
+    });
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'fresh-path',
+      repoPath: '/repos/fresh-path',
+      defaultBranch: 'release',
+    }));
+  });
+
   it('submits independent model selections for duplicate review roles during onboarding', async () => {
     await mount(createElement(OnboardingEmptyState));
     await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);

@@ -182,6 +182,45 @@ function loadWorkspaceExpansion(): Record<string, boolean> {
   return {};
 }
 
+function isVisibleFocusable(el: HTMLElement, boundary: HTMLElement | null): boolean {
+  const isNarrowViewport =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia) &&
+    !window.matchMedia('(min-width: 48rem)').matches;
+
+  let node: HTMLElement | null = el;
+  while (node) {
+    if (
+      node.hasAttribute('hidden') ||
+      node.hasAttribute('inert') ||
+      node.getAttribute('aria-hidden') === 'true'
+    ) {
+      return false;
+    }
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        return false;
+      }
+    }
+    // In test environments without parsed Tailwind media queries, desktop-only `hidden md:*` buttons are not rendered via CSS.
+    if (isNarrowViewport && node.classList.contains('hidden')) {
+      const hasDesktopReveal = Array.from(node.classList).some((cls) =>
+        /^(md|lg|xl|2xl):(inline-flex|inline-block|inline|flex|block|grid)$/.test(cls),
+      );
+      const hasMobileReveal = Array.from(node.classList).some((cls) =>
+        /^sm:(inline-flex|inline-block|inline|flex|block|grid)$/.test(cls),
+      );
+      if (hasDesktopReveal && !hasMobileReveal) {
+        return false;
+      }
+    }
+    if (node === boundary) break;
+    node = node.parentElement;
+  }
+  return true;
+}
+
 function collectDrawerFocusables(
   drawer: HTMLElement | null,
   menu: HTMLElement | null,
@@ -192,10 +231,12 @@ function collectDrawerFocusables(
         drawer.querySelectorAll<HTMLElement>(
           'button:enabled:not([tabindex="-1"]), input:enabled:not([tabindex="-1"])',
         ),
-      )
+      ).filter((el) => isVisibleFocusable(el, drawer))
     : [];
   const menuItems = menu
-    ? Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled:not([tabindex="-1"])'))
+    ? Array.from(
+        menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled:not([tabindex="-1"])'),
+      ).filter((el) => isVisibleFocusable(el, menu))
     : [];
   if (menuItems.length === 0) return drawerItems;
   if (trigger) {

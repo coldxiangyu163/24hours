@@ -170,12 +170,23 @@ export function WorkspaceCreatorForm({
   } | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const inspectReqIdRef = useRef(0);
+  const submitEpochRef = useRef(0);
+  const latestRepoPathRef = useRef(repoPath);
+  latestRepoPathRef.current = repoPath;
   const inFlightInspectRef = useRef<{
     path: string;
     promise: Promise<InspectRepoResponse | null>;
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      submitEpochRef.current += 1;
+      inspectReqIdRef.current += 1;
+      inFlightInspectRef.current = null;
+    };
+  }, []);
 
   const runInspectRepo = useCallback(
     async (rawPath: string): Promise<InspectRepoResponse | null> => {
@@ -199,14 +210,18 @@ export function WorkspaceCreatorForm({
       const promise = (async (): Promise<InspectRepoResponse | null> => {
         try {
           const result = await inspectRepo(trimmed);
-          if (inspectReqIdRef.current !== reqId) return null;
+          if (inspectReqIdRef.current !== reqId || latestRepoPathRef.current.trim() !== trimmed) {
+            return null;
+          }
           setInspectedRepo({ path: trimmed, result });
           if (result.valid && result.defaultBranch && !branchManuallyEditedRef.current) {
             setDefaultBranch(result.defaultBranch);
           }
           return result;
         } catch (err) {
-          if (inspectReqIdRef.current !== reqId) return null;
+          if (inspectReqIdRef.current !== reqId || latestRepoPathRef.current.trim() !== trimmed) {
+            return null;
+          }
           setInspectedRepo(null);
           setInspectError(err instanceof Error ? err.message : String(err));
           return null;
@@ -262,7 +277,16 @@ export function WorkspaceCreatorForm({
   );
 
   const handleRepoPathChange = (nextPath: string) => {
+    submitEpochRef.current += 1;
+    latestRepoPathRef.current = nextPath;
     setRepoPath(nextPath);
+    setSubmitting(false);
+    setError(null);
+    if (inFlightInspectRef.current && inFlightInspectRef.current.path !== nextPath.trim()) {
+      inspectReqIdRef.current += 1;
+      inFlightInspectRef.current = null;
+      setInspecting(false);
+    }
     if (!nameManuallyEditedRef.current) {
       setName(inferWorkspaceNameFromPath(nextPath));
     }
@@ -271,6 +295,15 @@ export function WorkspaceCreatorForm({
     if (inspectedRepo && inspectedRepo.path !== nextPath.trim()) {
       setInspectedRepo(null);
     }
+  };
+
+  const handleCancel = () => {
+    submitEpochRef.current += 1;
+    inspectReqIdRef.current += 1;
+    inFlightInspectRef.current = null;
+    setInspecting(false);
+    setSubmitting(false);
+    onCancel?.();
   };
 
   const handleBrowse = async () => {
@@ -319,15 +352,17 @@ export function WorkspaceCreatorForm({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const epoch = ++submitEpochRef.current;
+    const submittedPath = trimmedRepoPath;
     setError(null);
     const resolvedName =
-      name.trim() || (!nameManuallyEditedRef.current ? inferWorkspaceNameFromPath(trimmedRepoPath) : '');
+      name.trim() || (!nameManuallyEditedRef.current ? inferWorkspaceNameFromPath(submittedPath) : '');
     if (!resolvedName) {
       setCustomizeOpen(true);
       setError(t('newWorkspace.errNameRequired'));
       return;
     }
-    if (!trimmedRepoPath) {
+    if (!submittedPath) {
       setError(t('newWorkspace.errRepoRequired'));
       return;
     }
@@ -338,7 +373,10 @@ export function WorkspaceCreatorForm({
 
     setSubmitting(true);
     try {
-      const inspection = currentInspection ?? (await runInspectRepo(trimmedRepoPath));
+      const inspection = currentInspection ?? (await runInspectRepo(submittedPath));
+      if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
+        return;
+      }
       if (inspection && !inspection.valid) {
         const invalidMsg =
           inspection.error ||
@@ -366,7 +404,7 @@ export function WorkspaceCreatorForm({
 
       await createWorkspace({
         name: resolvedName,
-        repoPath: trimmedRepoPath,
+        repoPath: submittedPath,
         defaultBranch: resolvedDefaultBranch,
         squadTemplateId: trustedRepoPanes ? undefined : selectedTemplate?.id,
         reviewMode: trustedRepoPanes ? undefined : selectedTemplate?.defaultReviewMode,
@@ -382,11 +420,18 @@ export function WorkspaceCreatorForm({
         autoStartPanes,
         trustRepoConfig: untrustedExec ? trustRepoConfig : undefined,
       });
+      if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
+        return;
+      }
       onSuccess?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (submitEpochRef.current === epoch && latestRepoPathRef.current.trim() === submittedPath) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setSubmitting(false);
+      if (submitEpochRef.current === epoch) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -879,7 +924,8 @@ export function WorkspaceCreatorForm({
         {onCancel && (
           <button
             type="button"
-            onClick={onCancel}
+            data-testid="create-workspace-cancel"
+            onClick={handleCancel}
             className="rounded-md border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
             {t('common.cancel')}

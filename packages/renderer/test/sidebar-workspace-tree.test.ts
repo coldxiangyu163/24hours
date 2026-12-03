@@ -576,5 +576,24 @@ describe('sidebar workspace tree', () => {
     click('sidebar-workspace-menu-trigger-alpha');
     await flushRaf();
     expect(document.activeElement).toBe(item('sidebar-workspace-menu-rename-alpha'));
+
+    // Tabbing from sidebar-brand-button skips hidden desktop collapse button (`hidden md:inline-flex`) and visits full loop
+    const brandBtn = item('sidebar-brand-button');
+    const collapseBtn = item('sidebar-collapse-button');
+    expect(collapseBtn.classList.contains('hidden')).toBe(true);
+    act(() => brandBtn.focus());
+    const visited: Element[] = [];
+    for (let step = 0; step < 30; step += 1) {
+      sendKey(document.activeElement!, 'Tab');
+      const active = document.activeElement!;
+      expect(active).not.toBe(collapseBtn);
+      if (visited.includes(active)) break;
+      visited.push(active);
+    }
+    expect(visited).toContain(item('mobile-nav-close'));
+    expect(visited).toContain(item('sidebar-workspace-menu-rename-alpha'));
+    expect(visited).toContain(item('sidebar-workspace-menu-policy-alpha'));
+    expect(visited).toContain(item('sidebar-workspace-menu-delete-alpha'));
+    expect(visited).toContain(brandBtn);
   });
 });
