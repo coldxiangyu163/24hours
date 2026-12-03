@@ -109,7 +109,7 @@ export interface EnvParseIssue {
   endOffset: number;
 }
 
-const VALID_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const INVALID_ENV_KEY_CHAR_PATTERN = /[\s\p{Cc}]/u;
 
 /**
  * Parses multiline `KEY=VALUE` environment variable input.
@@ -161,7 +161,7 @@ export function parseEnvText(input: string): {
             startOffset,
             endOffset,
           });
-        } else if (!VALID_ENV_KEY_PATTERN.test(key)) {
+        } else if (INVALID_ENV_KEY_CHAR_PATTERN.test(key)) {
           errors.push(`Line ${lineNum}: invalid environment variable name "${key}".`);
           issues.push({
             line: lineNum,

@@ -10,6 +10,7 @@ export type BatchDispatchTarget = 'advisor' | 'dev' | 'none';
 
 export interface BatchTaskRow {
   id: string;
+  clientRequestId: string;
   title: string;
   status: 'pending' | 'creating' | 'created' | 'failed';
   createdTask?: Task;
@@ -37,14 +38,24 @@ export function parseBatchTaskLines(rawText: string): string[] {
 
 let batchRowCounter = 0;
 
+function nextClientRequestId(): string {
+  batchRowCounter += 1;
+  const randomPart =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replace(/-/g, '')
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `batch_${randomPart}_${batchRowCounter}`;
+}
+
 export function createBatchTaskRows(lines: readonly string[]): BatchTaskRow[] {
   return lines
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .map((title) => {
-      batchRowCounter += 1;
+      const clientRequestId = nextClientRequestId();
       return {
         id: `batch-row-${batchRowCounter}`,
+        clientRequestId,
         title,
         status: 'pending',
       };
@@ -97,6 +108,18 @@ export function BatchTaskChecklistView({
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const runningRef = useRef(false);
+  const [committedDispatchTarget, setCommittedDispatchTarget] = useState<BatchDispatchTarget | null>(
+    null,
+  );
+  const committedDispatchTargetRef = useRef<BatchDispatchTarget | null>(null);
+
+  const hasAnyAttemptedRow = rows.some((row) => row.status !== 'pending');
+  useEffect(() => {
+    if (!hasAnyAttemptedRow && committedDispatchTargetRef.current !== null) {
+      committedDispatchTargetRef.current = null;
+      setCommittedDispatchTarget(null);
+    }
+  }, [hasAnyAttemptedRow]);
 
   const targetWorkspaceId = selectedWorkspaceId ?? activeWorkspace.id;
   const selectedWorkspace =
@@ -111,7 +134,7 @@ export function BatchTaskChecklistView({
       ? 'dev'
       : 'none';
 
-  const preferredDispatchTarget = dispatchTarget ?? defaultDispatchTarget;
+  const preferredDispatchTarget = committedDispatchTarget ?? dispatchTarget ?? defaultDispatchTarget;
   const effectiveDispatchTarget: BatchDispatchTarget =
     preferredDispatchTarget === 'advisor' && !advisorPane
       ? devPane ? 'dev' : 'none'
@@ -163,7 +186,13 @@ export function BatchTaskChecklistView({
   ) => {
     if (!selectedWorkspace || runningRef.current || !isSessionActive()) return;
     const submitWorkspaceId = selectedWorkspace.id;
-    const resolvedRoute = overrideRoute ?? effectiveDispatchTarget;
+    const resolvedRoute =
+      overrideRoute ?? committedDispatchTargetRef.current ?? effectiveDispatchTarget;
+    if (committedDispatchTargetRef.current === null) {
+      committedDispatchTargetRef.current = resolvedRoute;
+      setCommittedDispatchTarget(resolvedRoute);
+      onSelectDispatchTarget(resolvedRoute);
+    }
     const routeSpec = routes[resolvedRoute];
     const resolvedTargetPane = routeSpec.pane;
     const resolvedStatus = routeSpec.status;
@@ -213,6 +242,7 @@ export function BatchTaskChecklistView({
               priority,
               status: resolvedStatus,
               labels: [...labels],
+              clientRequestId: currentRow.clientRequestId,
               ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
             },
             submitWorkspaceId,
@@ -367,7 +397,7 @@ export function BatchTaskChecklistView({
               id="batch-task-dispatch-select"
               data-testid="batch-task-dispatch-select"
               value={effectiveDispatchTarget}
-              disabled={submitting}
+              disabled={submitting || committedDispatchTarget !== null}
               onChange={(e) => onSelectDispatchTarget(e.target.value as BatchDispatchTarget)}
               className="focus-ring mt-1 h-7 w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-65"
             >

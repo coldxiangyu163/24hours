@@ -315,7 +315,7 @@ function buildCorsHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hook-Token, X-Pane-Id',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hook-Token, X-Pane-Id, Idempotency-Key',
   };
   if (origin && origin.trim().length > 0 && originAllowed) {
     headers['Access-Control-Allow-Origin'] = origin.trim();
@@ -454,6 +454,54 @@ export async function startDaemonServer(
   const clients = new Set<WsClientState>();
   const resizeArbitrator = new PaneResizeArbitrator();
   let nextWsClientSeq = 0;
+
+  // Lightweight bounded in-memory idempotency cache for POST /api/workspaces/:id/tasks
+  // so client retries after a dropped response never create duplicate cards (no DB migration).
+  const TASK_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+  const TASK_IDEMPOTENCY_MAX_ENTRIES = 1_000;
+  const TASK_IDEMPOTENCY_KEY_MAX_LEN = 128;
+  const taskCreateIdempotencyCache = new Map<string, { taskId: string; expiresAt: number }>();
+
+  const pruneTaskIdempotencyCache = (now: number): void => {
+    for (const [cacheKey, entry] of taskCreateIdempotencyCache) {
+      if (entry.expiresAt <= now) {
+        taskCreateIdempotencyCache.delete(cacheKey);
+      }
+    }
+  };
+
+  const lookupIdempotentTask = (workspaceId: string, key: string): Task | null => {
+    const cacheKey = `${workspaceId}\0${key}`;
+    const entry = taskCreateIdempotencyCache.get(cacheKey);
+    if (!entry) return null;
+    const now = Date.now();
+    if (entry.expiresAt <= now) {
+      taskCreateIdempotencyCache.delete(cacheKey);
+      return null;
+    }
+    const existing = store.getTask(entry.taskId);
+    if (!existing || existing.workspaceId !== workspaceId) {
+      taskCreateIdempotencyCache.delete(cacheKey);
+      return null;
+    }
+    return existing;
+  };
+
+  const recordIdempotentTask = (workspaceId: string, key: string, taskId: string): void => {
+    const now = Date.now();
+    pruneTaskIdempotencyCache(now);
+    const cacheKey = `${workspaceId}\0${key}`;
+    taskCreateIdempotencyCache.delete(cacheKey);
+    while (taskCreateIdempotencyCache.size >= TASK_IDEMPOTENCY_MAX_ENTRIES) {
+      const oldestKey = taskCreateIdempotencyCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      taskCreateIdempotencyCache.delete(oldestKey);
+    }
+    taskCreateIdempotencyCache.set(cacheKey, {
+      taskId,
+      expiresAt: now + TASK_IDEMPOTENCY_TTL_MS,
+    });
+  };
 
   const broadcastWorkspace = (workspaceId: string, event: WsServerEvent): void => {
     for (const client of clients) {
@@ -1625,6 +1673,45 @@ export async function startDaemonServer(
               );
               return;
             }
+            const rawHeaderKey = req.headers['idempotency-key'];
+            const headerKeyStr = Array.isArray(rawHeaderKey) ? rawHeaderKey[0] : rawHeaderKey;
+            const trimmedHeaderKey = typeof headerKeyStr === 'string' ? headerKeyStr.trim() : undefined;
+            if (
+              headerKeyStr !== undefined &&
+              (!trimmedHeaderKey ||
+                trimmedHeaderKey.length > TASK_IDEMPOTENCY_KEY_MAX_LEN ||
+                /[\p{C}\s]/u.test(trimmedHeaderKey))
+            ) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                `Idempotency-Key header must be a non-empty token of at most ${TASK_IDEMPOTENCY_KEY_MAX_LEN} characters without whitespace.`,
+                undefined,
+                corsHeaders,
+              );
+              return;
+            }
+            const bodyKey = validated.data.clientRequestId?.trim();
+            if (trimmedHeaderKey && bodyKey && trimmedHeaderKey !== bodyKey) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                'Idempotency-Key header does not match clientRequestId.',
+                undefined,
+                corsHeaders,
+              );
+              return;
+            }
+            const idempotencyKey = trimmedHeaderKey || bodyKey;
+            if (idempotencyKey) {
+              const existingTask = lookupIdempotentTask(workspaceId, idempotencyKey);
+              if (existingTask) {
+                sendJson(res, 200, { task: existingTask }, corsHeaders);
+                return;
+              }
+            }
             const task = store.createTask(workspaceId, validated.data);
             if (!task) {
               sendError(
@@ -1636,6 +1723,9 @@ export async function startDaemonServer(
                 corsHeaders,
               );
               return;
+            }
+            if (idempotencyKey) {
+              recordIdempotentTask(workspaceId, idempotencyKey, task.id);
             }
             broadcastBoardUpdated(workspaceId, 'task_created', task);
             sendJson(res, 201, { task }, corsHeaders);
@@ -2516,6 +2606,7 @@ export async function startDaemonServer(
         }
       }
       clients.clear();
+      taskCreateIdempotencyCache.clear();
 
       await new Promise<void>((resolveClose) => {
         wss.close(() => {

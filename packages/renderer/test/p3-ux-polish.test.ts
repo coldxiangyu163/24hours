@@ -226,15 +226,17 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     }
   });
 
-  it('3) WorkspaceCommitsPanel shows loading branch state while delayed non-default branch request is in flight instead of mislabeling default branch', async () => {
+  it('3) WorkspaceCommitsPanel shows loading branch state while delayed initial, scope-switch, and manual refresh requests are in flight instead of showing stale/default branch', async () => {
     const headDeferred = Promise.withResolvers<WorkspaceGitCommitsResponse>();
     const defaultDeferred = Promise.withResolvers<WorkspaceGitCommitsResponse>();
-    const secondHeadDeferred = Promise.withResolvers<WorkspaceGitCommitsResponse>();
+    const manualRefreshDeferred = Promise.withResolvers<WorkspaceGitCommitsResponse>();
+    const failedRefreshDeferred = Promise.withResolvers<WorkspaceGitCommitsResponse>();
 
     vi.spyOn(apiClient, 'getWorkspaceGitCommits')
       .mockReturnValueOnce(headDeferred.promise)
       .mockReturnValueOnce(defaultDeferred.promise)
-      .mockReturnValueOnce(secondHeadDeferred.promise);
+      .mockReturnValueOnce(manualRefreshDeferred.promise)
+      .mockReturnValueOnce(failedRefreshDeferred.promise);
 
     useAppStore.setState({ locale: 'zh-CN' });
     await act(async () =>
@@ -252,6 +254,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     // While delayed HEAD request is in flight: explicit loading state shown, NEVER labeled 'main'
     expect(byId('commits-branch-loading').textContent).toContain('正在读取分支');
     expect(q('[data-testid="commits-branch-name"]')).toBeNull();
+    expect(q('[data-testid="commits-head-sha"]')).toBeNull();
     expect(byId('workspace-commits-context').textContent).not.toContain('main');
 
     // Resolve with non-default branch
@@ -273,9 +276,12 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
 
     expect(q('[data-testid="commits-branch-loading"]')).toBeNull();
     expect(byId('commits-branch-name').textContent).toBe('feat/non-default-branch');
+    expect(byId('commits-head-sha').textContent).toBe('abc1234');
 
-    // Switch to default branch, then back to HEAD -> loading state must not prematurely label default branch
+    // Switch to default branch ('main')
     await clickId('commits-scope-default');
+    expect(byId('commits-branch-loading').textContent).toContain('正在读取分支');
+    expect(q('[data-testid="commits-branch-name"]')).toBeNull();
     await act(async () => {
       defaultDeferred.resolve({
         workspaceId: 'ws-commits',
@@ -292,13 +298,47 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
       });
     });
     expect(byId('commits-branch-name').textContent).toBe('main');
+    expect(byId('commits-head-sha').textContent).toBe('def9876');
 
-    await clickId('commits-scope-head');
+    // Manual refresh in flight: MUST show commits-branch-loading and hide stale 'main' & old SHA!
+    await clickId('commits-refresh-btn');
     expect(byId('commits-branch-loading').textContent).toContain('正在读取分支');
     expect(q('[data-testid="commits-branch-name"]')).toBeNull();
+    expect(q('[data-testid="commits-head-sha"]')).toBeNull();
+    expect(byId('workspace-commits-context').textContent).not.toContain('main');
+    expect(byId('workspace-commits-context').textContent).not.toContain('def9876');
+
+    // Resolve refresh with switched branch & new SHA
+    await act(async () => {
+      manualRefreshDeferred.resolve({
+        workspaceId: 'ws-commits',
+        paneId: 'pane-dev',
+        cwd: '/tmp/repo',
+        branch: 'feat/after-refresh',
+        defaultBranch: 'main',
+        scope: 'default',
+        headSha: '9998887776665',
+        commits: [],
+        hasMore: false,
+        nextSkip: 0,
+        generatedAt: TS,
+      });
+    });
+    expect(q('[data-testid="commits-branch-loading"]')).toBeNull();
+    expect(byId('commits-branch-name').textContent).toBe('feat/after-refresh');
+    expect(byId('commits-head-sha').textContent).toBe('9998887');
+
+    // Failed manual refresh keeps fallback confirmed branch & SHA once request settles
+    await clickId('commits-refresh-btn');
+    expect(byId('commits-branch-loading').textContent).toContain('正在读取分支');
+    await act(async () => {
+      failedRefreshDeferred.reject(new Error('Network timeout'));
+    });
+    expect(byId('commits-branch-name').textContent).toBe('feat/after-refresh');
+    expect(byId('commits-head-sha').textContent).toBe('9998887');
   });
 
-  it('4) SquadSection displays localized line-numbered env validation errors in zh-CN & en, preserves all input, expands Advanced, and focuses the env textarea on the offending line', async () => {
+  it('4) SquadSection preserves legacy dotted/hyphenated env keys, displays localized line-numbered errors for invalid keys in zh-CN & en, preserves input, and focuses the env textarea on the offending line', async () => {
     const ws = makeWorkspace('ws-squad', 'SquadWS');
     const updatePane = vi.fn().mockResolvedValue(undefined);
     useAppStore.setState({
@@ -333,15 +373,31 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(byId('pane-form-env-error').textContent).toContain('第 2 行');
     expect(updatePane).not.toHaveBeenCalled();
 
-    // Also test invalid variable name on line 2 in English
+    // Invalid variable name with space on line 2 in English
     await act(async () => useAppStore.setState({ locale: 'en' }));
-    const badNameEnv = 'GOOD=ok\n123BAD=val\nTAIL=1';
+    const badNameEnv = 'GOOD=ok\nBAD KEY=val\nTAIL=1';
     await setControlValue(byId<HTMLTextAreaElement>('pane-form-env'), badNameEnv);
     await clickId('pane-form-submit');
     expect(byId('pane-form-env-error').textContent).toContain('Line 2');
-    expect(byId('pane-form-env-error').textContent).toContain('123BAD');
+    expect(byId('pane-form-env-error').textContent).toContain('BAD KEY');
     expect(byId<HTMLTextAreaElement>('pane-form-env').value).toBe(badNameEnv);
     expect(document.activeElement).toBe(byId('pane-form-env'));
+    expect(updatePane).not.toHaveBeenCalled();
+
+    // Legacy dotted / hyphenated process env keys (e.g. APP.LOG.LEVEL=debug) MUST remain accepted!
+    const legacyCompatibleEnv = 'APP.LOG.LEVEL=debug\nMY-FEATURE-FLAG=1\n';
+    await setControlValue(byId<HTMLTextAreaElement>('pane-form-env'), legacyCompatibleEnv);
+    await clickId('pane-form-submit');
+    expect(updatePane).toHaveBeenCalledTimes(1);
+    expect(updatePane).toHaveBeenCalledWith(
+      ws.panes[0]!.id,
+      expect.objectContaining({
+        env: {
+          'APP.LOG.LEVEL': 'debug',
+          'MY-FEATURE-FLAG': '1',
+        },
+      }),
+    );
   });
 
   it('5) Multi-line paste in BoardView quick-create & NewTaskModal shows checklist preview and retries only failed rows without duplicating succeeded cards', async () => {
@@ -441,6 +497,75 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     await clickId('batch-task-queue-only');
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(createTaskSpy).toHaveBeenCalledTimes(7);
+  });
+
+  it('5b) Batch queue-only failure retry strictly preserves none dispatch mode (inbox, zero handoff) and reuses stable per-row clientRequestId', async () => {
+    const devOnlyWs = makeWorkspace('ws-dev-only', 'DevOnly', [
+      makePane('ws-dev-only', 'ws-dev-only-dev', 'Dev', 'dev', 0, 'Main'),
+    ]);
+    const handoffTask = vi.fn().mockResolvedValue(true);
+
+    let seq = 0;
+    let failSecondOnce = true;
+    const createTaskSpy = vi
+      .spyOn(apiClient, 'createTask')
+      .mockImplementation(async (workspaceId, payload) => {
+        if (payload.title === 'Queue Item 2' && failSecondOnce) {
+          failSecondOnce = false;
+          throw new Error('Connection dropped after 201');
+        }
+        seq += 1;
+        return { task: makeTask(workspaceId, payload, `qtask-${seq}`, seq) };
+      });
+
+    useAppStore.setState({
+      locale: 'zh-CN',
+      activeWorkspaceId: devOnlyWs.id,
+      activeWorkspace: devOnlyWs,
+      workspaces: [devOnlyWs],
+      tasks: [],
+      handoffTask,
+    });
+
+    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+
+    const quickInput = byId<HTMLInputElement>('board-quick-create-input');
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        files: [],
+        getData: (type: string) =>
+          type === 'text/plain' ? 'Queue Item 1\nQueue Item 2\nQueue Item 3' : '',
+      },
+    });
+    await act(async () => {
+      quickInput.dispatchEvent(pasteEvent);
+    });
+
+    // Default dispatch dropdown is 'dev', but user explicitly clicks "Queue 3 only" ('none')
+    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('dev');
+    await clickId('batch-task-queue-only');
+
+    // Line 2 failed; dispatch dropdown MUST now reflect & lock on 'none' (Queue only)
+    expect(byId('batch-task-row-1').getAttribute('data-status')).toBe('failed');
+    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('none');
+    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').disabled).toBe(true);
+    expect(handoffTask).not.toHaveBeenCalled();
+
+    const firstAttemptLine2 = createTaskSpy.mock.calls[1]?.[1];
+    expect(firstAttemptLine2?.status).toBe('inbox');
+    expect(typeof firstAttemptLine2?.clientRequestId).toBe('string');
+    expect(firstAttemptLine2?.clientRequestId?.length).toBeGreaterThan(0);
+
+    // Retry failed item -> MUST stay 'inbox', reuse exact same clientRequestId, and NEVER handoff to Dev!
+    await clickId('batch-task-retry-failed');
+    expect(createTaskSpy).toHaveBeenCalledTimes(4);
+    const retryAttemptLine2 = createTaskSpy.mock.calls[3]?.[1];
+    expect(retryAttemptLine2?.title).toBe('Queue Item 2');
+    expect(retryAttemptLine2?.status).toBe('inbox');
+    expect(retryAttemptLine2?.clientRequestId).toBe(firstAttemptLine2?.clientRequestId);
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(q('[data-testid="batch-task-modal"]')).toBeNull();
   });
 
   it('6) PatrolsView inspector displays exact seconds + timezone and run history rows have distinct accessible names within the same minute', async () => {

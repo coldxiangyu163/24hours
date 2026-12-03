@@ -434,6 +434,9 @@ export class DaemonApiClient {
   createTask(workspaceId: string, payload: CreateTaskRequest): Promise<TaskResponse> {
     return this.request<TaskResponse>(API_ROUTES.tasks(workspaceId), {
       method: 'POST',
+      ...(payload.clientRequestId
+        ? { headers: { 'Idempotency-Key': payload.clientRequestId } }
+        : {}),
       body: JSON.stringify(payload),
     });
   }

@@ -592,8 +592,8 @@ function WorkspaceCommitsScope({
   };
 
   const resolvedBranch = commitsMeta?.branch || null;
-  const branchLoading = listLoading && !resolvedBranch;
-  const displayHeadSha = commitsMeta?.headSha ?? '';
+  const branchLoading = listLoading;
+  const displayHeadSha = listLoading ? '' : (commitsMeta?.headSha ?? '');
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
@@ -604,15 +604,7 @@ function WorkspaceCommitsScope({
       >
         <div className="flex min-w-[9.5rem] max-w-full flex-1 items-center gap-1.5 text-[var(--text-secondary)]">
           <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-          {resolvedBranch ? (
-            <span
-              data-testid="commits-branch-name"
-              title={resolvedBranch}
-              className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]"
-            >
-              {resolvedBranch}
-            </span>
-          ) : branchLoading ? (
+          {branchLoading ? (
             <span
               data-testid="commits-branch-loading"
               role="status"
@@ -620,6 +612,14 @@ function WorkspaceCommitsScope({
             >
               <Loader2 className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               <span className="truncate">{t('panes.commits.loadingBranch')}</span>
+            </span>
+          ) : resolvedBranch ? (
+            <span
+              data-testid="commits-branch-name"
+              title={resolvedBranch}
+              className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]"
+            >
+              {resolvedBranch}
             </span>
           ) : (
             <span

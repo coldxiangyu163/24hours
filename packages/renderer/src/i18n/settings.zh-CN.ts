@@ -438,7 +438,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.envError.emptyName':
     '第 {line} 行“=”前缺少变量名：请在等号前填写有效的环境变量名（例如 DEBUG=app:*）。',
   'settings.squad.envError.invalidName':
-    '第 {line} 行环境变量名“{name}”无效：变量名只能包含字母、数字或下划线，不能包含空格且不能以数字开头。',
+    '第 {line} 行环境变量名“{name}”无效：变量名不能包含空格或控制字符。',
   'settings.squad.fieldPrompt': '角色提示词',
   'settings.squad.fieldPromptPlaceholder':
     '留空将动态继承内置默认角色提示词；填写自定义内容则覆盖默认提示词...',

@@ -455,7 +455,7 @@ export const SETTINGS_EN = {
   'settings.squad.envError.emptyName':
     'Line {line}: variable name is empty before “=”. Enter a valid name before “=” (e.g. DEBUG=app:*).',
   'settings.squad.envError.invalidName':
-    'Line {line}: invalid environment variable name “{name}”. Use letters, digits, or underscores without spaces, and do not start with a digit.',
+    'Line {line}: invalid environment variable name “{name}”. Variable names cannot contain spaces or control characters.',
   'settings.squad.fieldPrompt': 'Natural-Language Role Prompt',
   'settings.squad.fieldPromptPlaceholder':
     'Leave blank to dynamically inherit the built-in default role prompt; enter text to override...',

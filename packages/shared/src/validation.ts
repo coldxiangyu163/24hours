@@ -82,6 +82,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const MAX_PANE_TAB_LENGTH = 64;
 const MAX_TASK_CONCLUSION_LENGTH = 500;
+const MAX_CLIENT_REQUEST_ID_LENGTH = 128;
 const MAX_TASK_ATTACHMENTS = 32;
 const MAX_ATTACHMENT_PATH_LENGTH = 4096;
 const MAX_ATTACHMENT_NAME_LENGTH = 512;
@@ -966,6 +967,20 @@ export function validateCreateTaskRequest(input: unknown): ValidationResult<Crea
   }
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
+  }
+  if (input.clientRequestId !== undefined) {
+    const rawKey = input.clientRequestId;
+    const trimmedKey = typeof rawKey === 'string' ? rawKey.trim() : '';
+    if (
+      typeof rawKey !== 'string' ||
+      trimmedKey.length === 0 ||
+      trimmedKey.length > MAX_CLIENT_REQUEST_ID_LENGTH ||
+      /[\p{C}\s]/u.test(trimmedKey)
+    ) {
+      errors.push(
+        `clientRequestId must be a non-empty token of at most ${MAX_CLIENT_REQUEST_ID_LENGTH} characters without whitespace.`,
+      );
+    }
   }
 
   if (errors.length > 0) return { ok: false, errors };
