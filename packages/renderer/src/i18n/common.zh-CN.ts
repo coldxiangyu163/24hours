@@ -69,6 +69,8 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   // CopyButton defaults
   'copyBtn.copy': '复制',
   'copyBtn.copied': '已复制',
+  'copyBtn.failed': '复制失败',
+  'copyBtn.failedHint': '剪贴板不可用，请手动选中完整内容复制。',
 
   // ModelCombobox
   'modelPicker.default': '使用适配器默认模型',

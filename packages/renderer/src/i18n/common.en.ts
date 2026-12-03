@@ -67,6 +67,8 @@ export const COMMON_EN = {
   // CopyButton defaults
   'copyBtn.copy': 'Copy',
   'copyBtn.copied': 'Copied',
+  'copyBtn.failed': 'Copy failed',
+  'copyBtn.failedHint': 'Clipboard unavailable. Select and copy the full text manually.',
 
   // ModelCombobox
   'modelPicker.default': 'Adapter default',

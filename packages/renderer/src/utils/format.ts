@@ -519,21 +519,44 @@ export function shortSha(sha?: string): string {
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
       await navigator.clipboard.writeText(text);
       return true;
+    } catch {
+      // Fall through to execCommand fallback
     }
-    const el = document.createElement('textarea');
-    el.value = text;
-    el.style.position = 'fixed';
-    el.style.opacity = '0';
-    document.body.appendChild(el);
+  }
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+  const active = document.activeElement as
+    | { focus?: (options?: FocusOptions) => void; isConnected?: boolean }
+    | null;
+  const previousActive = active && typeof active.focus === 'function' ? active : null;
+  const el = document.createElement('textarea');
+  el.value = text;
+  el.setAttribute('readonly', '');
+  el.setAttribute('aria-hidden', 'true');
+  el.style.position = 'fixed';
+  el.style.top = '-9999px';
+  el.style.left = '-9999px';
+  el.style.opacity = '0';
+  document.body.appendChild(el);
+  try {
+    el.focus({ preventScroll: true });
     el.select();
-    document.execCommand('copy');
-    document.body.removeChild(el);
-    return true;
+    return typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
   } catch {
     return false;
+  } finally {
+    document.body.removeChild(el);
+    if (
+      previousActive &&
+      previousActive.isConnected !== false &&
+      document.activeElement !== previousActive
+    ) {
+      previousActive.focus?.({ preventScroll: true });
+    }
   }
 }

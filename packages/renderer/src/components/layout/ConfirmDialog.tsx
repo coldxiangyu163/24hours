@@ -7,6 +7,7 @@ export interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description: string;
+  error?: string | null;
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
@@ -20,6 +21,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  error,
   confirmLabel,
   cancelLabel,
   destructive = true,
@@ -87,6 +89,16 @@ export function ConfirmDialog({
       >
         {description}
       </p>
+
+      {error && (
+        <div
+          data-testid="confirm-dialog-error"
+          role="alert"
+          className="mt-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed [overflow-wrap:anywhere] text-rose-700 dark:text-rose-300"
+        >
+          {error}
+        </div>
+      )}
 
       <div className="mt-5 flex items-center justify-end gap-2">
         <button
