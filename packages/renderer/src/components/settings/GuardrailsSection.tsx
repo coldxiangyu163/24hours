@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AlertTriangle, ChevronRight, Info, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
@@ -18,6 +18,7 @@ import {
   type AgentLanguage,
   type MergeAuthority,
   type ReviewMode,
+  type UpdateWorkspaceRequest,
   type VerifyCommandConfig,
   type WorkspaceConfig,
 } from '@24hours/shared';
@@ -26,6 +27,7 @@ import { useAppStore } from '../../store/appStore';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 
 const INPUT_CLASS =
   'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20';
@@ -80,77 +82,116 @@ function parseStrictIntegerInput(raw: string): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+interface PolicyValues {
+  name: string;
+  defaultBranch: string;
+  worktreeEnabled: boolean;
+  worktreeLinkPathsText: string;
+  worktreeSetupCommand: string;
+  shortTmpDirEnabled: boolean;
+  blockGitPush: boolean;
+  worktreeBaseDir: string;
+  maxReviewRounds: string;
+  reviewMode: ReviewMode;
+  mergeAuthority: MergeAuthority;
+  agentLanguage: AgentLanguage;
+  draftWaitSeconds: string;
+  stallTimeoutMinutes: string;
+  autoStartPanes: boolean;
+  advisorWatchdogEnabled: boolean;
+  advisorWatchdogIntervalText: string;
+  advisorWatchdogCooldownText: string;
+}
+
+function policyValues(ws: WorkspaceConfig): PolicyValues {
+  return {
+    name: ws.name,
+    defaultBranch: ws.defaultBranch,
+    worktreeEnabled: ws.worktreeEnabled,
+    worktreeLinkPathsText: (ws.worktreeLinkPaths ?? []).join('\n'),
+    worktreeSetupCommand: ws.worktreeSetupCommand ?? '',
+    shortTmpDirEnabled: ws.shortTmpDirEnabled ?? true,
+    blockGitPush: ws.blockGitPush ?? true,
+    worktreeBaseDir: ws.worktreeBaseDir ?? '',
+    maxReviewRounds: String(ws.maxReviewRounds),
+    reviewMode: ws.reviewMode ?? DEFAULT_REVIEW_MODE,
+    mergeAuthority: ws.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
+    agentLanguage: ws.agentLanguage ?? DEFAULT_AGENT_LANGUAGE,
+    draftWaitSeconds: String(Math.round(ws.draftWaitMs / 1000)),
+    stallTimeoutMinutes: String(formatInitialStallMinutes(ws.stallTimeoutMs)),
+    autoStartPanes: ws.autoStartPanes,
+    advisorWatchdogEnabled: ws.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED,
+    advisorWatchdogIntervalText: String(ws.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS),
+    advisorWatchdogCooldownText: String(ws.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS),
+  };
+}
+
 export function GuardrailsSection() {
+  const workspace = useAppStore((s) => s.activeWorkspace);
+  return workspace ? <WorkspacePolicy key={workspace.id} activeWorkspace={workspace} /> : null;
+}
+
+function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig }) {
   const { t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const inspectRepo = useAppStore((s) => s.inspectRepo);
   const updateWorkspace = useAppStore((s) => s.updateWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
-  const setSettingsGuardrailsDirty = useAppStore((s) => s.setSettingsGuardrailsDirty);
-  const guardrailsDiscardSeq = useAppStore((s) => s.guardrailsDiscardSeq);
+  const saved = useMemo(() => policyValues(activeWorkspace), [activeWorkspace]);
+  // Untouched fields follow incoming workspace updates, even while another field is being edited.
+  const [draft, setDraft] = useState<Partial<PolicyValues>>({});
+  const [verifyDraft, setVerifyDraft] = useState<{ baseline: VerifyCommandConfig[]; steps: VerifyCommandConfig[] } | null>(null);
+  const savedChecks = activeWorkspace.verifyCommands;
+  const verifyCommands = verifyDraft?.steps ?? savedChecks;
+  const checksChanged = verifyDraft !== null && !areVerifyCommandsEqual(verifyCommands, savedChecks);
+  const checksConflict = checksChanged && !areVerifyCommandsEqual(verifyDraft.baseline, savedChecks);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const {
+    name, defaultBranch, worktreeEnabled, worktreeLinkPathsText, worktreeSetupCommand,
+    shortTmpDirEnabled, blockGitPush, worktreeBaseDir, maxReviewRounds, reviewMode,
+    mergeAuthority, agentLanguage, draftWaitSeconds, stallTimeoutMinutes, autoStartPanes, advisorWatchdogEnabled,
+    advisorWatchdogIntervalText, advisorWatchdogCooldownText,
+  } = { ...saved, ...draft };
 
-  const [name, setName] = useState(() => activeWorkspace?.name ?? '');
-  const [defaultBranch, setDefaultBranch] = useState(() => activeWorkspace?.defaultBranch ?? 'main');
-  const [worktreeEnabled, setWorktreeEnabled] = useState(
-    () => activeWorkspace?.worktreeEnabled ?? true,
-  );
-  const [worktreeLinkPathsText, setWorktreeLinkPathsText] = useState(
-    () => (activeWorkspace?.worktreeLinkPaths ?? []).join('\n'),
-  );
-  const [worktreeSetupCommand, setWorktreeSetupCommand] = useState(
-    () => activeWorkspace?.worktreeSetupCommand ?? '',
-  );
-  const [worktreeSetupCommandDirty, setWorktreeSetupCommandDirty] = useState(false);
-  const [shortTmpDirEnabled, setShortTmpDirEnabled] = useState(
-    () => activeWorkspace?.shortTmpDirEnabled ?? true,
-  );
-  const [blockGitPush, setBlockGitPush] = useState(
-    () => activeWorkspace?.blockGitPush ?? true,
-  );
-  const [blockGitPushDirty, setBlockGitPushDirty] = useState(false);
-  const [worktreeBaseDir, setWorktreeBaseDir] = useState(
-    () => activeWorkspace?.worktreeBaseDir ?? '',
-  );
-  const [maxReviewRounds, setMaxReviewRounds] = useState(
-    () => activeWorkspace?.maxReviewRounds ?? 2,
-  );
-  const [reviewMode, setReviewMode] = useState<ReviewMode>(
-    () => activeWorkspace?.reviewMode ?? DEFAULT_REVIEW_MODE,
-  );
-  const [mergeAuthority, setMergeAuthority] = useState<MergeAuthority>(
-    () => activeWorkspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
-  );
-  const [agentLanguage, setAgentLanguage] = useState<AgentLanguage>(
-    () => activeWorkspace?.agentLanguage ?? DEFAULT_AGENT_LANGUAGE,
-  );
-  const [draftWaitSeconds, setDraftWaitSeconds] = useState(() =>
-    activeWorkspace ? Math.round(activeWorkspace.draftWaitMs / 1000) : 15,
-  );
-  const [stallTimeoutMinutes, setStallTimeoutMinutes] = useState(() =>
-    activeWorkspace ? formatInitialStallMinutes(activeWorkspace.stallTimeoutMs) : 10,
-  );
-  const [stallTimeoutDirty, setStallTimeoutDirty] = useState(false);
-  const [autoStartPanes, setAutoStartPanes] = useState(
-    () => activeWorkspace?.autoStartPanes ?? true,
-  );
-  const [advisorWatchdogEnabled, setAdvisorWatchdogEnabled] = useState(
-    () => activeWorkspace?.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED,
-  );
-  const [advisorWatchdogIntervalText, setAdvisorWatchdogIntervalText] = useState(() =>
-    String(
-      activeWorkspace?.advisorWatchdogIntervalSeconds ??
-        DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
-    ),
-  );
-  const [advisorWatchdogCooldownText, setAdvisorWatchdogCooldownText] = useState(() =>
-    String(
-      activeWorkspace?.advisorWatchdogCooldownSeconds ??
-        DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
-    ),
-  );
-  const [verifyCommands, setVerifyCommands] = useState<VerifyCommandConfig[]>(
-    () => activeWorkspace?.verifyCommands.map((v) => ({ ...v })) ?? [],
-  );
+  useEffect(() => {
+    setDraft((previous) => {
+      let remaining = previous;
+      for (const key of Object.keys(previous) as (keyof PolicyValues)[]) {
+        if (previous[key] !== saved[key]) continue;
+        if (remaining === previous) remaining = { ...previous };
+        delete remaining[key];
+      }
+      return remaining;
+    });
+  }, [saved]);
+
+  useEffect(() => {
+    if (verifyDraft && !checksChanged) setVerifyDraft(null);
+  }, [verifyDraft, checksChanged]);
+
+  function setField<K extends keyof PolicyValues>(key: K, value: PolicyValues[K]) {
+    setSaveError(null);
+    setDraft((previous) => {
+      if (value !== saved[key]) return { ...previous, [key]: value };
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function editChecks(steps: VerifyCommandConfig[]) {
+    setSaveError(null);
+    setVerifyDraft(areVerifyCommandsEqual(steps, savedChecks) ? null : {
+      baseline: verifyDraft?.baseline ?? savedChecks,
+      steps,
+    });
+  }
+
+  function resetDraft() {
+    setDraft({});
+    setVerifyDraft(null);
+    setSaveError(null);
+  }
+
   const [saving, setSaving] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [recommendedVerifyCommands, setRecommendedVerifyCommands] = useState<string[]>([]);
@@ -158,40 +199,7 @@ export function GuardrailsSection() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
 
-  const syncFromWorkspace = useCallback((ws: WorkspaceConfig) => {
-    setName(ws.name);
-    setDefaultBranch(ws.defaultBranch);
-    setWorktreeEnabled(ws.worktreeEnabled);
-    setWorktreeLinkPathsText((ws.worktreeLinkPaths ?? []).join('\n'));
-    setWorktreeSetupCommand(ws.worktreeSetupCommand ?? '');
-    setWorktreeSetupCommandDirty(false);
-    setShortTmpDirEnabled(ws.shortTmpDirEnabled ?? true);
-    setBlockGitPush(ws.blockGitPush ?? true);
-    setBlockGitPushDirty(false);
-    setWorktreeBaseDir(ws.worktreeBaseDir ?? '');
-    setMaxReviewRounds(ws.maxReviewRounds);
-    setReviewMode(ws.reviewMode ?? DEFAULT_REVIEW_MODE);
-    setMergeAuthority(ws.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY);
-    setAgentLanguage(ws.agentLanguage ?? DEFAULT_AGENT_LANGUAGE);
-    setDraftWaitSeconds(Math.round(ws.draftWaitMs / 1000));
-    setStallTimeoutMinutes(formatInitialStallMinutes(ws.stallTimeoutMs));
-    setStallTimeoutDirty(false);
-    setAutoStartPanes(ws.autoStartPanes);
-    setAdvisorWatchdogEnabled(ws.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED);
-    setAdvisorWatchdogIntervalText(
-      String(ws.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS),
-    );
-    setAdvisorWatchdogCooldownText(
-      String(ws.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS),
-    );
-    setVerifyCommands(ws.verifyCommands.map((v) => ({ ...v })));
-    setDeleteDialogOpen(false);
-  }, []);
-
-  useEffect(() => {
-    if (!activeWorkspace) return;
-    syncFromWorkspace(activeWorkspace);
-  }, [activeWorkspace, guardrailsDiscardSeq, syncFromWorkspace]);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     const repoPath = activeWorkspace?.repoPath?.trim();
@@ -240,15 +248,24 @@ export function GuardrailsSection() {
     isValidAdvisorWatchdogCooldownSeconds(parsedAdvisorWatchdogCooldown);
 
   const setupCommandTooLong = worktreeSetupCommand.length > MAX_WORKTREE_SETUP_COMMAND_LENGTH;
-  const hasValidationErrors =
+  const rounds = parseStrictIntegerInput(maxReviewRounds);
+  const draftWait = parseStrictIntegerInput(draftWaitSeconds);
+  const stallMinutes = Number(stallTimeoutMinutes);
+  const roundsInvalid = draft.maxReviewRounds !== undefined && (rounds === null || rounds < 1 || rounds > 10);
+  const waitInvalid = draft.draftWaitSeconds !== undefined && (draftWait === null || draftWait > 300);
+  const stallInvalid = draft.stallTimeoutMinutes !== undefined &&
+    (!stallTimeoutMinutes.trim() || !Number.isFinite(stallMinutes) || stallMinutes < 0 || stallMinutes > 180);
+  const advancedInvalid = roundsInvalid || waitInvalid || stallInvalid ||
     (worktreeEnabled && (!linkPathsValidation.ok || setupCommandTooLong)) ||
     (advisorWatchdogEnabled && (!advisorWatchdogIntervalValid || !advisorWatchdogCooldownValid));
+  const hasValidationErrors = advancedInvalid || checksConflict || !name.trim() || !defaultBranch.trim() ||
+    verifyCommands.some((step) => !step.name.trim() || !step.command.trim());
 
   useEffect(() => {
-    if (hasValidationErrors) {
+    if (advancedInvalid) {
       setAdvancedOpen(true);
     }
-  }, [hasValidationErrors]);
+  }, [advancedInvalid]);
 
   const existingCommandSet = useMemo(
     () => new Set(verifyCommands.map((v) => v.command.trim()).filter(Boolean)),
@@ -259,95 +276,46 @@ export function GuardrailsSection() {
     [recommendedVerifyCommands, existingCommandSet],
   );
 
-  const isDirty = useMemo(() => {
-    if (!activeWorkspace) return false;
-    const initialDraftWaitSeconds = Math.round(activeWorkspace.draftWaitMs / 1000);
-    const initialStallMinutes = formatInitialStallMinutes(activeWorkspace.stallTimeoutMs);
-    const initialReviewMode = activeWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE;
-    const initialMergeAuthority = activeWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
-    const initialAgentLanguage = activeWorkspace.agentLanguage ?? DEFAULT_AGENT_LANGUAGE;
-    const initialBlockGitPush = activeWorkspace.blockGitPush ?? true;
-    const initialShortTmpDir = activeWorkspace.shortTmpDirEnabled ?? true;
-    const initialLinkPaths = activeWorkspace.worktreeLinkPaths ?? [];
-    const initialSetupCommand = activeWorkspace.worktreeSetupCommand ?? '';
-    const initialAdvisorWatchdogEnabled =
-      activeWorkspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
-    const initialAdvisorWatchdogInterval =
-      activeWorkspace.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
-    const initialAdvisorWatchdogCooldown =
-      activeWorkspace.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
-
-    const linkPathsChanged =
-      !linkPathsValidation.ok ||
-      !areStringArraysEqual(linkPathsValidation.data, initialLinkPaths);
-    const advisorWatchdogIntervalChanged =
-      advisorWatchdogEnabled &&
-      (!advisorWatchdogIntervalValid ||
-        parsedAdvisorWatchdogInterval !== initialAdvisorWatchdogInterval);
-    const advisorWatchdogCooldownChanged =
-      advisorWatchdogEnabled &&
-      (!advisorWatchdogCooldownValid ||
-        parsedAdvisorWatchdogCooldown !== initialAdvisorWatchdogCooldown);
-
-    return (
-      name !== activeWorkspace.name ||
-      defaultBranch !== activeWorkspace.defaultBranch ||
-      worktreeEnabled !== activeWorkspace.worktreeEnabled ||
-      linkPathsChanged ||
-      (worktreeSetupCommandDirty && worktreeSetupCommand.trim() !== initialSetupCommand) ||
-      shortTmpDirEnabled !== initialShortTmpDir ||
-      blockGitPush !== initialBlockGitPush ||
-      worktreeBaseDir !== (activeWorkspace.worktreeBaseDir ?? '') ||
-      autoStartPanes !== activeWorkspace.autoStartPanes ||
-      advisorWatchdogEnabled !== initialAdvisorWatchdogEnabled ||
-      advisorWatchdogIntervalChanged ||
-      advisorWatchdogCooldownChanged ||
-      reviewMode !== initialReviewMode ||
-      mergeAuthority !== initialMergeAuthority ||
-      agentLanguage !== initialAgentLanguage ||
-      maxReviewRounds !== activeWorkspace.maxReviewRounds ||
-      draftWaitSeconds !== initialDraftWaitSeconds ||
-      (stallTimeoutDirty && stallTimeoutMinutes !== initialStallMinutes) ||
-      !areVerifyCommandsEqual(verifyCommands, activeWorkspace.verifyCommands)
-    );
-  }, [
-    activeWorkspace,
-    name,
-    defaultBranch,
-    worktreeEnabled,
-    linkPathsValidation,
-    worktreeSetupCommandDirty,
-    worktreeSetupCommand,
-    shortTmpDirEnabled,
-    blockGitPush,
-    worktreeBaseDir,
-    autoStartPanes,
-    advisorWatchdogEnabled,
-    advisorWatchdogIntervalValid,
-    parsedAdvisorWatchdogInterval,
-    advisorWatchdogCooldownValid,
-    parsedAdvisorWatchdogCooldown,
-    reviewMode,
-    mergeAuthority,
-    agentLanguage,
-    maxReviewRounds,
-    draftWaitSeconds,
-    stallTimeoutDirty,
-    stallTimeoutMinutes,
-    verifyCommands,
-  ]);
-
-  useEffect(() => {
-    setSettingsGuardrailsDirty(isDirty);
-  }, [isDirty, setSettingsGuardrailsDirty]);
-
-  useEffect(() => {
-    return () => {
-      setSettingsGuardrailsDirty(false);
-    };
-  }, [setSettingsGuardrailsDirty]);
-
-  if (!activeWorkspace) return null;
+  const patch: UpdateWorkspaceRequest = {};
+  if (draft.name !== undefined && name.trim() !== saved.name) patch.name = name.trim();
+  if (draft.defaultBranch !== undefined && defaultBranch.trim() !== saved.defaultBranch) patch.defaultBranch = defaultBranch.trim();
+  if (worktreeEnabled !== saved.worktreeEnabled) patch.worktreeEnabled = worktreeEnabled;
+  if (worktreeEnabled && draft.worktreeLinkPathsText !== undefined && linkPathsValidation.ok &&
+      !areStringArraysEqual(linkPathsValidation.data, activeWorkspace.worktreeLinkPaths ?? [])) {
+    patch.worktreeLinkPaths = linkPathsValidation.data;
+  }
+  if (worktreeEnabled && draft.worktreeSetupCommand !== undefined && worktreeSetupCommand.trim() !== saved.worktreeSetupCommand) {
+    patch.worktreeSetupCommand = worktreeSetupCommand.trim() || null;
+  }
+  if (worktreeEnabled && draft.worktreeBaseDir !== undefined && worktreeBaseDir.trim() !== saved.worktreeBaseDir) {
+    patch.worktreeBaseDir = worktreeBaseDir.trim() || null;
+  }
+  if (shortTmpDirEnabled !== saved.shortTmpDirEnabled) patch.shortTmpDirEnabled = shortTmpDirEnabled;
+  if (blockGitPush !== saved.blockGitPush) patch.blockGitPush = blockGitPush;
+  if (reviewMode !== saved.reviewMode) patch.reviewMode = reviewMode;
+  if (mergeAuthority !== saved.mergeAuthority) patch.mergeAuthority = mergeAuthority;
+  if (agentLanguage !== saved.agentLanguage) patch.agentLanguage = agentLanguage;
+  if (rounds !== null && rounds !== activeWorkspace.maxReviewRounds) patch.maxReviewRounds = rounds;
+  if (draft.draftWaitSeconds !== undefined && draftWait !== null && draftWait !== Number(saved.draftWaitSeconds)) {
+    patch.draftWaitMs = draftWait * 1000;
+  }
+  if (draft.stallTimeoutMinutes !== undefined && stallMinutes !== Number(saved.stallTimeoutMinutes)) {
+    patch.stallTimeoutMs = stallMinutes > 0 ? Math.max(1_000, Math.round(stallMinutes * 60_000)) : 0;
+  }
+  if (autoStartPanes !== saved.autoStartPanes) patch.autoStartPanes = autoStartPanes;
+  const watchdogChanged = advisorWatchdogEnabled !== saved.advisorWatchdogEnabled;
+  if (watchdogChanged) patch.advisorWatchdogEnabled = advisorWatchdogEnabled;
+  if (advisorWatchdogEnabled && parsedAdvisorWatchdogInterval !== null &&
+      (watchdogChanged || parsedAdvisorWatchdogInterval !== Number(saved.advisorWatchdogIntervalText))) {
+    patch.advisorWatchdogIntervalSeconds = parsedAdvisorWatchdogInterval;
+  }
+  if (advisorWatchdogEnabled && parsedAdvisorWatchdogCooldown !== null &&
+      (watchdogChanged || parsedAdvisorWatchdogCooldown !== Number(saved.advisorWatchdogCooldownText))) {
+    patch.advisorWatchdogCooldownSeconds = parsedAdvisorWatchdogCooldown;
+  }
+  if (checksChanged) patch.verifyCommands = verifyCommands;
+  const isDirty = Object.keys(patch).length > 0 || (hasValidationErrors && Object.keys(draft).length > 0);
+  useSettingsDraftGuard(isDirty && !saving, resetDraft);
 
   const reviewModeShortMap: Record<ReviewMode, string> = {
     single: t('settings.policy.reviewModeShort.single'),
@@ -371,7 +339,7 @@ export function GuardrailsSection() {
     reviewModeShortMap[reviewMode],
     t('settings.policy.summaryRounds', { count: maxReviewRounds }),
     t('settings.policy.summaryShield', { seconds: draftWaitSeconds }),
-    stallTimeoutMinutes <= 0
+    Number(stallTimeoutMinutes) <= 0
       ? t('settings.policy.summaryWatchdogOff')
       : t('settings.policy.summaryWatchdog', { minutes: stallTimeoutMinutes }),
     !blockGitPush ? t('settings.policy.summaryPushUnblocked') : undefined,
@@ -381,17 +349,17 @@ export function GuardrailsSection() {
 
   const enableRecommendedVerifyCommands = () => {
     if (missingRecommendedCommands.length === 0) return;
-    setVerifyCommands((prev) => [
-      ...prev,
-      ...toVerifyCommandConfigs(missingRecommendedCommands, prev),
+    editChecks([
+      ...verifyCommands,
+      ...toVerifyCommandConfigs(missingRecommendedCommands, verifyCommands),
     ]);
   };
 
   const addVerifyCommand = () => {
-    setVerifyCommands((prev) => [
-      ...prev,
+    editChecks([
+      ...verifyCommands,
       {
-        id: `verify-${Date.now()}-${prev.length + 1}`,
+        id: `verify-${Date.now()}-${verifyCommands.length + 1}`,
         name: t('settings.policy.verifyDefaultName'),
         command: 'pnpm test',
         timeoutMs: 120_000,
@@ -401,81 +369,36 @@ export function GuardrailsSection() {
   };
 
   const updateVerifyRow = (idx: number, patch: Partial<VerifyCommandConfig>) => {
-    setVerifyCommands((prev) => prev.map((v, i) => (i === idx ? { ...v, ...patch } : v)));
+    editChecks(verifyCommands.map((v, i) => (i === idx ? { ...v, ...patch } : v)));
   };
 
   const removeVerifyRow = (idx: number) => {
-    setVerifyCommands((prev) => prev.filter((_, i) => i !== idx));
+    editChecks(verifyCommands.filter((_, i) => i !== idx));
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (hasValidationErrors) return;
+    if (saving || !isDirty || hasValidationErrors) return;
     setSaving(true);
     try {
-      const parsedStallMinutes = Number(stallTimeoutMinutes);
-      const stallTimeoutMs = !stallTimeoutDirty
-        ? activeWorkspace.stallTimeoutMs <= 0
-          ? 0
-          : Math.max(1_000, Math.round(activeWorkspace.stallTimeoutMs))
-        : !Number.isFinite(parsedStallMinutes) || parsedStallMinutes <= 0
-          ? 0
-          : Math.max(1_000, Math.round(parsedStallMinutes * 60_000));
-
-      const initialAdvisorWatchdogEnabled =
-        activeWorkspace.advisorWatchdogEnabled ?? DEFAULT_ADVISOR_WATCHDOG_ENABLED;
-      const advisorWatchdogEnabledChanged =
-        advisorWatchdogEnabled !== initialAdvisorWatchdogEnabled;
-      const initialAdvisorWatchdogInterval =
-        activeWorkspace.advisorWatchdogIntervalSeconds ?? DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS;
-      const initialAdvisorWatchdogCooldown =
-        activeWorkspace.advisorWatchdogCooldownSeconds ?? DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
-
-      await updateWorkspace({
-        name: name.trim() || activeWorkspace.name,
-        defaultBranch: defaultBranch.trim() || 'main',
-        worktreeEnabled,
-        ...(linkPathsValidation.ok ? { worktreeLinkPaths: linkPathsValidation.data } : {}),
-        ...(worktreeSetupCommandDirty
-          ? { worktreeSetupCommand: worktreeSetupCommand.trim() || null }
-          : {}),
-        shortTmpDirEnabled,
-        ...(blockGitPushDirty ? { blockGitPush } : {}),
-        ...(advisorWatchdogEnabledChanged ? { advisorWatchdogEnabled } : {}),
-        ...(advisorWatchdogEnabled &&
-        advisorWatchdogIntervalValid &&
-        parsedAdvisorWatchdogInterval !== null &&
-        (advisorWatchdogEnabledChanged ||
-          parsedAdvisorWatchdogInterval !== initialAdvisorWatchdogInterval)
-          ? { advisorWatchdogIntervalSeconds: parsedAdvisorWatchdogInterval }
-          : {}),
-        ...(advisorWatchdogEnabled &&
-        advisorWatchdogCooldownValid &&
-        parsedAdvisorWatchdogCooldown !== null &&
-        (advisorWatchdogEnabledChanged ||
-          parsedAdvisorWatchdogCooldown !== initialAdvisorWatchdogCooldown)
-          ? { advisorWatchdogCooldownSeconds: parsedAdvisorWatchdogCooldown }
-          : {}),
-        worktreeBaseDir: worktreeBaseDir.trim() || null,
-        maxReviewRounds: Math.max(1, Number(maxReviewRounds) || 2),
-        reviewMode,
-        mergeAuthority,
-        agentLanguage,
-        draftWaitMs: Math.max(0, Math.round((Number(draftWaitSeconds) || 0) * 1000)),
-        stallTimeoutMs,
-        autoStartPanes,
-        verifyCommands: verifyCommands.filter((v) => v.name.trim() && v.command.trim()),
-      });
+      await updateWorkspace(patch);
+      resetDraft();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : t('settings.saveError'));
     } finally {
       setSaving(false);
     }
   };
 
   const handleConfirmDeleteWorkspace = async () => {
+    if (deletingWorkspace) return;
     setDeletingWorkspace(true);
+    setDeleteError(null);
     try {
       await deleteWorkspace(activeWorkspace.id);
       setDeleteDialogOpen(false);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : t('settings.deleteError'));
     } finally {
       setDeletingWorkspace(false);
     }
@@ -487,10 +410,11 @@ export function GuardrailsSection() {
         <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.policy')}
         </h3>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.policy.subtitle')}</p>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.policy.subtitle', { name: activeWorkspace.name })}</p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
+      <form onSubmit={handleSubmit} noValidate aria-busy={saving}>
+        <fieldset disabled={saving} className="min-w-0 space-y-6">
         {/* Card 1: Workspace & Git */}
         <div className="space-y-2">
           <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
@@ -500,28 +424,38 @@ export function GuardrailsSection() {
             {/* Row 1: Workspace Name + Default Target Branch */}
             <div className="grid grid-cols-1 gap-4 px-4 py-3.5 @[25rem]:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                <label htmlFor="guardrails-workspace-name" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   {t('settings.policy.workspaceName')}
                 </label>
                 <input
+                  id="guardrails-workspace-name"
+                  required
+                  aria-invalid={!name.trim()}
+                  aria-describedby={!name.trim() ? 'guardrails-name-error' : undefined}
                   type="text"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => setField('name', e.target.value)}
                   className={INPUT_CLASS}
                 />
+                {!name.trim() && <p id="guardrails-name-error" role="alert" className="mt-1 text-xs text-rose-600 dark:text-rose-400">{t('settings.requiredField')}</p>}
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                <label htmlFor="guardrails-default-branch" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   {t('settings.policy.defaultBranch')}
                 </label>
                 <input
+                  id="guardrails-default-branch"
+                  required
+                  aria-invalid={!defaultBranch.trim()}
+                  aria-describedby={!defaultBranch.trim() ? 'guardrails-branch-error' : undefined}
                   type="text"
                   data-testid="guardrails-branch-input"
                   value={defaultBranch}
-                  onChange={(e) => setDefaultBranch(e.target.value)}
+                  onChange={(e) => setField('defaultBranch', e.target.value)}
                   className={`font-mono-code ${INPUT_CLASS}`}
                 />
+                {!defaultBranch.trim() && <p id="guardrails-branch-error" role="alert" className="mt-1 text-xs text-rose-600 dark:text-rose-400">{t('settings.requiredField')}</p>}
               </div>
             </div>
 
@@ -538,7 +472,7 @@ export function GuardrailsSection() {
               <Switch
                 data-testid="guardrails-worktree-enabled-switch"
                 checked={worktreeEnabled}
-                onChange={setWorktreeEnabled}
+                onChange={(checked) => setField('worktreeEnabled', checked)}
                 aria-label={t('settings.policy.worktreeIsolation')}
               />
             </div>
@@ -561,7 +495,7 @@ export function GuardrailsSection() {
                 id="guardrails-agent-language-select"
                 data-testid="guardrails-agent-language"
                 value={agentLanguage}
-                onChange={(e) => setAgentLanguage(e.target.value as AgentLanguage)}
+                onChange={(e) => setField('agentLanguage', e.target.value as AgentLanguage)}
                 className={`${INPUT_CLASS} shrink-0 @[34rem]:w-64`}
               >
                 <option value="auto">{t('settings.policy.agentLanguage.auto')}</option>
@@ -597,7 +531,7 @@ export function GuardrailsSection() {
                   id="guardrails-merge-authority-select"
                   data-testid="guardrails-merge-authority"
                   value={mergeAuthority}
-                  onChange={(e) => setMergeAuthority(e.target.value as MergeAuthority)}
+                  onChange={(e) => setField('mergeAuthority', e.target.value as MergeAuthority)}
                   className={`${INPUT_CLASS} shrink-0 @[34rem]:w-72`}
                 >
                   <option value="human">{t('settings.policy.mergeAuthority.human')}</option>
@@ -677,6 +611,16 @@ export function GuardrailsSection() {
               )}
 
               <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
+                    {checksConflict && (
+                      <div role="alert" className="space-y-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[var(--text-primary)]">
+                        <p>{t('settings.policy.verifyConflict')}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" className="focus-ring rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1" onClick={() => setVerifyDraft(null)}>{t('settings.policy.verifyUseLatest')}</button>
+                          <button type="button" className="focus-ring rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1" onClick={() => setVerifyDraft({ baseline: savedChecks, steps: verifyCommands })}>{t('settings.policy.verifyKeepDraft')}</button>
+                        </div>
+                      </div>
+                    )}
+
                 {verifyCommands.length > 0 ? (
                   <>
                     <div className="hidden bg-[var(--bg-elevated)]/60 px-3 py-1.5 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] @[30rem]:grid @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5">
@@ -697,6 +641,9 @@ export function GuardrailsSection() {
                       >
                         <input
                           type="text"
+                          required
+                          aria-invalid={!cmd.name.trim()}
+                          aria-describedby={!cmd.name.trim() ? `verify-error-${cmd.id}` : undefined}
                           value={cmd.name}
                           onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
                           placeholder={t('settings.policy.verifyStepPlaceholder')}
@@ -705,6 +652,9 @@ export function GuardrailsSection() {
                         />
                         <input
                           type="text"
+                          required
+                          aria-invalid={!cmd.command.trim()}
+                          aria-describedby={!cmd.command.trim() ? `verify-error-${cmd.id}` : undefined}
                           value={cmd.command}
                           onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
                           placeholder={t('settings.policy.verifyCommandPlaceholder')}
@@ -737,6 +687,11 @@ export function GuardrailsSection() {
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
+                        {(!cmd.name.trim() || !cmd.command.trim()) && (
+                          <p id={`verify-error-${cmd.id}`} role="alert" className="col-span-full text-xs text-rose-600 dark:text-rose-400">
+                            {t('settings.policy.verifyIncomplete')}
+                          </p>
+                        )}
                       </div>
                     ))}
                   </>
@@ -769,7 +724,7 @@ export function GuardrailsSection() {
                 <Switch
                   data-testid="guardrails-advisor-watchdog-switch"
                   checked={advisorWatchdogEnabled}
-                  onChange={setAdvisorWatchdogEnabled}
+                  onChange={(checked) => setField('advisorWatchdogEnabled', checked)}
                   aria-label={t('settings.policy.advisorWatchdog')}
                 />
               </div>
@@ -791,7 +746,7 @@ export function GuardrailsSection() {
         {/* Collapsible Card 4: L3 Advanced guardrails & tuning (collapsed by default) */}
         <div
           className={`overflow-hidden rounded-xl border bg-[var(--bg-surface)] ${
-            hasValidationErrors ? 'border-rose-500/50' : 'border-[var(--border-subtle)]'
+            advancedInvalid ? 'border-rose-500/50' : 'border-[var(--border-subtle)]'
           }`}
         >
           <button
@@ -810,7 +765,7 @@ export function GuardrailsSection() {
                 aria-hidden="true"
               />
               <span>{t('settings.policy.advancedSafeguards')}</span>
-              {hasValidationErrors && (
+              {advancedInvalid && (
                 <span
                   data-testid="guardrails-advanced-error-indicator"
                   className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-px text-[0.625rem] font-medium text-rose-600 dark:text-rose-400"
@@ -854,7 +809,7 @@ export function GuardrailsSection() {
                       data-testid="guardrails-worktree-link-paths"
                       rows={2}
                       value={worktreeLinkPathsText}
-                      onChange={(e) => setWorktreeLinkPathsText(e.target.value)}
+                      onChange={(e) => setField('worktreeLinkPathsText', e.target.value)}
                       placeholder={t('settings.policy.worktreeLinkPathsPlaceholder')}
                       aria-invalid={!linkPathsValidation.ok}
                       className={`mt-1.5 font-mono-code resize-y ${INPUT_CLASS} ${
@@ -891,10 +846,7 @@ export function GuardrailsSection() {
                       type="text"
                       data-testid="guardrails-worktree-setup-command"
                       value={worktreeSetupCommand}
-                      onChange={(e) => {
-                        setWorktreeSetupCommand(e.target.value);
-                        setWorktreeSetupCommandDirty(true);
-                      }}
+                      onChange={(e) => setField('worktreeSetupCommand', e.target.value)}
                       placeholder={t('settings.policy.worktreeSetupCommandPlaceholder')}
                       aria-invalid={setupCommandTooLong}
                       className={`mt-1.5 font-mono-code ${INPUT_CLASS} ${
@@ -918,7 +870,7 @@ export function GuardrailsSection() {
 
                   <div className="flex flex-col gap-3 @[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between">
                     <div className="min-w-0">
-                      <label className="block text-xs font-medium text-[var(--text-primary)]">
+                      <label htmlFor="guardrails-base-dir" className="block text-xs font-medium text-[var(--text-primary)]">
                         {t('settings.policy.worktreeBaseDir')}
                       </label>
                       <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
@@ -926,9 +878,10 @@ export function GuardrailsSection() {
                       </p>
                     </div>
                     <input
+                      id="guardrails-base-dir"
                       type="text"
                       value={worktreeBaseDir}
-                      onChange={(e) => setWorktreeBaseDir(e.target.value)}
+                      onChange={(e) => setField('worktreeBaseDir', e.target.value)}
                       placeholder=".24hours/worktrees"
                       className={`font-mono-code ${INPUT_CLASS} shrink-0 @[34rem]:w-80`}
                     />
@@ -949,7 +902,7 @@ export function GuardrailsSection() {
                 <Switch
                   data-testid="guardrails-short-tmpdir-switch"
                   checked={shortTmpDirEnabled}
-                  onChange={setShortTmpDirEnabled}
+                  onChange={(checked) => setField('shortTmpDirEnabled', checked)}
                   aria-label={t('settings.policy.shortTmpDir')}
                 />
               </div>
@@ -968,10 +921,7 @@ export function GuardrailsSection() {
                   <Switch
                     data-testid="guardrails-block-git-push-switch"
                     checked={blockGitPush}
-                    onChange={(checked) => {
-                      setBlockGitPush(checked);
-                      setBlockGitPushDirty(true);
-                    }}
+                    onChange={(checked) => setField('blockGitPush', checked)}
                     aria-label={t('settings.policy.blockGitPush')}
                   />
                 </div>
@@ -1003,7 +953,7 @@ export function GuardrailsSection() {
                 </div>
                 <Switch
                   checked={autoStartPanes}
-                  onChange={setAutoStartPanes}
+                  onChange={(checked) => setField('autoStartPanes', checked)}
                   aria-label={t('settings.policy.autoStartPanes')}
                 />
               </div>
@@ -1028,7 +978,7 @@ export function GuardrailsSection() {
                         step={1}
                         data-testid="guardrails-advisor-watchdog-interval"
                         value={advisorWatchdogIntervalText}
-                        onChange={(e) => setAdvisorWatchdogIntervalText(e.target.value)}
+                        onChange={(e) => setField('advisorWatchdogIntervalText', e.target.value)}
                         aria-invalid={!advisorWatchdogIntervalValid}
                         className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS} ${
                           !advisorWatchdogIntervalValid
@@ -1077,7 +1027,7 @@ export function GuardrailsSection() {
                         step={1}
                         data-testid="guardrails-advisor-watchdog-cooldown"
                         value={advisorWatchdogCooldownText}
-                        onChange={(e) => setAdvisorWatchdogCooldownText(e.target.value)}
+                        onChange={(e) => setField('advisorWatchdogCooldownText', e.target.value)}
                         aria-invalid={!advisorWatchdogCooldownValid}
                         className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS} ${
                           !advisorWatchdogCooldownValid
@@ -1129,7 +1079,7 @@ export function GuardrailsSection() {
                   id="guardrails-review-mode-select"
                   data-testid="guardrails-review-mode"
                   value={reviewMode}
-                  onChange={(e) => setReviewMode(e.target.value as ReviewMode)}
+                  onChange={(e) => setField('reviewMode', e.target.value as ReviewMode)}
                   className={`${INPUT_CLASS} shrink-0 @[34rem]:w-80`}
                 >
                   <option value="single">{t('settings.policy.reviewMode.single')}</option>
@@ -1145,17 +1095,20 @@ export function GuardrailsSection() {
               {/* 3-Column Numeric Safeguards */}
               <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-4 px-4 py-3.5">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  <label htmlFor="guardrails-rounds" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('settings.policy.maxReviewRounds')}
                   </label>
                   <div className="relative">
                     <input
+                      id="guardrails-rounds"
+                      aria-invalid={roundsInvalid}
+                      aria-describedby={roundsInvalid ? 'guardrails-rounds-error' : undefined}
                       type="number"
                       min={1}
                       max={10}
                       data-testid="guardrails-max-rounds"
                       value={maxReviewRounds}
-                      onChange={(e) => setMaxReviewRounds(Number(e.target.value))}
+                      onChange={(e) => setField('maxReviewRounds', e.target.value)}
                       className={`font-mono-code tabular-nums pr-14 ${INPUT_CLASS}`}
                     />
                     <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
@@ -1165,20 +1118,24 @@ export function GuardrailsSection() {
                   <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.policy.maxReviewRoundsHint')}
                   </p>
+                  {roundsInvalid && <p id="guardrails-rounds-error" role="alert" className="mt-1 text-xs text-rose-600 dark:text-rose-400">{t('settings.policy.integerRange', { min: 1, max: 10 })}</p>}
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  <label htmlFor="guardrails-wait" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('settings.policy.draftShield')}
                   </label>
                   <div className="relative">
                     <input
+                      id="guardrails-wait"
+                      aria-invalid={waitInvalid}
+                      aria-describedby={waitInvalid ? 'guardrails-wait-error' : undefined}
                       type="number"
                       min={0}
                       max={300}
                       data-testid="guardrails-draft-wait"
                       value={draftWaitSeconds}
-                      onChange={(e) => setDraftWaitSeconds(Number(e.target.value))}
+                      onChange={(e) => setField('draftWaitSeconds', e.target.value)}
                       className={`font-mono-code tabular-nums pr-10 ${INPUT_CLASS}`}
                     />
                     <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
@@ -1188,24 +1145,25 @@ export function GuardrailsSection() {
                   <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                     {t('settings.policy.draftShieldHint')}
                   </p>
+                  {waitInvalid && <p id="guardrails-wait-error" role="alert" className="mt-1 text-xs text-rose-600 dark:text-rose-400">{t('settings.policy.integerRange', { min: 0, max: 300 })}</p>}
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  <label htmlFor="guardrails-stall" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('settings.policy.stallWatchdog')}
                   </label>
                   <div className="relative">
                     <input
+                      id="guardrails-stall"
+                      aria-invalid={stallInvalid}
+                      aria-describedby={stallInvalid ? 'guardrails-stall-error' : undefined}
                       type="number"
                       min={0}
                       max={180}
                       step="any"
                       data-testid="guardrails-stall-timeout"
                       value={stallTimeoutMinutes}
-                      onChange={(e) => {
-                        setStallTimeoutDirty(true);
-                        setStallTimeoutMinutes(Number(e.target.value));
-                      }}
+                      onChange={(e) => setField('stallTimeoutMinutes', e.target.value)}
                       className={`font-mono-code tabular-nums pr-12 ${INPUT_CLASS}`}
                     />
                     <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6875rem] text-[var(--text-faint)]">
@@ -1213,10 +1171,11 @@ export function GuardrailsSection() {
                     </span>
                   </div>
                   <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                    {stallTimeoutMinutes <= 0
+                    {Number(stallTimeoutMinutes) <= 0
                       ? t('settings.policy.stallWatchdogDisabled')
                       : t('settings.policy.stallWatchdogHint')}
                   </p>
+                  {stallInvalid && <p id="guardrails-stall-error" role="alert" className="mt-1 text-xs text-rose-600 dark:text-rose-400">{t('settings.policy.numberRange', { min: 0, max: 180 })}</p>}
                 </div>
               </div>
             </div>
@@ -1224,6 +1183,7 @@ export function GuardrailsSection() {
         </div>
 
         {/* Sticky Dirty-State Save Bar — shown ONLY when policy differs from saved workspace */}
+        {saveError && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{saveError}</p>}
         {isDirty && (
           <div
             data-testid="guardrails-dirty-bar"
@@ -1238,7 +1198,7 @@ export function GuardrailsSection() {
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => syncFromWorkspace(activeWorkspace)}
+                onClick={resetDraft}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -1256,6 +1216,7 @@ export function GuardrailsSection() {
             </div>
           </div>
         )}
+        </fieldset>
       </form>
 
       {/* Quiet, compact Danger Zone card */}
@@ -1272,7 +1233,7 @@ export function GuardrailsSection() {
         <button
           type="button"
           data-testid="delete-workspace-button"
-          onClick={() => setDeleteDialogOpen(true)}
+          onClick={() => { setDeleteError(null); setDeleteDialogOpen(true); }}
           className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/35 bg-transparent px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:text-rose-400"
         >
           <Trash2 className="h-3.5 w-3.5" />
@@ -1283,7 +1244,7 @@ export function GuardrailsSection() {
       <ConfirmDialog
         open={deleteDialogOpen}
         title={t('settings.policy.deleteDialogTitle')}
-        description={t('settings.policy.deleteDialogDesc', { name: activeWorkspace.name })}
+        description={[t('settings.policy.deleteDialogDesc', { name: activeWorkspace.name }), deleteError].filter(Boolean).join(' ')}
         confirmLabel={t('settings.policy.deleteWorkspace')}
         cancelLabel={t('settings.policy.cancel')}
         destructive

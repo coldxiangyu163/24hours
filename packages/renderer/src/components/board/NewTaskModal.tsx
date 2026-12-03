@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -25,6 +26,7 @@ import {
 } from '../../utils/nativeAttachments';
 import { ModalShell } from '../common/ModalShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import { runTaskHandoff } from './pendingTaskHandoffs';
 
 const dispatchTargets = ['advisor', 'dev', 'none'] as const;
 type DispatchTarget = (typeof dispatchTargets)[number];
@@ -78,20 +80,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [error, setError] = useState<'empty' | 'create' | null>(null);
   const descriptionInput = useRef<HTMLTextAreaElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
-  const submitInFlight = useRef(false);
-  const modalSessionRef = useRef(0);
+  const session = useMemo(() => ({ active: false, submitting: false }), [open, openingWorkspaceId]);
 
   useLayoutEffect(() => {
-    submitInFlight.current = false;
+    session.active = open;
     setSubmitting(false);
-    setSelectedWorkspaceId(null);
-    setDispatchTarget(null);
     setMoreOptionsOpen(false);
     return () => {
-      // Invalidate callbacks even when React unmounts and later recreates this workspace's modal.
-      modalSessionRef.current += 1;
+      session.active = false;
     };
-  }, [open, openingWorkspaceId]);
+  }, [open, session]);
+
+  useLayoutEffect(() => {
+    setSelectedWorkspaceId(null);
+    setDispatchTarget(null);
+  }, [openingWorkspaceId]);
 
   useEffect(() => {
     if (!open || !openingWorkspaceId) return;
@@ -133,6 +136,15 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   } as const;
   const { pane: target, hint: routeHint } = routes[effectiveDispatchTarget];
   const hasContent = Boolean(title.trim() || description.trim());
+  const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
+  const closeModal = () => {
+    if (session.submitting) return;
+    if (!hasContent && !labelsInput.trim() && !branchName.trim() && !attachments.length && priority === 'medium') {
+      setSelectedWorkspaceId(null);
+      setDispatchTarget(null);
+    }
+    onClose();
+  };
   const missingContent = error === 'empty' && !hasContent;
   const submitLabel = submitting
     ? t('board.newTaskModal.creating')
@@ -153,9 +165,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const overrideCount = overrideParts.length;
 
   const submitTask = async (overrideRoute?: DispatchTarget) => {
-    const submitSession = modalSessionRef.current;
-    if (!selectedWorkspace || submitInFlight.current ||
-        useAppStore.getState().activeWorkspaceId !== openingWorkspaceId) return;
+    if (!selectedWorkspace || session.submitting || !ownsDraft()) return;
     const submitWorkspaceId = selectedWorkspace.id;
     if (!hasContent) {
       setError('empty');
@@ -166,7 +176,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     const routeSpec = routes[resolvedRoute];
     const resolvedTargetPane = routeSpec.pane;
     const resolvedStatus = routeSpec.status;
-    submitInFlight.current = true;
+    session.submitting = true;
     setError(null);
     setSubmitting(true);
     let created: Task | null;
@@ -190,11 +200,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       created = null;
     }
 
-    if (
-      modalSessionRef.current === submitSession &&
-      useAppStore.getState().activeWorkspaceId === openingWorkspaceId
-    ) {
-      submitInFlight.current = false;
+    if (ownsDraft()) {
+      session.submitting = false;
       setSubmitting(false);
       if (!created) {
         setError('create');
@@ -206,6 +213,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       setLabelsInput('');
       setBranchName('');
       setAttachments([]);
+      setSelectedWorkspaceId(null);
+      setDispatchTarget(null);
       onClose();
     }
 
@@ -215,13 +224,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       ? `New incoming task [${created.title}]: ${created.description || 'Please inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
       : `Task [${created.title}]: ${created.description || 'Please inspect and implement according to repo conventions.'}`;
     try {
-      await handoffTask(created.id, {
+      await runTaskHandoff(created, (saved) => handoffTask(saved.id, {
         toPaneId: resolvedTargetPane.id,
         kind: 'assign',
         message,
         ...(attachments.length > 0 ? { attachments } : {}),
         respectDraftShield: true,
-      }, created.workspaceId);
+      }, saved.workspaceId));
     } catch (err) {
       useAppStore.getState().pushToast({
         title: t('toast.task.handoffFailed'),
@@ -246,7 +255,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
 
   const handlePaste = async (e: ClipboardEvent<HTMLFormElement>) => {
     const pasted = await readNativeAttachmentsOnPaste(e);
-    if (pasted.length > 0) {
+    if (pasted.length > 0 && ownsDraft() && !session.submitting) {
       setAttachments((prev) => mergeAttachments(prev, pasted));
     }
   };
@@ -257,7 +266,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     e.stopPropagation();
     setDragOver(false);
     const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
-    if (dropped.length > 0) {
+    if (dropped.length > 0 && ownsDraft() && !session.submitting) {
       setAttachments((prev) => mergeAttachments(prev, dropped));
     }
   };
@@ -265,7 +274,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   return (
     <ModalShell
       open={open}
-      onClose={onClose}
+      onClose={closeModal}
       closeDisabled={submitting}
       initialFocusRef={descriptionInput}
       focusSyncKey={openingWorkspaceId}
@@ -278,8 +287,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         onDragOver={(e) => {
           if (!isFileDragEvent(e.dataTransfer)) return;
           e.preventDefault();
-          e.dataTransfer.dropEffect = 'copy';
-          setDragOver(true);
+          e.dataTransfer.dropEffect = submitting ? 'none' : 'copy';
+          setDragOver(!submitting);
         }}
         onDragLeave={(e) => {
           if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
@@ -315,7 +324,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
           <button
             type="button"
             disabled={submitting}
-            onClick={onClose}
+            onClick={closeModal}
             aria-label={t('board.newTaskModal.closeAria')}
             className="focus-ring inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
@@ -385,7 +394,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             {/* Native Local File / Clipboard Image Attachments */}
             <NativeAttachmentStrip
               attachments={attachments}
-              onChange={setAttachments}
+              onChange={(next) => {
+                if (ownsDraft() && !session.submitting) setAttachments(next);
+              }}
+              readOnly={submitting}
               defaultPath={selectedWorkspace?.repoPath}
               showEmptyPicker
               testIdPrefix="new-task-attachments"
@@ -548,7 +560,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 type="button"
                 data-testid="create-task-cancel"
                 disabled={submitting}
-                onClick={onClose}
+                onClick={closeModal}
                 className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 {t('common.cancel')}

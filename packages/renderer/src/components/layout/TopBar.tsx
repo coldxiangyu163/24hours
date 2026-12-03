@@ -22,6 +22,7 @@ import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { PANE_STATUS_META } from '../../utils/format';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
+import { ConfirmDialog } from './ConfirmDialog';
 import {
   buildWorkspaceTabs,
   loadWorkspaceTabOrder,
@@ -192,11 +193,13 @@ export function TopBar({
   const toggleCompanionDrawer = useAppStore((s) => s.toggleCompanionDrawer);
   const reorderWorkspaceTabs = useAppStore((s) => s.reorderWorkspaceTabs);
   const paneAction = useAppStore((s) => s.paneAction);
+  const pendingPaneActions = useAppStore((s) => s.pendingPaneActions);
   const batchUpdatePaneTabs = useAppStore((s) => s.batchUpdatePaneTabs);
   const loadingSnapshot = useAppStore((s) => s.loadingSnapshot);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
   const [squadMenuOpen, setSquadMenuOpen] = useState(false);
+  const [stopRequest, setStopRequest] = useState<{ workspaceId: string; paneIds: string[] } | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [renamingGroupName, setRenamingGroupName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -308,6 +311,13 @@ export function TopBar({
   const activeComparePane = splitComparePaneId ? configMap.get(splitComparePaneId) : undefined;
   const hasAnyGroupedTabs = workspaceTabs.some((tab) => tab.kind === 'group');
 
+  const runningPanes = squadMenuOpen ? panes.filter((pane) => pane.status !== 'exited') : [];
+  const changingPane = squadMenuOpen && orderedConfigs.some((pane) => pendingPaneActions[pane.id]);
+
+  useEffect(() => {
+    setStopRequest(null);
+  }, [workspaceId]);
+
   const handleStartAll = async () => {
     setSquadMenuOpen(false);
     await Promise.all(
@@ -321,24 +331,26 @@ export function TopBar({
     );
   };
 
-  const handleStopAll = async () => {
+  const requestStopAll = () => {
+    squadMenuRef.current?.querySelector('button')?.focus();
     setSquadMenuOpen(false);
-    await Promise.all(
-      orderedConfigs.map((c) => {
-        const rt = runtimeMap.get(c.id);
-        if (rt && rt.status !== 'exited') {
-          return paneAction(c.id, 'stop');
-        }
-        return Promise.resolve();
-      }),
-    );
+    setStopRequest({ workspaceId, paneIds: runningPanes.map((pane) => pane.paneId) });
+  };
+
+  const stopConfirmedPanes = async () => {
+    if (!stopRequest || stopRequest.workspaceId !== workspaceId) return;
+    setStopRequest(null);
+    await Promise.all(stopRequest.paneIds.map((id) => {
+      const pane = runtimeMap.get(id);
+      if (pane && pane.status !== 'exited') return paneAction(id, 'stop');
+    }));
   };
 
   const handleSplitAllToIndividualTabs = async () => {
     setSquadMenuOpen(false);
     const updates = orderedConfigs
       .filter((c) => Boolean(c.tab && c.tab.trim().length > 0))
-      .map((c) => ({ paneId: c.id, tab: '' }));
+      .map((c) => ({ paneId: c.id, tab: null }));
     if (updates.length > 0) {
       await batchUpdatePaneTabs(updates, t('topbar.tabsUngroupedToast'));
     }
@@ -392,7 +404,7 @@ export function TopBar({
     railCollapsed,
   });
 
-  return (
+  return (<>
     <header
       data-testid="top-bar"
       data-mac-traffic-light-inset={
@@ -663,8 +675,9 @@ export function TopBar({
                 <button
                   type="button"
                   data-testid="start-all-panes"
+                  disabled={changingPane || runningPanes.length === orderedConfigs.length}
                   onClick={() => void handleStartAll()}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Play className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
                   <span>{t('panes.startAll')}</span>
@@ -672,8 +685,9 @@ export function TopBar({
                 <button
                   type="button"
                   data-testid="stop-all-panes"
-                  onClick={() => void handleStopAll()}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                  onClick={requestStopAll}
+                  disabled={changingPane || runningPanes.length === 0}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:text-rose-400"
                 >
                   <Square className="h-3.5 w-3.5 text-rose-500" />
                   <span>{t('panes.stopAll')}</span>
@@ -871,5 +885,15 @@ export function TopBar({
         )}
       </div>
     </header>
-  );
+    {stopRequest && activeWorkspace?.id === stopRequest.workspaceId && (
+      <ConfirmDialog
+        open
+        title={t('topbar.stopAllTitle', { name: activeWorkspace.name })}
+        description={t('topbar.stopAllDescription', { count: stopRequest.paneIds.length })}
+        confirmLabel={t('panes.stopAll')}
+        onConfirm={stopConfirmedPanes}
+        onCancel={() => setStopRequest(null)}
+      />
+    )}
+  </>);
 }

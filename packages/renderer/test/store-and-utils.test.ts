@@ -12,7 +12,7 @@ import {
   type WorkspaceSnapshotResponse,
   type WorkspaceUpdateAction,
 } from '@24hours/shared';
-import { apiClient, ApiClientError } from '../src/api/client';
+import { apiClient, ApiClientError, DaemonApiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { saveWorkspaceTabOrder } from '../src/components/panes/splitLayout';
 import { resolveGlobalAppShortcut } from '../src/App';
@@ -121,6 +121,7 @@ function resetStore() {
     activeWorkspaceId: null,
     activeWorkspace: null,
     loadingWorkspaces: false,
+    workspaceListError: null,
     loadingSnapshot: false,
     workspaceSummaries: {},
     paneStatusSince: {},
@@ -391,6 +392,29 @@ describe('workspace snapshot request ordering', () => {
     store.setSelectedTaskId(store.tasks.find((task) => task.workspaceId === id)!.id);
   }
 
+  it('preserves the working session when a proposed target rejects its access token', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    const previous = useAppStore.getState().daemonUrl;
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    await expect(useAppStore.getState().setDaemonTarget('https://other-daemon.invalid', 'wrong')).rejects.toThrow();
+    expectSnapshot(a);
+    expect(useAppStore.getState().daemonUrl).toBe(previous);
+    expect(window.localStorage.getItem('24hours:authToken')).toBeNull();
+    expect(useAppStore.getState().toasts).toEqual([]);
+  });
+
+  it('ignores a successful target probe after the user chose another daemon', async () => {
+    const slow = nextResponse();
+    const first = useAppStore.getState().setDaemonTarget('https://superseded.invalid');
+    const current = snapshot('B');
+    await switchDaemon(current);
+    slow.resolve(Response.json({ workspaces: [] }));
+    await first;
+    expectSnapshot(current);
+    expect(useAppStore.getState().daemonUrl).toBe('https://other-daemon.invalid');
+  });
+
   it('keeps every A slice and the selected pane after a slow B snapshot arrives', async () => {
     await select('A').deliver(snapshot('A'));
     const slowB = select('B');
@@ -554,6 +578,23 @@ describe('workspace snapshot request ordering', () => {
     await Promise.all([sending, renaming]);
     expectSnapshot(b);
     expect(useAppStore.getState().workspaces.find((ws) => ws.id === 'A')?.name).toBe('Renamed A');
+  });
+
+  it('removes a pane from its group through the daemon update contract', async () => {
+    const a = snapshot('A');
+    const pane = a.workspace.panes.find((item) => item.tab)!;
+    await select('A').deliver(a);
+    const cleared = { ...pane, tab: undefined };
+    vi.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      const { tab } = JSON.parse(String(init?.body));
+      expect(tab).toBeNull();
+      return Response.json({ pane: cleared });
+    }).mockResolvedValueOnce(Response.json({ ...a, workspace: {
+      ...a.workspace, panes: a.workspace.panes.map((item) => item.id === pane.id ? cleared : item),
+    } }));
+    await useAppStore.getState().batchUpdatePaneTabs([{ paneId: pane.id, tab: null }]);
+    expect(useAppStore.getState().activeWorkspace?.panes.find((item) => item.id === pane.id)?.tab).toBeUndefined();
+    expect(useAppStore.getState().toasts).toEqual([]);
   });
 
   it('preserves the new workspace layout if a pane-tab update is awaiting an older refresh', async () => {
@@ -1601,6 +1642,12 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
 
     useAppStore.getState().setSplitComparePaneId('p-2');
     expect(useAppStore.getState().splitComparePaneId).toBe('p-2');
+    useAppStore.getState().focusPane('p-2', false);
+    useAppStore.getState().setSplitComparePaneId(null);
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkspaceTabId: 'pane:p-1', focusedPaneId: 'p-1', explicitPaneFocus: { paneId: 'p-1' },
+    });
+    useAppStore.getState().setSplitComparePaneId('p-2');
 
     // Selecting the companion pane's own tab clears redundant self-compare cleanly
     useAppStore.getState().selectWorkspaceTab('pane:p-2');
@@ -1969,6 +2016,7 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
       },
     });
     vi.spyOn(apiClient, 'setConfig').mockImplementation(() => {});
+    const probe = vi.spyOn(DaemonApiClient.prototype, 'listWorkspaces').mockResolvedValue({ workspaces: [], summaries: {} });
     vi.spyOn(wsClient, 'disconnect').mockImplementation(() => {});
     vi.spyOn(wsClient, 'connect').mockImplementation(() => {});
     useAppStore.setState({
@@ -1997,6 +2045,7 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
       });
 
       // Switching back to default local daemon restores mode: 'local'
+      probe.mockRejectedValueOnce(new TypeError('Connection refused'));
       await useAppStore.getState().setDaemonTarget('http://127.0.0.1:24042', '');
       expect(bridgeSetTarget).toHaveBeenLastCalledWith({
         mode: 'local',
@@ -2005,6 +2054,9 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
         port: 24042,
         authToken: undefined,
       });
+      bridgeSetTarget.mockClear();
+      await useAppStore.getState().setDaemonTarget('http://127.0.0.1:24042', '');
+      expect(bridgeSetTarget).not.toHaveBeenCalled();
 
       // Silent desktop-sync update (persistToDesktop: false) must NOT call back into Electron IPC
       bridgeSetTarget.mockClear();

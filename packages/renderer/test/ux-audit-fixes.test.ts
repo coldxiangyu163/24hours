@@ -338,8 +338,9 @@ describe('UX audit high-priority fixes', () => {
     const btn = host.querySelector<HTMLButtonElement>('[data-testid="merge-approve-start"]');
     const hint = host.querySelector<HTMLElement>('[data-testid="merge-blocker-hint"]');
     expect(btn?.disabled).toBe(true);
-    expect(hint?.textContent).toContain('主仓库中的未提交改动');
-    expect(btn?.title).toContain('主仓库中的未提交改动');
+    expect(hint?.textContent).toContain('主仓库');
+    expect(hint?.textContent).toContain('git stash');
+    expect(btn?.title).toBe(hint?.textContent);
   });
 
   it('aligns inbox target pane to advisor, deduplicates pane role labels, and opens review card CTAs into drawer forms', async () => {

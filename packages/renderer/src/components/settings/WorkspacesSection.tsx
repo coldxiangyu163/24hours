@@ -23,6 +23,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { useCopyFeedback } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 
 export function formatCompactHomePath(rawPath: string): string {
   return rawPath
@@ -85,6 +86,9 @@ function WorkspacePathCopyButton({ repoPath }: WorkspacePathCopyButtonProps) {
 export function WorkspacesSection() {
   const { t } = useI18n();
   const workspaces = useAppStore((s) => s.workspaces);
+  const loadingWorkspaces = useAppStore((s) => s.loadingWorkspaces);
+  const workspaceListError = useAppStore((s) => s.workspaceListError);
+  const fetchWorkspaces = useAppStore((s) => s.fetchWorkspaces);
   const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activePanes = useAppStore((s) => s.panes);
@@ -98,6 +102,7 @@ export function WorkspacesSection() {
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
   const refreshWorkspaceSummaries = useAppStore((s) => s.refreshWorkspaceSummaries);
+  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
 
   const [query, setQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -107,15 +112,22 @@ export function WorkspacesSection() {
   const [pendingDelete, setPendingDelete] = useState<WorkspaceConfig | null>(null);
   const [deleting, setDeleting] = useState(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const renameOriginal = useRef('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
-    void refreshWorkspaceSummaries();
+    if (!useAppStore.getState().loadingWorkspaces) void refreshWorkspaceSummaries();
   }, [refreshWorkspaceSummaries]);
 
   useEffect(() => {
     if (renamingId) {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
+    } else if (renameOpenerRef.current) {
+      renameOpenerRef.current.focus();
+      renameOpenerRef.current = null;
     }
   }, [renamingId]);
 
@@ -149,7 +161,10 @@ export function WorkspacesSection() {
 
   const filtered = useMemo(() => filterWorkspaces(workspaces, query), [workspaces, query]);
 
-  const startRename = (ws: WorkspaceConfig) => {
+  const startRename = (ws: WorkspaceConfig, opener: HTMLButtonElement) => {
+    renameOpenerRef.current = opener;
+    renameOriginal.current = ws.name;
+    setRenameError(null);
     setRenamingId(ws.id);
     setRenameDraft(ws.name);
   };
@@ -157,18 +172,35 @@ export function WorkspacesSection() {
   const cancelRename = () => {
     setRenamingId(null);
     setRenameDraft('');
+    setRenameError(null);
+  };
+
+  const renameWorkspaceDraft = renamingId ? workspaces.find((ws) => ws.id === renamingId) : undefined;
+  useSettingsDraftGuard(Boolean(renameWorkspaceDraft) && !savingRename && renameDraft.trim() !== renameOriginal.current, cancelRename);
+
+  const changeFilter = (value: string) => {
+    if (renameWorkspaceDraft && filterWorkspaces([renameWorkspaceDraft], value).length === 0) {
+      requestSettingsNavigation(() => { cancelRename(); setQuery(value); });
+    } else {
+      setQuery(value);
+    }
   };
 
   const commitRename = async (ws: WorkspaceConfig) => {
+    if (savingRename) return;
     const trimmed = renameDraft.trim();
-    if (!trimmed || trimmed === ws.name) {
+    if (!trimmed) return;
+    if (trimmed === ws.name) {
       cancelRename();
       return;
     }
     setSavingRename(true);
+    setRenameError(null);
     try {
       await renameWorkspace(ws.id, trimmed);
       cancelRename();
+    } catch (error) {
+      setRenameError(error instanceof Error ? error.message : t('settings.saveError'));
     } finally {
       setSavingRename(false);
     }
@@ -187,14 +219,15 @@ export function WorkspacesSection() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!pendingDelete) return;
+    if (!pendingDelete || deleting) return;
     setDeleting(true);
+    setDeleteError(null);
     try {
-      if (renamingId === pendingDelete.id) {
-        cancelRename();
-      }
       await deleteWorkspace(pendingDelete.id);
+      if (renamingId === pendingDelete.id) cancelRename();
       setPendingDelete(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : t('settings.deleteError'));
     } finally {
       setDeleting(false);
     }
@@ -220,9 +253,11 @@ export function WorkspacesSection() {
             <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
               {t('settings.tab.workspaces')}
             </h3>
+            {(workspaces.length > 0 || (!loadingWorkspaces && !workspaceListError)) && (
             <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {workspaces.length}
             </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
             {t('settings.workspaces.subtitle')}
@@ -252,7 +287,7 @@ export function WorkspacesSection() {
               type="text"
               data-testid="workspaces-search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => changeFilter(e.target.value)}
               placeholder={t('settings.workspaces.searchPlaceholder')}
               aria-label={t('settings.workspaces.searchPlaceholder')}
               className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20"
@@ -281,7 +316,20 @@ export function WorkspacesSection() {
       )}
 
       {/* Workspace Table / Empty States */}
-      {workspaces.length === 0 ? (
+      {workspaceListError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-[var(--text-primary)]">
+          <div className="min-w-0">
+            <p className="font-medium">{t('workspaceLoad.title')}</p>
+            <p className="mt-1">{t(workspaceListError)} {workspaces.length > 0 && t('settings.cachedList')}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="focus-ring rounded-md bg-[var(--accent)] px-3 py-2 text-xs font-medium text-white disabled:opacity-50" disabled={loadingWorkspaces} onClick={() => void fetchWorkspaces()}>{t('workspaceLoad.retry')}</button>
+            <button type="button" className="focus-ring rounded-md border border-[var(--border-default)] px-3 py-2 text-xs font-medium hover:bg-[var(--bg-elevated)]" onClick={() => setSettingsTab('daemon')}>{t('workspaceLoad.settings')}</button>
+          </div>
+        </div>
+      )}
+      {loadingWorkspaces && <p role="status" className="px-1 text-xs text-[var(--text-muted)]">{t('workspaceLoad.loading')}</p>}
+      {workspaces.length === 0 && (loadingWorkspaces || workspaceListError) ? null : workspaces.length === 0 ? (
         <div
           data-testid="workspaces-empty"
           className="flex flex-col items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-12 text-center"
@@ -384,7 +432,7 @@ export function WorkspacesSection() {
                         data-testid={`workspace-rename-input-${ws.id}`}
                         value={renameDraft}
                         disabled={savingRename}
-                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onChange={(e) => { setRenameDraft(e.target.value); setRenameError(null); }}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {
                             e.preventDefault();
@@ -429,6 +477,7 @@ export function WorkspacesSection() {
                       )}
                     </div>
                   )}
+                  {isRenaming && renameError && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{renameError}</p>}
 
                   <div className="min-w-0">
                     <WorkspacePathCopyButton repoPath={ws.repoPath} />
@@ -532,7 +581,11 @@ export function WorkspacesSection() {
                   <button
                     type="button"
                     data-testid={`workspace-rename-${ws.id}`}
-                    onClick={() => (isRenaming ? cancelRename() : startRename(ws))}
+                    disabled={savingRename}
+                    onClick={(e) => {
+                      const opener = e.currentTarget;
+                      requestSettingsNavigation(() => isRenaming ? cancelRename() : startRename(ws, opener));
+                    }}
                     aria-label={t('settings.workspaces.renameAria', { name: ws.name })}
                     title={t('settings.workspaces.renameTitle')}
                     className={`cursor-pointer rounded-md p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
@@ -547,7 +600,8 @@ export function WorkspacesSection() {
                   <button
                     type="button"
                     data-testid={`workspace-delete-${ws.id}`}
-                    onClick={() => setPendingDelete(ws)}
+                    disabled={savingRename}
+                    onClick={() => { setDeleteError(null); setPendingDelete(ws); }}
                     aria-label={t('settings.workspaces.removeAria', { name: ws.name })}
                     title={t('settings.workspaces.removeTitle')}
                     className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400"
@@ -564,7 +618,7 @@ export function WorkspacesSection() {
       <ConfirmDialog
         open={Boolean(pendingDelete)}
         title={t('settings.workspaces.deleteDialogTitle')}
-        description={deleteDialogDescription}
+        description={[deleteDialogDescription, deleteError].filter(Boolean).join(' ')}
         confirmLabel={t('settings.workspaces.deleteConfirm')}
         cancelLabel={t('common.cancel')}
         destructive

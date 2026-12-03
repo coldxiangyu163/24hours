@@ -10,8 +10,8 @@ export const PATROLS_EN = {
   // 4-Stat ROI Ribbon
   'patrols.stats.quietRate': '0-Token Quiet Rate',
   'patrols.stats.ticksQuiet': '{quiet}/{total} ticks quiet',
-  'patrols.stats.agentWakes': 'Agent Wakes',
-  'patrols.stats.triggered': 'triggered',
+  'patrols.stats.agentWakes': 'Agent Wake Requests',
+  'patrols.stats.awaitingResult': 'Awaiting results for {count}',
   'patrols.stats.activePatrols': 'Active Patrols',
   'patrols.stats.enabled': 'enabled',
   'patrols.stats.health': 'Health / Errors',
@@ -25,7 +25,7 @@ export const PATROLS_EN = {
   'patrols.outcome.quiet': 'quiet · 0 tok',
   'patrols.outcome.triggered': 'triggered',
   'patrols.outcome.error': 'error',
-  'patrols.outcome.skipped': 'skipped · dedup',
+  'patrols.outcome.skipped': 'skipped',
   'patrols.outcome.never': 'never run',
   'patrols.outcome.unknown': 'unknown',
 
@@ -34,6 +34,7 @@ export const PATROLS_EN = {
   'patrols.filter.triggered': 'Triggered',
   'patrols.filter.quiet': 'Quiet',
   'patrols.filter.error': 'Errors',
+  'patrols.filter.skipped': 'Skipped',
   'patrols.filter.deletedPatrol': 'Deleted ({id})',
 
   // Configured Patrols section
@@ -69,6 +70,7 @@ export const PATROLS_EN = {
   'patrols.runs.allPatrols': 'All patrols',
   'patrols.runs.emptyNoRuns':
     'No patrol ticks recorded yet. Click "Run" on any patrol to verify quiet vs triggered detection.',
+  'patrols.runs.emptyBeforeSetup': 'Your first check will appear here after it runs.',
   'patrols.runs.emptyFiltered': 'No patrol runs match the selected filters.',
   'patrols.runs.resetFilters': 'Reset filters',
   'patrols.runs.colTime': 'Time',
@@ -77,8 +79,8 @@ export const PATROLS_EN = {
   'patrols.runs.colDuration': 'Duration',
   'patrols.runs.colOutput': 'Output / Summary',
   'patrols.runs.colInspect': 'Inspect',
-  'patrols.runs.exitCodeBadge': '· exit {code}',
   'patrols.runs.errorBadge': '· error',
+  'patrols.runs.wakeTargetUnavailable': 'Original wake target unavailable',
   'patrols.runs.dedupBadge': '= dedup',
   'patrols.runs.dedupTooltip':
     'Output matched immediately prior check — deduplicated so 0 LLM tokens were spent.',
@@ -97,6 +99,9 @@ export const PATROLS_EN = {
   'patrols.inspector.finishedAt': 'Finished {time}',
   'patrols.inspector.closeAria': 'Close patrol output modal',
   'patrols.inspector.exitCode': 'Exit {code}',
+  'patrols.inspector.httpStatus': 'HTTP {code}',
+  'patrols.inspector.resultCode': 'Code {code}',
+  'patrols.inspector.skipReason': 'Reason for skipping',
   'patrols.inspector.noHashTooltip': 'No SHA-256 hash recorded',
   'patrols.inspector.dedupMatchTooltip':
     'Matched immediately prior run hash — 0 LLM tokens spent',
@@ -113,7 +118,8 @@ export const PATROLS_EN = {
   // Delete Patrol ConfirmDialog
   'patrols.deleteDialog.title': 'Delete Patrol',
   'patrols.deleteDialog.description':
-    'Are you sure you want to delete the patrol "{name}"? Scheduled checks for this patrol will stop immediately.',
+    'Deleting “{name}” stops its scheduled checks and permanently deletes its run history. Tasks already created by this patrol will stay on the board.',
+  'patrols.deleteDialog.failed': 'Deletion failed. {error}',
   'patrols.deleteDialog.confirm': 'Delete Patrol',
 
   // PatrolModal
@@ -137,6 +143,8 @@ export const PATROLS_EN = {
   'patrols.modal.namePlaceholder': 'e.g. Prod Health Probe',
   'patrols.modal.kindLabel': 'Trigger Kind',
   'patrols.modal.urlLabel': 'Endpoint URL',
+  'patrols.modal.optionalUrlLabel': 'Endpoint URL (optional)',
+  'patrols.modal.issueSourceHint': 'A shell command takes priority over the URL. Leave both empty to check unacknowledged workspace alerts.',
   'patrols.modal.urlHint':
     'Use a stable endpoint body (avoid endpoints returning changing timestamps or uptime counters, which trigger on every interval).',
   'patrols.modal.gitStatusNoteBefore': 'Built-in Git probe: runs ',
@@ -155,7 +163,8 @@ export const PATROLS_EN = {
   'patrols.modal.advancedToggle': 'Advanced options',
   'patrols.modal.advancedSummaryDedup': 'Dedup window: {window}',
   'patrols.modal.targetPaneLabel': 'Target Pane',
-  'patrols.modal.targetPaneNone': 'None',
+  'patrols.modal.targetAuto': 'Automatic · {name} (Advisor)',
+  'patrols.modal.targetAutoUnavailable': 'Automatic · no Advisor pane available',
   'patrols.modal.enabledLabel': 'Enabled',
   'patrols.modal.enabledDesc': 'Run automatically on the configured schedule',
   'patrols.modal.wakeLabel': 'Wake pane on trigger',
@@ -170,8 +179,11 @@ export const PATROLS_EN = {
   'patrols.modal.validation.commandRequired':
     'Please enter a shell command for this probe.',
   'patrols.modal.validation.urlRequired': 'Please enter an endpoint URL to poll.',
-  'patrols.modal.validation.urlInvalid':
-    'Endpoint URL must start with http:// or https://.',
+  'patrols.modal.validation.urlInvalid': 'Enter a valid http:// or https:// URL with a host.',
+  'patrols.modal.validation.intervalInvalid': 'Enter a whole number of at least 5 seconds for the interval.',
+  'patrols.modal.validation.dedupInvalid': 'Enter a whole number of seconds for the dedup window. Use 0 to turn it off.',
+  'patrols.modal.saved': 'Saved patrol “{name}”',
+  'patrols.modal.saveFailed': 'Couldn’t save this patrol. {error}',
   'patrols.modal.cancel': 'Cancel',
   'patrols.modal.saving': 'Saving…',
   'patrols.modal.savePatrol': 'Save Patrol',

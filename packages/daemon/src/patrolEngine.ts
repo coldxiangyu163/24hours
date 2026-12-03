@@ -13,6 +13,9 @@ import { execFileCapture, runShellCommand } from './execUtil.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { DaemonStore } from './store.js';
 
+// Node timers accept at most a signed 32-bit millisecond delay.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 export interface PatrolEngineCallbacks {
   onPatrolRun?: (workspaceId: string, run: PatrolRun) => void;
   onBoardUpdated?: (workspaceId: string, reason: 'task_created', task: Task) => void;
@@ -58,7 +61,7 @@ export class PatrolEngine {
   private readonly callbacks: PatrolEngineCallbacks;
   private readonly schedulerEnabled: boolean;
   private readonly timers = new Map<string, NodeJS.Timeout>();
-  private readonly inFlight = new Set<string>();
+  private readonly inFlight = new Map<string, AbortController>();
   private stopped = false;
 
   constructor(options: {
@@ -85,34 +88,49 @@ export class PatrolEngine {
   stop(): void {
     this.stopped = true;
     for (const timer of this.timers.values()) {
-      clearInterval(timer);
+      clearTimeout(timer);
     }
     this.timers.clear();
   }
 
   syncPatrol(patrol: PatrolConfig): void {
-    this.removePatrol(patrol.id);
+    this.clearTimer(patrol.id);
     if (this.stopped || !this.schedulerEnabled || !patrol.enabled) {
       return;
     }
 
     const intervalMs = Math.max(5, patrol.intervalSeconds) * 1000;
-    const timer = setInterval(() => {
-      if (this.stopped) return;
-      void this.runPatrol(patrol.workspaceId, patrol.id).catch(() => {
-        // errors are persisted inside PatrolRun
-      });
-    }, intervalMs);
-    timer.unref();
-    this.timers.set(patrol.id, timer);
+    const schedule = (deadline: number) => {
+      const remainingMs = Math.ceil(deadline - performance.now());
+      const timer = setTimeout(() => {
+        if (remainingMs > MAX_TIMER_DELAY_MS) {
+          schedule(deadline);
+          return;
+        }
+        schedule(performance.now() + intervalMs);
+        void this.runPatrol(patrol.workspaceId, patrol.id).catch(() => {
+          // Errors are persisted inside PatrolRun.
+        });
+      }, Math.max(1, Math.min(remainingMs, MAX_TIMER_DELAY_MS)));
+      timer.unref();
+      this.timers.set(patrol.id, timer);
+    };
+    schedule(performance.now() + intervalMs);
+  }
+
+  private clearTimer(patrolId: string): void {
+    const existing = this.timers.get(patrolId);
+    if (existing) {
+      clearTimeout(existing);
+      this.timers.delete(patrolId);
+    }
   }
 
   removePatrol(patrolId: string): void {
-    const existing = this.timers.get(patrolId);
-    if (existing) {
-      clearInterval(existing);
-      this.timers.delete(patrolId);
-    }
+    this.clearTimer(patrolId);
+    this.inFlight.get(patrolId)?.abort(
+      new DaemonHttpError(404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} was deleted.`),
+    );
   }
 
   removeWorkspacePatrols(workspaceId: string): void {
@@ -124,6 +142,7 @@ export class PatrolEngine {
   private async executeProbe(
     workspace: WorkspaceConfig,
     patrol: PatrolConfig,
+    signal: AbortSignal,
   ): Promise<PatrolProbeResult> {
     const timeoutMs = patrol.timeoutMs ?? DEFAULT_PATROL_TIMEOUT_MS;
     const cwd = existsSync(workspace.repoPath) ? workspace.repoPath : process.cwd();
@@ -171,7 +190,7 @@ export class PatrolEngine {
       }
       try {
         const response = await fetch(patrol.url, {
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         });
         const body = await response.text();
         if (!response.ok || response.status >= 400) {
@@ -211,7 +230,9 @@ export class PatrolEngine {
 
     if (patrol.url && patrol.url.trim()) {
       try {
-        const response = await fetch(patrol.url, { signal: AbortSignal.timeout(timeoutMs) });
+        const response = await fetch(patrol.url, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        });
         const body = await response.text();
         return {
           ok: response.ok && response.status < 400,
@@ -277,9 +298,11 @@ export class PatrolEngine {
       return skipped;
     }
 
-    this.inFlight.add(patrolId);
+    const controller = new AbortController();
+    this.inFlight.set(patrolId, controller);
     try {
-      const probe = await this.executeProbe(workspace, patrol);
+      const probe = await this.executeProbe(workspace, patrol, controller.signal);
+      controller.signal.throwIfAborted();
       const finishedAt = new Date().toISOString();
       const durationMs = Date.now() - startedMs;
 
@@ -361,6 +384,7 @@ export class PatrolEngine {
                 },
                 { fromRole: 'patrol', skipTaskContextPrefix: true },
               );
+              controller.signal.throwIfAborted();
               triggeredHandoffId = handoff.id;
             }
           }
@@ -517,6 +541,7 @@ export class PatrolEngine {
             },
             { fromRole: 'patrol', skipTaskContextPrefix: true },
           );
+          controller.signal.throwIfAborted();
           triggeredHandoffId = handoff.id;
         }
       }

@@ -45,6 +45,8 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const cancelPendingSettingsNavigation = useAppStore((s) => s.cancelPendingSettingsNavigation);
 
   const contentScrollRef = useRef<HTMLDivElement>(null);
+  const mobileNavRef = useRef<HTMLElement>(null);
+  const initialHash = useRef(typeof window === 'undefined' ? '' : window.location?.hash?.slice(1) ?? '');
 
   const requestedTab = activeTabOverride ?? storeSettingsTab;
   const activeTab: SettingsTabId =
@@ -60,17 +62,13 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
     }
   }, [activeTabOverride, activeWorkspace, storeSettingsTab, setSettingsTab]);
 
-  // Respect initial URL hash deep links if targeting a known settings section
+  // Workspace links can arrive before the initial workspace snapshot.
   useEffect(() => {
-    if (activeTabOverride || typeof window === 'undefined') return;
-    const hash = window.location.hash.replace(/^#/, '');
-    const mapped = HASH_TO_TAB[hash];
-    if (!mapped) return;
-    if ((mapped === 'squad' || mapped === 'policy') && !activeWorkspace) return;
-    setSettingsTab(mapped);
-    // Run only once on mount for deep-link support
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (activeTabOverride) return;
+    const mapped = HASH_TO_TAB[initialHash.current];
+    if (!mapped || ((mapped === 'squad' || mapped === 'policy') && !activeWorkspace)) return;
+    if (mapped !== activeTab) setSettingsTab(mapped);
+  }, [activeTab, activeTabOverride, activeWorkspace, setSettingsTab]);
 
   const appNavItems = useMemo<NavItem[]>(
     () => [
@@ -132,6 +130,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const isWsLive = wsStatus === 'connected';
 
   const handleSelectTab = (tab: SettingsTabId) => {
+    initialHash.current = '';
     setSettingsTab(tab);
     if (tab === activeTab) {
       contentScrollRef.current?.scrollTo?.({ top: 0 });
@@ -139,7 +138,20 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   };
 
   useEffect(() => {
+    const hash = initialHash.current;
+    if (HASH_TO_TAB[hash] === activeTab) {
+      initialHash.current = '';
+      if (hash === 'settings-verify') {
+        contentScrollRef.current?.querySelector('#settings-verify')?.scrollIntoView?.({ block: 'start' });
+        return;
+      }
+    }
     contentScrollRef.current?.scrollTo?.({ top: 0 });
+  }, [activeTab]);
+
+  useEffect(() => {
+    const selected = mobileNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (selected?.getClientRects().length) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeTab]);
 
   const renderBadge = (id: SettingsTabId) => {
@@ -238,7 +250,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
       className="@container grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
     >
       {/* Horizontal tab pills when the settings canvas is narrow */}
-      <div className="col-span-2 min-w-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:@[46rem]:hidden">
+      <nav ref={mobileNavRef} aria-label={t('settings.navAriaLabel')} className="col-span-2 min-w-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:@[46rem]:hidden">
         <div className="flex items-center gap-1.5 overflow-x-auto">
           {allNavItems.map((item) => {
             const Icon = item.icon;
@@ -263,7 +275,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
             );
           })}
         </div>
-      </div>
+      </nav>
 
       {/* Secondary rail when there is room for the content beside it */}
       <aside
@@ -314,10 +326,10 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
 
       <ConfirmDialog
         open={pendingSettingsNavigation !== null}
-        title={t('settings.policy.discardDialogTitle')}
-        description={t('settings.policy.discardDialogDesc')}
-        confirmLabel={t('settings.policy.discardDialogConfirm')}
-        cancelLabel={t('settings.policy.discardDialogCancel')}
+        title={t('settings.discardDialogTitle')}
+        description={t('settings.discardDialogDesc', { section: allNavItems.find((item) => item.id === activeTab)?.label ?? t('settings.title') })}
+        confirmLabel={t('settings.discardDialogConfirm')}
+        cancelLabel={t('settings.discardDialogCancel')}
         destructive
         onConfirm={confirmPendingSettingsNavigation}
         onCancel={cancelPendingSettingsNavigation}

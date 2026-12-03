@@ -82,14 +82,15 @@ function parseConflictDetails(
         typeof item === 'object' &&
         item !== null &&
         typeof (item as InstallConflictDetail).target === 'string' &&
+        (item as InstallConflictDetail).target.trim().length > 0 &&
         typeof (item as InstallConflictDetail).reason === 'string',
     );
-    if (conflicts.length > 0) {
+    if (conflicts.length === details.conflicts.length) {
       return { conflicts, status: details.status };
     }
   }
   return {
-    conflicts: [{ kind: 'cli', target: '', reason: err.message }],
+    conflicts: [],
     status: details?.status,
   };
 }
@@ -97,12 +98,17 @@ function parseConflictDetails(
 export function CliInstallCard() {
   const { t } = useI18n();
   const pushToast = useAppStore((s) => s.pushToast);
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
 
   const [status, setStatus] = useState<CliInstallStatusResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflictState | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const conflictCancelRef = useRef<HTMLButtonElement>(null);
+  const refreshRef = useRef<HTMLButtonElement>(null);
+  const hadConflict = useRef(false);
 
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
@@ -111,6 +117,7 @@ export function CliInstallCard() {
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setLoadError(null);
+    setInstallError(null);
     setPendingConflict(null);
     try {
       const next = await apiClient.getCliInstallStatus();
@@ -137,6 +144,7 @@ export function CliInstallCard() {
   const runInstall = useCallback(
     async (request: InstallCliAndSkillsRequest, actionKey: string) => {
       setBusyKey(actionKey);
+      setInstallError(null);
       try {
         const res = await apiClient.installCliAndSkills(request);
         if (!mountedRef.current) return;
@@ -153,6 +161,11 @@ export function CliInstallCard() {
           if (parsed) {
             if (parsed.status) {
               setStatus(parsed.status);
+            }
+            if (parsed.conflicts.length === 0) {
+              setPendingConflict(null);
+              setInstallError(t('settings.cliInstall.unknownConflict'));
+              return;
             }
             const { force: _ignoredForce, forcePaths: _ignoredPaths, ...baseRequest } = request;
             setPendingConflict({
@@ -178,17 +191,16 @@ export function CliInstallCard() {
 
   const handleConfirmOverwrite = useCallback(() => {
     if (!pendingConflict) return;
-    const confirmedPaths = Array.from(
-      new Set(pendingConflict.conflicts.map((c) => c.target.trim()).filter(Boolean)),
-    );
-    const nextRequest: InstallCliAndSkillsRequest =
-      confirmedPaths.length > 0
-        ? { ...pendingConflict.request, forcePaths: confirmedPaths }
-        : { ...pendingConflict.request, force: true };
-    void runInstall(nextRequest, 'confirm-overwrite');
+    const confirmedPaths = [...new Set(pendingConflict.conflicts.map((conflict) => conflict.target))];
+    void runInstall({ ...pendingConflict.request, forcePaths: confirmedPaths }, 'confirm-overwrite');
   }, [pendingConflict, runInstall]);
 
   const isBusy = busyKey !== null;
+  useEffect(() => {
+    if (pendingConflict && !isBusy) conflictCancelRef.current?.focus();
+    if (!pendingConflict && hadConflict.current) refreshRef.current?.focus();
+    hadConflict.current = Boolean(pendingConflict);
+  }, [pendingConflict, isBusy]);
   const installedSkillCount =
     status?.skills.filter((s) => s.status === 'installed').length ?? 0;
   const totalSkillCount = status?.skills.length ?? 0;
@@ -243,7 +255,7 @@ export function CliInstallCard() {
             )}
           </div>
           <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-            {t('settings.cliInstall.subtitle')}
+            {t('settings.cliInstall.subtitle', { url: daemonUrl })}
           </p>
         </div>
 
@@ -251,6 +263,7 @@ export function CliInstallCard() {
           <button
             type="button"
             data-testid="cli-install-refresh-btn"
+            ref={refreshRef}
             disabled={loading || isBusy}
             onClick={() => void fetchStatus()}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
@@ -365,12 +378,20 @@ export function CliInstallCard() {
           </div>
         )}
 
+        {installError && <p role="alert" className="px-4 py-3 text-xs text-rose-600 dark:text-rose-400">{installError}</p>}
+
         {/* Explicit conflict overwrite confirmation banner */}
         {pendingConflict && (
           <div
             data-testid="cli-install-conflict-confirm"
             role="alertdialog"
             aria-label={t('settings.cliInstall.conflictTitle')}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !isBusy) {
+                event.stopPropagation();
+                setPendingConflict(null);
+              }
+            }}
             className="bg-amber-500/10 px-4 py-3.5"
           >
             <div className="flex items-start gap-2.5">
@@ -419,6 +440,7 @@ export function CliInstallCard() {
                   <button
                     type="button"
                     data-testid="cli-install-conflict-cancel"
+                    ref={conflictCancelRef}
                     disabled={isBusy}
                     onClick={() => setPendingConflict(null)}
                     className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50"
@@ -511,6 +533,7 @@ export function CliInstallCard() {
                   type="button"
                   data-testid="cli-install-bin-btn"
                   disabled={
+                    loading ||
                     isBusy ||
                     status.cli.status === 'installed' ||
                     status.cli.status === 'unavailable'
@@ -553,7 +576,7 @@ export function CliInstallCard() {
                 <button
                   type="button"
                   data-testid="cli-install-skills-btn"
-                  disabled={isBusy || !skillsNeedAction}
+                  disabled={loading || isBusy || !skillsNeedAction}
                   onClick={() => void runInstall({ target: 'skill' }, 'skill-all')}
                   className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -612,6 +635,7 @@ export function CliInstallCard() {
                         type="button"
                         data-testid={`cli-install-skill-row-btn-${idx}`}
                         disabled={
+                          loading ||
                           isBusy ||
                           !status.skillSourceAvailable ||
                           skill.status === 'installed'

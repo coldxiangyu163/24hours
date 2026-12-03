@@ -14,6 +14,7 @@ import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
 import { hasPaneStatusDetail, PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
 import {
+  COMPANION_OVERLAY_QUERY,
   buildWorkspaceTabs,
   cloneDefaultSplitRatios,
   computePaneLayout,
@@ -71,7 +72,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE);
 
   const isCompactViewport = useViewportMatch('(max-width: 639px)');
-  const isDrawerOverlay = useViewportMatch('(width < 80rem)');
+  const isDrawerOverlay = useViewportMatch(COMPANION_OVERLAY_QUERY);
   const stageViewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageHeight, setStageHeight] = useState(0);

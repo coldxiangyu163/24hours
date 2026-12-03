@@ -436,4 +436,20 @@ describe('CliInstallCard & AdaptersSection CLI/Skill installer UI', () => {
     });
     expect(query('cli-install-conflict-confirm')).toBeNull();
   });
+
+  it('keeps a conflict with unidentified paths read-only and retries without overwrite authorization', async () => {
+    const status = makeStatus();
+    vi.spyOn(apiClient, 'getCliInstallStatus').mockResolvedValue(status);
+    const install = vi.spyOn(apiClient, 'installCliAndSkills')
+      .mockRejectedValueOnce(new ApiClientError(409, INSTALL_CONFLICT_ERROR_CODE, 'Conflict'))
+      .mockResolvedValueOnce({ ok: true, status });
+    useAppStore.setState({ locale: 'en', pushToast: vi.fn() });
+    await act(async () => root.render(createElement(CliInstallCard)));
+    await act(async () => get<HTMLButtonElement>('cli-install-all-btn').click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('without identifying every path');
+    expect(query('cli-install-conflict-confirm-btn')).toBeNull();
+    await act(async () => get<HTMLButtonElement>('cli-install-refresh-btn').click());
+    await act(async () => get<HTMLButtonElement>('cli-install-all-btn').click());
+    expect(install.mock.calls).toEqual([[{ target: 'both' }], [{ target: 'both' }]]);
+  });
 });

@@ -110,4 +110,19 @@ describe('GeneralSection launch-at-login preference toggle', () => {
       title: '更新开机自动启动设置失败',
     });
   });
+
+  it('recovers actual desktop preferences after a failed read without enabling switches with guessed values', async () => {
+    const getDesktopPreferences = vi.fn().mockRejectedValueOnce(new Error('Desktop unavailable'))
+      .mockResolvedValueOnce({ minimizeToTrayOnClose: false, suspendWindowInTray: false, launchAtLogin: true });
+    const setDesktopPreferences = vi.fn();
+    window.twentyFourHours = { platform: 'linux', getDesktopPreferences, setDesktopPreferences };
+    await act(async () => root.render(createElement(GeneralSection)));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('无法读取桌面偏好设置');
+    expect(host.querySelector('[data-testid="launch-at-login-toggle"]')).toBeNull();
+    const retry = Array.from(host.querySelectorAll('button')).find((button) => button.textContent === '重试');
+    await act(async () => retry!.click());
+    expect(host.querySelector('[data-testid="tray-close-toggle"]')?.getAttribute('aria-checked')).toBe('false');
+    expect(host.querySelector('[data-testid="launch-at-login-toggle"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(setDesktopPreferences).not.toHaveBeenCalled();
+  });
 });

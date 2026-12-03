@@ -82,6 +82,8 @@ export const SHELL_EN = {
   'topbar.welcome': 'Welcome to 24hours',
   'topbar.jumpToPaneTitle': 'Jump to {name} ({role} · {adapter}) — {status}',
   'topbar.refreshingWorkspace': 'Refreshing workspace state',
+  'topbar.stopAllTitle': 'Stop running panes in {name}?',
+  'topbar.stopAllDescription': 'This will interrupt the processes in these panes ({count}).',
   'topbar.commandPaletteTitle': 'Command Palette ({shortcut})',
   'topbar.openCommandPalette': 'Open Command Palette',
   'topbar.commands': 'Commands',
@@ -195,6 +197,14 @@ export const SHELL_EN = {
   'shortcuts.toggleDevTools': 'Toggle DevTools',
   'shortcuts.footerElectron':
     'Closing the window minimizes to system tray to keep agents running 24/7.',
+
+  'workspaceLoad.loading': 'Loading workspaces…',
+  'workspaceLoad.title': 'Couldn’t load workspaces',
+  'workspaceLoad.unavailable': 'Check that the daemon is running and that its address is correct.',
+  'workspaceLoad.accessDenied': 'The daemon denied access. Check the token in connection settings.',
+  'workspaceLoad.selectAgain': 'Retry or choose another workspace from the sidebar.',
+  'workspaceLoad.retry': 'Retry',
+  'workspaceLoad.settings': 'Connection settings',
 
   // Onboarding empty state
   'onboarding.title': 'Launch your first autonomous workspace',

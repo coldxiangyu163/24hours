@@ -75,6 +75,20 @@ describe('app navigation dialogs on mobile', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps the creation form hidden after a failed first load and opens it after a successful empty retry', async () => {
+    vi.spyOn(apiClient, 'listWorkspaces').mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ workspaces: [], summaries: {} });
+    await act(async () => {
+      useAppStore.setState({ fetchWorkspaces: useAppStore.getInitialState().fetchWorkspaces });
+    });
+    expect(host.querySelector('main [role="alert"]')?.textContent).toContain('Couldn’t load workspaces');
+    expect(host.querySelector('[data-testid="workspace-repo-input"]')).toBeNull();
+    const retry = [...host.querySelectorAll('main button')].find((button) => button.textContent === 'Retry') as HTMLButtonElement;
+    await act(async () => retry.click());
+    expect(item('workspace-repo-input')).toBeTruthy();
+    expect(host.querySelector('main [role="alert"]')).toBeNull();
+  });
+
   it('replaces the drawer with the focused command palette on Ctrl+K and wraps Tab inside it', async () => {
     act(() => item('mobile-nav-toggle').click());
     expect(dialogs()).toEqual([item('sidebar-rail')]);

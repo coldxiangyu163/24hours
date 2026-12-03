@@ -29,7 +29,7 @@ import {
   formatCollectedReviews,
 } from '../src/handoffMessage.js';
 import { execFileCapture } from '../src/execUtil.js';
-import { parseGitPorcelainZ } from '../src/gitManager.js';
+import { GitManager, parseGitPorcelainZ } from '../src/gitManager.js';
 import {
   DaemonStore,
   LATEST_SCHEMA_VERSION,
@@ -127,6 +127,92 @@ describe('Wave 3: Bounded Unified Diff API & parser', () => {
     expect(binary.hunks).toEqual([]);
     expect(binary.additions).toBe(0);
     expect(binary.deletions).toBe(0);
+  });
+
+  it('returns the patch for the reported revisions when both branches advance during a diff request', async () => {
+    const repoPath = initTempGitRepo();
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const manager = new GitManager(store);
+      const workspace = store.createWorkspace({ name: 'Concurrent diff', repoPath, worktreeEnabled: true });
+      const created = store.createTask(workspace.id, { title: 'Review the selected revision' })!;
+      const { task, worktreePath, branchName } = await manager.ensureTaskWorktree(workspace, created);
+      const file = join(worktreePath, 'README.md');
+      writeFileSync(file, 'Reviewed version\n');
+      git(worktreePath, ['commit', '-am', 'First version']);
+      const reviewedSha = git(worktreePath, ['rev-parse', 'HEAD']);
+      const targetSha = git(repoPath, ['rev-parse', 'main']);
+      const unread = new Set([branchName, 'main']);
+
+      const readHead = manager.getHeadSha.bind(manager);
+      vi.spyOn(manager, 'getHeadSha').mockImplementation(async (cwd, ref) => {
+        const sha = await readHead(cwd, ref);
+        if (unread.delete(ref ?? 'HEAD') && unread.size === 0) {
+          git(repoPath, ['merge', '--ff-only', reviewedSha]);
+          writeFileSync(file, 'Later version\n');
+          git(worktreePath, ['commit', '-am', 'Next version']);
+        }
+        return sha;
+      });
+
+      const diff = await manager.getTaskDiff(workspace, task, { file: 'README.md' });
+      expect(git(worktreePath, ['rev-parse', 'HEAD'])).not.toBe(reviewedSha);
+      expect(diff.headSha).toBe(reviewedSha);
+      expect(git(repoPath, ['rev-parse', 'main'])).toBe(reviewedSha);
+      expect(diff.targetSha).toBe(targetSha);
+      expect(diff.baseSha).toBe(targetSha);
+      const additions = diff.files[0]?.hunks.flatMap((hunk) => hunk.lines.filter((line) => line.kind === 'add'));
+      expect(additions?.map((line) => line.content)).toEqual(['Reviewed version']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps preview counts, files and conflicts bound to the reported branch tips when both refs advance', async () => {
+    const repoPath = initTempGitRepo();
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const manager = new GitManager(store);
+      const workspace = store.createWorkspace({ name: 'Live preview', repoPath, worktreeEnabled: true, verifyCommands: [] });
+      const created = store.createTask(workspace.id, { title: 'Compare the original branches' })!;
+      const { task, worktreePath, branchName } = await manager.ensureTaskWorktree(workspace, created);
+      writeFileSync(join(worktreePath, 'feature.txt'), 'Feature ready for review\n');
+      git(worktreePath, ['add', 'feature.txt']);
+      git(worktreePath, ['commit', '-m', 'Implement feature']);
+      writeFileSync(join(repoPath, 'README.md'), 'Documentation on main\n');
+      git(repoPath, ['commit', '-am', 'Update main documentation']);
+      const headSha = git(worktreePath, ['rev-parse', 'HEAD']);
+      const targetSha = git(repoPath, ['rev-parse', 'main']);
+
+      const unread = new Set(['main', branchName]);
+      const readHead = manager.getHeadSha.bind(manager);
+      vi.spyOn(manager, 'getHeadSha').mockImplementation(async (cwd, ref) => {
+        const sha = await readHead(cwd, ref);
+        if (unread.delete(ref ?? 'HEAD') && unread.size === 0) {
+          writeFileSync(join(worktreePath, 'README.md'), 'Conflicting documentation from task\n');
+          git(worktreePath, ['commit', '-am', 'Start next task revision']);
+          writeFileSync(join(repoPath, 'README.md'), 'Newer documentation on main\n');
+          git(repoPath, ['commit', '-am', 'Advance main again']);
+        }
+        return sha;
+      });
+
+      const first = await manager.getMergePreview(workspace, task);
+      expect(first).toMatchObject({
+        headSha, targetSha, aheadCount: 1, behindCount: 1, canFastForward: false, canMerge: true, conflictFiles: [],
+      });
+      expect(first.filesChanged.map((file) => file.path)).toEqual(['feature.txt']);
+      expect(first.diffStat).not.toContain('README.md');
+
+      const next = await manager.getMergePreview(workspace, task);
+      expect(next).toMatchObject({ aheadCount: 2, behindCount: 2 });
+      expect(next.filesChanged.map((file) => file.path)).toContain('README.md');
+      if (!next.conflictCheckIndeterminate) expect(next.conflictFiles).toContain('README.md');
+    } finally {
+      db.close();
+    }
   });
 
   it('serves multi-file unified diff with hunks, ?file filter, binary detection, path traversal rejection, and maxBytes/maxLines truncation', async () => {

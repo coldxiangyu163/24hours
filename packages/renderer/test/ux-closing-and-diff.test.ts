@@ -505,6 +505,71 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
   });
 
   describe('3. Empty exited-pane centered guide card vs historical output pill', () => {
+    it('shows pending lifecycle actions, blocks competing commands on that pane and preserves live status', async () => {
+      const first = Promise.withResolvers<{ runtime: PaneRuntimeState }>();
+      const other = Promise.withResolvers<{ runtime: PaneRuntimeState }>();
+      const start = vi.spyOn(apiClient, 'startPane').mockReturnValue(first.promise);
+      const restart = vi.spyOn(apiClient, 'restartPane').mockReturnValue(other.promise);
+      await act(async () => { root.render(createElement(App)); });
+
+      await act(() => {
+        byId(`pane-empty-start-${paneDev.id}`).click();
+        byId(`pane-start-${paneDev.id}`).click();
+        void useAppStore.getState().paneAction(paneDev.id, 'restart');
+      });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(restart).not.toHaveBeenCalled();
+      expect(byId<HTMLButtonElement>(`pane-restart-${paneDev.id}`).disabled).toBe(true);
+      expect(byId(`pane-empty-start-${paneDev.id}`).textContent).toContain('Starting…');
+      expect(byId<HTMLButtonElement>(`pane-restart-${paneAdvisor.id}`).disabled).toBe(false);
+
+      await act(() => { void useAppStore.getState().paneAction(paneAdvisor.id, 'restart'); });
+      expect(restart).toHaveBeenCalledWith(workspaceA.id, paneAdvisor.id);
+      const live: PaneRuntimeState = { ...runtimeDevExited, pid: 321, status: 'working', statusSource: 'hook' };
+      await act(() => useAppStore.getState().handleWsEvent({
+        type: 'pty:status', workspaceId: workspaceA.id, paneId: paneDev.id, state: live, ts: TS,
+      }));
+      await act(() => first.resolve({ runtime: { ...live, status: 'idle' } }));
+      expect(byId(`pane-card-${paneDev.id}`).dataset.paneStatus).toBe('working');
+      expect(byId<HTMLButtonElement>(`pane-stop-${paneDev.id}`).disabled).toBe(false);
+      expect(byId<HTMLButtonElement>(`pane-restart-${paneAdvisor.id}`).disabled).toBe(true);
+
+      await act(() => other.reject(new Error('Cannot restart this pane')));
+      expect(byId<HTMLButtonElement>(`pane-restart-${paneAdvisor.id}`).disabled).toBe(false);
+      expect(useAppStore.getState().toasts.some((toast) => toast.description === 'Cannot restart this pane')).toBe(true);
+    });
+
+    it('isolates pending actions across workspaces with the same pane ID and keeps a newer snapshot', async () => {
+      const beta = { ...workspaceB, panes: [{ ...paneDev, workspaceId: workspaceB.id }] };
+      const betaRuntime: PaneRuntimeState = { ...runtimeDevExited, workspaceId: beta.id, pid: 444, status: 'working' };
+      const snapshot: WorkspaceSnapshotResponse = {
+        workspace: beta, panes: [betaRuntime], tasks: [], handoffs: [], patrols: [], recentPatrolRuns: [], alerts: [],
+      };
+      useAppStore.setState({ workspaces: [workspaceA, beta] });
+      vi.mocked(apiClient.getWorkspaceSnapshot).mockResolvedValue(snapshot);
+      const alphaRequest = Promise.withResolvers<{ runtime: PaneRuntimeState }>();
+      const betaRequest = Promise.withResolvers<{ runtime: PaneRuntimeState }>();
+      vi.spyOn(apiClient, 'startPane').mockReturnValue(alphaRequest.promise);
+      vi.spyOn(apiClient, 'stopPane').mockReturnValue(betaRequest.promise);
+
+      const alphaAction = useAppStore.getState().paneAction(paneDev.id, 'start');
+      await useAppStore.getState().selectWorkspace(beta.id);
+      expect(useAppStore.getState().pendingPaneActions[paneDev.id]).toBeUndefined();
+      const betaAction = useAppStore.getState().paneAction(paneDev.id, 'stop');
+      alphaRequest.reject(new Error('Old workspace error'));
+      await alphaAction;
+      expect(useAppStore.getState().pendingPaneActions[paneDev.id]).toBe('stop');
+      expect(useAppStore.getState().toasts.some((toast) => toast.description === 'Old workspace error')).toBe(false);
+
+      const latest = { ...betaRuntime, pid: 555, restartCount: 1 };
+      vi.mocked(apiClient.getWorkspaceSnapshot).mockResolvedValueOnce({ ...snapshot, panes: [latest] });
+      await useAppStore.getState().refreshActiveWorkspace();
+      betaRequest.resolve({ runtime: { ...betaRuntime, status: 'exited' } });
+      await betaAction;
+      expect(useAppStore.getState().panes).toEqual([latest]);
+      expect(useAppStore.getState().pendingPaneActions[paneDev.id]).toBeUndefined();
+    });
+
     it('renders centered guide card when exited without output and switches to bottom-left pill once live or cached output arrives', async () => {
       const paneActionSpy = vi.spyOn(useAppStore.getState(), 'paneAction').mockResolvedValue(undefined);
       let ptyListener: ((data: string, seq: number, isReplay: boolean) => void) | null = null;
@@ -919,6 +984,27 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(byId(`tab-shield-pane:${paneDev.id}`)).toBeTruthy();
     });
 
+    it('stops only the running panes the user confirmed', async () => {
+      const paneAction = vi.fn().mockResolvedValue(undefined);
+      const running: PaneRuntimeState = { ...runtimeDevExited, status: 'working' };
+      useAppStore.setState({ panes: [running], paneAction });
+      await act(async () => root.render(createElement(TopBar, {
+        onQuickNewTask() {}, onOpenCommandPalette() {}, onOpenMobileNav() {},
+      })));
+      const requestStop = async () => {
+        await act(async () => byId('topbar-squad-menu-trigger').click());
+        await act(async () => byId('stop-all-panes').click());
+      };
+      await requestStop();
+      expect(document.activeElement).toBe(byId('confirm-dialog-cancel'));
+      await act(async () => byId('confirm-dialog-cancel').click());
+      expect(paneAction).not.toHaveBeenCalled();
+      await requestStop();
+      await act(async () => useAppStore.setState({ panes: [running, { ...running, paneId: paneAdvisor.id }] }));
+      await act(async () => byId('confirm-dialog-confirm').click());
+      expect(paneAction.mock.calls).toEqual([[paneDev.id, 'stop']]);
+    });
+
     it('relocates side-by-side Compare inside topbar-squad-menu while keeping Changes & Files as separate topbar toggles', async () => {
       await act(async () => {
         root.render(
@@ -1238,8 +1324,14 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       };
       const diffResp: TaskDiffResponse = {
         taskId: task.id,
-        sourceBranch: task.branchName!,
-        targetBranch: 'main',
+        workspaceId: workspaceA.id,
+        headBranch: task.branchName!,
+        baseBranch: 'main',
+        headSha,
+        totalAdditions: 1,
+        totalDeletions: 1,
+        totalFiles: 1,
+        generatedAt: task.updatedAt,
         truncated: false,
         files: [
           {

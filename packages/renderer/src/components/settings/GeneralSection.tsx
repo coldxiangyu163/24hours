@@ -118,6 +118,8 @@ export function GeneralSection() {
   const [launchAtLogin, setLaunchAtLogin] = useState<boolean>(false);
   const [trayPrefLoading, setTrayPrefLoading] = useState<boolean>(hasDesktopPrefsBridge);
   const [trayPrefSaving, setTrayPrefSaving] = useState<boolean>(false);
+  const [prefReadFailed, setPrefReadFailed] = useState(false);
+  const [prefReadAttempt, setPrefReadAttempt] = useState(0);
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -128,6 +130,7 @@ export function GeneralSection() {
     void getPrefs()
       .then((prefs) => {
         if (!active) return;
+        setPrefReadFailed(false);
         if (typeof prefs?.minimizeToTrayOnClose === 'boolean') {
           setMinimizeToTrayOnClose(prefs.minimizeToTrayOnClose);
         }
@@ -139,7 +142,7 @@ export function GeneralSection() {
         }
       })
       .catch(() => {
-        // fallback to default values
+        if (active) setPrefReadFailed(true);
       })
       .finally(() => {
         if (active) setTrayPrefLoading(false);
@@ -147,7 +150,7 @@ export function GeneralSection() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [prefReadAttempt]);
 
   const handleToggleTrayClose = async (next: boolean) => {
     const setPrefs = window.twentyFourHours?.setDesktopPreferences;
@@ -157,8 +160,10 @@ export function GeneralSection() {
     setTrayPrefSaving(true);
     try {
       const updated = await setPrefs({ minimizeToTrayOnClose: next });
-      if (typeof updated?.minimizeToTrayOnClose === 'boolean') {
-        setMinimizeToTrayOnClose(updated.minimizeToTrayOnClose);
+      if (updated?.minimizeToTrayOnClose !== next) {
+        setMinimizeToTrayOnClose(updated?.minimizeToTrayOnClose ?? prev);
+        pushToast({ title: t('settings.general.trayErrorToast'), tone: 'error' });
+        return;
       }
       if (typeof updated?.suspendWindowInTray === 'boolean') {
         setSuspendWindowInTray(updated.suspendWindowInTray);
@@ -189,8 +194,10 @@ export function GeneralSection() {
     setTrayPrefSaving(true);
     try {
       const updated = await setPrefs({ suspendWindowInTray: next });
-      if (typeof updated?.suspendWindowInTray === 'boolean') {
-        setSuspendWindowInTray(updated.suspendWindowInTray);
+      if (updated?.suspendWindowInTray !== next) {
+        setSuspendWindowInTray(updated?.suspendWindowInTray ?? prev);
+        pushToast({ title: t('settings.general.suspendErrorToast'), tone: 'error' });
+        return;
       }
       pushToast({
         title: next
@@ -268,7 +275,8 @@ export function GeneralSection() {
     : suspendWindowInTray
       ? t('settings.general.summaryTraySuspendOn')
       : t('settings.general.summaryTraySuspendOff');
-  const advancedSummary = hasDesktopPrefsBridge
+  const desktopPrefsReady = hasDesktopPrefsBridge && !trayPrefLoading && !prefReadFailed;
+  const advancedSummary = desktopPrefsReady
     ? `${t('settings.general.summaryRenderer', { mode: rendererLabel })} · ${traySleepSummary}`
     : t('settings.general.summaryRenderer', { mode: rendererLabel });
 
@@ -401,7 +409,16 @@ export function GeneralSection() {
           {t('settings.general.desktopShortcuts')}
         </h4>
         <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          {hasDesktopPrefsBridge && (
+          {hasDesktopPrefsBridge && trayPrefLoading && (
+            <p role="status" className="px-4 py-3.5 text-xs text-[var(--text-muted)]">{t('settings.general.loadingPreferences')}</p>
+          )}
+          {hasDesktopPrefsBridge && !trayPrefLoading && prefReadFailed && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+              <p role="alert" className="text-xs text-[var(--text-secondary)]">{t('settings.general.preferencesUnavailable')}</p>
+              <button type="button" className="focus-ring rounded-md border border-[var(--border-default)] px-3 py-1.5 text-xs font-medium" disabled={trayPrefLoading} onClick={() => setPrefReadAttempt((attempt) => attempt + 1)}>{t('settings.retry')}</button>
+            </div>
+          )}
+          {desktopPrefsReady && (
             <>
               <div className="flex items-center justify-between gap-4 px-4 py-3.5">
                 <div className="min-w-0">
@@ -558,7 +575,7 @@ export function GeneralSection() {
               </div>
             </div>
 
-            {hasDesktopPrefsBridge && (
+            {desktopPrefsReady && (
               <div
                 className={`flex items-center justify-between gap-4 px-4 py-3.5 transition-opacity ${
                   minimizeToTrayOnClose ? '' : 'opacity-55'

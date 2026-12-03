@@ -202,6 +202,7 @@ interface InlineFileDiffProps {
   loading: boolean;
   error: string | null;
   wrapLines: boolean;
+  onLoadFile?: () => void;
   t: TranslateFn;
 }
 
@@ -212,6 +213,7 @@ function InlineFileDiff({
   loading,
   error,
   wrapLines,
+  onLoadFile,
   t,
 }: InlineFileDiffProps) {
   const isTruncated = Boolean(diffFile?.truncated || diffResponse?.truncated);
@@ -247,10 +249,16 @@ function InlineFileDiff({
         </div>
       )}
 
-      {!loading && !error && !diffFile && (
+      {!loading && !error && !diffFile && !onLoadFile && (
         <div className="px-5 py-3 text-xs text-[var(--text-muted)]">
           {t('board.merge.diff.noHunks')}
         </div>
+      )}
+
+      {!loading && onLoadFile && (
+        <button type="button" onClick={onLoadFile} className="focus-ring mx-3 my-2 rounded-sm text-xs font-medium text-[var(--accent-fg)] hover:underline @[34rem]:mx-5">
+          {t('board.merge.diff.loadFile')}
+        </button>
       )}
 
       {diffFile && diffFile.isBinary && (
@@ -315,7 +323,7 @@ export function MergeGateCard({
   const [strategy, setStrategy] = useState<MergeStrategy>('merge');
   const [commitMessage, setCommitMessage] = useState('');
   const [cleanupWorktree, setCleanupWorktree] = useState(true);
-  const [allowUnverified, setAllowUnverified] = useState(false);
+  const [unverifiedHead, setUnverifiedHead] = useState<string | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [merging, setMerging] = useState(false);
@@ -346,6 +354,7 @@ export function MergeGateCard({
     rawPreview.workspaceId === workspaceId
       ? rawPreview
       : null;
+  const allowUnverified = preview !== null && unverifiedHead === preview.headSha;
   const previewError =
     rawPreviewError &&
     rawPreviewError.taskId === effectiveTask.id &&
@@ -387,8 +396,9 @@ export function MergeGateCard({
     setPreview(null);
     setRawPreviewError(null);
     setStrategy('merge');
+    setCommitMessage('');
     setCleanupWorktree(true);
-    setAllowUnverified(false);
+    setUnverifiedHead(null);
     setConfirmOpen(false);
     setOptionsOpen(false);
     setVerifying(false);
@@ -411,6 +421,7 @@ export function MergeGateCard({
       return;
     }
     setLoading(true);
+    setPreview(null);
     setRawPreviewError(null);
     setConfirmOpen(false);
     resetDiffState();
@@ -418,6 +429,7 @@ export function MergeGateCard({
       const { preview: data } = await apiClient.getMergePreview(workspaceId, task.id);
       if (!mountedRef.current || previewSeqRef.current !== seq) return;
       setPreview(data);
+      setUnverifiedHead((allowed) => allowed === data.headSha ? allowed : null);
       if (data.pendingFinalizationStrategy) setStrategy(data.pendingFinalizationStrategy);
       onPreviewSummary?.({
         filesCount: data.filesChanged.length,
@@ -457,16 +469,33 @@ export function MergeGateCard({
     task.mergedSha,
   ]);
 
+  const previewHead = preview?.headSha;
+  const previewTarget = preview?.targetSha;
+  const readPreviewDiff = useCallback(async (filePath?: string) => {
+    const seq = previewSeqRef.current;
+    const diff = await apiClient.getTaskDiff(workspaceId, task.id, filePath);
+    if (!mountedRef.current || seq !== previewSeqRef.current) return null;
+    if (diff.headSha !== previewHead || (diff.targetSha !== undefined && diff.targetSha !== previewTarget)) {
+      pushToast({ title: t('board.merge.diff.revisionChanged'), tone: 'info' });
+      void loadPreview();
+      return null;
+    }
+    return diff;
+  }, [workspaceId, task.id, previewHead, previewTarget, loadPreview, pushToast, t]);
+
   const ensureFullDiffLoaded = useCallback(async (): Promise<TaskDiffResponse | null> => {
     if (fullDiff) return fullDiff;
     if (fullDiffLoading) return null;
+    const seq = previewSeqRef.current;
     setFullDiffLoading(true);
     setFullDiffError(null);
     try {
-      const res = await apiClient.getTaskDiff(workspaceId, task.id);
+      const res = await readPreviewDiff();
+      if (!res || seq !== previewSeqRef.current) return null;
       setFullDiff(res);
       return res;
     } catch (err) {
+      if (!mountedRef.current || seq !== previewSeqRef.current) return null;
       const msg =
         err instanceof ApiClientError
           ? err.message
@@ -476,23 +505,26 @@ export function MergeGateCard({
       setFullDiffError(msg);
       return null;
     } finally {
-      setFullDiffLoading(false);
+      if (mountedRef.current && seq === previewSeqRef.current) setFullDiffLoading(false);
     }
-  }, [fullDiff, fullDiffLoading, workspaceId, task.id, t]);
+  }, [fullDiff, fullDiffLoading, readPreviewDiff, t]);
 
   const loadSingleFileDiff = useCallback(
     async (filePath: string) => {
+      const seq = previewSeqRef.current;
       setSingleFileDiffs((prev) => ({
         ...prev,
         [filePath]: { response: prev[filePath]?.response ?? null, loading: true, error: null },
       }));
       try {
-        const res = await apiClient.getTaskDiff(workspaceId, task.id, filePath);
+        const res = await readPreviewDiff(filePath);
+        if (!res || seq !== previewSeqRef.current) return;
         setSingleFileDiffs((prev) => ({
           ...prev,
           [filePath]: { response: res, loading: false, error: null },
         }));
       } catch (err) {
+        if (!mountedRef.current || seq !== previewSeqRef.current) return;
         const msg =
           err instanceof ApiClientError
             ? err.message
@@ -505,7 +537,7 @@ export function MergeGateCard({
         }));
       }
     },
-    [workspaceId, task.id, t],
+    [readPreviewDiff, t],
   );
 
   const handleToggleFileDiff = (filePath: string) => {
@@ -556,13 +588,14 @@ export function MergeGateCard({
   };
 
   const handleConfirmMerge = async () => {
-    if (!preview) return;
+    if (!preview || !confirmOpen || loading || verifying || merging) return;
+    const seq = previewSeqRef.current;
     setMerging(true);
     try {
       const res = await apiClient.mergeTask(workspaceId, task.id, {
         expectedHeadSha: preview.headSha,
         strategy,
-        commitMessage: commitMessage.trim() || undefined,
+        commitMessage: strategy === 'ff-only' ? undefined : commitMessage.trim() || undefined,
         cleanupWorktree,
         allowUnverified: preview.verificationOptional ? undefined : allowUnverified,
         confirmHumanApproval: true,
@@ -582,6 +615,7 @@ export function MergeGateCard({
           description: res.result.error || t('board.merge.toast.failedFallback'),
           tone: 'error',
         });
+        if (mountedRef.current && seq === previewSeqRef.current) await loadPreview();
       }
     } catch (err) {
       pushToast({
@@ -589,6 +623,7 @@ export function MergeGateCard({
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
+      if (mountedRef.current && seq === previewSeqRef.current) await loadPreview();
     } finally {
       setMerging(false);
     }
@@ -597,6 +632,7 @@ export function MergeGateCard({
   const handleRunVerify = async () => {
     if (!shouldLoadPreview || isAlreadyMerged || verifying || merging) return;
     const targetTaskId = task.id;
+    setConfirmOpen(false);
     setVerifying(true);
     try {
       const res = await apiClient.verifyTask(workspaceId, targetTaskId);
@@ -649,6 +685,7 @@ export function MergeGateCard({
   const hasHardMergeBlocker = preview && !pendingFinalization
     ? preview.sourceBranch === preview.targetBranch ||
       preview.aheadCount <= 0 ||
+      (strategy === 'ff-only' && !preview.canFastForward) ||
       preview.hasMainRepoChanges ||
       preview.hasWorktreeChanges ||
       preview.conflictFiles.length > 0
@@ -682,12 +719,14 @@ export function MergeGateCard({
       if (preview.hasMainRepoChanges) {
         return t('board.merge.blocker.mainDirty');
       }
+      if (strategy === 'ff-only' && !preview.canFastForward) return t('board.merge.blocker.fastForward');
       if (needsVerificationOverride && !allowUnverified) {
         return t('board.merge.blocker.unverified');
       }
     }
     return preview.warnings[0] || t('board.merge.blocker.generic');
   })();
+  const approvalEnabled = canApproveMerge && !loading && !verifying && !merging;
   const isCleanTree = preview
     ? !preview.hasWorktreeChanges &&
       !preview.hasMainRepoChanges &&
@@ -779,7 +818,7 @@ export function MergeGateCard({
                 type="button"
                 data-testid="refresh-merge-preview"
                 onClick={() => void loadPreview()}
-                disabled={loading}
+                disabled={loading || verifying || merging}
                 title={t('board.merge.refreshTitle')}
                 aria-label={t('board.merge.refreshTitle')}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
@@ -1144,7 +1183,7 @@ export function MergeGateCard({
                       | null;
                     const resolvedDiffResponse = singleEntry?.response ?? fullDiff;
                     const resolvedLoading = Boolean(singleEntry?.loading || fullDiffLoading);
-                    const resolvedError = singleEntry?.error ?? fullDiffError;
+                    const resolvedError = singleEntry ? singleEntry.error : fullDiffError;
 
                     const isBinary = Boolean(
                       resolvedDiffFile?.isBinary ||
@@ -1206,6 +1245,9 @@ export function MergeGateCard({
                             loading={resolvedLoading}
                             error={resolvedError}
                             wrapLines={wrapLines}
+                            onLoadFile={!resolvedDiffFile && (resolvedError || fullDiff?.truncated)
+                              ? () => void loadSingleFileDiff(f.path)
+                              : undefined}
                             t={t}
                           />
                         )}
@@ -1230,10 +1272,11 @@ export function MergeGateCard({
             <div className="mb-3 space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3">
               <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
                 <div className="space-y-1">
-                  <label className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                  <label htmlFor="task-merge-strategy" className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
                     {t('board.merge.options.strategy')}
                   </label>
                   <select
+                    id="task-merge-strategy"
                     value={strategy}
                     disabled={advisorOnlyAuthority || pendingFinalization}
                     onChange={(e) => setStrategy(e.target.value as MergeStrategy)}
@@ -1245,13 +1288,14 @@ export function MergeGateCard({
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                  <label htmlFor="task-merge-message" className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
                     {t('board.merge.options.commitMessage')}
                   </label>
                   <input
+                    id="task-merge-message"
                     type="text"
                     value={commitMessage}
-                    disabled={advisorOnlyAuthority || pendingFinalization}
+                    disabled={advisorOnlyAuthority || pendingFinalization || strategy === 'ff-only'}
                     onChange={(e) => setCommitMessage(e.target.value)}
                     placeholder={t('board.merge.options.commitMessagePlaceholder')}
                     className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none disabled:opacity-50"
@@ -1308,7 +1352,7 @@ export function MergeGateCard({
                       size="sm"
                       disabled={advisorOnlyAuthority}
                       checked={allowUnverified}
-                      onChange={setAllowUnverified}
+                      onChange={(checked) => setUnverifiedHead(checked ? preview.headSha : null)}
                       aria-label={t('board.merge.allowUnverified')}
                     />
                     <label
@@ -1334,14 +1378,14 @@ export function MergeGateCard({
                 <button
                   type="button"
                   data-testid="merge-approve-start"
-                  disabled={!canApproveMerge}
+                  disabled={!approvalEnabled}
                   title={mergeBlockerReason ?? undefined}
                   onClick={() => {
                     setOptionsOpen(false);
                     setConfirmOpen(true);
                   }}
                   className={`group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md border px-3.5 py-1 text-left text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/50 ${
-                    canApproveMerge
+                    approvalEnabled
                       ? 'cursor-pointer border-transparent bg-[var(--accent)] text-white shadow-xs hover:brightness-110'
                       : 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                   }`}
@@ -1357,7 +1401,7 @@ export function MergeGateCard({
                   {!advisorOnlyAuthority && (
                     <code
                       className={`font-mono-code tabular-nums rounded border px-1.5 py-0.5 text-[0.65625rem] font-medium ${
-                        canApproveMerge
+                        approvalEnabled
                           ? 'border-white/40 bg-white/8 text-white group-hover/merge-approve:bg-transparent'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
                       }`}
@@ -1401,7 +1445,7 @@ export function MergeGateCard({
                 <button
                   type="button"
                   data-testid="confirm-merge-button"
-                  disabled={merging || !canApproveMerge}
+                  disabled={!approvalEnabled}
                   onClick={() => void handleConfirmMerge()}
                   className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
                 >

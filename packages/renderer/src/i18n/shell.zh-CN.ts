@@ -84,6 +84,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'topbar.welcome': '欢迎使用 24hours',
   'topbar.jumpToPaneTitle': '跳转到 {name}（{role} · {adapter}）— {status}',
   'topbar.refreshingWorkspace': '正在刷新工作区状态',
+  'topbar.stopAllTitle': '停止「{name}」中运行的终端？',
+  'topbar.stopAllDescription': '将中断这 {count} 个终端里正在运行的进程。',
   'topbar.commandPaletteTitle': '命令面板（{shortcut}）',
   'topbar.openCommandPalette': '打开命令面板',
   'topbar.commands': '命令',
@@ -196,6 +198,14 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shortcuts.toggleFullscreen': '切换全屏',
   'shortcuts.toggleDevTools': '切换开发者工具',
   'shortcuts.footerElectron': '关闭窗口将最小化到系统托盘，保持 Agent 24/7 持续运行。',
+
+  'workspaceLoad.loading': '正在加载工作区…',
+  'workspaceLoad.title': '无法加载工作区',
+  'workspaceLoad.unavailable': '请确认 Daemon 已运行，并检查连接地址。',
+  'workspaceLoad.accessDenied': 'Daemon 拒绝了访问。请在连接设置中检查访问令牌。',
+  'workspaceLoad.selectAgain': '请重试，或从侧边栏选择其他工作区。',
+  'workspaceLoad.retry': '重试',
+  'workspaceLoad.settings': '连接设置',
 
   // Onboarding empty state
   'onboarding.title': '启动你的第一个自治工作区',

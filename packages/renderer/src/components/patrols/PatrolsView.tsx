@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronRight,
@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { PatrolConfig, PatrolOutcome, PatrolRun } from '@24hours/shared';
+import type { PatrolConfig, PatrolOutcome, PatrolRun, WorkspaceConfig } from '@24hours/shared';
 import { useI18n, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -22,6 +22,7 @@ import {
   getPatrolOutcomeMeta,
 } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
+import { ModalShell } from '../common/ModalShell';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { PatrolModal } from './PatrolModal';
@@ -31,7 +32,7 @@ interface PatrolsViewProps {
   setNewPatrolModalOpen?: (open: boolean) => void;
 }
 
-type RunOutcomeFilter = 'all' | 'triggered' | 'quiet' | 'error';
+type RunOutcomeFilter = 'all' | 'triggered' | 'quiet' | 'error' | 'skipped';
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
 const OUTCOME_FILTERS: Array<{ id: RunOutcomeFilter; labelKey: TranslationKey }> = [
@@ -39,29 +40,20 @@ const OUTCOME_FILTERS: Array<{ id: RunOutcomeFilter; labelKey: TranslationKey }>
   { id: 'triggered', labelKey: 'patrols.filter.triggered' },
   { id: 'quiet', labelKey: 'patrols.filter.quiet' },
   { id: 'error', labelKey: 'patrols.filter.error' },
+  { id: 'skipped', labelKey: 'patrols.filter.skipped' },
 ];
 
 function resolveRunOutcome(run: PatrolRun): PatrolOutcome | string | undefined {
-  return run.outcome ?? (run as unknown as { status?: string }).status;
+  if (run.outcome) return run.outcome;
+  if ('status' in run && typeof run.status === 'string') return run.status;
+  return run.error ? 'error' : undefined;
 }
 
-function getCompactOutcomeLabel(
-  outcome: PatrolOutcome | string | undefined,
-  t: TranslateFn,
-  fallbackKey: TranslationKey,
-): string {
-  switch (outcome) {
-    case 'quiet':
-      return t('patrols.outcome.quiet');
-    case 'triggered':
-      return t('patrols.outcome.triggered');
-    case 'error':
-      return t('patrols.outcome.error');
-    case 'skipped':
-      return t('patrols.outcome.skipped');
-    default:
-      return outcome || t(fallbackKey);
-  }
+function getRunCodeLabel(run: PatrolRun, patrol: PatrolConfig | undefined, t: TranslateFn): string {
+  const code = run.exitCode ?? '—';
+  if (patrol?.kind === 'http_poll') return t('patrols.inspector.httpStatus', { code });
+  if (!patrol || patrol.kind === 'issue_poll') return t('patrols.inspector.resultCode', { code });
+  return t('patrols.inspector.exitCode', { code });
 }
 
 function getCardOutcomeDisplay(
@@ -108,16 +100,15 @@ function getCardOutcomeDisplay(
 
 function getRunPillStyle(
   outcome: PatrolOutcome | string | undefined,
-  hasError: boolean | undefined,
   t: TranslateFn,
 ): {
   label: string;
   dotClass: string;
   pillClass: string;
 } {
-  if (outcome === 'error' || (hasError && outcome !== 'triggered')) {
+  if (outcome === 'error') {
     return {
-      label: getCompactOutcomeLabel(outcome, t, 'patrols.outcome.error'),
+      label: t('patrols.outcome.error'),
       dotClass: 'bg-rose-500',
       pillClass:
         'border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300',
@@ -164,12 +155,17 @@ function formatPercent(value: number): string {
   return Number.isInteger(value) ? `${value}%` : `${value.toFixed(1)}%`;
 }
 
-export function PatrolsView({
+export function PatrolsView(props: PatrolsViewProps) {
+  const workspace = useAppStore((s) => s.activeWorkspace);
+  return workspace ? <WorkspacePatrols key={workspace.id} activeWorkspace={workspace} {...props} /> : null;
+}
+
+function WorkspacePatrols({
+  activeWorkspace,
   newPatrolModalOpen = false,
   setNewPatrolModalOpen,
-}: PatrolsViewProps) {
+}: PatrolsViewProps & { activeWorkspace: WorkspaceConfig }) {
   const { locale, t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const patrols = useAppStore((s) => s.patrols);
   const tasks = useAppStore((s) => s.tasks);
   const handoffs = useAppStore((s) => s.handoffs);
@@ -184,7 +180,9 @@ export function PatrolsView({
 
   const [localModalOpen, setLocalModalOpen] = useState(false);
   const [editingPatrol, setEditingPatrol] = useState<PatrolConfig | null>(null);
-  const [runningId, setRunningId] = useState<string | null>(null);
+  const [pendingActions, setPendingActions] = useState<ReadonlySet<string>>(() => new Set());
+  const inspectorCloseRef = useRef<HTMLButtonElement>(null);
+  const newPatrolRef = useRef<HTMLButtonElement>(null);
 
   const [selectedRun, setSelectedRun] = useState<PatrolRun | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<RunOutcomeFilter>('all');
@@ -192,18 +190,7 @@ export function PatrolsView({
 
   const [pendingDeletePatrol, setPendingDeletePatrol] = useState<PatrolConfig | null>(null);
   const [deletingPatrol, setDeletingPatrol] = useState(false);
-
-  useEffect(() => {
-    if (!selectedRun) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSelectedRun(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedRun]);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Compute SHA-256 dedup matches against each patrol's immediately prior run
   const dedupMatchedRunIds = useMemo(() => {
@@ -245,17 +232,18 @@ export function PatrolsView({
   }, [recentPatrolRuns]);
 
   const roiStats = useMemo(() => {
-    const totalRuns = recentPatrolRuns.length;
+    let totalRuns = 0;
     let quietRuns = 0;
-    let triggeredRuns = 0;
+    let wakeRequests = 0;
     let errorRuns = 0;
 
     for (const run of recentPatrolRuns) {
       const outcome = resolveRunOutcome(run);
-      if (outcome === 'quiet' || outcome === 'skipped') {
+      if (run.triggeredHandoffId) wakeRequests += 1;
+      if (outcome === 'skipped') continue;
+      totalRuns += 1;
+      if (outcome === 'quiet') {
         quietRuns += 1;
-      } else if (outcome === 'triggered') {
-        triggeredRuns += 1;
       } else if (outcome === 'error') {
         errorRuns += 1;
       }
@@ -265,12 +253,14 @@ export function PatrolsView({
       totalRuns > 0 ? Math.round((quietRuns / totalRuns) * 1000) / 10 : null;
     const enabledPatrols = patrols.filter((p) => p.enabled).length;
     const failingPatrols = patrols.filter((p) => p.lastOutcome === 'error').length;
+    const uncheckedPatrols = patrols.filter((p) => !p.lastOutcome || p.lastOutcome === 'skipped').length;
 
     return {
       totalRuns,
       quietRuns,
       quietRatePct,
-      triggeredRuns,
+      wakeRequests,
+      uncheckedPatrols,
       errorRuns,
       enabledPatrols,
       totalPatrols: patrols.length,
@@ -282,10 +272,6 @@ export function PatrolsView({
     () => new Map(patrols.map((p) => [p.id, p])),
     [patrols],
   );
-  const patrolNameById = useMemo(
-    () => new Map(patrols.map((p) => [p.id, p.name])),
-    [patrols],
-  );
   const taskById = useMemo(
     () => new Map(tasks.map((item) => [item.id, item])),
     [tasks],
@@ -294,6 +280,16 @@ export function PatrolsView({
     () => new Map(handoffs.map((item) => [item.id, item])),
     [handoffs],
   );
+
+  useEffect(() => {
+    if (selectedRun && !patrolById.has(selectedRun.patrolId) && !recentPatrolRuns.some((run) => run.id === selectedRun.id)) {
+      setSelectedRun(null);
+      newPatrolRef.current?.focus({ preventScroll: true });
+    } else if (pendingDeletePatrol && !deletingPatrol && !patrolById.has(pendingDeletePatrol.id)) {
+      setPendingDeletePatrol(null);
+      newPatrolRef.current?.focus({ preventScroll: true });
+    }
+  }, [selectedRun, pendingDeletePatrol, deletingPatrol, patrolById, recentPatrolRuns]);
 
   const patrolFilterOptions = useMemo(() => {
     const options: Array<{ id: string; name: string }> = patrols.map((p) => ({
@@ -324,20 +320,10 @@ export function PatrolsView({
         return false;
       }
       const outcome = resolveRunOutcome(run);
-      switch (outcomeFilter) {
-        case 'triggered':
-          return outcome === 'triggered';
-        case 'quiet':
-          return outcome === 'quiet' || outcome === 'skipped';
-        case 'error':
-          return outcome === 'error' || Boolean(run.error);
-        default:
-          return true;
-      }
+      if (outcomeFilter === 'error' && outcome !== 'skipped' && run.error) return true;
+      return outcomeFilter === 'all' || outcome === outcomeFilter;
     });
   }, [recentPatrolRuns, effectivePatrolFilter, outcomeFilter]);
-
-  if (!activeWorkspace) return null;
 
   const modalOpen = localModalOpen || newPatrolModalOpen;
   const panes = activeWorkspace.panes;
@@ -361,24 +347,52 @@ export function PatrolsView({
     setEditingPatrol(null);
   };
 
-  const handleRunNow = async (patrolId: string, inspectNewRun = false) => {
-    setRunningId(patrolId);
+  const applyPatrolAction = async (
+    patrolId: string,
+    action: 'run' | 'toggle',
+    apply: () => Promise<void>,
+  ) => {
+    const key = `${action}:${patrolId}`;
+    if (pendingActions.has(key)) return;
+    setPendingActions((current) => new Set(current).add(key));
     try {
-      const nextRun = await runPatrolNow(patrolId);
-      if (inspectNewRun && nextRun) {
-        setSelectedRun(nextRun);
-      }
+      await apply();
     } finally {
-      setRunningId(null);
+      setPendingActions((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
+  const handleRunNow = (patrolId: string, inspectedRunId?: string) =>
+    applyPatrolAction(patrolId, 'run', async () => {
+      const nextRun = await runPatrolNow(patrolId);
+      if (inspectedRunId && nextRun) {
+        setSelectedRun((current) => current?.id === inspectedRunId ? nextRun : current);
+      }
+    });
+
+  const handleToggle = (patrolId: string, enabled: boolean) =>
+    applyPatrolAction(patrolId, 'toggle', async () => {
+      try {
+        await updatePatrol(patrolId, { enabled });
+      } catch {
+        // The store reports the failure and keeps the last confirmed setting.
+      }
+    });
+
   const handleConfirmDeletePatrol = async () => {
-    if (!pendingDeletePatrol) return;
+    if (!pendingDeletePatrol || deletingPatrol) return;
+    setDeleteError(null);
     setDeletingPatrol(true);
     try {
       await deletePatrol(pendingDeletePatrol.id);
       setPendingDeletePatrol(null);
+      newPatrolRef.current?.focus({ preventScroll: true });
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : String(error));
     } finally {
       setDeletingPatrol(false);
     }
@@ -420,6 +434,7 @@ export function PatrolsView({
             <button
               type="button"
               data-testid="new-patrol-button"
+              ref={newPatrolRef}
               onClick={openNewPatrol}
               className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110"
             >
@@ -471,21 +486,12 @@ export function PatrolsView({
             <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
               <span
                 className={`tabular-nums text-base font-semibold tracking-[-0.02em] ${
-                  roiStats.triggeredRuns > 0
+                  roiStats.wakeRequests > 0
                     ? 'text-amber-600 dark:text-amber-400'
                     : 'text-[var(--text-primary)]'
                 }`}
               >
-                {roiStats.triggeredRuns}
-              </span>
-              <span
-                className={`text-[0.6875rem] ${
-                  roiStats.triggeredRuns > 0
-                    ? 'font-medium text-amber-700/90 dark:text-amber-400/90'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                {t('patrols.stats.triggered')}
+                {roiStats.wakeRequests}
               </span>
             </div>
           </div>
@@ -542,6 +548,10 @@ export function PatrolsView({
                     </span>
                   )}
                 </>
+              ) : roiStats.uncheckedPatrols > 0 ? (
+                <span className="text-xs font-medium text-[var(--text-secondary)]">
+                  {t('patrols.stats.awaitingResult', { count: roiStats.uncheckedPatrols })}
+                </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--text-muted)]">
                   <span
@@ -596,13 +606,15 @@ export function PatrolsView({
               {patrols.map((patrol) => {
                 const outcomeDisplay = getCardOutcomeDisplay(patrol.lastOutcome, t);
                 const fullOutcomeMeta = getPatrolOutcomeMeta(patrol.lastOutcome, locale);
-                const targetPane = panes.find((p) => p.id === patrol.targetPaneId);
+                const targetPane = panes.find((p) => p.id === patrol.targetPaneId) ??
+                  (patrol.wakePaneOnTrigger ? panes.find((p) => p.role === 'advisor') : undefined);
                 const targetProbeText =
                   patrol.kind === 'git_status'
                     ? 'git status --porcelain'
-                    : patrol.command || patrol.url || '';
+                    : patrol.kind === 'http_poll' ? patrol.url : patrol.command || patrol.url;
                 const kindLabel = getPatrolKindLabel(patrol.kind, locale);
-                const isRunning = runningId === patrol.id;
+                const isRunning = pendingActions.has(`run:${patrol.id}`);
+                const isToggling = pendingActions.has(`toggle:${patrol.id}`);
 
                 const borderAccentClass = !patrol.enabled
                   ? 'border-[var(--border-subtle)] hover:border-[var(--border-default)] opacity-65'
@@ -632,9 +644,15 @@ export function PatrolsView({
                         </span>
                       </div>
 
+                      {isToggling && (
+                        <span role="status" className="ml-auto text-[0.6875rem] text-[var(--text-muted)]">
+                          {t('patrols.modal.saving')}
+                        </span>
+                      )}
                       <Switch
                         size="sm"
                         checked={patrol.enabled}
+                        disabled={isToggling}
                         data-testid={`patrol-toggle-${patrol.id}`}
                         aria-label={t(
                           patrol.enabled ? 'patrols.card.disableAria' : 'patrols.card.enableAria',
@@ -645,9 +663,7 @@ export function PatrolsView({
                             ? 'patrols.card.disableTitle'
                             : 'patrols.card.enableTitle',
                         )}
-                        onChange={(nextEnabled) =>
-                          void updatePatrol(patrol.id, { enabled: nextEnabled })
-                        }
+                        onChange={(enabled) => void handleToggle(patrol.id, enabled)}
                       />
                     </div>
 
@@ -754,6 +770,7 @@ export function PatrolsView({
                       <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
                         <button
                           type="button"
+                          disabled={isToggling}
                           onClick={() => {
                             setEditingPatrol(patrol);
                             setLocalModalOpen(true);
@@ -767,7 +784,11 @@ export function PatrolsView({
                         <button
                           type="button"
                           data-testid={`patrol-delete-${patrol.id}`}
-                          onClick={() => setPendingDeletePatrol(patrol)}
+                          disabled={isToggling}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setPendingDeletePatrol(patrol);
+                          }}
                           aria-label={t('patrols.card.deleteAria', { name: patrol.name })}
                           title={t('patrols.card.deleteTitle')}
                           className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
@@ -866,7 +887,7 @@ export function PatrolsView({
           >
             {recentPatrolRuns.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-                {t('patrols.runs.emptyNoRuns')}
+                {t(patrols.length ? 'patrols.runs.emptyNoRuns' : 'patrols.runs.emptyBeforeSetup')}
               </div>
             ) : filteredRuns.length === 0 ? (
               <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-[var(--text-muted)]">
@@ -900,23 +921,18 @@ export function PatrolsView({
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {filteredRuns.map((run) => {
                       const outcome = resolveRunOutcome(run);
-                      const hasNonZeroExit = typeof run.exitCode === 'number' && run.exitCode !== 0;
                       const hasErrorDetail = Boolean(run.error);
-                      const pill = getRunPillStyle(outcome, hasErrorDetail || hasNonZeroExit, t);
+                      const pill = getRunPillStyle(outcome, t);
                       const fullOutcomeMeta = getPatrolOutcomeMeta(outcome, locale);
                       const isDedupMatch = dedupMatchedRunIds.has(run.id);
                       const hasOutput = Boolean(run.error || run.outputSnippet);
-                      const patrolName =
-                        patrolNameById.get(run.patrolId) ?? run.patrolId.slice(0, 8);
                       const patrolConfig = patrolById.get(run.patrolId);
+                      const patrolName = patrolConfig?.name ?? t('patrols.filter.deletedPatrol', { id: run.patrolId.slice(0, 8) });
                       const runHandoff = run.triggeredHandoffId
                         ? handoffById.get(run.triggeredHandoffId)
                         : undefined;
-                      const historicalTargetPaneId = runHandoff
-                        ? runHandoff.toPaneId
-                        : patrolConfig?.targetPaneId;
-                      const runTargetPane = historicalTargetPaneId
-                        ? panes.find((p) => p.id === historicalTargetPaneId)
+                      const runTargetPane = runHandoff
+                        ? panes.find((p) => p.id === runHandoff.toPaneId)
                         : undefined;
                       const triggeredTask = run.triggeredTaskId
                         ? taskById.get(run.triggeredTaskId)
@@ -926,7 +942,10 @@ export function PatrolsView({
                         <tr
                           key={run.id}
                           data-testid={`patrol-run-row-${run.id}`}
-                          onClick={() => setSelectedRun(run)}
+                          onClick={(event) => {
+                            event.currentTarget.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')?.focus({ preventScroll: true });
+                            setSelectedRun(run);
+                          }}
                           className="group cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/50"
                         >
                           <td className="tabular-nums whitespace-nowrap px-3.5 py-2 text-[0.6875rem] text-[var(--text-muted)]">
@@ -947,15 +966,15 @@ export function PatrolsView({
                                   aria-hidden="true"
                                 />
                                 <span>{pill.label}</span>
-                                {typeof run.exitCode === 'number' && run.exitCode !== 0 && (
+                                {outcome === 'error' && typeof run.exitCode === 'number' && (
                                   <span
                                     data-testid="patrol-run-exit-code"
                                     className="font-mono-code tabular-nums"
                                   >
-                                    {t('patrols.runs.exitCodeBadge', { code: run.exitCode })}
+                                    · {getRunCodeLabel(run, patrolConfig, t)}
                                   </span>
                                 )}
-                                {hasErrorDetail && outcome !== 'error' && (
+                                {hasErrorDetail && outcome !== 'error' && outcome !== 'skipped' && (
                                   <span data-testid="patrol-run-error-badge">
                                     {t('patrols.runs.errorBadge')}
                                   </span>
@@ -981,7 +1000,7 @@ export function PatrolsView({
                           </td>
                           <td className="max-w-md px-3.5 py-2 text-[0.6875rem] text-[var(--text-secondary)]">
                             <div className="space-y-1">
-                              {(run.triggeredTaskId || (run.triggeredHandoffId && runTargetPane)) && (
+                              {(run.triggeredTaskId || run.triggeredHandoffId) && (
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   {run.triggeredTaskId &&
                                     (triggeredTask ? (
@@ -1033,13 +1052,16 @@ export function PatrolsView({
                                       <span>→ {runTargetPane.name}</span>
                                     </button>
                                   )}
+                                  {run.triggeredHandoffId && !runTargetPane && (
+                                    <span className="text-[0.625rem] text-[var(--text-muted)]">{t('patrols.runs.wakeTargetUnavailable')}</span>
+                                  )}
                                 </div>
                               )}
                               {hasOutput ? (
                                 <div className="space-y-0.5">
                                   {run.error && (
                                     <div
-                                      className="truncate font-medium text-rose-600 dark:text-rose-400"
+                                      className={`truncate font-medium ${outcome === 'skipped' ? 'text-[var(--text-secondary)]' : 'text-rose-600 dark:text-rose-400'}`}
                                       title={run.error}
                                     >
                                       {run.error}
@@ -1067,6 +1089,7 @@ export function PatrolsView({
                             <button
                               type="button"
                               data-testid={`patrol-run-view-${run.id}`}
+                              aria-haspopup="dialog"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setSelectedRun(run);
@@ -1101,18 +1124,15 @@ export function PatrolsView({
       {selectedRun &&
         (() => {
           const outcome = resolveRunOutcome(selectedRun);
-          const hasNonZeroExit =
-            typeof selectedRun.exitCode === 'number' && selectedRun.exitCode !== 0;
-          const pill = getRunPillStyle(outcome, Boolean(selectedRun.error) || hasNonZeroExit, t);
-          const patrolName =
-            patrolNameById.get(selectedRun.patrolId) ?? selectedRun.patrolId.slice(0, 8);
+          const pill = getRunPillStyle(outcome, t);
           const patrolConfig = patrolById.get(selectedRun.patrolId);
+          const patrolName = patrolConfig?.name ?? t('patrols.filter.deletedPatrol', { id: selectedRun.patrolId.slice(0, 8) });
           const patrolExists = Boolean(patrolConfig);
           const inspectorHandoff = selectedRun.triggeredHandoffId
             ? handoffById.get(selectedRun.triggeredHandoffId)
             : undefined;
-          const inspectorTargetPaneId = inspectorHandoff
-            ? inspectorHandoff.toPaneId
+          const inspectorTargetPaneId = selectedRun.triggeredHandoffId
+            ? inspectorHandoff?.toPaneId
             : patrolConfig?.targetPaneId;
           const inspectorTargetPane = inspectorTargetPaneId
             ? panes.find((p) => p.id === inspectorTargetPaneId)
@@ -1120,27 +1140,25 @@ export function PatrolsView({
           const inspectorTriggeredTask = selectedRun.triggeredTaskId
             ? taskById.get(selectedRun.triggeredTaskId)
             : undefined;
-          const isRerunning = runningId === selectedRun.patrolId;
+          const isRerunning = pendingActions.has(`run:${selectedRun.patrolId}`);
           const isDedupMatch = dedupMatchedRunIds.has(selectedRun.id);
+          const skipped = outcome === 'skipped';
+          const reasonLabel = t(skipped ? 'patrols.inspector.skipReason' : 'patrols.inspector.errorLabel');
 
-          const combinedCopyParts: string[] = [];
-          if (selectedRun.error) {
-            combinedCopyParts.push(`${t('patrols.inspector.errorLabel')}:\n${selectedRun.error}`);
-          }
-          if (selectedRun.outputSnippet) combinedCopyParts.push(selectedRun.outputSnippet);
-          const combinedCopyText =
-            combinedCopyParts.join('\n\n') || t('patrols.runs.noOutputDiff');
+          const isDuplicateErrorSnippet = Boolean(selectedRun.error && selectedRun.outputSnippet?.trim() === selectedRun.error.trim());
+          const combinedCopyText = [
+            selectedRun.error && `${reasonLabel}:\n${selectedRun.error}`,
+            !isDuplicateErrorSnippet && selectedRun.outputSnippet,
+          ].filter(Boolean).join('\n\n');
 
           return (
-            <div
-              data-testid="patrol-output-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('patrols.inspector.dialogAria')}
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-              onMouseDown={(e) => {
-                if (e.target === e.currentTarget) setSelectedRun(null);
-              }}
+            <ModalShell
+              open
+              bare
+              onClose={() => setSelectedRun(null)}
+              initialFocusRef={inspectorCloseRef}
+              testId="patrol-output-modal"
+              ariaLabel={t('patrols.inspector.dialogAria')}
             >
               <div className="flex max-h-[min(85dvh,calc(100dvh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
                 {/* Modal Header */}
@@ -1158,9 +1176,9 @@ export function PatrolsView({
                           aria-hidden="true"
                         />
                         <span>{pill.label}</span>
-                        {typeof selectedRun.exitCode === 'number' && selectedRun.exitCode !== 0 && (
+                        {outcome === 'error' && typeof selectedRun.exitCode === 'number' && (
                           <span className="font-mono-code tabular-nums">
-                            {t('patrols.runs.exitCodeBadge', { code: selectedRun.exitCode })}
+                            · {getRunCodeLabel(selectedRun, patrolConfig, t)}
                           </span>
                         )}
                       </span>
@@ -1176,6 +1194,7 @@ export function PatrolsView({
                   </div>
                   <button
                     type="button"
+                    ref={inspectorCloseRef}
                     data-testid="patrol-output-close"
                     onClick={() => setSelectedRun(null)}
                     aria-label={t('patrols.inspector.closeAria')}
@@ -1192,17 +1211,12 @@ export function PatrolsView({
                     <div className="font-mono-code tabular-nums flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--text-secondary)]">
                       <span
                         className={
-                          hasNonZeroExit
+                          outcome === 'error'
                             ? 'font-medium text-rose-600 dark:text-rose-400'
                             : 'text-[var(--text-primary)]'
                         }
                       >
-                        {t('patrols.inspector.exitCode', {
-                          code:
-                            selectedRun.exitCode !== undefined && selectedRun.exitCode !== null
-                              ? selectedRun.exitCode
-                              : '—',
-                        })}
+                        {getRunCodeLabel(selectedRun, patrolConfig, t)}
                       </span>
                       <span aria-hidden="true" className="text-[var(--text-faint)]">
                         ·
@@ -1250,7 +1264,7 @@ export function PatrolsView({
                   <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-terminal)]">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2">
                       <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                        {selectedRun.error ? (
+                        {selectedRun.error && !skipped ? (
                           <span
                             className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500"
                             aria-hidden="true"
@@ -1259,7 +1273,7 @@ export function PatrolsView({
                           <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                         )}
                         <span>
-                          {selectedRun.error
+                          {selectedRun.error && !skipped
                             ? t('patrols.inspector.errorAndOutput')
                             : t('patrols.inspector.patrolOutput')}
                         </span>
@@ -1316,8 +1330,12 @@ export function PatrolsView({
                             <span>{t('patrols.inspector.jumpPane', { name: inspectorTargetPane.name })}</span>
                           </button>
                         )}
+                        {selectedRun.triggeredHandoffId && !inspectorTargetPane && (
+                          <span className="text-[0.6875rem] text-[var(--text-muted)]">{t('patrols.runs.wakeTargetUnavailable')}</span>
+                        )}
                         <CopyButton
                           text={combinedCopyText}
+                          disabled={!combinedCopyText}
                           data-testid="patrol-output-copy"
                           variant="secondary"
                           size="xs"
@@ -1333,7 +1351,7 @@ export function PatrolsView({
                             type="button"
                             data-testid="patrol-output-rerun"
                             disabled={isRerunning}
-                            onClick={() => void handleRunNow(selectedRun.patrolId, true)}
+                            onClick={() => void handleRunNow(selectedRun.patrolId, selectedRun.id)}
                             className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             <RotateCw
@@ -1350,53 +1368,34 @@ export function PatrolsView({
                     </div>
 
                     <div className="max-h-[55vh] overflow-auto">
-                      {(() => {
-                        const isDuplicateErrorSnippet =
-                          Boolean(selectedRun.error) &&
-                          Boolean(selectedRun.outputSnippet) &&
-                          selectedRun.outputSnippet!.trim() === selectedRun.error!.trim();
-                        return (
-                          <>
-                            {selectedRun.error && (
-                              <div
-                                className={`bg-rose-500/8 px-3.5 py-2.5 ${
-                                  isDuplicateErrorSnippet ? '' : 'border-b border-rose-500/20'
-                                }`}
-                              >
-                                <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">
-                                  {t('patrols.inspector.errorLabel')}
-                                </div>
-                                <pre
-                                  data-testid={
-                                    isDuplicateErrorSnippet ? 'patrol-output-content' : undefined
-                                  }
-                                  className="font-mono-code mt-1 whitespace-pre-wrap break-words text-[0.6875rem] leading-relaxed text-rose-700 dark:text-rose-300"
-                                >
-                                  {selectedRun.error}
-                                </pre>
-                              </div>
-                            )}
-
-                            {!isDuplicateErrorSnippet && (
-                              <pre
-                                data-testid="patrol-output-content"
-                                className={`font-mono-code whitespace-pre-wrap break-words px-3.5 py-3 text-[0.6875rem] leading-relaxed ${
-                                  selectedRun.outputSnippet
-                                    ? 'text-[var(--text-primary)]'
-                                    : 'text-[var(--text-muted)]'
-                                }`}
-                              >
-                                {selectedRun.outputSnippet || t('patrols.inspector.noOutputRecorded')}
-                              </pre>
-                            )}
-                          </>
-                        );
-                      })()}
+                      {selectedRun.error && (
+                        <div className={`px-3.5 py-2.5 ${skipped ? 'text-[var(--text-secondary)]' : 'bg-rose-500/8 text-rose-700 dark:text-rose-300'}`}>
+                          <div className="text-[0.625rem] font-semibold uppercase tracking-wider">
+                            {reasonLabel}
+                          </div>
+                          <pre
+                            data-testid={isDuplicateErrorSnippet ? 'patrol-output-content' : undefined}
+                            className="font-mono-code mt-1 whitespace-pre-wrap break-words text-[0.6875rem] leading-relaxed"
+                          >
+                            {selectedRun.error}
+                          </pre>
+                        </div>
+                      )}
+                      {!isDuplicateErrorSnippet && (!skipped || selectedRun.outputSnippet) && (
+                        <pre
+                          data-testid="patrol-output-content"
+                          className={`font-mono-code whitespace-pre-wrap break-words px-3.5 py-3 text-[0.6875rem] leading-relaxed ${
+                            selectedRun.outputSnippet ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {selectedRun.outputSnippet || t('patrols.inspector.noOutputRecorded')}
+                        </pre>
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
+            </ModalShell>
           );
         })()}
 
@@ -1407,7 +1406,10 @@ export function PatrolsView({
         title={t('patrols.deleteDialog.title')}
         description={
           pendingDeletePatrol
-            ? t('patrols.deleteDialog.description', { name: pendingDeletePatrol.name })
+            ? [
+                t('patrols.deleteDialog.description', { name: pendingDeletePatrol.name }),
+                deleteError && t('patrols.deleteDialog.failed', { error: deleteError }),
+              ].filter(Boolean).join(' ')
             : ''
         }
         confirmLabel={t('patrols.deleteDialog.confirm')}

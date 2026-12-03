@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import {
   API_ROUTES,
@@ -248,6 +248,92 @@ describe('Handoff & review-round auto-escalation to Advisor', () => {
 });
 
 describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
+  it('honors saved monthly and ordinary intervals and cancels pending checks on disable or removal', async () => {
+    const dataDir = makeTempDir('24h-patrol-cadence-');
+    const daemon = await startDaemonServer({ port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: true });
+    handles.push(daemon);
+    const workspace = daemon.store.createWorkspace({ name: 'Cadence', repoPath: dataDir, worktreeEnabled: false });
+    const monthSeconds = 30 * 24 * 60 * 60;
+    const monthMs = monthSeconds * 1000;
+    const patrol = daemon.store.createPatrol(workspace.id, {
+      name: 'Monthly local alerts', kind: 'issue_poll', intervalSeconds: monthSeconds,
+      wakePaneOnTrigger: false, createTaskOnTrigger: false,
+    })!;
+    const history = () => daemon.store.listPatrolRuns(workspace.id);
+
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      daemon.patrolEngine.start();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(history()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(monthMs - 11);
+      expect(history()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(history().map((run) => run.outcome)).toEqual(['quiet']);
+      await vi.advanceTimersByTimeAsync(monthMs);
+      expect(history()).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(25 * 24 * 60 * 60 * 1000);
+      daemon.patrolEngine.syncPatrol({ ...patrol, enabled: false });
+      await vi.advanceTimersByTimeAsync(monthMs);
+      expect(history()).toHaveLength(2);
+
+      daemon.patrolEngine.syncPatrol({ ...patrol, intervalSeconds: 5 });
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(history()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(history()).toHaveLength(4);
+      daemon.patrolEngine.removePatrol(patrol.id);
+      await vi.advanceTimersByTimeAsync(monthMs);
+      expect(history()).toHaveLength(4);
+    } finally {
+      daemon.patrolEngine.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a check live on failed deletion and discards a late result after successful deletion', async () => {
+    const dataDir = makeTempDir('24h-patrol-delete-');
+    const daemon = await startDaemonServer({ port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: false });
+    handles.push(daemon);
+    const workspace = daemon.store.createWorkspace({ name: 'Delete patrol', repoPath: dataDir, worktreeEnabled: false });
+    const patrol = daemon.store.createPatrol(workspace.id, {
+      name: 'Delayed response', kind: 'http_poll', url: 'https://example.test/alerts', intervalSeconds: 300,
+      wakePaneOnTrigger: true, createTaskOnTrigger: true,
+    })!;
+    const deleteUrl = `${daemon.url}${API_ROUTES.patrols(workspace.id)}/${patrol.id}`;
+    const fetchBeforeMock = globalThis.fetch;
+    const probeFetch = vi.spyOn(globalThis, 'fetch');
+    const deletePatrol = vi.spyOn(daemon.store, 'deletePatrol');
+    try {
+      const first = Promise.withResolvers<Response>();
+      probeFetch.mockReturnValueOnce(first.promise);
+      const acceptedRun = daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+      deletePatrol.mockImplementationOnce(() => { throw new Error('Write failed'); });
+      const failedDelete = await fetchBeforeMock(deleteUrl, { method: 'DELETE' });
+      expect(failedDelete.status).toBe(500);
+      first.resolve(new Response('Original finding'));
+      const accepted = await acceptedRun;
+      expect(accepted.triggeredTaskId).toBeTruthy();
+      expect(accepted.triggeredHandoffId).toBeTruthy();
+
+      const late = Promise.withResolvers<Response>();
+      probeFetch.mockReturnValueOnce(late.promise);
+      const lateRun = daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+      const rejection = expect(lateRun).rejects.toMatchObject({ code: 'PATROL_NOT_FOUND' });
+      const successfulDelete = await fetchBeforeMock(deleteUrl, { method: 'DELETE' });
+      expect(await successfulDelete.json()).toEqual({ deleted: true });
+      late.resolve(new Response('Late finding'));
+      await rejection;
+      expect(daemon.store.listPatrolRuns(workspace.id)).toHaveLength(0);
+      expect(daemon.store.listTasks(workspace.id).map((task) => task.id)).toEqual([accepted.triggeredTaskId]);
+      expect(daemon.store.listHandoffs(workspace.id).map((handoff) => handoff.id)).toEqual([accepted.triggeredHandoffId]);
+    } finally {
+      probeFetch.mockRestore();
+      deletePatrol.mockRestore();
+    }
+  });
+
   it('stays quiet on empty or unchanged output and wakes only on real change', async () => {
     const dataDir = makeTempDir('24h-patrol-');
     const repoDir = makeTempDir('24h-patrol-repo-');

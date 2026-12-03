@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_PATROL_DEDUP_SECONDS,
+  type WorkspaceConfig,
   type PatrolConfig,
   type PatrolKind,
 } from '@24hours/shared';
@@ -100,66 +101,68 @@ const STARTER_PRESETS: StarterPreset[] = [
 ];
 
 export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) {
+  const workspace = useAppStore((s) => s.activeWorkspace);
+  if (!open || !workspace || (editingPatrol && editingPatrol.workspaceId !== workspace.id)) return null;
+  return (
+    <PatrolForm
+      key={`${workspace.id}/${editingPatrol?.id ?? 'new'}`}
+      workspace={workspace}
+      editingPatrol={editingPatrol}
+      onClose={onClose}
+    />
+  );
+}
+
+function PatrolForm({
+  workspace, editingPatrol, onClose,
+}: Omit<PatrolModalProps, 'open'> & { workspace: WorkspaceConfig }) {
   const { locale, t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const createPatrol = useAppStore((s) => s.createPatrol);
   const updatePatrol = useAppStore((s) => s.updatePatrol);
+  const pushToast = useAppStore((s) => s.pushToast);
 
-  const panes = activeWorkspace?.panes ?? [];
-  const defaultTarget = panes.find((p) => p.role === 'advisor')?.id ?? panes[0]?.id ?? '';
+  const panes = workspace.panes;
+  const advisor = panes.find((pane) => pane.role === 'advisor');
+  const defaultTarget = advisor?.id ?? panes[0]?.id ?? '';
 
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [kind, setKind] = useState<PatrolKind>('command');
-  const [intervalSeconds, setIntervalSeconds] = useState(300);
-  const [dedupWindowSeconds, setDedupWindowSeconds] = useState<number>(
-    DEFAULT_PATROL_DEDUP_SECONDS,
-  );
-  const [command, setCommand] = useState('');
-  const [url, setUrl] = useState('');
-  const [targetPaneId, setTargetPaneId] = useState(defaultTarget);
-  const [createTaskOnTrigger, setCreateTaskOnTrigger] = useState(true);
-  const [wakePaneOnTrigger, setWakePaneOnTrigger] = useState(true);
-  const [promptTemplate, setPromptTemplate] = useState('');
-  const [enabled, setEnabled] = useState(true);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [name, setName] = useState(editingPatrol?.name ?? '');
+  const [kind, setKind] = useState<PatrolKind>(editingPatrol?.kind ?? 'command');
+  const [intervalInput, setIntervalInput] = useState(String(editingPatrol?.intervalSeconds ?? 300));
+  const [dedupInput, setDedupInput] = useState(String(editingPatrol?.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS));
+  const [command, setCommand] = useState(editingPatrol?.command ?? '');
+  const [url, setUrl] = useState(editingPatrol?.url ?? '');
+  const [targetPaneId, setTargetPaneId] = useState(editingPatrol ? editingPatrol.targetPaneId ?? '' : defaultTarget);
+  const [createTaskOnTrigger, setCreateTaskOnTrigger] = useState(editingPatrol?.createTaskOnTrigger ?? true);
+  const [wakePaneOnTrigger, setWakePaneOnTrigger] = useState(editingPatrol?.wakePaneOnTrigger ?? true);
+  const [promptTemplate, setPromptTemplate] = useState(editingPatrol?.promptTemplate ?? '');
+  const [enabled, setEnabled] = useState(editingPatrol?.enabled ?? true);
+  const [validationError, setValidationError] = useState<{ field?: string; message: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const intervalSeconds = Number(intervalInput);
+  const dedupWindowSeconds = Number(dedupInput);
+  const selectedTarget = panes.some((pane) => pane.id === targetPaneId) ? targetPaneId : '';
 
   useEffect(() => {
-    if (!open) return;
-    setSelectedPresetId(null);
-    setValidationError(null);
-    setAdvancedOpen(false);
-    if (editingPatrol) {
-      setName(editingPatrol.name);
-      setKind(editingPatrol.kind);
-      setIntervalSeconds(editingPatrol.intervalSeconds);
-      setDedupWindowSeconds(editingPatrol.dedupWindowSeconds);
-      setCommand(editingPatrol.command ?? '');
-      setUrl(editingPatrol.url ?? '');
-      setTargetPaneId(editingPatrol.targetPaneId ?? '');
-      setCreateTaskOnTrigger(editingPatrol.createTaskOnTrigger);
-      setWakePaneOnTrigger(editingPatrol.wakePaneOnTrigger);
-      setPromptTemplate(editingPatrol.promptTemplate ?? '');
-      setEnabled(editingPatrol.enabled);
-    } else {
-      setName('');
-      setKind('command');
-      setIntervalSeconds(300);
-      setDedupWindowSeconds(DEFAULT_PATROL_DEDUP_SECONDS);
-      setCommand('');
-      setUrl('');
-      setTargetPaneId(defaultTarget);
-      setCreateTaskOnTrigger(true);
-      setWakePaneOnTrigger(true);
-      setPromptTemplate('');
-      setEnabled(true);
-    }
-  }, [open, editingPatrol, defaultTarget]);
+    if (!validationError?.field) return;
+    const field = formRef.current?.elements.namedItem(validationError.field);
+    if (field instanceof HTMLElement) field.focus();
+  }, [validationError]);
 
-  if (!open || !activeWorkspace) return null;
+  const fieldError = (field: string, key: TranslationKey) => {
+    setValidationError({ field, message: t(key) });
+  };
+
+  const validationProps = (field: string, hint?: string) => {
+    const invalid = validationError?.field === field;
+    return {
+      'aria-invalid': invalid || undefined,
+      'aria-describedby': invalid ? 'patrol-validation-error' : hint,
+    };
+  };
 
   const applyPreset = (presetId: string) => {
     const preset = STARTER_PRESETS.find((p) => p.id === presetId);
@@ -168,7 +171,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
     setValidationError(null);
     setName(t(preset.labelKey));
     setKind(preset.kind);
-    setIntervalSeconds(preset.intervalSeconds);
+    setIntervalInput(String(preset.intervalSeconds));
     setCommand(preset.command ?? '');
     setUrl(preset.url ?? '');
     setCreateTaskOnTrigger(preset.createTaskOnTrigger);
@@ -178,44 +181,54 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!name.trim()) {
-      setValidationError(t('patrols.modal.validation.nameRequired'));
+      fieldError('patrol-name-input', 'patrols.modal.validation.nameRequired');
       return;
     }
     if (kind === 'command' && !command.trim()) {
-      setValidationError(t('patrols.modal.validation.commandRequired'));
+      fieldError('patrol-command-input', 'patrols.modal.validation.commandRequired');
       return;
     }
-    if (kind === 'http_poll') {
-      const trimmedUrl = url.trim();
-      if (!trimmedUrl) {
-        setValidationError(t('patrols.modal.validation.urlRequired'));
-        return;
-      }
-      if (!/^https?:\/\/\S+/i.test(trimmedUrl)) {
-        setValidationError(t('patrols.modal.validation.urlInvalid'));
-        return;
-      }
+    const trimmedUrl = url.trim();
+    if (kind === 'http_poll' && !trimmedUrl) {
+      fieldError('patrol-url-input', 'patrols.modal.validation.urlRequired');
+      return;
+    }
+    if (
+      (kind === 'http_poll' || kind === 'issue_poll') && trimmedUrl &&
+      (!/^https?:\/\/\S+$/i.test(trimmedUrl) || !URL.canParse(trimmedUrl))
+    ) {
+      fieldError('patrol-url-input', 'patrols.modal.validation.urlInvalid');
+      return;
+    }
+    if (!Number.isSafeInteger(intervalSeconds) || intervalSeconds < 5) {
+      fieldError('patrol-interval-input', 'patrols.modal.validation.intervalInvalid');
+      return;
+    }
+    if (!dedupInput || !Number.isSafeInteger(dedupWindowSeconds) || dedupWindowSeconds < 0) {
+      setAdvancedOpen(true);
+      fieldError('patrol-dedup-input', 'patrols.modal.validation.dedupInvalid');
+      return;
     }
 
     setValidationError(null);
     setSubmitting(true);
     try {
-      const safeInterval = Math.max(5, Number(intervalSeconds) || 60);
       const safeCommand =
         kind === 'git_status' || kind === 'http_poll' ? null : command.trim() || null;
       const safeUrl =
-        kind === 'http_poll' ? url.trim() || null : kind === 'issue_poll' ? undefined : null;
+        kind === 'http_poll' || kind === 'issue_poll' ? trimmedUrl || null : null;
 
       if (editingPatrol) {
         await updatePatrol(editingPatrol.id, {
           name: name.trim(),
           enabled,
-          intervalSeconds: safeInterval,
-          dedupWindowSeconds: Math.max(0, Number(dedupWindowSeconds) || 0),
+          intervalSeconds,
+          dedupWindowSeconds,
           command: safeCommand,
           url: safeUrl,
-          targetPaneId: targetPaneId || null,
+          targetPaneId: selectedTarget || null,
           createTaskOnTrigger,
           wakePaneOnTrigger,
           promptTemplate: promptTemplate.trim() || null,
@@ -225,34 +238,43 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
           name: name.trim(),
           enabled,
           kind,
-          intervalSeconds: safeInterval,
-          dedupWindowSeconds: Math.max(0, Number(dedupWindowSeconds) || 0),
+          intervalSeconds,
+          dedupWindowSeconds,
           command: safeCommand ?? undefined,
           url: safeUrl ?? undefined,
-          targetPaneId: targetPaneId || undefined,
+          targetPaneId: selectedTarget || undefined,
           createTaskOnTrigger,
           wakePaneOnTrigger,
           promptTemplate: promptTemplate.trim() || undefined,
         });
       }
+      if (useAppStore.getState().activeWorkspace?.id !== workspace.id) return;
+      if (editingPatrol) pushToast({ title: t('patrols.modal.saved', { name: name.trim() }), tone: 'success' });
       onClose();
+    } catch (error) {
+      setValidationError({
+        message: t('patrols.modal.saveFailed', { error: error instanceof Error ? error.message : String(error) }),
+      });
     } finally {
       setSubmitting(false);
     }
   };
 
   const intervalDisplay =
-    Number.isFinite(intervalSeconds) && intervalSeconds > 0
-      ? formatInterval(Math.max(1, Math.round(intervalSeconds)))
+    Number.isSafeInteger(intervalSeconds) && intervalSeconds >= 5
+      ? formatInterval(intervalSeconds)
       : '—';
   const dedupDisplay =
-    Number.isFinite(dedupWindowSeconds) && dedupWindowSeconds > 0
-      ? formatInterval(Math.round(dedupWindowSeconds))
-      : t('patrols.modal.dedupOff');
+    dedupInput && Number.isSafeInteger(dedupWindowSeconds) && dedupWindowSeconds >= 0
+      ? dedupWindowSeconds === 0
+        ? t('patrols.modal.dedupOff')
+        : formatInterval(dedupWindowSeconds)
+      : '—';
 
   return (
     <ModalShell
-      open={open}
+      open
+      ariaBusy={submitting}
       onClose={onClose}
       closeDisabled={submitting}
       initialFocusRef={nameInputRef}
@@ -283,7 +305,8 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
         </button>
       </div>
 
-        <form onSubmit={handleSubmit} noValidate className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
+      <form ref={formRef} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-col">
+        <fieldset disabled={submitting} className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
           {/* 2x2 Selectable Starter Preset Mini-Cards */}
           {!editingPatrol && (
             <div>
@@ -357,6 +380,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 type="text"
                 required
                 data-testid="patrol-name-input"
+                {...validationProps('patrol-name-input')}
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
@@ -397,18 +421,19 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
           </div>
 
           {/* Kind-specific target input (hidden command field on git_status) */}
-          {kind === 'http_poll' ? (
+          {(kind === 'http_poll' || kind === 'issue_poll') && (
             <div className="space-y-1.5">
               <label
                 htmlFor="patrol-url-input"
                 className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
               >
-                {t('patrols.modal.urlLabel')}
+                {t(kind === 'http_poll' ? 'patrols.modal.urlLabel' : 'patrols.modal.optionalUrlLabel')}
               </label>
               <input
                 id="patrol-url-input"
                 type="url"
-                required
+                required={kind === 'http_poll'}
+                {...validationProps('patrol-url-input', 'patrol-url-hint')}
                 data-testid="patrol-url-input"
                 value={url}
                 onChange={(e) => {
@@ -418,11 +443,12 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 placeholder="http://127.0.0.1:3000/health"
                 className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
               />
-              <p className="text-[0.6875rem] leading-snug text-[var(--text-muted)]">
-                {t('patrols.modal.urlHint')}
+              <p id="patrol-url-hint" className="text-[0.6875rem] leading-snug text-[var(--text-muted)]">
+                {t(kind === 'http_poll' ? 'patrols.modal.urlHint' : 'patrols.modal.issueSourceHint')}
               </p>
             </div>
-          ) : kind === 'git_status' ? (
+          )}
+          {kind === 'git_status' ? (
             <div
               data-testid="patrol-git-status-note"
               className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2.5 text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]"
@@ -436,7 +462,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 {t('patrols.modal.gitStatusNoteAfter')}
               </span>
             </div>
-          ) : (
+          ) : kind !== 'http_poll' && (
             <div>
               <label
                 htmlFor="patrol-command-input"
@@ -451,6 +477,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 type="text"
                 required={kind === 'command'}
                 data-testid="patrol-command-input"
+                {...validationProps('patrol-command-input')}
                 value={command}
                 onChange={(e) => {
                   setCommand(e.target.value);
@@ -481,7 +508,10 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                       type="button"
                       data-testid={`patrol-cadence-${preset.label}`}
                       aria-pressed={active}
-                      onClick={() => setIntervalSeconds(preset.seconds)}
+                      onClick={() => {
+                        setIntervalInput(String(preset.seconds));
+                        setValidationError(null);
+                      }}
                       className={`focus-ring font-mono-code tabular-nums cursor-pointer rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium transition ${
                         active
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
@@ -513,8 +543,13 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   type="number"
                   min={5}
                   data-testid="patrol-interval-input"
-                  value={intervalSeconds}
-                  onChange={(e) => setIntervalSeconds(Number(e.target.value))}
+                  required
+                  {...validationProps('patrol-interval-input')}
+                  value={intervalInput}
+                  onChange={(e) => {
+                    setIntervalInput(e.target.value);
+                    setValidationError(null);
+                  }}
                   className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
                 />
               </div>
@@ -528,11 +563,14 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                 </label>
                 <select
                   id="patrol-target-pane-select"
-                  value={targetPaneId}
+                  value={selectedTarget}
+                  disabled={!wakePaneOnTrigger}
                   onChange={(e) => setTargetPaneId(e.target.value)}
                   className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
                 >
-                  <option value="">{t('patrols.modal.targetPaneNone')}</option>
+                  <option value="">
+                    {advisor ? t('patrols.modal.targetAuto', { name: advisor.name }) : t('patrols.modal.targetAutoUnavailable')}
+                  </option>
                   {panes.map((p) => (
                     <option key={p.id} value={p.id}>
                       {formatPaneWithRole(p, locale)}
@@ -620,6 +658,7 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
             <textarea
               id="patrol-prompt-textarea"
               rows={3}
+              disabled={!wakePaneOnTrigger}
               value={promptTemplate}
               onChange={(e) => setPromptTemplate(e.target.value)}
               placeholder={t('patrols.modal.promptPlaceholder')}
@@ -679,29 +718,37 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
                   id="patrol-dedup-input"
                   type="number"
                   min={0}
-                  value={dedupWindowSeconds}
-                  onChange={(e) => setDedupWindowSeconds(Number(e.target.value))}
+                  required
+                  {...validationProps('patrol-dedup-input', 'patrol-dedup-hint')}
+                  value={dedupInput}
+                  onChange={(e) => {
+                    setDedupInput(e.target.value);
+                    setValidationError(null);
+                  }}
                   className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
                 />
-                <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                <p id="patrol-dedup-hint" className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                   {t('patrols.modal.dedupHint')}
                 </p>
               </div>
             )}
           </div>
+        </fieldset>
 
+        <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] px-5 py-3">
           {validationError && (
             <div
               role="alert"
+              id="patrol-validation-error"
               data-testid="patrol-validation-error"
               className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
             >
-              {validationError}
+              {validationError.message}
             </div>
           )}
 
           {/* Footer Actions */}
-          <div className="flex flex-wrap justify-end gap-2 pt-1">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               disabled={submitting}
@@ -726,7 +773,8 @@ export function PatrolModal({ open, editingPatrol, onClose }: PatrolModalProps) 
               </span>
             </button>
           </div>
-        </form>
+        </div>
+      </form>
     </ModalShell>
   );
 }

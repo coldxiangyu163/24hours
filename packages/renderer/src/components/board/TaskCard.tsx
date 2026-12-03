@@ -56,6 +56,7 @@ interface TaskCardProps {
   nowMs?: number;
   isSelected: boolean;
   isDragging?: boolean;
+  handoffPending?: boolean;
   hasDevPane: boolean;
   dispatchTargetName?: string;
   hasReviewPane: boolean;
@@ -425,6 +426,7 @@ export function TaskCard({
   nowMs,
   isSelected,
   isDragging = false,
+  handoffPending = false,
   hasDevPane,
   dispatchTargetName,
   hasReviewPane,
@@ -847,7 +849,8 @@ export function TaskCard({
               <button
                 type="button"
                 data-testid={`task-quick-dispatch-${task.id}`}
-                disabled={!hasDevPane}
+                disabled={!hasDevPane || handoffPending}
+                aria-busy={handoffPending}
                 title={
                   hasDevPane
                     ? t('board.card.dispatchTitle', { name: dispatchTargetName ?? 'Dev' })
@@ -861,9 +864,9 @@ export function TaskCard({
               >
                 <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
                 <span className="truncate">
-                  {dispatchTargetName
-                    ? t('board.card.dispatchTo', { name: dispatchTargetName })
-                    : t('board.card.dispatch')}
+                  {handoffPending
+                    ? t('board.card.handoffPending')
+                    : dispatchTargetName ? t('board.card.dispatchTo', { name: dispatchTargetName }) : t('board.card.dispatch')}
                 </span>
               </button>
             )}
@@ -872,7 +875,8 @@ export function TaskCard({
               <button
                 type="button"
                 data-testid={`task-quick-review-${task.id}`}
-                disabled={!hasReviewPane}
+                disabled={!hasReviewPane || handoffPending}
+                aria-busy={handoffPending}
                 title={
                   hasReviewPane ? t('board.card.reviewTitle') : t('board.card.noReviewPane')
                 }
@@ -883,7 +887,7 @@ export function TaskCard({
                 className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 px-2 text-left text-[0.6875rem] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <ArrowRight className="h-2.5 w-2.5 shrink-0 text-amber-500" />
-                <span className="truncate">{t('board.card.sendToReview')}</span>
+                <span className="truncate">{t(handoffPending ? 'board.card.handoffPending' : 'board.card.sendToReview')}</span>
               </button>
             )}
 

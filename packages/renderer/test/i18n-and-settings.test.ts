@@ -395,15 +395,13 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(zhSettingsHtml).toContain('浅色');
     expect(zhSettingsHtml).toContain('终端字号');
     expect(zhSettingsHtml).toContain('桌面端与快捷键');
-    expect(zhSettingsHtml).toContain('关闭窗口时最小化到托盘');
-    expect(zhSettingsHtml).toContain('data-testid="tray-close-toggle"');
-    // tray-suspend-toggle is demoted inside collapsed L3 card, reflected in summary line
+    expect(zhSettingsHtml).toContain('正在读取桌面偏好设置');
+    expect(zhSettingsHtml).not.toContain('data-testid="tray-close-toggle"');
     expect(zhSettingsHtml).toContain('data-testid="general-advanced-toggle"');
     expect(zhSettingsHtml).toContain('高级性能与兼容');
-    expect(zhSettingsHtml).toContain('渲染器：自动 · 托盘休眠：开启');
+    expect(zhSettingsHtml).not.toContain('托盘休眠：开启');
     expect(zhSettingsHtml).not.toContain('data-testid="tray-suspend-toggle"');
-    expect(zhSettingsHtml).toContain('开机自动启动（静默驻留托盘）');
-    expect(zhSettingsHtml).toContain('data-testid="launch-at-login-toggle"');
+    expect(zhSettingsHtml).not.toContain('data-testid="launch-at-login-toggle"');
     expect(zhSettingsHtml).toContain('data-testid="open-shortcuts-button"');
     expect(zhSettingsHtml).toContain('快捷键');
     expect(zhSettingsHtml).not.toContain('data-testid="font-size-reset"');
@@ -691,7 +689,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain('Human / Advisor');
 
     // Empty state
-    useAppStore.setState({ workspaces: [], activeWorkspace: null, activeWorkspaceId: null });
+    useAppStore.setState({ loadingWorkspaces: false, workspaces: [], activeWorkspace: null, activeWorkspaceId: null });
     const emptyHtml = renderToStaticMarkup(createElement(WorkspacesSection));
     expect(emptyHtml).toContain('data-testid="workspaces-empty"');
     expect(emptyHtml).toContain('No workspaces configured yet');

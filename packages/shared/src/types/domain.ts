@@ -477,6 +477,8 @@ export interface TaskDiffResponse {
   baseBranch: string;
   headBranch?: string;
   baseSha?: string;
+  /** Tip of the target branch at comparison time. Older daemons only report the merge base. */
+  targetSha?: string;
   headSha: string;
   files: TaskDiffFile[];
   totalAdditions: number;

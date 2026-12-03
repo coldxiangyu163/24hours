@@ -3,6 +3,7 @@ import type { PaneLayoutMode } from '../../store/appStore';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 
 export const DEFAULT_PANE_TAB = 'Default' as const;
+export const COMPANION_OVERLAY_QUERY = '(width < 80rem)';
 export const MIN_SPLIT_RATIO = 0.2;
 export const MAX_SPLIT_RATIO = 0.8;
 export const MIN_TRIPLE_COL_GAP = 0.2;

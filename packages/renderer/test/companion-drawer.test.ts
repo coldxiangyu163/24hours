@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { PaneConfig, PaneRuntimeState, WorkspaceConfig, WorkspaceFilesResponse, WorkspaceGitChangesResponse, WorkspaceSnapshotResponse, WsServerEvent } from '@24hours/shared';
+import type { PaneConfig, PaneRuntimeState, Task, WorkspaceConfig, WorkspaceFilesResponse, WorkspaceGitChangesResponse, WorkspaceSnapshotResponse, WsServerEvent } from '@24hours/shared';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,6 +59,19 @@ function mockFilesList() {
     entries: [], truncated: false, generatedAt: timestamp,
   }));
 }
+
+const worktreeChanges: WorkspaceGitChangesResponse = {
+  workspaceId: workspaceA.id, paneId: config.id, cwd: runtime.worktreePath!, branch: 'feature/old', headSha: 'aaa1111',
+  clean: false, totalAdditions: 1, totalDeletions: 0, truncated: false, generatedAt: timestamp,
+  files: [{
+    path: 'feature.txt', status: 'modified', indexStatus: ' ', worktreeStatus: 'M', staged: false, unstaged: true,
+    additions: 1, deletions: 0, isBinary: false,
+    hunks: [{
+      header: '@@ -0,0 +1 @@', oldStart: 0, oldLines: 0, newStart: 1, newLines: 1,
+      lines: [{ kind: 'add', content: 'line from the old worktree', oldLineNumber: null, newLineNumber: 1 }],
+    }],
+  }],
+};
 
 describe('terminal companion drawer', () => {
   let host: HTMLDivElement;
@@ -291,6 +304,81 @@ describe('terminal companion drawer', () => {
     expect(list.mock.lastCall?.[0]).toBe(workspaceA.id);
     expect(list.mock.lastCall?.[1]?.paneId).toBeUndefined();
     expect(list.mock.lastCall?.[1]?.path).toBe('');
+  });
+
+  it('hides old diffs while the same pane changes worktree and ignores its pending response after the pane disappears', async () => {
+    const pending = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    const request = vi.mocked(apiClient.getWorkspaceGitChanges)
+      .mockResolvedValueOnce(worktreeChanges)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...worktreeChanges, paneId: undefined, branch: 'workspace-root', clean: true, files: [] });
+    await renderApp();
+    await click(changesToggle);
+    expect(item(drawer).textContent).toContain('line from the old worktree');
+
+    await act(() => useAppStore.setState({ panes: [{ ...runtime, worktreePath: '/repo/new-task' }] }));
+    const nextRequest = request.mock.lastCall?.[1];
+    expect(nextRequest?.paneId).toBe(config.id);
+    expect(item(drawer).textContent).toContain('Inspecting working tree');
+    expect(item(drawer).textContent).not.toContain(worktreeChanges.branch);
+    expect(item(drawer).textContent).not.toContain('line from the old worktree');
+    expect(host.querySelector('[data-testid="changes-clean-state"]')).toBeNull();
+
+    await act(() => useAppStore.setState({ focusedPaneId: 'removed-pane' }));
+    expect(nextRequest?.signal?.aborted).toBe(true);
+    expect(request.mock.lastCall?.[1]?.paneId).toBeUndefined();
+    await act(() => pending.resolve(worktreeChanges));
+    expect(item('changes-clean-state').textContent).toContain('workspace-root');
+    expect(item(drawer).textContent).not.toContain('line from the old worktree');
+  });
+
+  it('lets the user retry an expanded working-tree diff and identifies a truncated single-file response', async () => {
+    const truncated = { ...worktreeChanges, truncated: true };
+    const request = vi.mocked(apiClient.getWorkspaceGitChanges)
+      .mockResolvedValueOnce(truncated)
+      .mockRejectedValueOnce(new Error('Connection lost'))
+      .mockResolvedValueOnce(truncated);
+    await renderApp();
+    await click(changesToggle);
+    const row = item('changes-file-feature.txt');
+    await act(() => row.querySelector('button')!.click());
+    expect(row.querySelector('[role="alert"]')?.textContent).toBe('Unable to load diff for this file.');
+    const retry = Array.from(row.querySelectorAll('button')).find((button) => button.textContent === 'Retry');
+    expect(retry).toBeDefined();
+    await act(() => retry!.click());
+    expect(row.querySelector('[role="alert"]')).toBeNull();
+    expect(row.textContent).toContain('line from the old worktree');
+    expect(row.textContent).toContain('This file diff was truncated due to size limits.');
+    expect(request.mock.lastCall?.[1]).toMatchObject({ file: 'feature.txt', paneId: config.id });
+  });
+
+  it('keeps the chosen gate task across board updates and falls back to an open task when it is archived', async () => {
+    const focused: Task = {
+      id: 'focus-task', workspaceId: workspaceA.id, title: 'Pane task', description: '', status: 'inbox',
+      priority: 'medium', source: 'manual', labels: [], archived: false, reviewRound: 0, maxReviewRounds: 2,
+      createdAt: timestamp, updatedAt: timestamp,
+    };
+    const chosen = { ...focused, id: 'chosen-task', title: 'Chosen task' };
+    const remaining = { ...focused, id: 'open-task', title: 'Remaining task' };
+    await renderApp();
+    await act(() => useAppStore.setState({ panes: [{ ...runtime, activeTaskId: focused.id }], tasks: [focused, chosen, remaining] }));
+    await click(changesToggle);
+    await click(gateTab);
+    const select = item<HTMLSelectElement>('companion-gate-task-select');
+    expect(select.value).toBe(focused.id);
+    await act(() => {
+      select.value = chosen.id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(() => useAppStore.setState({ tasks: [focused, chosen, { ...remaining, title: 'Updated elsewhere' }] }));
+    expect(select.value).toBe(chosen.id);
+
+    await act(() => useAppStore.setState({ tasks: [
+      { ...focused, status: 'done', mergedSha: 'deadbee' }, { ...chosen, archived: true }, remaining,
+    ] }));
+    expect(select.value).toBe(remaining.id);
+    expect(item('merge-gate-inbox-guidance')).toBeTruthy();
+    expect(host.querySelector('[data-testid="merge-gate-merged-banner"]')).toBeNull();
   });
 
   it('routes Ctrl and Cmd companion shortcuts from focused xterm and preserves terminal search', async () => {
