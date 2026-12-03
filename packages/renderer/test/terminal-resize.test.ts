@@ -10,6 +10,7 @@ import { PaneCard } from '../src/components/panes/PaneCard';
 import { PanesView } from '../src/components/panes/PanesView';
 import {
   TerminalView,
+  clearPersistedTerminalScrollCache,
   getFitMismatchSize,
   type TerminalViewProps,
 } from '../src/components/panes/TerminalView';
@@ -40,6 +41,7 @@ let disposeFixture: (() => void) | undefined;
 afterEach(() => {
   disposeFixture?.();
   disposeFixture = undefined;
+  clearPersistedTerminalScrollCache();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -1120,7 +1122,7 @@ it('always sends claim=true in DaemonWsClient even when desiredSize matches the 
   client.disconnect();
 });
 
-it('keeps mount/blur/tab-return passive while claiming on window focus, debounced window resize, terminal pointerdown, and post-mount focus change', () => {
+it('keeps mount/blur/tab-return/window-focus/pointerdown/focusPane passive while claiming ONLY on debounced window resize that diverges from authoritative size', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const prevWidth = window.innerWidth;
   const prevHeight = window.innerHeight;
@@ -1128,8 +1130,9 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
   Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 800 });
 
   try {
-    // 1. Mounting silently with isFocused=true and firing early window focus BEFORE subscribe settles must stay passive
-    const view = mountTerminal({ isFocused: true, isPaneVisible: true });
+    // 1. Mounting silently with isFocused=true and firing early window focus BEFORE subscribe settles stays passive
+    const onFocus = vi.fn();
+    const view = mountTerminal({ isFocused: true, isPaneVisible: true, onFocus });
     act(() => {
       window.dispatchEvent(new Event('focus'));
     });
@@ -1138,36 +1141,42 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
     view.frame(150);
     expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
 
-    // 2. window.blur never releases or sends resize; returning from hidden tab stays passive
+    // 2. window.blur, tab hide/return, window.focus, pointerdown, and mousedown on an already-focused terminal send ZERO resizes and ZERO claims
+    const fitCallsBeforeFocus = view.fit.mock.calls.length;
+    const termEl = document.querySelector(`[data-testid="terminal-pane-${paneId}"]`)!;
     act(() => {
       window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      termEl.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      termEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    view.frame();
+    expect(view.sendResize).toHaveBeenCalledTimes(1);
+    expect(view.fit).toHaveBeenCalledTimes(fitCallsBeforeFocus);
+    expect(onFocus).not.toHaveBeenCalled();
+
+    act(() => {
       view.render({ isPaneVisible: false });
       view.render({ isPaneVisible: true });
     });
     view.frame();
     view.frame();
     expect(view.sendResize).toHaveBeenCalledTimes(1);
+    expect(view.sendResize.mock.calls.some((args) => Boolean((args[3] as { claim?: boolean } | undefined)?.claim))).toBe(false);
 
-    // 3. Settled post-mount window.focus claims ONLY when visible (even with unchanged cols/rows)
+    // 3. Window resize where proposed grid ALREADY matches authoritative PTY size emits ZERO claim / ZERO resize
+    view.setPane({ ...runtime, cols: 100, rows: 30 });
+    view.frame();
+    const callsBeforeSameGridResize = view.sendResize.mock.calls.length;
+    window.innerWidth = 1196;
     act(() => {
-      window.dispatchEvent(new Event('focus'));
+      view.resizeWindow();
     });
+    vi.advanceTimersByTime(150);
     view.frame();
-    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 100, 30, { claim: true });
+    expect(view.sendResize).toHaveBeenCalledTimes(callsBeforeSameGridResize);
 
-    const countBeforeHiddenFocus = view.sendResize.mock.calls.length;
-    view.render({ isPaneVisible: false });
-    act(() => {
-      window.dispatchEvent(new Event('focus'));
-    });
-    view.frame();
-    expect(view.sendResize).toHaveBeenCalledTimes(countBeforeHiddenFocus);
-
-    // 4. Actual window.innerWidth change debounces 120ms and claims only when visible
-    view.render({ isPaneVisible: true });
-    view.frame();
-    view.frame();
-    const countBeforeResize = view.sendResize.mock.calls.length;
+    // 4. Actual window.innerWidth change whose grid diverges from authoritative size debounces 120ms and claims only when visible
     window.innerWidth = 960;
     view.setGrid(88, 28);
     act(() => {
@@ -1192,35 +1201,20 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
     view.frame();
     expect(view.sendResize).toHaveBeenCalledTimes(countBeforeHiddenResize);
 
-    // 5. Passive isFocused false->true (without explicitPaneFocus) MUST NOT claim, while explicit focusPane/pointerdown DO claim
+    // 5. Passive isFocused flip AND explicit focusPane / jumpToPane / pointerdown NEVER emit claim: true
     const prevExplicitFocus = useAppStore.getState().explicitPaneFocus;
     view.render({ isPaneVisible: true, isFocused: false });
     view.frame();
     view.frame();
-    const callsBeforePassiveFocus = view.sendResize.mock.calls.length;
+    const callsBeforeFocusSignals = view.sendResize.mock.calls.length;
     view.render({ isFocused: true });
-    view.frame();
-    expect(
-      view.sendResize.mock.calls
-        .slice(callsBeforePassiveFocus)
-        .some((args) => Boolean((args[3] as { claim?: boolean } | undefined)?.claim)),
-    ).toBe(false);
-
-    // Explicit focusPane increments explicitPaneFocus -> claims ownership cleanly
     act(() => {
       useAppStore.getState().focusPane(paneId, false);
-    });
-    view.frame();
-    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
-
-    const beforePointerDown = view.sendResize.mock.calls.length;
-    const termEl = document.querySelector(`[data-testid="terminal-pane-${paneId}"]`)!;
-    act(() => {
+      useAppStore.getState().jumpToPane(paneId);
       termEl.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
     view.frame();
-    expect(view.sendResize).toHaveBeenCalledTimes(beforePointerDown + 1);
-    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
+    expect(view.sendResize).toHaveBeenCalledTimes(callsBeforeFocusSignals);
     act(() => {
       useAppStore.setState({ explicitPaneFocus: prevExplicitFocus });
     });
@@ -1389,6 +1383,7 @@ it('renders header Fit button when container diverges from authoritative PTY siz
         draftWaitMs: 15_000,
         isFocused: true,
         isMaximized: false,
+        layoutKey: 'drifted-size',
         onFocus,
       }),
     );
@@ -1415,7 +1410,7 @@ it('renders header Fit button when container diverges from authoritative PTY siz
   expect(host.querySelector(`[data-testid="pane-fit-${paneId}"]`)).toBeNull();
 });
 
-it('never claims on passive selectWorkspaceTab switching even when isFocused flips false->true, while claiming on focusPane, jumpToPane, and toggleMaximizePane', () => {
+it('never claims on selectWorkspaceTab, focusPane, jumpToPane, or single-pane maximize, while claiming on real multi-pane toggleMaximizePane', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const prevBridge = window.twentyFourHours;
@@ -1480,6 +1475,7 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
     panes: [
       { id: 'p-main', workspaceId: 'ws-tab-claim', name: 'Main', role: 'dev', adapterId: 'shell', tab: 'Main', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
       { id: 'p-rev', workspaceId: 'ws-tab-claim', name: 'Review', role: 'review', adapterId: 'shell', tab: 'Review', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 1 },
+      { id: 'p-rev-b', workspaceId: 'ws-tab-claim', name: 'Review B', role: 'review', adapterId: 'shell', tab: 'Review', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 2 },
     ],
     patrols: [],
     autoStartPanes: true,
@@ -1495,7 +1491,7 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
     workspaces: [ws],
     activeWorkspaceTabId: 'group:Main',
     focusedPaneId: 'p-main',
-    explicitPaneFocus: { paneId: 'p-main', seq: 99 },
+    explicitPaneFocus: { paneId: 'p-main', seq: 99, claimResize: true },
     maximizedPaneId: null,
     splitComparePaneId: null,
     changesDrawerOpen: false,
@@ -1539,7 +1535,7 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
   flushFrames(160);
   expect(sendResize.mock.calls).toEqual([['p-main', 72, 35]]);
 
-  // Switch Review -> Main via real selectWorkspaceTab (flips focusedPaneId & isFocused false->true on p-main): ZERO claim
+  // Switch Review -> Main via selectWorkspaceTab: ZERO claim
   act(() => {
     useAppStore.getState().selectWorkspaceTab('group:Review');
   });
@@ -1564,26 +1560,672 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
     ),
   ).toBe(false);
 
-  // Explicit focusPane, jumpToPane, and toggleMaximizePane DO emit claim: true
+  // focusPane, jumpToPane, and single-pane toggleMaximizePane emit ZERO claim: true
   sendResize.mockClear();
   act(() => {
     useAppStore.getState().focusPane('p-main', false);
-  });
-  flushFrames();
-  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
-
-  sendResize.mockClear();
-  act(() => {
     useAppStore.getState().jumpToPane('p-main');
-  });
-  flushFrames();
-  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
-
-  sendResize.mockClear();
-  act(() => {
     useAppStore.getState().toggleMaximizePane('p-main');
   });
   flushFrames();
   flushFrames();
-  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
+  expect(sendResize).not.toHaveBeenCalled();
+
+  // Clear single-pane maximize, switch to 2-pane Review tab, and maximize p-rev -> genuinely alters layout -> emits claim: true!
+  act(() => {
+    useAppStore.getState().toggleMaximizePane('p-main');
+    useAppStore.getState().selectWorkspaceTab('group:Review');
+  });
+  flushFrames();
+  flushFrames();
+  sendResize.mockClear();
+  act(() => {
+    useAppStore.getState().toggleMaximizePane('p-rev');
+  });
+  flushFrames();
+  flushFrames();
+  expect(sendResize).toHaveBeenLastCalledWith('p-rev', 72, 35, { claim: true });
+});
+
+it('defers fit measurement until WebGL finishes attaching on visibility restore to prevent DOM-vs-WebGL double SIGWINCH', () => {
+  const view = mountTerminal();
+  view.setGrid(100, 30);
+  view.settle();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+
+  // Hide pane -> WebGL detaches; simulate DOM renderer proposing 99x30 before WebGL re-attaches back to 100x30
+  view.render({ isPaneVisible: false });
+  expect(webgl.dispose).toHaveBeenCalledTimes(1);
+  view.setGrid(99, 30);
+  webgl.activate.mockImplementationOnce(() => {
+    view.setGrid(100, 30);
+  });
+
+  // Show pane -> manually run fitFrame BEFORE WebGL rAF finishes (simulating eager observer/window resize race)
+  view.render({ isPaneVisible: true });
+  const initialFrames = [...view.frames.entries()];
+  expect(initialFrames.length).toBeGreaterThanOrEqual(2);
+  // First frame clears waitForLayout on fitFrame AND would race if fitFrame ran before WebGL
+  const [fitId1, fitCb1] = initialFrames[0]!;
+  const [webglId, webglCb] = initialFrames[1]!;
+  view.frames.delete(fitId1);
+  act(() => fitCb1(200));
+  // Trigger another fitFrame pass BEFORE webglCb runs -> MUST be deferred while WebGL attach is pending!
+  const deferredFitEntry = [...view.frames.entries()].find(([id]) => id !== webglId)!;
+  view.frames.delete(deferredFitEntry[0]);
+  act(() => deferredFitEntry[1](216));
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  // Now WebGL finishes attaching (restoring 100x30) and schedules fit -> ZERO DOM 99x30 resize ever sent!
+  view.frames.delete(webglId);
+  act(() => webglCb(232));
+  view.frame();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+  expect(view.setPaneVisibility).toHaveBeenLastCalledWith(paneId, true, {
+    size: { cols: 100, rows: 30 },
+  });
+
+  // If WebGL throws on a later visibility restore (GPU-less fallback), fitFrame wakes up cleanly without deadlocking
+  view.render({ isPaneVisible: false });
+  webgl.activate.mockImplementationOnce(() => {
+    throw new Error('WebGL unavailable');
+  });
+  view.setGrid(102, 30);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 102, 30);
+});
+
+it('restores scrolled-up and bottom scroll positions atomically after display:none zeroes box and viewport scrollTop', async () => {
+  const view = mountTerminal();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  const fakeViewport = document.createElement('div');
+  fakeViewport.className = 'xterm-viewport';
+  Object.defineProperties(fakeViewport, {
+    clientHeight: { configurable: true, get: () => 300 },
+    scrollHeight: { configurable: true, get: () => 1500 },
+  });
+  fakeViewport.scrollTop = 400;
+  container.appendChild(fakeViewport);
+
+  view.setGrid(100, 20);
+  view.settle();
+
+  const writeSync = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const originalWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      originalWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  const lines = Array.from({ length: 80 }, (_, idx) => `LINE-${String(idx + 1).padStart(3, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(lines, 1);
+  expect(view.terminal.buffer.active.baseY).toBeGreaterThan(20);
+
+  // Case A: User scrolled up to line 18, then pane gets display:none (box becomes 0x0 and browser resets scroll to line 0)
+  act(() => {
+    view.terminal.scrollToLine(18);
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(18);
+
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  // Simulate Chromium display:none resetting viewport scrollTop and xterm ydisp to 0 while hidden
+  act(() => {
+    fakeViewport.scrollTop = 0;
+    view.terminal.scrollToTop();
+  });
+  await writeSync('BG-WHILE-HIDDEN\r\n', 2);
+  expect(view.terminal.buffer.active.viewportY).toBe(0);
+
+  // Return visible -> scroll position MUST restore atomically to line 18 (not stuck at 0, not jumped to bottom)
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  expect(view.terminal.buffer.active.viewportY).toBe(18);
+  view.frame();
+  view.frame();
+  expect(view.terminal.buffer.active.viewportY).toBe(18);
+  expect(fakeViewport.scrollTop).toBeGreaterThan(0);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  // Case B: User jumps to bottom, hides with display:none zeroing scroll to top, gets more output, returns -> pinned to bottom
+  const jumpBtn = document.querySelector<HTMLButtonElement>('[data-testid="terminal-jump-bottom"]')!;
+  act(() => jumpBtn.click());
+  expect(view.terminal.buffer.active.viewportY).toBe(view.terminal.buffer.active.baseY);
+
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  act(() => {
+    fakeViewport.scrollTop = 0;
+    view.terminal.scrollToTop();
+  });
+  await writeSync('TAIL-1\r\nTAIL-2\r\nTAIL-3\r\n', 3);
+
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(view.terminal.buffer.active.viewportY).toBe(view.terminal.buffer.active.baseY);
+  expect(fakeViewport.scrollTop).toBe(1200);
+});
+
+it('uses preventScroll safe focus and guards scrolled-up viewportY against scroll jumps on focus', async () => {
+  const view = mountTerminal({ isFocused: false, isPaneVisible: true });
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  const textarea = document.createElement('textarea');
+  textarea.className = 'xterm-helper-textarea';
+  container.appendChild(textarea);
+
+  view.setGrid(100, 20);
+  view.settle();
+
+  const done = Promise.withResolvers<void>();
+  const originalWrite = view.terminal.write.bind(view.terminal);
+  vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+    originalWrite(data, () => {
+      cb?.();
+      done.resolve();
+    }),
+  );
+  await act(async () => {
+    const history = Array.from({ length: 70 }, (_, idx) => `ROW-${idx + 1}`).join('\r\n') + '\r\n';
+    view.receive(history, 1, false);
+    await done.promise;
+  });
+
+  act(() => {
+    view.terminal.scrollToLine(14);
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(14);
+
+  // Simulate a focus side-effect attempting to jump viewportY to line 0 (top)
+  const focusSpy = vi.spyOn(textarea, 'focus').mockImplementation(() => {
+    view.terminal.scrollToTop();
+  });
+
+  view.render({ isFocused: true });
+  expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  expect(view.terminal.buffer.active.viewportY).toBe(14);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+});
+
+it('atomically masks terminal with opacity-0 during writeReplay until parse + fit finish and falls back via safety timer', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const view = mountTerminal();
+  view.settle();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(container.className).not.toContain('opacity-0');
+
+  let finishChunk: (() => void) | undefined;
+  vi.spyOn(view.terminal, 'write').mockImplementation((text, cb) => {
+    if (text === '\x18') cb?.();
+    else finishChunk = cb;
+  });
+
+  // 1. Replay masks container with opacity-0 (layout box intact) while parsing snapshot
+  act(() => {
+    view.receive('line1\r\nline2\r\nline3\r\n', 0, true, { cols: 100, rows: 30 });
+  });
+  expect(container.dataset.replaying).toBe('true');
+  const maskTokens = container.className.split(/\s+/);
+  expect(maskTokens).toContain('opacity-0');
+  expect(maskTokens).not.toContain('hidden');
+  expect(maskTokens).not.toContain('invisible');
+
+  // 2. Finishing replay + fitFrame reveals atomically
+  act(() => finishChunk?.());
+  view.frame();
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(container.className).not.toContain('opacity-0');
+
+  // 3. If a replay stalls without invoking callback, the 1500ms safety timer reveals cleanly
+  finishChunk = undefined;
+  act(() => {
+    view.receive('stalled snapshot', 0, true, { cols: 100, rows: 30 });
+  });
+  expect(container.dataset.replaying).toBe('true');
+  act(() => {
+    vi.advanceTimersByTime(1500);
+  });
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(container.className).not.toContain('opacity-0');
+});
+
+it('keeps exact scrolled-up history line across full-buffer (5000-line) scrollback eviction while hidden', async () => {
+  const view = mountTerminal();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  const fakeViewport = document.createElement('div');
+  fakeViewport.className = 'xterm-viewport';
+  Object.defineProperties(fakeViewport, {
+    clientHeight: { configurable: true, get: () => 400 },
+    scrollHeight: { configurable: true, get: () => 100_000 },
+  });
+  container.appendChild(fakeViewport);
+
+  view.setGrid(100, 20);
+  view.settle();
+
+  const writeSync = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const originalWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      originalWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  // Fill past the 5000-line scrollback cap (5200 lines total -> baseY = 5000)
+  const initialLines =
+    Array.from({ length: 5200 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(initialLines, 1);
+  expect(view.terminal.buffer.active.baseY).toBe(5000);
+
+  // Scroll up to read a specific line in the upper-middle of the full scrollback buffer
+  const targetIndexBefore = 4881;
+  act(() => {
+    view.terminal.scrollToLine(targetIndexBefore);
+  });
+  const topLineText = () =>
+    view.terminal.buffer.active
+      .getLine(view.terminal.buffer.active.viewportY)
+      ?.translateToString(true);
+  const expectedLine = topLineText()!;
+  expect(expectedLine).toMatch(/^TRACE-\d{5}$/);
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore);
+
+  // Case A: Hide pane (Board switch), emit 210 new lines causing 210 oldest lines to be evicted while hidden
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  const hiddenLines1 =
+    Array.from({ length: 210 }, (_, i) => `TRACE-${String(5201 + i).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(hiddenLines1, 2);
+  // xterm automatically shifted viewportY down by 210 lines to keep the same line visible
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore - 210);
+
+  // Return visible -> MUST stay on the exact same TRACE line (NOT jump forward 210 lines to old viewportY!)
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(topLineText()).toBe(expectedLine);
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore - 210);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  // Case B: Hide again, emit another 150 lines AND simulate Chromium display:none resetting viewportY & scrollTop to 0
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  const hiddenLines2 =
+    Array.from({ length: 150 }, (_, i) => `TRACE-${String(5411 + i).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(hiddenLines2, 3);
+  act(() => {
+    fakeViewport.scrollTop = 0;
+    view.terminal.scrollToTop();
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(0);
+
+  // Return visible -> anchor lookup MUST recover the exact shifted index (targetIndexBefore - 360) and sync viewport scrollTop
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(topLineText()).toBe(expectedLine);
+  expect(view.terminal.buffer.active.viewportY).toBe(targetIndexBefore - 360);
+  expect(fakeViewport.scrollTop).toBeGreaterThan(0);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+});
+
+it('preserves scrolled-up reading position across WS reconnect writeReplay even when onWriteParsed fires before fitFrame', async () => {
+  const view = mountTerminal();
+  view.setGrid(100, 20);
+  view.settle();
+
+  const writeLive = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  const snapshotLines =
+    Array.from({ length: 800 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await writeLive(snapshotLines, 1);
+
+  act(() => {
+    view.terminal.scrollToLine(595);
+  });
+  const topLineText = () =>
+    view.terminal.buffer.active
+      .getLine(view.terminal.buffer.active.viewportY)
+      ?.translateToString(true);
+  expect(topLineText()).toBe('TRACE-00596');
+
+  // Trigger WS reconnect replay: term.write parses snapshot and triggers onWriteParsed BEFORE fitFrame runs!
+  const replayParsed = Promise.withResolvers<void>();
+  const rawWrite = view.terminal.write.bind(view.terminal);
+  const writeSpy = vi.spyOn(view.terminal, 'write').mockImplementation((data, cb) =>
+    rawWrite(data, () => {
+      cb?.();
+      if (typeof data === 'string' && data.includes('TRACE-00800')) {
+        replayParsed.resolve();
+      }
+    }),
+  );
+
+  await act(async () => {
+    view.receive(snapshotLines, 0, true, { cols: 100, rows: 20 });
+    await replayParsed.promise;
+  });
+  writeSpy.mockRestore();
+
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  // Mask stays up until fitFrame restores the scrolled-up line atomically
+  expect(container.dataset.replaying).toBe('true');
+
+  view.frame();
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(topLineText()).toBe('TRACE-00596');
+  expect(view.terminal.buffer.active.viewportY).toBe(595);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).not.toBeNull();
+});
+
+it('preserves scrolled-up position across workspace unmount/remount replay (with or without eviction) and clears cache on process restart', async () => {
+  // 1. Mount in Workspace A, populate 800 lines, scroll up to TRACE-00596
+  const viewA = mountTerminal();
+  viewA.setPane({ ...runtime, pid: 501, cols: 100, rows: 20 });
+  viewA.setGrid(100, 20);
+  viewA.settle();
+
+  const initialPayload =
+    Array.from({ length: 800 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewA.terminal.write.bind(viewA.terminal);
+    const spy = vi.spyOn(viewA.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      viewA.receive(initialPayload, 1, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+
+  act(() => {
+    viewA.terminal.scrollToLine(595);
+  });
+  expect(
+    viewA.terminal.buffer.active
+      .getLine(viewA.terminal.buffer.active.viewportY)
+      ?.translateToString(true),
+  ).toBe('TRACE-00596');
+
+  // 2. Switch to Workspace B -> unmounts TerminalView (persisting scroll state & anchor outside component)
+  viewA.unmount();
+
+  // 3. Switch back to Workspace A -> fresh TerminalView mounts with same PID (501), settles empty first-fit, then receives replay
+  const viewReturn = mountTerminal();
+  viewReturn.setPane({ ...runtime, pid: 501, cols: 100, rows: 20 });
+  viewReturn.setGrid(100, 20);
+  viewReturn.settle();
+
+  // Simulate snapshot where oldest 100 lines were trimmed while away (so TRACE-00596 now lives at index 495!)
+  const evictedReplay =
+    Array.from({ length: 800 }, (_, i) => `TRACE-${String(i + 101).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewReturn.terminal.write.bind(viewReturn.terminal);
+    const spy = vi.spyOn(viewReturn.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('TRACE-00900')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      viewReturn.receive(evictedReplay, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  viewReturn.frame();
+
+  expect(
+    viewReturn.terminal.buffer.active
+      .getLine(viewReturn.terminal.buffer.active.viewportY)
+      ?.translateToString(true),
+  ).toBe('TRACE-00596');
+  expect(viewReturn.terminal.buffer.active.viewportY).toBe(495);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).not.toBeNull();
+
+  // 4. Unmount and remount with a NEW PID (502 -> genuine process restart) -> cache invalidates, lands cleanly at bottom
+  viewReturn.unmount();
+  const viewRestarted = mountTerminal();
+  viewRestarted.setPane({ ...runtime, pid: 502, cols: 100, rows: 20 });
+  viewRestarted.setGrid(100, 20);
+  viewRestarted.settle();
+
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewRestarted.terminal.write.bind(viewRestarted.terminal);
+    const spy = vi.spyOn(viewRestarted.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('TRACE-00900')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      viewRestarted.receive(evictedReplay, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  viewRestarted.frame();
+
+  expect(viewRestarted.terminal.buffer.active.viewportY).toBe(viewRestarted.terminal.buffer.active.baseY);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).toBeNull();
+});
+
+it('preserves cached PID when switching workspaces replaces state.panes before unmount so background restart invalidates scroll cache and lands at bottom', async () => {
+  // 1. Mount in Workspace A with PID 701, populate 600 lines, scroll up to TRACE-00400
+  const viewA = mountTerminal();
+  viewA.setPane({ ...runtime, pid: 701, cols: 100, rows: 20 });
+  viewA.setGrid(100, 20);
+  viewA.settle();
+
+  const initialPayload =
+    Array.from({ length: 600 }, (_, i) => `TRACE-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewA.terminal.write.bind(viewA.terminal);
+    const spy = vi.spyOn(viewA.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      viewA.receive(initialPayload, 1, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+
+  act(() => {
+    viewA.terminal.scrollToLine(399);
+  });
+  expect(
+    viewA.terminal.buffer.active
+      .getLine(viewA.terminal.buffer.active.viewportY)
+      ?.translateToString(true),
+  ).toBe('TRACE-00400');
+
+  // 2. Simulate selectWorkspace(WS B): store replaces state.panes with another workspace's panes BEFORE unmount!
+  act(() => {
+    useAppStore.setState({
+      panes: [
+        {
+          ...runtime,
+          paneId: 'ws-b-other-pane',
+          workspaceId: 'ws-b',
+          pid: 999,
+        },
+      ],
+    });
+  });
+  viewA.unmount();
+
+  // 3. Original pane restarts in background with new PID 702 & fresh output, then user switches back to WS A
+  const viewReturned = mountTerminal();
+  viewReturned.setPane({ ...runtime, pid: 702, cols: 100, rows: 20 });
+  viewReturned.setGrid(100, 20);
+  viewReturned.settle();
+
+  const restartedPayload =
+    Array.from({ length: 120 }, (_, i) => `RESTART-${String(i + 1).padStart(5, '0')}`).join('\r\n') + '\r\n';
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = viewReturned.terminal.write.bind(viewReturned.terminal);
+    const spy = vi.spyOn(viewReturned.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('RESTART-00120')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      viewReturned.receive(restartedPayload, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  viewReturned.frame();
+
+  // Cache MUST have invalidated on PID 701 -> 702 and landed cleanly at the latest output (bottom), NOT line 0!
+  expect(viewReturned.terminal.buffer.active.viewportY).toBe(viewReturned.terminal.buffer.active.baseY);
+  expect(viewReturned.terminal.buffer.active.viewportY).toBeGreaterThan(50);
+  expect(document.querySelector('[data-testid="terminal-jump-bottom"]')).toBeNull();
+});
+
+it('uses full visible-viewport anchor matching so repeated 4-line headers do not mis-match later batches after full-buffer eviction', async () => {
+  const view = mountTerminal();
+  view.setGrid(100, 20);
+  view.settle();
+
+  // Build 104 batches of 50 lines each (5200 lines total -> fills 5000-line scrollback cap).
+  // Every batch starts with the EXACT same 4-line repeated header, followed by a unique BATCH/TRACE line on row 5!
+  const buildBatch = (batchNum: number) => {
+    const lines = [
+      '====================',
+      '[BATCH RUNNER HEADER]',
+      'status: ok',
+      '--------------------',
+    ];
+    for (let k = 1; k <= 46; k += 1) {
+      lines.push(`TRACE-B${String(batchNum).padStart(3, '0')}-L${String(k).padStart(2, '0')}`);
+    }
+    return lines.join('\r\n') + '\r\n';
+  };
+
+  const initialPayload = Array.from({ length: 104 }, (_, idx) => buildBatch(idx + 1)).join('');
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(initialPayload, 1, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+
+  const buf = view.terminal.buffer.active;
+  expect(buf.baseY).toBe(5000);
+
+  // Locate Batch 095 header row (first 4 rows are identical to Batch 099, 5th row is unique TRACE-B095-L01)
+  let batch95HeaderY = -1;
+  for (let y = 0; y <= buf.baseY; y += 1) {
+    if (
+      buf.getLine(y)?.translateToString(true) === '====================' &&
+      buf.getLine(y + 4)?.translateToString(true) === 'TRACE-B095-L01'
+    ) {
+      batch95HeaderY = y;
+      break;
+    }
+  }
+  expect(batch95HeaderY).toBeGreaterThan(250);
+
+  act(() => {
+    view.terminal.scrollToLine(batch95HeaderY);
+  });
+  expect(buf.getLine(buf.viewportY + 4)?.translateToString(true)).toBe('TRACE-B095-L01');
+
+  // Trigger replay where 200 lines (4 batches) were evicted so Batch 095 shifts down 200 lines,
+  // while Batch 099 now occupies the OLD viewportY with the exact same 4-line repeated header!
+  const evictedReplay = Array.from({ length: 104 }, (_, idx) => buildBatch(idx + 5)).join('');
+  await (async () => {
+    const done = Promise.withResolvers<void>();
+    const rawWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementation((data, cb) =>
+      rawWrite(data, () => {
+        cb?.();
+        if (typeof data === 'string' && data.includes('TRACE-B108-L46')) {
+          done.resolve();
+        }
+      }),
+    );
+    await act(async () => {
+      view.receive(evictedReplay, 0, true, { cols: 100, rows: 20 });
+      await done.promise;
+    });
+    spy.mockRestore();
+  })();
+  view.frame();
+
+  // MUST land on Batch 095's shifted position (NOT Batch 099 at old viewportY!)
+  expect(view.terminal.buffer.active.getLine(view.terminal.buffer.active.viewportY)?.translateToString(true)).toBe(
+    '====================',
+  );
+  expect(
+    view.terminal.buffer.active.getLine(view.terminal.buffer.active.viewportY + 4)?.translateToString(true),
+  ).toBe('TRACE-B095-L01');
+  expect(view.terminal.buffer.active.viewportY).toBe(batch95HeaderY - 200);
 });

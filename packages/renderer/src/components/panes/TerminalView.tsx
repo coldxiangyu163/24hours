@@ -109,6 +109,223 @@ const FIRST_FIT_LIMIT_MS = 600;
 const FIT_MISMATCH_COL_THRESHOLD = 4;
 const FIT_MISMATCH_ROW_THRESHOLD = 2;
 const WINDOW_RESIZE_CLAIM_DEBOUNCE_MS = 120;
+const REPLAY_MASK_TIMEOUT_MS = 1500;
+const MAX_SCROLL_ANCHOR_LINES = 48;
+const MAX_PERSISTED_PANE_SCROLL_ENTRIES = 64;
+
+interface SavedTerminalScrollState {
+  pid: number | null;
+  cols: number;
+  atBottom: boolean;
+  viewportY: number;
+  baseY: number;
+  anchorOffset: number;
+  anchorLines: string[];
+  outerScrollTop: number;
+  outerScrollLeft: number;
+  outerAtBottom: boolean;
+}
+
+const persistedPaneScrollCache = new Map<string, SavedTerminalScrollState>();
+
+export function clearPersistedTerminalScrollCache(paneId?: string): void {
+  if (paneId === undefined) {
+    persistedPaneScrollCache.clear();
+  } else {
+    persistedPaneScrollCache.delete(paneId);
+  }
+}
+
+function getPersistedPaneScroll(
+  paneId: string,
+  currentPid: number | null,
+  currentStatus: string | null = null,
+): SavedTerminalScrollState | null {
+  const entry = persistedPaneScrollCache.get(paneId);
+  if (!entry) return null;
+  if (
+    currentStatus === 'exited' ||
+    (entry.pid !== null && currentPid !== null && entry.pid !== currentPid)
+  ) {
+    persistedPaneScrollCache.delete(paneId);
+    return null;
+  }
+  persistedPaneScrollCache.delete(paneId);
+  persistedPaneScrollCache.set(paneId, entry);
+  return entry;
+}
+
+function setPersistedPaneScroll(paneId: string, state: SavedTerminalScrollState): void {
+  if (persistedPaneScrollCache.has(paneId)) {
+    persistedPaneScrollCache.delete(paneId);
+  }
+  persistedPaneScrollCache.set(paneId, state);
+  while (persistedPaneScrollCache.size > MAX_PERSISTED_PANE_SCROLL_ENTRIES) {
+    const oldestKey = persistedPaneScrollCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    persistedPaneScrollCache.delete(oldestKey);
+  }
+}
+
+function readTrimmedBufferLine(buf: Terminal['buffer']['active'], index: number): string {
+  return buf.getLine(index)?.translateToString(true) ?? '';
+}
+
+function captureScrollAnchor(
+  buf: Terminal['buffer']['active'],
+  viewportY: number,
+  rows: number,
+): { anchorOffset: number; anchorLines: string[] } {
+  const safeRows = Math.max(rows, 1);
+  const maxScan = Math.min(safeRows, 8);
+  let anchorOffset = 0;
+  let foundNonEmpty = false;
+  for (let offset = 0; offset < maxScan && viewportY + offset < buf.length; offset += 1) {
+    if (readTrimmedBufferLine(buf, viewportY + offset).length > 0) {
+      anchorOffset = offset;
+      foundNonEmpty = true;
+      break;
+    }
+  }
+  if (!foundNonEmpty) {
+    return { anchorOffset: 0, anchorLines: [] };
+  }
+  const sampleCount = Math.min(Math.max(safeRows - anchorOffset, 1), MAX_SCROLL_ANCHOR_LINES);
+  const anchorLines: string[] = [];
+  for (
+    let i = 0;
+    i < sampleCount && viewportY + anchorOffset + i < buf.length;
+    i += 1
+  ) {
+    anchorLines.push(readTrimmedBufferLine(buf, viewportY + anchorOffset + i));
+  }
+  return { anchorOffset, anchorLines };
+}
+
+function matchesAnchorAt(
+  buf: Terminal['buffer']['active'],
+  candidateViewportY: number,
+  anchorOffset: number,
+  anchorLines: readonly string[],
+  matchCount: number = anchorLines.length,
+): boolean {
+  if (candidateViewportY < 0 || candidateViewportY > buf.baseY) return false;
+  const start = candidateViewportY + anchorOffset;
+  if (start + matchCount > buf.length) return false;
+  for (let i = 0; i < matchCount; i += 1) {
+    if (readTrimmedBufferLine(buf, start + i) !== anchorLines[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function countAnchorPrefixMatches(
+  buf: Terminal['buffer']['active'],
+  candidateViewportY: number,
+  anchorOffset: number,
+  anchorLines: readonly string[],
+): number {
+  const start = candidateViewportY + anchorOffset;
+  const limit = Math.min(anchorLines.length, buf.length - start);
+  let matched = 0;
+  for (let i = 0; i < limit; i += 1) {
+    if (readTrimmedBufferLine(buf, start + i) !== anchorLines[i]) {
+      break;
+    }
+    matched += 1;
+  }
+  return matched;
+}
+
+function findBestAnchorViewportY(
+  buf: Terminal['buffer']['active'],
+  saved: SavedTerminalScrollState,
+): number | null {
+  const expected = Math.max(0, Math.min(saved.viewportY, buf.baseY));
+  const totalAnchorLines = saved.anchorLines.length;
+  const firstLine = saved.anchorLines[0]!;
+  const maxY = Math.min(buf.baseY, buf.length - saved.anchorOffset - 1);
+  if (maxY < 0) return null;
+
+  let bestFullY: number | null = null;
+  let bestFullScore = Number.POSITIVE_INFINITY;
+  let bestPartialY: number | null = null;
+  let bestPartialMatched = 0;
+  let bestPartialScore = Number.POSITIVE_INFINITY;
+
+  for (let y = 0; y <= maxY; y += 1) {
+    if (readTrimmedBufferLine(buf, y + saved.anchorOffset) !== firstLine) continue;
+    const matched = countAnchorPrefixMatches(buf, y, saved.anchorOffset, saved.anchorLines);
+    const dist = Math.abs(y - expected);
+    // Scrollback eviction shifts lines toward smaller indices (y <= expected); break ties toward <= expected.
+    const score = dist * 2 + (y > expected ? 1 : 0);
+
+    if (matched === totalAnchorLines) {
+      if (score < bestFullScore) {
+        bestFullScore = score;
+        bestFullY = y;
+      }
+      continue;
+    }
+
+    if (
+      matched > bestPartialMatched ||
+      (matched === bestPartialMatched && score < bestPartialScore)
+    ) {
+      bestPartialMatched = matched;
+      bestPartialScore = score;
+      bestPartialY = y;
+    }
+  }
+
+  if (bestFullY !== null) {
+    return bestFullY;
+  }
+  const minPartialRequired = totalAnchorLines > 1 ? 2 : 1;
+  return bestPartialMatched >= minPartialRequired ? bestPartialY : null;
+}
+
+function resolveRestoredViewportY(
+  buf: Terminal['buffer']['active'],
+  saved: SavedTerminalScrollState,
+  currentCols: number,
+  isReplay: boolean,
+): number {
+  if (saved.atBottom) {
+    return buf.baseY;
+  }
+  const clampedSavedY = Math.max(0, Math.min(saved.viewportY, buf.baseY));
+  if (saved.anchorLines.length > 0) {
+    // 1. Live visibility restore: if xterm's current viewportY already tracks the full visible
+    //    viewport anchor (including after full-buffer scrollback eviction), keep xterm's evicted index.
+    if (
+      !isReplay &&
+      matchesAnchorAt(buf, buf.viewportY, saved.anchorOffset, saved.anchorLines)
+    ) {
+      return buf.viewportY;
+    }
+    // 2. Locate best matching visible-viewport anchor (full viewport match preferred over partial
+    //    prefix match, then closest to saved viewportY with eviction bias <= expected).
+    const matchedY = findBestAnchorViewportY(buf, saved);
+    if (matchedY !== null) {
+      return matchedY;
+    }
+    // 3. Anchor is absent: if width did not change, those lines were evicted from finite scrollback
+    //    so stay at xterm's evicted position / oldest surviving line (0); if width changed, soft-wrap
+    //    may have altered line strings, so fall back to clamped saved viewportY.
+    if (saved.cols === currentCols) {
+      return !isReplay ? Math.max(0, Math.min(buf.viewportY, buf.baseY)) : 0;
+    }
+    return !isReplay && buf.viewportY > 0 && buf.viewportY < buf.baseY
+      ? buf.viewportY
+      : clampedSavedY;
+  }
+  if (!isReplay && buf.viewportY > 0 && buf.viewportY < buf.baseY) {
+    return buf.viewportY;
+  }
+  return clampedSavedY;
+}
 
 export function getFitMismatchSize(
   localSize: PtySize | null,
@@ -211,10 +428,12 @@ export function TerminalView({
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const webglAddonRef = useRef<WebglAddon | null>(null);
   const webglUnsupportedRef = useRef<boolean>(false);
+  const webglAttachPendingRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
   const cancelPendingResizeRef = useRef<(() => void) | null>(null);
   const pauseForHideRef = useRef<(() => void) | null>(null);
+  const restoreSavedScrollRef = useRef<((finalize?: boolean) => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const isLayoutDraggingRef = useRef<boolean>(isLayoutDragging);
   const lastSizeRef = useRef<PtySize | null>(null);
@@ -222,6 +441,9 @@ export function TerminalView({
   const authoritativeSizeRef = useRef<PtySize | null>(null);
   const hasSubscribedRef = useRef<boolean>(false);
   const pendingClaimRef = useRef<boolean>(false);
+  const pendingWindowResizeClaimRef = useRef<boolean>(false);
+  const windowResizeStartSizeRef = useRef<PtySize | null>(null);
+  const savedScrollRef = useRef<SavedTerminalScrollState | null>(null);
   const lastReportedMismatchKeyRef = useRef<string>('');
   const prevCommittedResizeRef = useRef<{ paneId: string; seq: number }>({
     paneId,
@@ -244,6 +466,7 @@ export function TerminalView({
   });
 
   const [isFileDragOver, setIsFileDragOver] = useState<boolean>(false);
+  const [isReplaying, setIsReplaying] = useState<boolean>(false);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -255,6 +478,12 @@ export function TerminalView({
     seq: explicitPaneFocus?.seq ?? 0,
   });
   const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
+  const panePidRef = useRef<{ paneId: string; pid: number | null }>({ paneId, pid: panePid });
+  if (panePidRef.current.paneId !== paneId) {
+    panePidRef.current = { paneId, pid: panePid };
+  } else if (panePid !== null) {
+    panePidRef.current.pid = panePid;
+  }
   const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
   const paneRunningRef = useRef<boolean>(paneRunning);
@@ -278,16 +507,73 @@ export function TerminalView({
     };
   }, [paneId]);
 
+  const safeFocusTerminal = useCallback(() => {
+    const term = termRef.current;
+    const container = containerRef.current;
+    if (!term) return;
+
+    let prevViewportY: number | null = null;
+    let prevBaseY = 0;
+    try {
+      const buf = term.buffer.active;
+      prevViewportY = buf.viewportY;
+      prevBaseY = buf.baseY;
+    } catch {
+      prevViewportY = null;
+    }
+    const prevOuterScrollTop = container?.scrollTop ?? 0;
+    const prevOuterScrollLeft = container?.scrollLeft ?? 0;
+    const viewportEl = container?.querySelector<HTMLElement>('.xterm-viewport') ?? null;
+    const prevViewportScrollTop = viewportEl?.scrollTop ?? 0;
+
+    const textarea =
+      term.textarea ??
+      container?.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea') ??
+      null;
+    if (textarea && typeof textarea.focus === 'function') {
+      if (document.activeElement !== textarea) {
+        textarea.focus({ preventScroll: true });
+      }
+    } else {
+      term.focus();
+    }
+
+    if (prevViewportY !== null) {
+      try {
+        const buf = term.buffer.active;
+        const clampedTarget = Math.max(0, Math.min(prevViewportY, buf.baseY));
+        if (prevViewportY < prevBaseY && buf.viewportY !== clampedTarget) {
+          term.scrollToLine(clampedTarget);
+        } else if (prevViewportY >= prevBaseY && buf.baseY > 0 && buf.viewportY !== buf.baseY) {
+          term.scrollToBottom();
+        }
+      } catch {
+        // ignore buffer errors during dispose
+      }
+    }
+    if (viewportEl && viewportEl.scrollTop !== prevViewportScrollTop) {
+      viewportEl.scrollTop = prevViewportScrollTop;
+    }
+    if (container) {
+      if (container.scrollTop !== prevOuterScrollTop) {
+        container.scrollTop = prevOuterScrollTop;
+      }
+      if (container.scrollLeft !== prevOuterScrollLeft) {
+        container.scrollLeft = prevOuterScrollLeft;
+      }
+    }
+  }, []);
+
   const injectAttachmentPaths = useCallback(
     (paths: readonly string[], targetPaneId: string = paneId) => {
       if (mountedPaneIdRef.current !== targetPaneId) return;
       const payload = formatTerminalPathPayload(paths);
       if (!payload) return;
-      onFocus();
+      if (!isFocused) onFocus();
       wsClient.sendInput(targetPaneId, payload, true);
-      termRef.current?.focus();
+      safeFocusTerminal();
     },
-    [onFocus, paneId],
+    [isFocused, onFocus, paneId, safeFocusTerminal],
   );
   const injectAttachmentPathsEvent = useEffectEvent(injectAttachmentPaths);
 
@@ -302,6 +588,7 @@ export function TerminalView({
         effectivelyVisibleRef.current = visible;
         if (visible) {
           wsClient.setPaneVisibility(paneId, true, { send: false });
+          restoreSavedScrollRef.current?.(false);
           scheduleFitRef.current?.(true);
         } else {
           pauseForHideRef.current?.();
@@ -360,8 +647,8 @@ export function TerminalView({
     } catch {
       // ignore
     }
-    termRef.current?.focus();
-  }, []);
+    safeFocusTerminal();
+  }, [safeFocusTerminal]);
 
   const runSearch = useCallback(
     (
@@ -455,7 +742,102 @@ export function TerminalView({
         return true;
       }
     };
+    const initialPane = initialState.panes.find((pane) => pane.paneId === paneId);
+    const initialPid = initialPane?.pid ?? null;
+    const initialStatus = initialPane?.status ?? null;
+    panePidRef.current = { paneId, pid: initialPid };
+    const restoredFromCache = getPersistedPaneScroll(paneId, initialPid, initialStatus);
+    savedScrollRef.current = restoredFromCache;
+
+    const cancelledRef = { current: false };
+    let cancelled = false;
+    let refreshMetrics = false;
+    let resizePending = false;
+    let replayParsing = false;
+    let pendingReplayScrollRestore = false;
+    let awaitingInitialReplayRestore = Boolean(
+      restoredFromCache && (!restoredFromCache.atBottom || !restoredFromCache.outerAtBottom),
+    );
+    let needsScrollRestore = false;
+    let restoringVisibilityScroll = false;
+    let replayMaskActive = false;
+    let replayMaskTimer: number | null = null;
+    const clearReplayMaskTimer = () => {
+      if (replayMaskTimer !== null) {
+        window.clearTimeout(replayMaskTimer);
+        replayMaskTimer = null;
+      }
+    };
+    const beginReplayMask = () => {
+      if (cancelled) return;
+      clearReplayMaskTimer();
+      if (!replayMaskActive) {
+        replayMaskActive = true;
+        setIsReplaying(true);
+      }
+      replayMaskTimer = window.setTimeout(() => {
+        replayMaskTimer = null;
+        if (!cancelled && replayMaskActive) {
+          replayMaskActive = false;
+          setIsReplaying(false);
+        }
+      }, REPLAY_MASK_TIMEOUT_MS);
+    };
+    const endReplayMask = () => {
+      clearReplayMaskTimer();
+      if (replayMaskActive) {
+        replayMaskActive = false;
+        if (!cancelled) {
+          setIsReplaying(false);
+        }
+      }
+    };
+    const captureVisibleScrollState = (allowDuringHide = false) => {
+      if (
+        cancelled ||
+        (!allowDuringHide && !effectivelyVisibleRef.current) ||
+        replayParsing ||
+        replayMaskActive ||
+        pendingReplayScrollRestore ||
+        awaitingInitialReplayRestore ||
+        restoringVisibilityScroll ||
+        needsScrollRestore ||
+        !container.offsetWidth ||
+        !container.offsetHeight
+      ) {
+        return;
+      }
+      try {
+        const buf = term.buffer.active;
+        const atBottom = buf.baseY === 0 || buf.viewportY >= buf.baseY;
+        const { anchorOffset, anchorLines } = atBottom
+          ? { anchorOffset: 0, anchorLines: [] }
+          : captureScrollAnchor(buf, buf.viewportY, term.rows);
+        const knownPid =
+          (panePidRef.current.paneId === paneId ? panePidRef.current.pid : null) ??
+          savedScrollRef.current?.pid ??
+          persistedPaneScrollCache.get(paneId)?.pid ??
+          null;
+        const nextSaved: SavedTerminalScrollState = {
+          pid: knownPid,
+          cols: term.cols,
+          atBottom,
+          viewportY: buf.viewportY,
+          baseY: buf.baseY,
+          anchorOffset,
+          anchorLines,
+          outerScrollTop: container.scrollTop,
+          outerScrollLeft: container.scrollLeft,
+          outerAtBottom: !gridOverflowsRef.current || isContainerAtBottom(container),
+        };
+        savedScrollRef.current = nextSaved;
+        setPersistedPaneScroll(paneId, nextSaved);
+      } catch {
+        // ignore buffer inspection errors during dispose
+      }
+    };
     const syncScrollState = () => {
+      if (restoringVisibilityScroll) return;
       try {
         const buf = term.buffer.active;
         const xtermAway = buf.baseY > 0 && buf.viewportY < buf.baseY;
@@ -465,13 +847,105 @@ export function TerminalView({
       } catch {
         // ignore buffer inspection errors during dispose
       }
+      captureVisibleScrollState();
     };
-
-    const cancelledRef = { current: false };
-    let cancelled = false;
-    let refreshMetrics = false;
-    let resizePending = false;
-    let replayParsing = false;
+    const applySavedScrollPosition = (forceViewportSync: boolean, isReplay: boolean) => {
+      const saved = savedScrollRef.current;
+      if (!saved) {
+        try {
+          if (term.buffer.active.baseY > 0) {
+            term.scrollToBottom();
+          }
+        } catch {
+          // ignore
+        }
+        if (gridOverflowsRef.current && outerPinnedToBottomRef.current) {
+          alignContainerToBottom(container);
+        }
+        return;
+      }
+      try {
+        const buf = term.buffer.active;
+        const viewportEl = container.querySelector<HTMLElement>('.xterm-viewport');
+        const targetLine = resolveRestoredViewportY(buf, saved, term.cols, isReplay);
+        if (saved.atBottom) {
+          if (buf.baseY > 0 && buf.viewportY !== buf.baseY) {
+            term.scrollToBottom();
+          } else if (forceViewportSync && buf.baseY > 0 && targetLine > 0) {
+            // Re-synchronize xterm v6's virtual scrollbar after display:none without shifting lines.
+            term.scrollToLine(targetLine - 1);
+            term.scrollToBottom();
+          }
+          if (viewportEl && viewportEl.scrollHeight > viewportEl.clientHeight) {
+            const maxViewportTop = Math.max(0, viewportEl.scrollHeight - viewportEl.clientHeight);
+            if (viewportEl.scrollTop !== maxViewportTop) {
+              viewportEl.scrollTop = maxViewportTop;
+            }
+          }
+        } else {
+          if (buf.viewportY !== targetLine) {
+            term.scrollToLine(targetLine);
+          } else if (forceViewportSync && buf.baseY > 0 && targetLine > 0) {
+            term.scrollToLine(targetLine - 1);
+            term.scrollToLine(targetLine);
+          }
+          if (viewportEl && viewportEl.scrollHeight > viewportEl.clientHeight && buf.baseY > 0) {
+            const maxViewportTop = Math.max(0, viewportEl.scrollHeight - viewportEl.clientHeight);
+            const expectedTop = Math.round((maxViewportTop * targetLine) / buf.baseY);
+            if (Math.abs(viewportEl.scrollTop - expectedTop) > 1) {
+              viewportEl.scrollTop = expectedTop;
+            }
+          }
+        }
+        if (gridOverflowsRef.current) {
+          outerPinnedToBottomRef.current = saved.outerAtBottom;
+          const maxOuterTop = Math.max(0, container.scrollHeight - container.clientHeight);
+          const maxOuterLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+          const nextOuterTop = saved.outerAtBottom
+            ? maxOuterTop
+            : Math.max(0, Math.min(saved.outerScrollTop, maxOuterTop));
+          const nextOuterLeft = Math.max(0, Math.min(saved.outerScrollLeft, maxOuterLeft));
+          if (container.scrollTop !== nextOuterTop) {
+            container.scrollTop = nextOuterTop;
+          }
+          if (container.scrollLeft !== nextOuterLeft) {
+            container.scrollLeft = nextOuterLeft;
+          }
+        }
+      } catch {
+        // ignore buffer inspection errors during dispose
+      }
+    };
+    const restoreSavedScroll = (finalize = false) => {
+      if (cancelled || !effectivelyVisibleRef.current || replayParsing || pendingReplayScrollRestore) {
+        return;
+      }
+      if (!needsScrollRestore) return;
+      restoringVisibilityScroll = true;
+      try {
+        applySavedScrollPosition(finalize, false);
+      } finally {
+        restoringVisibilityScroll = false;
+        if (finalize) {
+          needsScrollRestore = false;
+        }
+        syncScrollState();
+      }
+    };
+    const finalizeReplayScroll = () => {
+      if (cancelled) return;
+      restoringVisibilityScroll = true;
+      try {
+        applySavedScrollPosition(false, true);
+      } finally {
+        restoringVisibilityScroll = false;
+        needsScrollRestore = false;
+        pendingReplayScrollRestore = false;
+        awaitingInitialReplayRestore = false;
+        endReplayMask();
+        syncScrollState();
+      }
+    };
     const reportOutputPresence = (hasOutput: boolean) => {
       if (cancelled || cancelledRef.current) return;
       if (hasOutputRef.current === hasOutput) return;
@@ -614,6 +1088,31 @@ export function TerminalView({
     };
     const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
       const pane = state.panes.find((entry) => entry.paneId === paneId);
+      if (pane) {
+        const nextPid = pane.pid ?? null;
+        const isExited = pane.status === 'exited';
+        const cachedPid =
+          savedScrollRef.current?.pid ?? persistedPaneScrollCache.get(paneId)?.pid ?? null;
+        const pidChanged = cachedPid !== null && nextPid !== null && cachedPid !== nextPid;
+        if (isExited || pidChanged) {
+          savedScrollRef.current = null;
+          awaitingInitialReplayRestore = false;
+          needsScrollRestore = false;
+          clearPersistedTerminalScrollCache(paneId);
+          if (pidChanged && !cancelled) {
+            try {
+              if (term.buffer.active.baseY > 0 && term.buffer.active.viewportY !== term.buffer.active.baseY) {
+                term.scrollToBottom();
+              }
+            } catch {
+              // ignore buffer inspection errors during dispose
+            }
+          }
+        }
+        if (nextPid !== null) {
+          panePidRef.current = { paneId, pid: nextPid };
+        }
+      }
       paneRunningRef.current = Boolean(pane && pane.status !== 'exited');
       authoritativeSizeRef.current =
         pane && isValidPtySize(pane.cols, pane.rows)
@@ -663,6 +1162,10 @@ export function TerminalView({
     const writeReplay = () => {
       if (replayParsing) return;
       replayParsing = true;
+      pendingReplayScrollRestore = true;
+      if (replay?.chunk) {
+        beginReplayMask();
+      }
       resetOpQueue();
       // CAN cancels a partial escape sequence and its callback runs behind queued output.
       term.write('\x18', () => {
@@ -670,6 +1173,9 @@ export function TerminalView({
         const current = replay;
         if (!current) {
           replayParsing = false;
+          pendingReplayScrollRestore = false;
+          awaitingInitialReplayRestore = false;
+          endReplayMask();
           if (effectivelyVisibleRef.current) scheduleFit();
           else syncAuthoritativeGrid();
           return;
@@ -685,10 +1191,20 @@ export function TerminalView({
             writeReplay();
             return;
           }
-          if (!effectivelyVisibleRef.current) {
+          if (!effectivelyVisibleRef.current || isLayoutDraggingRef.current) {
             syncAuthoritativeGrid();
             const completedReplay = replay;
             replay = null;
+            if (effectivelyVisibleRef.current) {
+              finalizeReplayScroll();
+            } else {
+              if (savedScrollRef.current) {
+                needsScrollRestore = true;
+              }
+              pendingReplayScrollRestore = false;
+              awaitingInitialReplayRestore = false;
+              endReplayMask();
+            }
             if (completedReplay) {
               for (const chunk of completedReplay.tail) enqueueWrite(chunk);
             }
@@ -729,14 +1245,22 @@ export function TerminalView({
         pendingRaf = window.requestAnimationFrame(fitFrame);
         return;
       }
+      if (webglAttachPendingRef.current) return;
       if (replayParsing) return;
 
       const didRefreshMetrics = refreshMetrics;
       const size = doFit();
       if (unsubscribePty) {
         const lastSize = lastSizeRef.current;
-        const shouldClaim = pendingClaimRef.current;
         if (size) {
+          const authSize = authoritativeSizeRef.current;
+          const baselineSize = authSize ?? windowResizeStartSizeRef.current;
+          const windowResizeDiffers =
+            pendingWindowResizeClaimRef.current &&
+            (!baselineSize || size.cols !== baselineSize.cols || size.rows !== baselineSize.rows);
+          const shouldClaim = pendingClaimRef.current || windowResizeDiffers;
+          pendingWindowResizeClaimRef.current = false;
+          windowResizeStartSizeRef.current = null;
           const sizeChanged =
             shouldClaim ||
             resizePending ||
@@ -761,9 +1285,15 @@ export function TerminalView({
             wsClient.setPaneVisibility(paneId, true, { size });
             if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
           }
+          if (needsScrollRestore && !pendingReplayScrollRestore) {
+            restoreSavedScroll(true);
+          }
         }
         const completedReplay = replay;
         replay = null;
+        if (pendingReplayScrollRestore || replayMaskActive) {
+          finalizeReplayScroll();
+        }
         if (completedReplay) {
           for (const chunk of completedReplay.tail) enqueueWrite(chunk);
         }
@@ -799,8 +1329,12 @@ export function TerminalView({
           writeReplay();
         } else if (chunk) {
           reportOutputPresence(true);
-          if (replay) replay.tail.push(chunk);
-          else enqueueWrite(chunk);
+          if (replay) {
+            replay.tail.push(chunk);
+          } else {
+            awaitingInitialReplayRestore = false;
+            enqueueWrite(chunk);
+          }
         }
       });
     };
@@ -818,10 +1352,13 @@ export function TerminalView({
       waitForLayout = false;
     };
     const pauseForHide = () => {
+      captureVisibleScrollState(true);
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       clearWindowClaimTimer();
       pendingClaimRef.current = false;
+      pendingWindowResizeClaimRef.current = false;
+      windowResizeStartSizeRef.current = null;
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
@@ -830,14 +1367,25 @@ export function TerminalView({
         firstFitSample = null;
       } else {
         needsVisibilityRestore = true;
+        if (savedScrollRef.current !== null) {
+          needsScrollRestore = true;
+        }
       }
     };
     const stopStreaming = () => {
+      captureVisibleScrollState(true);
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       clearWindowClaimTimer();
+      endReplayMask();
       hasSubscribedRef.current = false;
       pendingClaimRef.current = false;
+      pendingWindowResizeClaimRef.current = false;
+      windowResizeStartSizeRef.current = null;
+      savedScrollRef.current = null;
+      pendingReplayScrollRestore = false;
+      awaitingInitialReplayRestore = false;
+      needsScrollRestore = false;
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
@@ -855,6 +1403,7 @@ export function TerminalView({
     scheduleFitRef.current = scheduleFit;
     cancelPendingResizeRef.current = cancelPendingResize;
     pauseForHideRef.current = pauseForHide;
+    restoreSavedScrollRef.current = restoreSavedScroll;
     stopStreamingRef.current = stopStreaming;
     scheduleFit(true);
 
@@ -898,7 +1447,13 @@ export function TerminalView({
       lastWindowSize.height = nextHeight;
       if (cancelled || !effectivelyVisibleRef.current || !hasSubscribedRef.current) {
         clearWindowClaimTimer();
+        pendingWindowResizeClaimRef.current = false;
+        windowResizeStartSizeRef.current = null;
         return;
+      }
+      if (!windowResizeStartSizeRef.current) {
+        const baseline = lastContainerSizeRef.current ?? lastSizeRef.current;
+        windowResizeStartSizeRef.current = baseline ? { ...baseline } : null;
       }
       clearWindowClaimTimer();
       windowClaimTimer = window.setTimeout(() => {
@@ -911,25 +1466,11 @@ export function TerminalView({
         ) {
           return;
         }
-        pendingClaimRef.current = true;
+        pendingWindowResizeClaimRef.current = true;
         scheduleFit();
       }, WINDOW_RESIZE_CLAIM_DEBOUNCE_MS);
     };
-    const onWindowFocus = () => {
-      if (
-        cancelled ||
-        !effectivelyVisibleRef.current ||
-        !hasSubscribedRef.current ||
-        !unsubscribePty ||
-        replayParsing
-      ) {
-        return;
-      }
-      pendingClaimRef.current = true;
-      scheduleFit();
-    };
     window.addEventListener?.('resize', onWindowResize);
-    window.addEventListener?.('focus', onWindowFocus);
 
     // Cross-platform terminal keyboard shortcuts
     const isMac = isMacPlatform();
@@ -1023,7 +1564,18 @@ export function TerminalView({
     });
 
     const onContainerScroll = () => {
-      if (cancelled || !gridOverflowsRef.current) return;
+      if (
+        cancelled ||
+        !gridOverflowsRef.current ||
+        replayParsing ||
+        replayMaskActive ||
+        pendingReplayScrollRestore ||
+        awaitingInitialReplayRestore ||
+        restoringVisibilityScroll ||
+        needsScrollRestore
+      ) {
+        return;
+      }
       outerPinnedToBottomRef.current = isContainerAtBottom(container);
       syncScrollState();
     };
@@ -1056,8 +1608,8 @@ export function TerminalView({
       fonts?.removeEventListener?.('loadingdone', fitWithFreshMetrics);
       dprQuery?.removeEventListener?.('change', onDprChange);
       window.removeEventListener?.('resize', onWindowResize);
-      window.removeEventListener?.('focus', onWindowFocus);
       clearWindowClaimTimer();
+      clearReplayMaskTimer();
       container.removeEventListener('scroll', onContainerScroll);
       if (lastReportedMismatchKeyRef.current !== '') {
         lastReportedMismatchKeyRef.current = '';
@@ -1066,6 +1618,7 @@ export function TerminalView({
       scheduleFitRef.current = null;
       cancelPendingResizeRef.current = null;
       pauseForHideRef.current = null;
+      restoreSavedScrollRef.current = null;
       stopStreamingRef.current = null;
       observer.disconnect();
       searchResultsDisposable.dispose();
@@ -1135,25 +1688,36 @@ export function TerminalView({
         devicePixelRatio,
       })
     ) {
+      webglAttachPendingRef.current = false;
       detachWebgl(true);
       return;
     }
 
     if (webglAddonRef.current) {
+      webglAttachPendingRef.current = false;
       syncWin32WebglGlyphRescaling(true);
       return;
     }
 
     let cancelled = false;
+    webglAttachPendingRef.current = true;
     const rafId = window.requestAnimationFrame(() => {
-      if (cancelled || termRef.current !== term || webglAddonRef.current) return;
-      if (webglUnsupportedRef.current) return;
+      if (cancelled || termRef.current !== term || webglAddonRef.current) {
+        webglAttachPendingRef.current = false;
+        return;
+      }
+      if (webglUnsupportedRef.current) {
+        webglAttachPendingRef.current = false;
+        scheduleFitRef.current?.();
+        return;
+      }
 
       try {
         const addon = new WebglAddon();
         addon.onContextLoss(() => {
           if (webglAddonRef.current !== addon) return;
           webglAddonRef.current = null;
+          webglAttachPendingRef.current = false;
           syncWin32WebglGlyphRescaling(false);
           try {
             addon.dispose();
@@ -1164,18 +1728,22 @@ export function TerminalView({
         });
         term.loadAddon(addon);
         webglAddonRef.current = addon;
+        webglAttachPendingRef.current = false;
         syncWin32WebglGlyphRescaling(true);
         scheduleFitRef.current?.();
       } catch {
         // Silent DOM/Canvas fallback (critical for headless Chromium or GPU-less environments)
         webglUnsupportedRef.current = true;
         webglAddonRef.current = null;
+        webglAttachPendingRef.current = false;
         syncWin32WebglGlyphRescaling(false);
+        scheduleFitRef.current?.();
       }
     });
 
     return () => {
       cancelled = true;
+      webglAttachPendingRef.current = false;
       window.cancelAnimationFrame(rafId);
     };
   }, [
@@ -1233,6 +1801,8 @@ export function TerminalView({
       (previous.status === 'exited' && paneRunning);
     if (isProcessRestart) {
       lastSizeRef.current = null;
+      savedScrollRef.current = null;
+      clearPersistedTerminalScrollCache(paneId);
       wsClient.resyncPane(paneId);
       scheduleFitRef.current?.();
       return;
@@ -1287,13 +1857,13 @@ export function TerminalView({
     prevFitClaimRef.current = { paneId, seq: fitClaimRequestSeq };
     if (requested && effectivelyVisibleRef.current) {
       pendingClaimRef.current = true;
-      termRef.current?.focus();
+      safeFocusTerminal();
       scheduleFitRef.current?.();
     }
-  }, [paneId, fitClaimRequestSeq]);
+  }, [paneId, fitClaimRequestSeq, safeFocusTerminal]);
 
-  // Claim ownership ONLY on explicit pane focus actions (focusPane / jumpToPane / toggleMaximizePane),
-  // never on passive workspace tab switches (selectWorkspaceTab) or mount/history replay.
+  // Focus on explicit pane focus actions (focusPane / jumpToPane / toggleMaximizePane),
+  // and ONLY claim PTY resize ownership when the action genuinely alters pane layout geometry.
   useEffect(() => {
     const currentSeq = explicitPaneFocus?.seq ?? 0;
     const prev = prevExplicitFocusSeqRef.current;
@@ -1304,26 +1874,26 @@ export function TerminalView({
       currentSeq > prev.seq;
     prevExplicitFocusSeqRef.current = { paneId, seq: currentSeq };
     if (triggered && isPaneVisible && !searchOpen) {
-      termRef.current?.focus();
+      safeFocusTerminal();
     }
     if (
       triggered &&
+      Boolean(explicitPaneFocus?.claimResize) &&
       hasSubscribedRef.current &&
       effectivelyVisibleRef.current &&
       !isLayoutDraggingRef.current
     ) {
       pendingClaimRef.current = true;
-      scheduleFitRef.current?.();
+      scheduleFitRef.current?.(true);
     }
-  }, [paneId, explicitPaneFocus, isPaneVisible, searchOpen]);
+  }, [paneId, explicitPaneFocus, isPaneVisible, searchOpen, safeFocusTerminal]);
 
-  // Passive focus & local fit when terminal receives focus (e.g. tab switches or shortcuts).
+  // Passive focus when terminal receives focus without triggering extra layout/resize measurements.
   useEffect(() => {
     if (isFocused && isPaneVisible && termRef.current && !searchOpen) {
-      termRef.current.focus();
-      scheduleFitRef.current?.();
+      safeFocusTerminal();
     }
-  }, [isFocused, isPaneVisible, searchOpen]);
+  }, [isFocused, isPaneVisible, searchOpen, safeFocusTerminal]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -1405,14 +1975,6 @@ export function TerminalView({
     [injectAttachmentPaths, paneId],
   );
 
-  const handleTerminalPointerDown = useCallback(() => {
-    if (!effectivelyVisibleRef.current || !hasSubscribedRef.current || isLayoutDraggingRef.current) {
-      return;
-    }
-    pendingClaimRef.current = true;
-    scheduleFitRef.current?.();
-  }, []);
-
   const matchLabel = !searchQuery
     ? ''
     : searchMatch.count > 0 && searchMatch.index >= 0
@@ -1431,15 +1993,17 @@ export function TerminalView({
         ref={containerRef}
         data-testid={`terminal-pane-${paneId}`}
         data-grid-overflow={gridOverflows ? 'true' : undefined}
-        onMouseDown={onFocus}
+        data-replaying={isReplaying ? 'true' : undefined}
+        onMouseDown={() => {
+          if (isPaneVisible && !isFocused) onFocus();
+        }}
         onFocus={() => {
           if (isPaneVisible && !isFocused) onFocus();
         }}
-        onPointerDown={handleTerminalPointerDown}
         style={{ fontSize: terminalFontSize }}
         className={`h-full w-full bg-[var(--bg-terminal)] ${
           gridOverflows ? 'overflow-auto' : 'overflow-hidden'
-        }`}
+        } ${isReplaying ? 'opacity-0' : ''}`.trim()}
       />
 
       {/* Lightweight file drag-and-drop overlay */}
@@ -1583,8 +2147,28 @@ export function TerminalView({
                 container.scrollTop = maxScrollTop;
               }
             }
+            const term = termRef.current;
+            const knownPid =
+              (panePidRef.current.paneId === paneId ? panePidRef.current.pid : null) ??
+              savedScrollRef.current?.pid ??
+              persistedPaneScrollCache.get(paneId)?.pid ??
+              null;
+            const bottomSaved: SavedTerminalScrollState = {
+              pid: knownPid,
+              cols: term?.cols ?? 80,
+              atBottom: true,
+              viewportY: term?.buffer.active.baseY ?? 0,
+              baseY: term?.buffer.active.baseY ?? 0,
+              anchorOffset: 0,
+              anchorLines: [],
+              outerScrollTop: container?.scrollTop ?? 0,
+              outerScrollLeft: container?.scrollLeft ?? 0,
+              outerAtBottom: true,
+            };
+            savedScrollRef.current = bottomSaved;
+            setPersistedPaneScroll(paneId, bottomSaved);
             setScrolledUp(false);
-            termRef.current?.focus();
+            safeFocusTerminal();
           }}
           className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
           title={t('panes.terminal.jumpBottomTitle')}

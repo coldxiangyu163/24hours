@@ -625,16 +625,28 @@ describe('terminal status bar', () => {
     patrolsHost.remove();
   });
 
-  it('adopts slim quiet footer styling when no attention alerts are active and timeline is collapsed', async () => {
+  it('keeps constant min-h-7 footer height across quiet and unseen-completed states while dimming quiet chrome', async () => {
     await act(async () => {
       useAppStore.setState({
         activeView: 'panes',
         tasks: [],
         panes: [runtime(dev, 'idle'), runtime(review, 'idle'), runtime(advisor, 'idle')],
+        unseenCompletedPaneIds: [review.id],
+      });
+    });
+    expect(byId('panes-status-bar').classList.contains('min-h-7')).toBe(true);
+    expect(byId('panes-status-bar').classList.contains('min-h-[1.375rem]')).toBe(false);
+
+    // Clearing unseenCompletedPaneIds (e.g. focusing the completed pane) dims quiet chrome
+    // WITHOUT shrinking the footer height (preventing 1-row terminal SIGWINCH on focus).
+    await act(async () => {
+      useAppStore.setState({
         unseenCompletedPaneIds: [],
       });
     });
     expect(byId('quick-handoff-bar').classList.contains('border-[var(--border-subtle)]/50')).toBe(true);
-    expect(byId('panes-status-bar').classList.contains('min-h-[1.375rem]')).toBe(true);
+    expect(byId('panes-status-bar').classList.contains('min-h-7')).toBe(true);
+    expect(byId('panes-status-bar').classList.contains('min-h-[1.375rem]')).toBe(false);
+    expect(byId('panes-status-bar').classList.contains('text-[0.625rem]')).toBe(true);
   });
 });

@@ -211,18 +211,14 @@ export function QuickHandoffBar() {
 
       <div
         data-testid="panes-status-bar"
-        className={`flex items-center justify-between gap-2 px-2.5 ${
+        className={`flex min-h-7 items-center justify-between gap-2 px-2.5 ${
           isSlimQuietBar
-            ? 'min-h-[1.375rem] text-[0.625rem] text-[var(--text-faint)]'
-            : 'min-h-7 text-[0.6875rem] text-[var(--text-muted)]'
+            ? 'text-[0.625rem] text-[var(--text-faint)]'
+            : 'text-[0.6875rem] text-[var(--text-muted)]'
         }`}
       >
         {/* Left: Branch + Worktree + Live Running Ratio */}
-        <div
-          className={`flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 ${
-            isSlimQuietBar ? 'py-0' : 'py-0.5'
-          }`}
-        >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
           <span
             className="inline-flex min-w-0 items-center gap-1"
             title={
