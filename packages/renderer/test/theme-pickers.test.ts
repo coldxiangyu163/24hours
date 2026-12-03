@@ -86,9 +86,11 @@ describe('theme pickers', () => {
     expect(menu()?.classList.contains('bottom-full')).toBe(true);
     expect(menu()?.classList.contains('right-0')).toBe(true);
     expect(menu()?.classList.contains('mb-1.5')).toBe(true);
+    expect(menu()?.classList.contains('max-w-[calc(min(16rem,85vw)-1rem)]')).toBe(true);
     expect(menu()?.classList.contains('md:fixed')).toBe(true);
     expect(menu()?.classList.contains('md:right-auto')).toBe(true);
     expect(menu()?.classList.contains('md:mb-0')).toBe(true);
+    expect(menu()?.classList.contains('md:max-w-none')).toBe(true);
     expect(menu()?.querySelectorAll('[role="menuitemradio"]')).toHaveLength(8);
     expect(menu()?.querySelector('[aria-checked="true"]')).toBe(option('nord'));
     expect(document.activeElement).toBe(option('nord'));

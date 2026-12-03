@@ -1460,7 +1460,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       closeDrawer();
                     }}
                     title={`${t('nav.settings')} (${modKey},)`}
-                    className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md pl-2 pr-0.5 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
+                    className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md py-1 pl-2 pr-0.5 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
                       activeView === 'settings'
                         ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                         : SIDEBAR_FOOTER_INACTIVE_SURFACE
@@ -1475,7 +1475,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                         }`}
                         strokeWidth={1.6}
                       />
-                      <span className="truncate">{t('nav.settings')}</span>
+                      <span className="text-left leading-tight wrap-anywhere">{t('nav.settings')}</span>
                     </div>
                     <span
                       aria-hidden="true"

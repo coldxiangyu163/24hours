@@ -110,7 +110,7 @@ export function SidebarThemeMenu({ collapsed = false }: { collapsed?: boolean })
           role="menu"
           aria-label={t('settings.general.theme')}
           onKeyDown={handleMenuKey}
-          className="absolute bottom-full right-0 mb-1.5 z-[var(--z-overlay)] max-h-[calc(100dvh-6rem)] w-52 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl md:fixed md:bottom-2 md:left-[calc(var(--rail-width)+0.75rem)] md:right-auto md:mb-0 md:max-h-[calc(100dvh-1rem)] md:max-w-none"
+          className="absolute bottom-full right-0 mb-1.5 z-[var(--z-overlay)] max-h-[calc(100dvh-6rem)] w-52 max-w-[calc(min(16rem,85vw)-1rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl md:fixed md:bottom-2 md:left-[calc(var(--rail-width)+0.75rem)] md:right-auto md:mb-0 md:max-h-[calc(100dvh-1rem)] md:max-w-none"
         >
           {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
             <div key={appearance} role="group" aria-label={t(labelKey)} className="last:mt-1 last:border-t last:border-[var(--border-subtle)]">

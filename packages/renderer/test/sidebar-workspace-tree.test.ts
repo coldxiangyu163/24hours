@@ -867,8 +867,13 @@ describe('sidebar workspace tree', () => {
     const settingsBtn = item('nav-settings');
     expect(settingsRow.contains(settingsBtn)).toBe(true);
     expect(settingsRow.classList.contains('gap-0')).toBe(true);
+    expect(settingsBtn.classList.contains('py-1')).toBe(true);
     expect(settingsBtn.classList.contains('pl-2')).toBe(true);
     expect(settingsBtn.classList.contains('pr-0.5')).toBe(true);
+    const settingsLabel = settingsBtn.querySelector('div > span');
+    expect(settingsLabel?.classList.contains('wrap-anywhere')).toBe(true);
+    expect(settingsLabel?.classList.contains('leading-tight')).toBe(true);
+    expect(settingsLabel?.classList.contains('truncate')).toBe(false);
     expect(patrolsBtn.getAttribute('aria-current')).toBe('page');
     expect(patrolsBtn.className).toContain('bg-[var(--bg-elevated)]');
     expect(patrolsBtn.className).not.toContain('shadow-[inset_');
