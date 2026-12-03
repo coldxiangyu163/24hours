@@ -153,6 +153,33 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.newTaskModal.queueOnlyTitle': '仅保存到「待分配」，暂不派发给终端',
   'board.newTaskModal.saveToInbox': '仅保存到待分配',
 
+  // Batch multi-line task creation checklist & partial retry
+  'board.batchCreate.modalTitle': '批量创建任务清单',
+  'board.batchCreate.closeAria': '关闭批量创建任务预览',
+  'board.batchCreate.detectedLines': '检测到 {count} 行内容，可拆分为多张任务卡。',
+  'board.batchCreate.previewAsBatch': '按 {count} 条任务清单预览',
+  'board.batchCreate.backToSingle': '切回单条任务',
+  'board.batchCreate.countLabel': '共 {count} 条待建任务',
+  'board.batchCreate.workspaceLabel': '目标工作区',
+  'board.batchCreate.dispatchLabel': '派发方式',
+  'board.batchCreate.rowAria': '第 {index} 条任务标题',
+  'board.batchCreate.removeRowAria': '移除第 {index} 条任务',
+  'board.batchCreate.status.pending': '待创建',
+  'board.batchCreate.status.creating': '创建中…',
+  'board.batchCreate.status.created': '已创建',
+  'board.batchCreate.status.createdSeq': '已创建 #{seq}',
+  'board.batchCreate.status.failed': '失败',
+  'board.batchCreate.rowFailedFallback': '该任务创建失败，请重试。',
+  'board.batchCreate.handoffWarning': '任务卡已保存但派发失败，无需重复建卡。',
+  'board.batchCreate.partialSummary':
+    '已创建 {created} / {total} 条任务，{failed} 条失败。可仅重试失败项，已成功创建的行不会重复建卡。',
+  'board.batchCreate.createCount': '批量创建 {count} 条任务',
+  'board.batchCreate.createAndSendCount': '创建并交给 {name}（{count} 条）',
+  'board.batchCreate.queueOnlyCount': '仅入队（{count} 条）',
+  'board.batchCreate.retryFailed': '仅重试失败项（{count}）',
+  'board.batchCreate.retrying': '重试中…',
+  'board.batchCreate.doneClose': '完成关闭',
+
   // TransferTaskModal
   'board.transferTask.action': '转移到工作区…',
   'board.transferTask.title': '转移任务',

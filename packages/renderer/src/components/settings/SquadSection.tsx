@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { shallow } from 'zustand/shallow';
 import { ChevronRight, FolderGit2, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
@@ -18,6 +18,7 @@ import {
   formatShellArgs,
   parseEnvText,
   parseShellArgs,
+  type EnvParseIssue,
 } from '../../utils/args';
 import {
   getRoleLabel,
@@ -106,6 +107,9 @@ interface PaneInlineEditorProps {
   advancedOpen: boolean;
   setAdvancedOpen: (open: boolean) => void;
   formError: string | null;
+  envError: string | null;
+  envInputRef: RefObject<HTMLTextAreaElement | null>;
+  onEnvTextChange: (nextEnvText: string) => void;
   saving: boolean;
   onSubmit: (e: FormEvent) => void;
   onCancel: () => void;
@@ -120,6 +124,9 @@ function PaneInlineEditor({
   advancedOpen,
   setAdvancedOpen,
   formError,
+  envError,
+  envInputRef,
+  onEnvTextChange,
   saving,
   onSubmit,
   onCancel,
@@ -420,14 +427,28 @@ function PaneInlineEditor({
                 {t('settings.squad.fieldEnv')}
               </label>
               <textarea
+                ref={envInputRef}
                 id="pane-edit-env"
                 rows={3}
                 data-testid="pane-form-env"
                 value={form.envText}
-                onChange={(e) => setForm({ ...form, envText: e.target.value })}
+                aria-invalid={Boolean(envError) || undefined}
+                aria-describedby={envError ? 'pane-edit-env-error' : undefined}
+                onChange={(e) => onEnvTextChange(e.target.value)}
                 placeholder={'NODE_ENV=development\nDEBUG=app:*'}
-                className={`font-mono-code leading-relaxed ${INPUT_CLASS}`}
+                className={`font-mono-code leading-relaxed ${INPUT_CLASS} ${
+                  envError ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/25' : ''
+                }`}
               />
+              {envError && (
+                <p
+                  id="pane-edit-env-error"
+                  data-testid="pane-form-env-error"
+                  className="mt-1 text-[0.6875rem] [overflow-wrap:anywhere] text-rose-600 dark:text-rose-300"
+                >
+                  {envError}
+                </p>
+              )}
             </div>
 
             <div>
@@ -507,17 +528,49 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
   const [form, setForm] = useState<PaneFormState>(EMPTY_FORM);
   const [initialForm, setInitialForm] = useState<PaneFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [envIssue, setEnvIssue] = useState<EnvParseIssue | null>(null);
+  const [envFocusSeq, setEnvFocusSeq] = useState(0);
   const [saving, setSaving] = useState(false);
+  const envInputRef = useRef<HTMLTextAreaElement>(null);
+  const pendingEnvSelectionRef = useRef<{ startOffset: number; endOffset: number } | null>(null);
 
   const [pendingDeletePane, setPendingDeletePane] = useState<PaneConfig | null>(null);
   const [deletingPane, setDeletingPane] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const envErrorMessage = envIssue
+    ? envIssue.kind === 'missing_equals'
+      ? t('settings.squad.envError.missingEquals', { line: envIssue.line })
+      : envIssue.kind === 'empty_name'
+        ? t('settings.squad.envError.emptyName', { line: envIssue.line })
+        : t('settings.squad.envError.invalidName', {
+            line: envIssue.line,
+            name: envIssue.key ?? '',
+          })
+    : null;
+  const displayedFormError = envErrorMessage ?? formError;
+
   const closeEditor = () => {
     setEditingPaneId(null);
     setAdvancedOpen(false);
     setFormError(null);
+    setEnvIssue(null);
+    pendingEnvSelectionRef.current = null;
   };
+  useEffect(() => {
+    if (!advancedOpen || !pendingEnvSelectionRef.current) return;
+    const input = envInputRef.current;
+    if (!input) return;
+    const { startOffset, endOffset } = pendingEnvSelectionRef.current;
+    pendingEnvSelectionRef.current = null;
+    input.focus();
+    if (typeof input.setSelectionRange === 'function') {
+      input.setSelectionRange(startOffset, endOffset);
+    }
+    if (typeof input.scrollIntoView === 'function') {
+      input.scrollIntoView({ block: 'nearest' });
+    }
+  }, [advancedOpen, envFocusSeq]);
   useEffect(() => {
     if (editingPaneId || !openerRef.current) return;
     const opener = openerRef.current;
@@ -543,6 +596,8 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
     setInitialForm(values);
     setForm(values);
     setFormError(null);
+    setEnvIssue(null);
+    pendingEnvSelectionRef.current = null;
     setAdvancedOpen(false);
   };
 
@@ -584,20 +639,32 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
     }, opener));
   };
 
+  const handleEnvTextChange = (nextEnvText: string) => {
+    setForm({ ...form, envText: nextEnvText });
+    if (envIssue) setEnvIssue(null);
+  };
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (saving) return;
     setFormError(null);
+    setEnvIssue(null);
     if (!form.name.trim()) {
       setFormError(t('settings.squad.nameRequired'));
       document.getElementById('pane-edit-name')?.focus();
       return;
     }
 
-    const { env: parsedEnv, errors: envErrors } = parseEnvText(form.envText);
-    if (envErrors.length > 0) {
-      setFormError(envErrors[0]);
+    const { env: parsedEnv, issues: envIssues } = parseEnvText(form.envText);
+    if (envIssues.length > 0) {
+      const firstIssue = envIssues[0]!;
+      setEnvIssue(firstIssue);
+      pendingEnvSelectionRef.current = {
+        startOffset: firstIssue.startOffset,
+        endOffset: firstIssue.endOffset,
+      };
       setAdvancedOpen(true);
+      setEnvFocusSeq((seq) => seq + 1);
       return;
     }
 
@@ -718,7 +785,10 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
             adapters={adapters}
             advancedOpen={advancedOpen}
             setAdvancedOpen={setAdvancedOpen}
-            formError={formError}
+            formError={displayedFormError}
+            envError={envErrorMessage}
+            envInputRef={envInputRef}
+            onEnvTextChange={handleEnvTextChange}
             saving={saving}
             onSubmit={handleSave}
             onCancel={() => requestSettingsNavigation(closeEditor)}
@@ -890,7 +960,10 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                     adapters={adapters}
                     advancedOpen={advancedOpen}
                     setAdvancedOpen={setAdvancedOpen}
-                    formError={formError}
+                    formError={displayedFormError}
+                    envError={envErrorMessage}
+                    envInputRef={envInputRef}
+                    onEnvTextChange={handleEnvTextChange}
                     saving={saving}
                     onSubmit={handleSave}
                     onCancel={() => requestSettingsNavigation(closeEditor)}

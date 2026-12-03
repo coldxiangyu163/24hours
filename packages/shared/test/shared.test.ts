@@ -43,6 +43,10 @@ import {
   PANE_WAITING_INPUT_ERROR_CODE,
   REVIEW_MODES,
   SQUAD_DUAL_REVIEW_TEMPLATE,
+  formatNativeShortcutsDialog,
+  formatTopBarNumberShortcutHint,
+  getSharedShortcutDefinitions,
+  resolveShortcutPlatform,
   SQUAD_TEMPLATES,
   WS_SERVER_EVENT_TYPES,
   buildAgentLanguageDirective,
@@ -1940,5 +1944,43 @@ describe('@24hours/shared contracts', () => {
         agentLanguage: 'en',
       }),
     ).toBe(enDir);
+  });
+
+  it('provides shared shortcut metadata across darwin/linux/win32 and electron/browser runtimes', () => {
+    expect(resolveShortcutPlatform('darwin')).toBe('darwin');
+    expect(resolveShortcutPlatform('win32')).toBe('win32');
+    expect(resolveShortcutPlatform('linux')).toBe('linux');
+    expect(resolveShortcutPlatform('MacIntel')).toBe('darwin');
+    expect(resolveShortcutPlatform('Win32')).toBe('win32');
+    expect(resolveShortcutPlatform('Linux x86_64')).toBe('linux');
+
+    const macElectron = getSharedShortcutDefinitions({ platform: 'darwin', runtime: 'electron' });
+    expect(macElectron.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
+    expect(macElectron[0]!.items.find((i) => i.id === 'switch_top_tab')?.keys).toEqual(['⌘1–9']);
+    expect(macElectron[2]!.items.find((i) => i.id === 'toggle_fullscreen')?.keys).toEqual(['⌃⌘F']);
+
+    const winBrowser = getSharedShortcutDefinitions({ platform: 'win32', runtime: 'browser' });
+    expect(winBrowser.map((s) => s.id)).toEqual(['navigation', 'terminal']);
+    expect(winBrowser[0]!.items.find((i) => i.id === 'switch_top_tab')?.keys).toEqual(['Ctrl+1–9']);
+    expect(winBrowser[1]!.items.find((i) => i.id === 'copy_paste')?.keys).toEqual([
+      'Ctrl+Shift+C',
+      'Ctrl+Shift+V',
+    ]);
+
+    const liveHint = formatTopBarNumberShortcutHint({
+      platform: 'linux',
+      locale: 'zh-CN',
+      topBarTabs: ['Main', 'Review', '任务看板'],
+    });
+    expect(liveHint).toBe('当前顶栏顺序：Ctrl+1 Main · Ctrl+2 Review · Ctrl+3 任务看板');
+
+    const dialogEn = formatNativeShortcutsDialog({
+      platform: 'linux',
+      locale: 'en',
+      topBarTabs: ['Main', 'Review', 'Kanban'],
+    });
+    expect(dialogEn.detail).toContain('Ctrl+1–9');
+    expect(dialogEn.detail).toContain('Current top bar order: Ctrl+1 Main · Ctrl+2 Review · Ctrl+3 Kanban');
+    expect(dialogEn.detail).not.toContain('24h Patrols');
   });
 });

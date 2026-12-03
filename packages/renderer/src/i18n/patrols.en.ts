@@ -86,7 +86,7 @@ export const PATROLS_EN = {
     'Output matched immediately prior check — deduplicated so 0 LLM tokens were spent.',
   'patrols.runs.noOutputDiff': 'No output diff',
   'patrols.runs.inspectAria': 'Inspect output for {name}',
-  'patrols.runs.inspectRowAria': 'Inspect {name} run ({outcome}, {time})',
+  'patrols.runs.inspectRowAria': 'Run #{index}: inspect {name} ({outcome}, {exact}, {relative})',
   'patrols.runs.inspectOutputTitle': 'Inspect run output',
   'patrols.runs.inspectDetailsTitle': 'Inspect run details (no output diff)',
   'patrols.runs.openTask': 'Task #{seq}',

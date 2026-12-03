@@ -176,12 +176,14 @@ export const SHELL_EN = {
   'shortcuts.closeAria': 'Close Keyboard Shortcuts & About',
   'shortcuts.electronDesktop': 'Electron Desktop',
   'shortcuts.electronDesktopWithVersions': 'Electron Desktop · {versions}',
+  'shortcuts.webBrowser': 'Web Browser',
+  'shortcuts.webBrowserWithDetails': 'Web Browser · {details}',
   'shortcuts.sectionNavigation': 'Navigation',
   'shortcuts.sectionTerminal': 'Terminal Panes',
   'shortcuts.sectionDesktop': 'Desktop Window',
   'shortcuts.kanbanBoard': 'Kanban Board',
   'shortcuts.jumpNextAttention': 'Jump to next attention item',
-  'shortcuts.switchTopTab': 'Switch top tab (Panes & Board)',
+  'shortcuts.switchTopTab': 'Switch top bar tab in order (terminal tabs + Kanban)',
   'shortcuts.prevNextTab': 'Previous / Next tab',
   'shortcuts.switchWorkspace': 'Switch workspace',
   'shortcuts.toggleSidebar': 'Toggle sidebar rail',
@@ -197,6 +199,8 @@ export const SHELL_EN = {
   'shortcuts.toggleDevTools': 'Toggle DevTools',
   'shortcuts.footerElectron':
     'Closing the window minimizes to system tray to keep agents running 24/7.',
+  'shortcuts.footerBrowser':
+    'Running in a web browser. Desktop tray and window shortcuts apply only in the Electron desktop app.',
 
   'workspaceLoad.loading': 'Loading workspaces…',
   'workspaceLoad.title': 'Couldn’t load workspaces',
@@ -207,16 +211,14 @@ export const SHELL_EN = {
   'workspaceLoad.settings': 'Connection settings',
 
   // Onboarding empty state
-  'onboarding.title': 'Launch your first autonomous workspace',
+  'onboarding.title': 'Create your first workspace',
   'onboarding.subtitle':
-    'Connect a local Git repository to spin up persistent Dev, Review, and Advisor panes.',
-  'onboarding.highlights':
-    'Live PTY panes · Draft shield · 0-token patrols · SHA-bound local merge',
+    'Pick a local Git repository and choose who writes code and who reviews it.',
 
   // New Workspace modal & form
-  'newWorkspace.modalTitle': 'Create Engineering Workspace',
+  'newWorkspace.modalTitle': 'Create Workspace',
   'newWorkspace.modalSubtitle':
-    'Configure persistent interactive panes inside an isolated Git worktree.',
+    'Pick a local Git repository and choose who writes code and who reviews changes.',
   'newWorkspace.closeModal': 'Close modal',
   'newWorkspace.directoryPickerCancelled': 'Directory picker cancelled',
   'newWorkspace.errDirNotFound': 'Directory does not exist.',
@@ -254,18 +256,23 @@ export const SHELL_EN = {
     'Custom template/roles selected — trusted repo pane command/args/env/systemPrompt/cwd will still merge onto matching panes.',
   'newWorkspace.useRepoPanes': 'Use repo panes',
   'newWorkspace.squadTemplate': 'Squad Template',
-  'newWorkspace.template.squad-3pane.name': '3-Pane Autonomous Squad (Dev + Review + Advisor)',
+  'newWorkspace.template.squad-3pane.name': 'Dev + Independent Review + Advisor',
   'newWorkspace.template.squad-3pane.description':
-    'Persistent interactive Dev, independent Review, and quiet-by-default Advisor panes collaborating inside an isolated worktree.',
-  'newWorkspace.template.squad-2pane.name': '2-Pane Pair (Dev + Review)',
+    'Dev writes code, Review checks independently, and Advisor coordinates tasks and disagreements.',
+  'newWorkspace.template.squad-2pane.name': 'Dev + Independent Review',
   'newWorkspace.template.squad-2pane.description':
-    'Lightweight Dev + independent Review pair without a dedicated Advisor pane.',
-  'newWorkspace.template.squad-solo.name': 'Solo Dev Pane',
+    'Dev writes code and one independent Review terminal checks every change, with no Advisor.',
+  'newWorkspace.template.squad-solo.name': 'Solo Dev (No Independent Review)',
   'newWorkspace.template.squad-solo.description':
-    'Single persistent Dev pane with Kanban board and worktree merge gate.',
-  'newWorkspace.template.squad-4pane-dual-review.name': '4-Pane Dual Heterogeneous Review',
+    'One Dev terminal writes code; you review and merge directly without an independent reviewer.',
+  'newWorkspace.template.squad-4pane-dual-review.name': 'Dev + Dual Independent Review + Advisor',
   'newWorkspace.template.squad-4pane-dual-review.description':
-    '4-pane autonomous squad with Dev + Advisor on the Main tab and two heterogeneous read-only Review panes (omp + agy) on the Review tab.',
+    'Dev writes code, Review A and Review B independently double-check changes, and Advisor synthesizes verdicts.',
+  'newWorkspace.templateTerminals': 'Terminals: {panes}',
+  'newWorkspace.launchPreviewStarting': 'Will launch {count} terminal(s) on creation:',
+  'newWorkspace.launchPreviewStopped': 'Will configure {count} terminal(s) (won’t auto-start):',
+  'newWorkspace.launchPreviewRepoPanes': 'Will launch custom terminals defined by .24hours/workspace.json.',
+  'newWorkspace.launchPreviewRepoPanesStopped': 'Will configure custom terminals defined by .24hours/workspace.json (won’t auto-start).',
   'newWorkspace.reviewMode.dual_consensus': 'dual consensus',
   'newWorkspace.reviewMode.advisor_synthesizes': 'advisor synthesizes',
   'newWorkspace.roleCliMapping': 'Role → Local CLI Runtime',

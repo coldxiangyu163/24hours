@@ -569,6 +569,7 @@ function WorkspaceCommitsScope({
     if (nextScope === scope) return;
     closeDetail();
     baselineHeadShaRef.current = '';
+    setListLoading(true);
     setCommits([]);
     setCommitsMeta(null);
     setListError(null);
@@ -590,7 +591,8 @@ function WorkspaceCommitsScope({
     });
   };
 
-  const displayBranch = commitsMeta?.branch || (scope === 'default' ? defaultBranch : defaultBranch);
+  const resolvedBranch = commitsMeta?.branch || null;
+  const branchLoading = listLoading && !resolvedBranch;
   const displayHeadSha = commitsMeta?.headSha ?? '';
 
   return (
@@ -602,13 +604,31 @@ function WorkspaceCommitsScope({
       >
         <div className="flex min-w-[9.5rem] max-w-full flex-1 items-center gap-1.5 text-[var(--text-secondary)]">
           <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-          <span
-            data-testid="commits-branch-name"
-            title={displayBranch}
-            className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]"
-          >
-            {displayBranch}
-          </span>
+          {resolvedBranch ? (
+            <span
+              data-testid="commits-branch-name"
+              title={resolvedBranch}
+              className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]"
+            >
+              {resolvedBranch}
+            </span>
+          ) : branchLoading ? (
+            <span
+              data-testid="commits-branch-loading"
+              role="status"
+              className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--text-muted)]"
+            >
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <span className="truncate">{t('panes.commits.loadingBranch')}</span>
+            </span>
+          ) : (
+            <span
+              data-testid="commits-branch-unavailable"
+              className="min-w-0 truncate text-[var(--text-muted)]"
+            >
+              {t('panes.commits.branchUnavailable')}
+            </span>
+          )}
           {displayHeadSha && (
             <span
               data-testid="commits-head-sha"
@@ -692,6 +712,7 @@ function WorkspaceCommitsScope({
           data-testid="workspace-commits-list"
           role="region"
           aria-label={t('panes.commits.listLabel')}
+          aria-busy={listLoading}
           className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5"
         >
           {listLoading && commits.length === 0 ? (
@@ -729,7 +750,7 @@ function WorkspaceCommitsScope({
                 {t('panes.commits.emptyTitle')}
               </p>
               <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                {t('panes.commits.emptyDesc', { branch: displayBranch })}
+                {t('panes.commits.emptyDesc', { branch: resolvedBranch ?? defaultBranch })}
               </p>
             </div>
           ) : (
