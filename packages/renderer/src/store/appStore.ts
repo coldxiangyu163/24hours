@@ -1330,16 +1330,56 @@ function withoutPaneIds(
 function upsertHandoffState(
   state: Pick<AppState, 'handoffs' | 'handoffsTotal'>,
   handoff: HandoffEvent,
+  opts: { serverTotal?: number; isKnownNew?: boolean } = {},
 ): Pick<AppState, 'handoffs' | 'handoffsTotal'> {
+  const serverTotal =
+    typeof opts.serverTotal === 'number' && Number.isFinite(opts.serverTotal) && opts.serverTotal >= 0
+      ? opts.serverTotal
+      : null;
   const exists = state.handoffs.some((item) => item.id === handoff.id);
-  const maxLen = Math.max(120, state.handoffs.length + (exists ? 0 : 1));
-  const handoffs = exists
-    ? state.handoffs.map((item) => (item.id === handoff.id ? handoff : item))
-    : [handoff, ...state.handoffs].slice(0, maxLen);
+  if (exists) {
+    const handoffs = state.handoffs.map((item) => (item.id === handoff.id ? handoff : item));
+    const handoffsTotal =
+      serverTotal !== null
+        ? Math.max(serverTotal, handoffs.length)
+        : state.handoffsTotal !== null
+          ? Math.max(state.handoffsTotal, handoffs.length)
+          : null;
+    return { handoffs, handoffsTotal };
+  }
+
+  // Delivery updates for older handoffs outside the currently loaded window must never
+  // be prepended to the head or inflate handoffsTotal.
+  const hasUnloadedOlder =
+    (state.handoffsTotal !== null && state.handoffs.length < state.handoffsTotal) ||
+    (serverTotal !== null && state.handoffs.length < serverTotal);
+  if (!opts.isKnownNew && hasUnloadedOlder && state.handoffs.length > 0) {
+    const serverSaysExisting =
+      serverTotal !== null &&
+      state.handoffsTotal !== null &&
+      serverTotal <= state.handoffsTotal;
+    const tail = state.handoffs[state.handoffs.length - 1]!;
+    const handoffMs = Date.parse(handoff.createdAt);
+    const tailMs = Date.parse(tail.createdAt);
+    const olderThanWindowTail =
+      Number.isFinite(handoffMs) && Number.isFinite(tailMs) && handoffMs < tailMs;
+    if (serverSaysExisting || olderThanWindowTail) {
+      const nextTotal =
+        serverTotal !== null
+          ? Math.max(serverTotal, state.handoffs.length)
+          : state.handoffsTotal;
+      return { handoffs: state.handoffs, handoffsTotal: nextTotal };
+    }
+  }
+
+  const maxLen = Math.max(120, state.handoffs.length + 1);
+  const handoffs = [handoff, ...state.handoffs].slice(0, maxLen);
   const handoffsTotal =
-    state.handoffsTotal === null
-      ? null
-      : Math.max(state.handoffsTotal + (exists ? 0 : 1), handoffs.length);
+    serverTotal !== null
+      ? Math.max(serverTotal, handoffs.length)
+      : state.handoffsTotal === null
+        ? null
+        : Math.max(state.handoffsTotal + 1, handoffs.length);
   return { handoffs, handoffsTotal };
 }
 
@@ -2129,8 +2169,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadMoreHandoffs: async (pageSize = 50) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return { loaded: 0, hasMore: false };
-    const offset = get().handoffs.length;
-    const res = await apiClient.listHandoffs(wid, { limit: pageSize, offset });
+    const currentHandoffs = get().handoffs;
+    const tailId = currentHandoffs[currentHandoffs.length - 1]?.id;
+    const res = await apiClient.listHandoffs(
+      wid,
+      tailId ? { limit: pageSize, beforeId: tailId } : { limit: pageSize, offset: 0 },
+    );
     if (!isDisplayedWorkspace(get(), wid)) return { loaded: 0, hasMore: false };
     let newlyAdded = 0;
     let totalAfter = res.total;
@@ -2839,7 +2883,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           return;
         }
         const h = event.handoff;
-        set((state) => upsertHandoffState(state, h));
+        set((state) => upsertHandoffState(state, h, { serverTotal: event.total }));
         break;
       }
 
@@ -3331,7 +3375,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const { handoff } = await apiClient.sendPaneMessage(wid, paneId, payload);
       if (!isDisplayedWorkspace(get(), wid)) return null;
-      set((state) => upsertHandoffState(state, handoff));
+      set((state) => upsertHandoffState(state, handoff, { isKnownNew: true }));
       const toast = buildHandoffDeliveryToast(get().locale, handoff, payload.text.slice(0, 90));
       get().pushToast({
         ...toast,
@@ -3439,7 +3483,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (isDisplayedWorkspace(state, task.workspaceId)) {
         return {
           tasks: [task, ...state.tasks.filter((item) => item.id !== task.id)],
-          ...(handoff ? upsertHandoffState(state, handoff) : {}),
+          ...(handoff ? upsertHandoffState(state, handoff, { isKnownNew: true }) : {}),
         };
       }
       return state;
@@ -3471,7 +3515,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (displayed) {
         set((state) => ({
           tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
-          ...upsertHandoffState(state, res.handoff),
+          ...upsertHandoffState(state, res.handoff, { isKnownNew: true }),
         }));
       } else if (!workspaceId) {
         return false;
@@ -3514,7 +3558,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!isDisplayedWorkspace(get(), wid)) return false;
       set((state) => ({
         tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
-        ...(res.handoff ? upsertHandoffState(state, res.handoff) : {}),
+        ...(res.handoff ? upsertHandoffState(state, res.handoff, { isKnownNew: true }) : {}),
       }));
       const locale = get().locale;
       const notifyFailed = res.handoff?.deliveryStatus === 'failed';

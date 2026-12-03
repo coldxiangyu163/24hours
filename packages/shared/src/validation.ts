@@ -1358,7 +1358,12 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
       );
     }
     case 'handoff:created':
-      return isNonEmptyString(value.workspaceId) && isRecord(value.handoff);
+      return (
+        isNonEmptyString(value.workspaceId) &&
+        isRecord(value.handoff) &&
+        (value.total === undefined ||
+          (typeof value.total === 'number' && Number.isFinite(value.total) && value.total >= 0))
+      );
     case 'patrol:run':
       return isNonEmptyString(value.workspaceId) && isRecord(value.run);
     case 'patrol:updated':

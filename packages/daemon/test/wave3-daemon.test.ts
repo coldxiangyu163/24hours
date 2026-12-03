@@ -2771,6 +2771,91 @@ describe('P2 files/handoffs pagination and untracked preview metadata (task #71)
     expect(page3.handoffs[4]!.message).toBe('handoff-entry-01');
   });
 
+  it('paginates >100 handoffs with beforeId keyset cursor without skipping items across out-of-window updates or concurrent inserts', async () => {
+    const repoDir = initTempGitRepo('main');
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-handoff-cursor-data-'),
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Handoff Cursor Repo',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+    });
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+
+    const createdIds: string[] = [];
+    for (let i = 1; i <= 107; i += 1) {
+      const created = daemon.store.createHandoff({
+        workspaceId: ws.id,
+        fromRole: 'human',
+        toPaneId: devPane.id,
+        toRole: 'dev',
+        kind: 'note',
+        message: `cursor-handoff-${String(i).padStart(3, '0')}`,
+        escalatedToAdvisor: false,
+        deliveryStatus: i === 3 ? 'queued' : 'delivered',
+        respectDraftShield: false,
+      });
+      createdIds.push(created.id);
+    }
+
+    const snapRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`);
+    expect(snapRes.status).toBe(200);
+    const snap = (await snapRes.json()) as WorkspaceSnapshotResponse;
+    expect(snap.handoffTotal).toBe(107);
+    expect(snap.handoffs).toHaveLength(100);
+    const tailHandoff = snap.handoffs[snap.handoffs.length - 1]!;
+    expect(tailHandoff.message).toBe('cursor-handoff-008');
+
+    // Update an out-of-window queued handoff (#3) to delivered AND insert a concurrent newest handoff (#108)
+    daemon.store.updateHandoff(createdIds[2]!, {
+      deliveryStatus: 'delivered',
+      deliveredAt: new Date().toISOString(),
+    });
+    const newest108 = daemon.store.createHandoff({
+      workspaceId: ws.id,
+      fromRole: 'human',
+      toPaneId: devPane.id,
+      toRole: 'dev',
+      kind: 'note',
+      message: 'cursor-handoff-108',
+      escalatedToAdvisor: false,
+      deliveryStatus: 'delivered',
+      respectDraftShield: false,
+    });
+
+    // Cursor pagination from tail (#8) must return exact #7..#1 with zero skips and updated #3 status
+    const olderRes = await fetch(
+      `${daemon.url}${API_ROUTES.handoffs(ws.id)}?limit=20&beforeId=${encodeURIComponent(tailHandoff.id)}`,
+    );
+    expect(olderRes.status).toBe(200);
+    const older = (await olderRes.json()) as ListHandoffsResponse;
+    expect(older.total).toBe(108);
+    expect(older.hasMore).toBe(false);
+    expect(older.handoffs.map((h) => h.message)).toEqual([
+      'cursor-handoff-007',
+      'cursor-handoff-006',
+      'cursor-handoff-005',
+      'cursor-handoff-004',
+      'cursor-handoff-003',
+      'cursor-handoff-002',
+      'cursor-handoff-001',
+    ]);
+    expect(older.handoffs.find((h) => h.message === 'cursor-handoff-003')?.deliveryStatus).toBe('delivered');
+
+    // Combining newest108 + initial 100 + older 7 yields all 108 unique records
+    const combined = [newest108, ...snap.handoffs, ...older.handoffs];
+    expect(new Set(combined.map((h) => h.id)).size).toBe(108);
+  });
+
   it('reports untracked line-limit and 64 KiB size-limit truncation while preserving binary detection and symlink boundary safety', async () => {
     const repoDir = initTempGitRepo('main');
     const outsideDir = makeTempDir('24h-outside-symlink-');

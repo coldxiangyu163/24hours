@@ -744,4 +744,66 @@ describe('workspace file HTTP routes', () => {
       }
     }
   });
+
+  it('supports bounded offsetBytes continuation across UTF-8 & CRLF boundaries up to EOF while keeping path safety', async () => {
+    const { daemon, workspace, repoPath } = await setup();
+    const outsideRoot = mkdtempSync(join(tmpdir(), '24hf-out-'));
+    fixtures.push(outsideRoot);
+    writeFileSync(join(outsideRoot, 'secret.txt'), 'OUTSIDE_OFFSET_SECRET\n', 'utf8');
+
+    // Build a ~165 KiB untracked text file with multibyte UTF-8 characters straddling 128 KiB and a distinct EOF marker
+    const prefix = 'a'.repeat(131_070); // byte 131070..131072 splits 3-byte '汉' across 131072!
+    const middle = '汉\r\n' + '中文日志行-0123456789\r\n'.repeat(1050);
+    const tailMarker = 'EOF_MARKER_165KB_COMPLETE\n';
+    const fullContent = prefix + middle + tailMarker;
+    const totalBytes = Buffer.byteLength(fullContent, 'utf8');
+    expect(totalBytes).toBeGreaterThan(160_000);
+    writeFileSync(join(repoPath, 'large-untracked.log'), fullContent, 'utf8');
+
+    const chunk1 = await read(daemon, workspace.id, {
+      path: 'large-untracked.log',
+      maxBytes: String(128 * 1024),
+    });
+    expect(chunk1.isBinary).toBe(false);
+    expect(chunk1.truncated).toBe(true);
+    expect(chunk1.sizeBytes).toBe(totalBytes);
+    expect(chunk1.offsetBytes).toBe(0);
+    expect(chunk1.nextOffsetBytes).toBe(131_070);
+    expect(chunk1.content).not.toContain('EOF_MARKER_165KB_COMPLETE');
+
+    const chunk2 = await read(daemon, workspace.id, {
+      path: 'large-untracked.log',
+      maxBytes: String(256 * 1024),
+      offsetBytes: String(chunk1.nextOffsetBytes),
+    });
+    expect(chunk2.isBinary).toBe(false);
+    expect(chunk2.truncated).toBe(false);
+    expect(chunk2.offsetBytes).toBe(131_070);
+    expect(chunk2.nextOffsetBytes).toBe(totalBytes);
+    expect(chunk2.content).toContain('EOF_MARKER_165KB_COMPLETE');
+    expect((chunk1.content ?? '') + (chunk2.content ?? '')).toBe(fullContent);
+
+    // Path traversal & escaping symlink remain blocked even with offsetBytes
+    await expectError(
+      get(daemon, API_ROUTES.workspaceFileContent(workspace.id), {
+        path: '../secret.txt',
+        offsetBytes: '0',
+        maxBytes: '1024',
+      }),
+      400,
+      'INVALID_PATH',
+    );
+    if (process.platform !== 'win32') {
+      symlinkSync(join(outsideRoot, 'secret.txt'), join(repoPath, 'escape-offset-link.txt'));
+      await expectError(
+        get(daemon, API_ROUTES.workspaceFileContent(workspace.id), {
+          path: 'escape-offset-link.txt',
+          offsetBytes: '0',
+          maxBytes: '1024',
+        }),
+        403,
+        'PATH_OUTSIDE_WORKSPACE',
+      );
+    }
+  });
 });

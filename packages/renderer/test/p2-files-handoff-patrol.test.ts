@@ -300,7 +300,7 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
 
     await clickId('handoff-load-more-retry');
     expect(listHandoffs).toHaveBeenCalledTimes(2);
-    expect(listHandoffs).toHaveBeenLastCalledWith(wsId, { limit: 20, offset: 21 });
+    expect(listHandoffs).toHaveBeenLastCalledWith(wsId, { limit: 20, beforeId: 'h-21' });
     expect(byId('handoff-timeline-count').textContent).toBe('Showing 23 of 23');
     expect(byId('handoff-item-h-21')).toBeTruthy();
     expect(byId('handoff-item-h-23')).toBeTruthy();
@@ -311,6 +311,76 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
     expect(byId('handoff-item-toggle-h-21').getAttribute('aria-expanded')).toBe('true');
     await clickId('handoff-open-task-h-21');
     expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: task21.id });
+  });
+
+  it('1b) Out-of-window queued handoff delivery broadcast neither inflates total nor drops items across cursor pagination', async () => {
+    const baseMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const all107: HandoffEvent[] = Array.from({ length: 107 }, (_, i) => {
+      const seq = 107 - i; // newest-first: 107 down to 1
+      return makeHandoff(seq, {
+        deliveryStatus: seq === 3 ? 'queued' : 'delivered',
+        createdAt: new Date(baseMs + seq * 1000).toISOString(),
+      });
+    });
+    const initial100 = all107.slice(0, 100); // #107..#8
+    const older7 = all107.slice(100).map((item) =>
+      item.id === 'h-3' ? { ...item, deliveryStatus: 'delivered' as const } : item,
+    );
+
+    const listHandoffs = vi.spyOn(apiClient, 'listHandoffs').mockResolvedValueOnce({
+      handoffs: older7,
+      total: 107,
+      hasMore: false,
+    });
+
+    useAppStore.setState({
+      handoffs: initial100,
+      handoffsTotal: 107,
+    });
+
+    // WS broadcast for out-of-window queued handoff #3 transitioning to delivered (with server total = 107)
+    const updatedOutOfWindow: HandoffEvent = {
+      ...all107.find((item) => item.id === 'h-3')!,
+      deliveryStatus: 'delivered',
+      deliveredAt: new Date(baseMs + 500_000).toISOString(),
+    };
+    act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'handoff:created',
+        workspaceId: wsId,
+        handoff: updatedOutOfWindow,
+        total: 107,
+        ts: new Date(baseMs + 500_000).toISOString(),
+      });
+    });
+
+    // Also test legacy WS broadcast (without `total`) for another out-of-window older record (#2)
+    act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'handoff:created',
+        workspaceId: wsId,
+        handoff: {
+          ...all107.find((item) => item.id === 'h-2')!,
+          deliveryStatus: 'delivered',
+        },
+        ts: new Date(baseMs + 501_000).toISOString(),
+      });
+    });
+
+    // Must NOT prepend #3/#2 to head and must keep exact total 107 (never 108/109)
+    expect(useAppStore.getState().handoffs).toHaveLength(100);
+    expect(useAppStore.getState().handoffs[0]!.id).toBe('h-107');
+    expect(useAppStore.getState().handoffsTotal).toBe(107);
+
+    // Loading next page via keyset cursor beforeId='h-8' loads exact remaining 7 records -> 107/107 with 0 missing
+    const result = await act(async () => useAppStore.getState().loadMoreHandoffs(20));
+    expect(listHandoffs).toHaveBeenCalledExactlyOnceWith(wsId, { limit: 20, beforeId: 'h-8' });
+    expect(result).toEqual({ loaded: 7, hasMore: false });
+    expect(useAppStore.getState().handoffs).toHaveLength(107);
+    expect(useAppStore.getState().handoffsTotal).toBe(107);
+    expect(new Set(useAppStore.getState().handoffs.map((h) => h.id)).size).toBe(107);
+    expect(useAppStore.getState().handoffs.find((h) => h.id === 'h-3')?.deliveryStatus).toBe('delivered');
+    expect(useAppStore.getState().handoffs[106]!.id).toBe('h-1');
   });
 
   it('2) WorkspaceFilesPanel decouples Back to search results (preserving query & scroll) from breadcrumb directory browsing', async () => {
@@ -546,6 +616,100 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
       expect.objectContaining({ path: 'logs/huge-70kb.txt', paneId: devPane.id }),
     );
     expect(byId('workspace-file-code-text').textContent).toBe('Full contents of logs/huge-70kb.txt');
+  });
+
+  it('3b) WorkspaceFilesPanel continues reading >128 KiB untracked text via offsetBytes to reach full EOF content and handles retry on error', async () => {
+    const totalSize = 165_020;
+    const part1 = 'line-1\nline-2\n';
+    const part2 = 'line-3\nEOF_MARKER_165KB\n';
+
+    const changesResponse: WorkspaceGitChangesResponse = {
+      workspaceId: wsId,
+      paneId: devPane.id,
+      cwd: workspace.repoPath,
+      branch: 'main',
+      headSha: 'abc1234',
+      clean: false,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      truncated: false,
+      generatedAt: timestamp,
+      files: [
+        {
+          path: 'logs/huge-165kb.txt',
+          indexStatus: '?',
+          worktreeStatus: '?',
+          status: 'untracked',
+          staged: false,
+          unstaged: true,
+          additions: 0,
+          deletions: 0,
+          isBinary: false,
+          hunks: [],
+          previewTruncated: true,
+          previewTruncatedReason: 'size_limit',
+          previewByteLimit: 64 * 1024,
+          fileSizeBytes: totalSize,
+        },
+      ],
+    };
+
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockResolvedValue(changesResponse);
+    vi.spyOn(apiClient, 'listWorkspaceFiles').mockResolvedValue(
+      filesListing('', [fileEntry('logs', 'directory')]),
+    );
+    const readFileSpy = vi
+      .spyOn(apiClient, 'readWorkspaceFileContent')
+      .mockResolvedValueOnce({
+        ...filePreview('logs/huge-165kb.txt', part1),
+        sizeBytes: totalSize,
+        truncated: true,
+        offsetBytes: 0,
+        nextOffsetBytes: 131_072,
+      })
+      .mockRejectedValueOnce(new Error('Temporary read failure'))
+      .mockResolvedValueOnce({
+        ...filePreview('logs/huge-165kb.txt', part2),
+        sizeBytes: totalSize,
+        truncated: false,
+        offsetBytes: 131_072,
+        nextOffsetBytes: totalSize,
+      });
+
+    useAppStore.setState({ changesDrawerOpen: true, companionDrawerTab: 'changes' });
+    await act(async () => root.render(createElement(ChangesCompanionDrawer)));
+
+    const hugeRow = byId('changes-file-logs/huge-165kb.txt');
+    await act(async () => hugeRow.querySelector('button')!.click());
+    await act(async () =>
+      hugeRow.querySelector<HTMLButtonElement>('[data-testid="untracked-open-file-viewer"]')!.click(),
+    );
+
+    // Initial preview is capped at 128 KiB and exposes the bounded continuation button
+    expect(byId('workspace-file-truncated').textContent).toContain('131,072 B');
+    expect(byId('workspace-file-truncated').textContent).toContain('165,020 B');
+    expect(byId('workspace-file-load-more').textContent).toContain('Load remaining');
+    expect(byId('workspace-file-code-text').textContent).not.toContain('EOF_MARKER_165KB');
+
+    // First continuation attempt fails -> preserves initial preview & shows inline alert
+    await clickId('workspace-file-load-more');
+    expect(byId('workspace-file-load-more-error').textContent).toContain('Unable to load more');
+    expect(byId('workspace-file-code-text').textContent).toBe(part1);
+
+    // Retry succeeds via offsetBytes=131072 -> reaches EOF, updates line count, removes truncation banner
+    await clickId('workspace-file-load-more');
+    expect(readFileSpy).toHaveBeenLastCalledWith(
+      wsId,
+      expect.objectContaining({
+        path: 'logs/huge-165kb.txt',
+        paneId: devPane.id,
+        maxBytes: 256 * 1024,
+        offsetBytes: 131_072,
+      }),
+    );
+    expect(q('[data-testid="workspace-file-truncated"]')).toBeNull();
+    expect(byId('workspace-file-metadata').textContent).toContain('4 lines shown');
+    expect(byId('workspace-file-code-text').textContent).toBe(part1 + part2);
   });
 
   it('4) PatrolsView converges empty state to 1 CTA focused on presets and reveals ROI metrics only after first run', async () => {

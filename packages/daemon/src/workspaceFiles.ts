@@ -67,6 +67,11 @@ function boundedLimit(value: number | undefined, fallback: number, cap: number):
   return Math.min(cap, Math.max(1, Math.floor(value)));
 }
 
+function normalizeOffsetBytes(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value));
+}
+
 function missingPath(root = false): DaemonHttpError {
   return root
     ? new DaemonHttpError(404, 'WORKSPACE_ROOT_NOT_FOUND', 'The workspace root directory is unavailable.')
@@ -299,7 +304,13 @@ export async function listWorkspaceFiles(
   }
 }
 
-function decodePreview(buffer: Buffer, length: number, limit: number, reachedEof: boolean): string | null {
+function decodePreview(
+  buffer: Buffer,
+  length: number,
+  limit: number,
+  reachedEof: boolean,
+  isContinuation = false,
+): string | null {
   const sampleLength = Math.min(length, BINARY_SAMPLE_BYTES);
   let controls = 0;
   for (let i = 0; i < sampleLength; i++) {
@@ -309,7 +320,7 @@ function decodePreview(buffer: Buffer, length: number, limit: number, reachedEof
   }
   if (controls > sampleLength * 0.1) return null;
 
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: !isContinuation });
   const truncated = length > limit;
   try {
     // Streaming leaves an incomplete UTF-8 tail out of the preview at its byte boundary.
@@ -334,9 +345,11 @@ export async function readWorkspaceFileContent(
   scope: WorkspaceFileScope,
   input?: string,
   maxBytes?: number,
+  offsetBytes?: number,
 ): Promise<WorkspaceFileContentResponse> {
   const path = relativePath(input, true);
   const limit = boundedLimit(maxBytes, DEFAULT_MAX_BYTES, HARD_MAX_BYTES);
+  const offset = normalizeOffsetBytes(offsetBytes);
   try {
     const target = await resolveTarget(scope.rootPath, path);
     requireRegularFile(target.stats);
@@ -353,7 +366,7 @@ export async function readWorkspaceFileContent(
       let length = 0;
       let reachedEof = false;
       while (length < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+        const { bytesRead } = await handle.read(buffer, length, buffer.length - length, offset + length);
         if (bytesRead === 0) {
           reachedEof = true;
           break;
@@ -361,10 +374,25 @@ export async function readWorkspaceFileContent(
         length += bytesRead;
       }
       // A full lookahead buffer alone does not tell us whether the file ended there.
-      if (!reachedEof) reachedEof = (await handle.read(new Uint8Array(1), 0, 1, length)).bytesRead === 0;
+      if (!reachedEof) reachedEof = (await handle.read(new Uint8Array(1), 0, 1, offset + length)).bytesRead === 0;
       if (fdPath) await verifyProcTarget(target.rootBytes, fdPath);
       else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats);
-      const content = decodePreview(buffer, length, limit, reachedEof);
+      const rawTruncated = length > limit;
+      const decoded = decodePreview(buffer, length, limit, reachedEof, offset > 0);
+      let content = decoded;
+      let nextOffsetBytes = offset;
+      if (content !== null) {
+        const bomBytes =
+          offset === 0 && length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
+            ? 3
+            : 0;
+        let consumedBytes = bomBytes + Buffer.byteLength(content, 'utf8');
+        if (rawTruncated && content.endsWith('\r') && consumedBytes < length && buffer[consumedBytes] === 0x0a) {
+          content = content.slice(0, -1);
+          consumedBytes -= 1;
+        }
+        nextOffsetBytes = offset + consumedBytes;
+      }
       return {
         ...scope,
         rootPath: target.rootBytes.toString('utf8'),
@@ -374,7 +402,9 @@ export async function readWorkspaceFileContent(
         modifiedAt: stats.mtime.toISOString(),
         isBinary: content === null,
         content,
-        truncated: length > limit,
+        truncated: rawTruncated,
+        offsetBytes: offset,
+        nextOffsetBytes,
         ...(content !== null ? { lineCount: countLines(content) } : {}),
         generatedAt: new Date().toISOString(),
       };

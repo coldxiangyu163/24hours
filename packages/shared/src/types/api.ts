@@ -496,6 +496,7 @@ export interface WorkspaceFileContentQuery {
   path: string;
   paneId?: string;
   maxBytes?: number;
+  offsetBytes?: number;
 }
 
 export interface WorkspaceFileContentResponse {
@@ -509,6 +510,8 @@ export interface WorkspaceFileContentResponse {
   isBinary: boolean;
   content: string | null;
   truncated: boolean;
+  offsetBytes?: number;
+  nextOffsetBytes?: number;
   lineCount?: number;
   generatedAt: string;
 }

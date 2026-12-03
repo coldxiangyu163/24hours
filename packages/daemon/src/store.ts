@@ -2209,10 +2209,56 @@ export class DaemonStore {
 
   listHandoffs(
     workspaceId: string,
-    opts: { taskId?: string; limit?: number; offset?: number } = {},
+    opts: { taskId?: string; limit?: number; offset?: number; beforeId?: string } = {},
   ): HandoffEvent[] {
     const rawLimit = opts.limit ?? 100;
-    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, Math.floor(rawLimit))) : 100;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(501, Math.floor(rawLimit))) : 100;
+    const beforeId = opts.beforeId?.trim() || undefined;
+    if (beforeId) {
+      const cursor = opts.taskId
+        ? (this.db
+            .prepare(
+              'SELECT created_at, rowid FROM handoffs WHERE workspace_id = ? AND task_id = ? AND id = ?',
+            )
+            .get(workspaceId, opts.taskId, beforeId) as
+            | { created_at: string; rowid: number }
+            | undefined)
+        : (this.db
+            .prepare('SELECT created_at, rowid FROM handoffs WHERE workspace_id = ? AND id = ?')
+            .get(workspaceId, beforeId) as { created_at: string; rowid: number } | undefined);
+      if (!cursor) return [];
+      if (opts.taskId) {
+        const rows = this.db
+          .prepare(
+            `SELECT * FROM handoffs
+             WHERE workspace_id = ?
+               AND task_id = ?
+               AND (created_at < ? OR (created_at = ? AND rowid < ?))
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?`,
+          )
+          .all(
+            workspaceId,
+            opts.taskId,
+            cursor.created_at,
+            cursor.created_at,
+            cursor.rowid,
+            limit,
+          ) as Row[];
+        return rows.map((row) => this.mapHandoff(row));
+      }
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM handoffs
+           WHERE workspace_id = ?
+             AND (created_at < ? OR (created_at = ? AND rowid < ?))
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?`,
+        )
+        .all(workspaceId, cursor.created_at, cursor.created_at, cursor.rowid, limit) as Row[];
+      return rows.map((row) => this.mapHandoff(row));
+    }
+
     const rawOffset = opts.offset ?? 0;
     const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
     if (opts.taskId) {
