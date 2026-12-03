@@ -188,7 +188,7 @@ describe('5000-line scrollback alignment & mirror retention', () => {
 });
 
 describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => {
-  it('enforces single active owner, ignores background clients, and hands off on hide/input/close', () => {
+  it('enforces sticky single owner across tab hides, ignores background clients, and hands off only on claim/input/unsubscribe/close', () => {
     const arbitrator = new PaneResizeArbitrator();
     const pane = 'pane-1';
 
@@ -214,19 +214,29 @@ describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => 
     // Subsequent keystrokes by current owner do not re-trigger resize
     expect(arbitrator.handleInput(pane, 'cC', true)).toBeNull();
 
-    // When cC goes hidden (tab switch), ownership hands off to remaining active client cA
-    expect(arbitrator.handleVisibility(pane, 'cC', false)).toEqual({ cols: 120, rows: 40 });
+    // When cC goes hidden (tab switch / blur), ownership stays STICKY on cC (zero spurious SIGWINCH to idle cA)
+    expect(arbitrator.handleVisibility(pane, 'cC', false)).toBeNull();
+    expect(arbitrator.getActiveOwner(pane)).toBe('cC');
+    // Idle visible cA sending a passive resize/visibility still does NOT hijack sticky hidden owner cC
+    expect(arbitrator.handleResize(pane, 'cA', 120, 40, true, false)).toBeNull();
+    expect(arbitrator.handleVisibility(pane, 'cA', true, 120, 40, false)).toBeNull();
+    expect(arbitrator.getActiveOwner(pane)).toBe('cC');
+
+    // Explicit claim=true from cA DOES transfer ownership cleanly
+    expect(arbitrator.handleVisibility(pane, 'cA', true, 120, 40, true)).toEqual({ cols: 120, rows: 40 });
     expect(arbitrator.getActiveOwner(pane)).toBe('cA');
 
-    // When cA hides and no active client remains, PTY size is left untouched
+    // When cA hides and cB becomes visible passively, ownership remains sticky on cA until cA unsubscribes/closes
     expect(arbitrator.handleVisibility(pane, 'cA', false)).toBeNull();
-    expect(arbitrator.getActiveOwner(pane)).toBeUndefined();
+    expect(arbitrator.getActiveOwner(pane)).toBe('cA');
+    expect(arbitrator.handleVisibility(pane, 'cB', true)).toBeNull();
+    expect(arbitrator.getActiveOwner(pane)).toBe('cA');
 
-    // When cB becomes visible again, it claims vacant ownership with its recorded size
-    expect(arbitrator.handleVisibility(pane, 'cB', true)).toEqual({ cols: 80, rows: 24 });
+    // Unsubscribing owner cA hands off to remaining active client cB
+    expect(arbitrator.handleUnsubscribe(pane, 'cA')).toEqual({ cols: 80, rows: 24 });
     expect(arbitrator.getActiveOwner(pane)).toBe('cB');
 
-    // Closing cB with no other active clients leaves no stale owner
+    // Closing cB with only inactive cC left clears owner cleanly without resizing
     expect(arbitrator.removeClient('cB')).toEqual([]);
     expect(arbitrator.getActiveOwner(pane)).toBeUndefined();
   });
@@ -287,21 +297,27 @@ describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => 
       await waitFor(() => clientB.events.some((ev) => ev.type === 'pong' && ev.ts === 1));
       expect(getSize()).toEqual({ cols: 120, rows: 36 });
 
-      // Client A hides (tab switch) -> ownership hands off cleanly to active Client B (84x26)
+      // Client A hides (tab switch to Board / other app) -> ownership stays sticky at 120x36 (zero SIGWINCH!)
       clientA.send({ type: 'pty:visibility', paneId: pane.id, active: false });
-      await waitFor(() => getSize().cols === 84 && getSize().rows === 26);
-
-      // Client A returns visible while Client B is active -> stays 84x26 until human types in Client A
-      clientA.send({ type: 'pty:visibility', paneId: pane.id, active: true, cols: 120, rows: 36 });
       clientA.send({ type: 'ping', ts: 2 });
       await waitFor(() => clientA.events.some((ev) => ev.type === 'pong' && ev.ts === 2));
-      expect(getSize()).toEqual({ cols: 84, rows: 26 });
+      expect(getSize()).toEqual({ cols: 120, rows: 36 });
+
+      // Client A returns visible -> still owns 120x36 with zero size thrash
+      clientA.send({ type: 'pty:visibility', paneId: pane.id, active: true, cols: 120, rows: 36 });
+      clientA.send({ type: 'ping', ts: 3 });
+      await waitFor(() => clientA.events.some((ev) => ev.type === 'pong' && ev.ts === 3));
+      expect(getSize()).toEqual({ cols: 120, rows: 36 });
+
+      // Human keystroke in Client B cleanly transfers ownership to Client B (84x26)
+      clientB.send({ type: 'pty:input', paneId: pane.id, data: ' ', fromHuman: true });
+      await waitFor(() => getSize().cols === 84 && getSize().rows === 26);
 
       // Human keystroke in Client A transfers ownership back to Client A (120x36)
       clientA.send({ type: 'pty:input', paneId: pane.id, data: ' ', fromHuman: true });
       await waitFor(() => getSize().cols === 120 && getSize().rows === 36);
 
-      // Client A disconnects -> hands off back to remaining active Client B (84x26)
+      // Client A disconnects -> hands off cleanly to remaining active Client B (84x26)
       await clientA.close();
       await waitFor(() => getSize().cols === 84 && getSize().rows === 26);
     } finally {
@@ -558,20 +574,21 @@ describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => 
         }
       }
 
-      // When wide owner hides, daemon transfers ownership to narrow client B and broadcasts authoritative 89x27 to BOTH
+      // Hiding wide owner A keeps authoritative 161x35 sticky; unsubscribing owner A transfers to narrow client B and broadcasts 89x27 to BOTH
       clientA.send({ type: 'pty:visibility', paneId: pane.id, active: false });
+      clientA.send({ type: 'ping', ts: 1 });
+      await waitFor(() => clientA.events.some((ev) => ev.type === 'pong' && ev.ts === 1));
+      expect([termA.cols, termA.rows]).toEqual([161, 35]);
+      expect([termB.cols, termB.rows]).toEqual([161, 35]);
+
+      clientA.send({ type: 'pty:unsubscribe', paneId: pane.id });
       await waitFor(() =>
         clientB.events.some(
-          (ev): ev is WsPtyStatusEvent =>
-            ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
-        ) &&
-        clientA.events.some(
           (ev): ev is WsPtyStatusEvent =>
             ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 89 && ev.state.rows === 27,
         ),
       );
       await Promise.all([flushA(), flushB()]);
-      expect([termA.cols, termA.rows]).toEqual([89, 27]);
       expect([termB.cols, termB.rows]).toEqual([89, 27]);
     } finally {
       termA.dispose();
@@ -700,6 +717,96 @@ describe('PaneResizeArbitrator & multi-client daemon resize arbitration', () => 
             ev.type === 'pty:status' && ev.paneId === pane.id && ev.state.cols === 161 && ev.state.rows === 35,
         ).length > prevA161Count,
       );
+    } finally {
+      await clientA.close();
+      await clientB.close();
+    }
+  });
+
+  it('fires zero SIGWINCH when owner hides and returns repeatedly even with another idle visible client attached', async () => {
+    const root = mkdtempSync(join(tmpdir(), '24h-sticky-sigwinch-'));
+    tempDirs.push(root);
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(root, 'data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const script = [
+      'let sigwinchCount = 0;',
+      'process.stdout.on("resize", () => {',
+      '  sigwinchCount += 1;',
+      '  process.stdout.write(`RESIZE#${sigwinchCount}:${process.stdout.columns}x${process.stdout.rows}\\r\\n`);',
+      '});',
+      'process.stdin.setRawMode?.(true);',
+      'process.stdin.setEncoding("utf8");',
+      'process.stdin.on("data", (chunk) => {',
+      '  if (chunk.includes("?")) {',
+      '    process.stdout.write(`SIGWINCH_TOTAL=${sigwinchCount}:${process.stdout.columns}x${process.stdout.rows}\\r\\n`);',
+      '  }',
+      '});',
+      'process.stdout.write("READY\\r\\n");',
+      'setInterval(() => {}, 10_000);',
+    ].join('\n');
+
+    const workspace = daemon.store.createWorkspace({
+      name: 'Sticky Hide Zero SIGWINCH',
+      repoPath: root,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', script],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = workspace.panes[0]!;
+    daemon.ptyManager.startPane(workspace.id, pane.id);
+
+    const clientA = await connectWs(daemon);
+    const clientB = await connectWs(daemon);
+    const liveDataFor = (events: WsServerEvent[]) =>
+      events
+        .filter((ev): ev is WsPtyDataEvent => ev.type === 'pty:data' && ev.seq > 0)
+        .map((ev) => ev.data)
+        .join('');
+
+    try {
+      clientA.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: true });
+      await waitFor(() => liveDataFor(clientA.events).includes('READY'));
+
+      // Initial ownership at 161x35 -> SIGWINCH #1
+      clientA.send({ type: 'pty:resize', paneId: pane.id, cols: 161, rows: 35 });
+      await waitFor(() => liveDataFor(clientA.events).includes('RESIZE#1:161x35'));
+
+      // Idle narrow Client B attaches visibly at 89x27
+      clientB.send({ type: 'pty:subscribe', paneId: pane.id, includeBuffer: false });
+      clientB.send({ type: 'pty:resize', paneId: pane.id, cols: 89, rows: 27 });
+
+      // Client A hides (Board/other app) and returns 3 times -> MUST trigger ZERO additional SIGWINCH!
+      for (let i = 1; i <= 3; i += 1) {
+        clientA.send({ type: 'pty:visibility', paneId: pane.id, active: false });
+        clientB.send({ type: 'pty:resize', paneId: pane.id, cols: 89, rows: 27, active: true, claim: false });
+        clientA.send({ type: 'pty:visibility', paneId: pane.id, active: true, cols: 161, rows: 35 });
+      }
+      clientA.send({ type: 'pty:input', paneId: pane.id, data: '?', fromHuman: true });
+      await waitFor(() => liveDataFor(clientA.events).includes('SIGWINCH_TOTAL=1:161x35'));
+      expect(liveDataFor(clientA.events)).not.toContain('RESIZE#2:');
+
+      // Explicit claim=true from Client B transfers cleanly -> SIGWINCH #2
+      clientB.send({ type: 'pty:resize', paneId: pane.id, cols: 89, rows: 27, claim: true });
+      await waitFor(() => liveDataFor(clientA.events).includes('RESIZE#2:89x27'));
     } finally {
       await clientA.close();
       await clientB.close();

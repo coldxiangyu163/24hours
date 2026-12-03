@@ -225,11 +225,13 @@ export function PaneCard({
     if (!root) return;
     const xtermInput = root.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea');
     if (xtermInput) {
-      xtermInput.focus();
+      if (document.activeElement !== xtermInput) {
+        xtermInput.focus({ preventScroll: true });
+      }
       return;
     }
     const hostEl = root.querySelector<HTMLElement>(`[data-testid="terminal-pane-${config.id}"]`);
-    hostEl?.focus();
+    hostEl?.focus({ preventScroll: true });
   };
 
   const headerTooltip = runtime
@@ -280,7 +282,9 @@ export function PaneCard({
       data-testid={`pane-card-${config.id}`}
       data-pane-role={config.role}
       data-pane-status={status}
-      onMouseDown={onFocus}
+      onMouseDown={() => {
+        if (!isFocused) onFocus();
+      }}
       className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)] transition-colors ${
         flush
           ? 'rounded-none border-0'
@@ -512,7 +516,7 @@ export function PaneCard({
                   data-testid={`pane-search-${config.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onFocus();
+                    if (!isFocused) onFocus();
                     setSearchRequestSeq((n) => n + 1);
                   }}
                   className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}

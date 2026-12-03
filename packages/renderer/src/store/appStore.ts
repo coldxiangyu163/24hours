@@ -41,6 +41,7 @@ import { wsClient, type WsConnectionStatus } from '../api/ws';
 import {
   buildWorkspaceTabs,
   COMPANION_OVERLAY_QUERY,
+  computeVisibleTabPaneIds,
   findWorkspaceTabForPane,
   loadWorkspaceTabOrder,
   resolveActiveWorkspaceTab,
@@ -83,6 +84,7 @@ export interface RendererWorkspaceSummary extends WorkspaceRuntimeSummary {
 export interface ExplicitPaneFocusSignal {
   paneId: string;
   seq: number;
+  claimResize?: boolean;
 }
 
 export interface ToastItem {
@@ -708,9 +710,12 @@ let explicitPaneFocusSeq = 0;
 function nextExplicitPaneFocus(
   prev: ExplicitPaneFocusSignal | null,
   paneId: string,
+  claimResize = false,
 ): ExplicitPaneFocusSignal {
   explicitPaneFocusSeq = Math.max(explicitPaneFocusSeq, prev?.seq ?? 0) + 1;
-  return { paneId, seq: explicitPaneFocusSeq };
+  return claimResize
+    ? { paneId, seq: explicitPaneFocusSeq, claimResize: true }
+    : { paneId, seq: explicitPaneFocusSeq };
 }
 let explicitPatrolsFocusCounter = 0;
 function nextExplicitPatrolsFocusSeq(prev: number): number {
@@ -1936,6 +1941,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().jumpToPane(paneId);
       return;
     }
+    const current = get();
+    if (
+      current.focusedPaneId === paneId &&
+      (!current.maximizedPaneId || current.maximizedPaneId === paneId) &&
+      !current.unseenCompletedPaneIds.includes(paneId)
+    ) {
+      return;
+    }
     ++navigationSeq;
     set((state) => ({
       focusedPaneId: paneId,
@@ -1949,12 +1962,51 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleMaximizePane: (paneId) => {
-    set((state) => ({
-      focusedPaneId: paneId,
-      explicitPaneFocus: nextExplicitPaneFocus(state.explicitPaneFocus, paneId),
-      maximizedPaneId: state.maximizedPaneId === paneId ? null : paneId,
-      unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
-    }));
+    set((state) => {
+      const nextMaximized = state.maximizedPaneId === paneId ? null : paneId;
+      let layoutChanged = false;
+      const ws = state.activeWorkspace;
+      if (ws) {
+        const orderedIds = ws.panes
+          .slice()
+          .sort((a, b) => a.order - b.order)
+          .map((p) => p.id);
+        const tabOrder = state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
+        const tabs = buildWorkspaceTabs(ws.panes, tabOrder);
+        const activeTab = resolveActiveWorkspaceTab(
+          tabs,
+          state.activeWorkspaceTabId,
+          state.focusedPaneId,
+        );
+        const validBeforeMax =
+          state.maximizedPaneId && orderedIds.includes(state.maximizedPaneId)
+            ? state.maximizedPaneId
+            : null;
+        const validAfterMax =
+          nextMaximized && orderedIds.includes(nextMaximized) ? nextMaximized : null;
+        const beforeVisible = computeVisibleTabPaneIds({
+          activeTab,
+          splitComparePaneId: state.splitComparePaneId,
+          maximizedPaneId: validBeforeMax,
+          allPaneIds: orderedIds,
+        });
+        const afterVisible = computeVisibleTabPaneIds({
+          activeTab,
+          splitComparePaneId: state.splitComparePaneId,
+          maximizedPaneId: validAfterMax,
+          allPaneIds: orderedIds,
+        });
+        layoutChanged =
+          beforeVisible.length !== afterVisible.length ||
+          beforeVisible.some((id, idx) => id !== afterVisible[idx]);
+      }
+      return {
+        focusedPaneId: paneId,
+        explicitPaneFocus: nextExplicitPaneFocus(state.explicitPaneFocus, paneId, layoutChanged),
+        maximizedPaneId: nextMaximized,
+        unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [paneId]),
+      };
+    });
   },
 
   clearUnseenCompletedPane: (paneId) => {

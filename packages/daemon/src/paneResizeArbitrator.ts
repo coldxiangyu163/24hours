@@ -24,11 +24,13 @@ function hasValidSize(
 /**
  * Arbitrates PTY resize ownership across multiple WebSocket clients attached to the same pane.
  *
- * Only the single active visible owner drives the underlying PTY grid dimensions:
+ * Only the single active owner drives the underlying PTY grid dimensions:
  * - Background/inactive clients (`active: false`) never trigger PTY resizes.
+ * - Hiding a pane or switching tabs (`active: false`) keeps ownership sticky on the current owner
+ *   instead of immediately reassigning to another idle client and firing spurious SIGWINCH redraws.
  * - A second active client with different dimensions records its viewport without fighting the
- *   current active owner; ownership transfers cleanly on explicit `claim: true` resize/visibility,
- *   human typing (`pty:input`), or when the current owner becomes inactive, unsubscribes, or disconnects.
+ *   current owner; ownership transfers cleanly ONLY on explicit `claim: true` resize/visibility,
+ *   human typing (`pty:input`), or when the current owner unsubscribes or disconnects.
  * - Single-client and legacy messages without `active` remain 100% backwards compatible.
  */
 export class PaneResizeArbitrator {
@@ -53,10 +55,10 @@ export class PaneResizeArbitrator {
     return entry;
   }
 
-  private hasActiveOwner(state: PaneViewportState): boolean {
+  private hasOwner(state: PaneViewportState): boolean {
     if (!state.activeOwnerId) return false;
     const owner = state.clients.get(state.activeOwnerId);
-    return Boolean(owner && owner.active && hasValidSize(owner));
+    return Boolean(owner && hasValidSize(owner));
   }
 
   private electActiveOwner(state: PaneViewportState): ArbitratedPtySize | null {
@@ -95,9 +97,6 @@ export class PaneResizeArbitrator {
     entry.active = active;
 
     if (!active) {
-      if (state.activeOwnerId === clientId) {
-        return this.electActiveOwner(state);
-      }
       return null;
     }
 
@@ -105,7 +104,7 @@ export class PaneResizeArbitrator {
     if (state.activeOwnerId === clientId) {
       return { cols, rows };
     }
-    if ((!this.hasActiveOwner(state) || claim) && hasValidSize(entry)) {
+    if ((!this.hasOwner(state) || claim) && hasValidSize(entry)) {
       state.activeOwnerId = clientId;
       return { cols: entry.cols, rows: entry.rows };
     }
@@ -130,9 +129,6 @@ export class PaneResizeArbitrator {
     entry.active = active;
 
     if (!active) {
-      if (state.activeOwnerId === clientId) {
-        return this.electActiveOwner(state);
-      }
       return null;
     }
 
@@ -142,7 +138,7 @@ export class PaneResizeArbitrator {
         ? { cols: entry.cols, rows: entry.rows }
         : null;
     }
-    if ((!this.hasActiveOwner(state) || claim) && hasValidSize(entry)) {
+    if ((!this.hasOwner(state) || claim) && hasValidSize(entry)) {
       state.activeOwnerId = clientId;
       return { cols: entry.cols, rows: entry.rows };
     }

@@ -1120,7 +1120,7 @@ it('always sends claim=true in DaemonWsClient even when desiredSize matches the 
   client.disconnect();
 });
 
-it('keeps mount/blur/tab-return passive while claiming on window focus, debounced window resize, terminal pointerdown, and post-mount focus change', () => {
+it('keeps mount/blur/tab-return/window-focus/pointerdown/focusPane passive while claiming ONLY on debounced window resize that diverges from authoritative size', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const prevWidth = window.innerWidth;
   const prevHeight = window.innerHeight;
@@ -1128,8 +1128,9 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
   Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 800 });
 
   try {
-    // 1. Mounting silently with isFocused=true and firing early window focus BEFORE subscribe settles must stay passive
-    const view = mountTerminal({ isFocused: true, isPaneVisible: true });
+    // 1. Mounting silently with isFocused=true and firing early window focus BEFORE subscribe settles stays passive
+    const onFocus = vi.fn();
+    const view = mountTerminal({ isFocused: true, isPaneVisible: true, onFocus });
     act(() => {
       window.dispatchEvent(new Event('focus'));
     });
@@ -1138,36 +1139,42 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
     view.frame(150);
     expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
 
-    // 2. window.blur never releases or sends resize; returning from hidden tab stays passive
+    // 2. window.blur, tab hide/return, window.focus, pointerdown, and mousedown on an already-focused terminal send ZERO resizes and ZERO claims
+    const fitCallsBeforeFocus = view.fit.mock.calls.length;
+    const termEl = document.querySelector(`[data-testid="terminal-pane-${paneId}"]`)!;
     act(() => {
       window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      termEl.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      termEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    view.frame();
+    expect(view.sendResize).toHaveBeenCalledTimes(1);
+    expect(view.fit).toHaveBeenCalledTimes(fitCallsBeforeFocus);
+    expect(onFocus).not.toHaveBeenCalled();
+
+    act(() => {
       view.render({ isPaneVisible: false });
       view.render({ isPaneVisible: true });
     });
     view.frame();
     view.frame();
     expect(view.sendResize).toHaveBeenCalledTimes(1);
+    expect(view.sendResize.mock.calls.some((args) => Boolean((args[3] as { claim?: boolean } | undefined)?.claim))).toBe(false);
 
-    // 3. Settled post-mount window.focus claims ONLY when visible (even with unchanged cols/rows)
+    // 3. Window resize where proposed grid ALREADY matches authoritative PTY size emits ZERO claim / ZERO resize
+    view.setPane({ ...runtime, cols: 100, rows: 30 });
+    view.frame();
+    const callsBeforeSameGridResize = view.sendResize.mock.calls.length;
+    window.innerWidth = 1196;
     act(() => {
-      window.dispatchEvent(new Event('focus'));
+      view.resizeWindow();
     });
+    vi.advanceTimersByTime(150);
     view.frame();
-    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 100, 30, { claim: true });
+    expect(view.sendResize).toHaveBeenCalledTimes(callsBeforeSameGridResize);
 
-    const countBeforeHiddenFocus = view.sendResize.mock.calls.length;
-    view.render({ isPaneVisible: false });
-    act(() => {
-      window.dispatchEvent(new Event('focus'));
-    });
-    view.frame();
-    expect(view.sendResize).toHaveBeenCalledTimes(countBeforeHiddenFocus);
-
-    // 4. Actual window.innerWidth change debounces 120ms and claims only when visible
-    view.render({ isPaneVisible: true });
-    view.frame();
-    view.frame();
-    const countBeforeResize = view.sendResize.mock.calls.length;
+    // 4. Actual window.innerWidth change whose grid diverges from authoritative size debounces 120ms and claims only when visible
     window.innerWidth = 960;
     view.setGrid(88, 28);
     act(() => {
@@ -1192,35 +1199,20 @@ it('keeps mount/blur/tab-return passive while claiming on window focus, debounce
     view.frame();
     expect(view.sendResize).toHaveBeenCalledTimes(countBeforeHiddenResize);
 
-    // 5. Passive isFocused false->true (without explicitPaneFocus) MUST NOT claim, while explicit focusPane/pointerdown DO claim
+    // 5. Passive isFocused flip AND explicit focusPane / jumpToPane / pointerdown NEVER emit claim: true
     const prevExplicitFocus = useAppStore.getState().explicitPaneFocus;
     view.render({ isPaneVisible: true, isFocused: false });
     view.frame();
     view.frame();
-    const callsBeforePassiveFocus = view.sendResize.mock.calls.length;
+    const callsBeforeFocusSignals = view.sendResize.mock.calls.length;
     view.render({ isFocused: true });
-    view.frame();
-    expect(
-      view.sendResize.mock.calls
-        .slice(callsBeforePassiveFocus)
-        .some((args) => Boolean((args[3] as { claim?: boolean } | undefined)?.claim)),
-    ).toBe(false);
-
-    // Explicit focusPane increments explicitPaneFocus -> claims ownership cleanly
     act(() => {
       useAppStore.getState().focusPane(paneId, false);
-    });
-    view.frame();
-    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
-
-    const beforePointerDown = view.sendResize.mock.calls.length;
-    const termEl = document.querySelector(`[data-testid="terminal-pane-${paneId}"]`)!;
-    act(() => {
+      useAppStore.getState().jumpToPane(paneId);
       termEl.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
     view.frame();
-    expect(view.sendResize).toHaveBeenCalledTimes(beforePointerDown + 1);
-    expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 88, 28, { claim: true });
+    expect(view.sendResize).toHaveBeenCalledTimes(callsBeforeFocusSignals);
     act(() => {
       useAppStore.setState({ explicitPaneFocus: prevExplicitFocus });
     });
@@ -1389,6 +1381,7 @@ it('renders header Fit button when container diverges from authoritative PTY siz
         draftWaitMs: 15_000,
         isFocused: true,
         isMaximized: false,
+        layoutKey: 'drifted-size',
         onFocus,
       }),
     );
@@ -1415,7 +1408,7 @@ it('renders header Fit button when container diverges from authoritative PTY siz
   expect(host.querySelector(`[data-testid="pane-fit-${paneId}"]`)).toBeNull();
 });
 
-it('never claims on passive selectWorkspaceTab switching even when isFocused flips false->true, while claiming on focusPane, jumpToPane, and toggleMaximizePane', () => {
+it('never claims on selectWorkspaceTab, focusPane, jumpToPane, or single-pane maximize, while claiming on real multi-pane toggleMaximizePane', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const prevBridge = window.twentyFourHours;
@@ -1480,6 +1473,7 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
     panes: [
       { id: 'p-main', workspaceId: 'ws-tab-claim', name: 'Main', role: 'dev', adapterId: 'shell', tab: 'Main', permissionScope: 'workspace-write', autoRestart: true, persistent: true, order: 0 },
       { id: 'p-rev', workspaceId: 'ws-tab-claim', name: 'Review', role: 'review', adapterId: 'shell', tab: 'Review', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 1 },
+      { id: 'p-rev-b', workspaceId: 'ws-tab-claim', name: 'Review B', role: 'review', adapterId: 'shell', tab: 'Review', permissionScope: 'read-only', autoRestart: true, persistent: true, order: 2 },
     ],
     patrols: [],
     autoStartPanes: true,
@@ -1495,7 +1489,7 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
     workspaces: [ws],
     activeWorkspaceTabId: 'group:Main',
     focusedPaneId: 'p-main',
-    explicitPaneFocus: { paneId: 'p-main', seq: 99 },
+    explicitPaneFocus: { paneId: 'p-main', seq: 99, claimResize: true },
     maximizedPaneId: null,
     splitComparePaneId: null,
     changesDrawerOpen: false,
@@ -1539,7 +1533,7 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
   flushFrames(160);
   expect(sendResize.mock.calls).toEqual([['p-main', 72, 35]]);
 
-  // Switch Review -> Main via real selectWorkspaceTab (flips focusedPaneId & isFocused false->true on p-main): ZERO claim
+  // Switch Review -> Main via selectWorkspaceTab: ZERO claim
   act(() => {
     useAppStore.getState().selectWorkspaceTab('group:Review');
   });
@@ -1564,26 +1558,244 @@ it('never claims on passive selectWorkspaceTab switching even when isFocused fli
     ),
   ).toBe(false);
 
-  // Explicit focusPane, jumpToPane, and toggleMaximizePane DO emit claim: true
+  // focusPane, jumpToPane, and single-pane toggleMaximizePane emit ZERO claim: true
   sendResize.mockClear();
   act(() => {
     useAppStore.getState().focusPane('p-main', false);
-  });
-  flushFrames();
-  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
-
-  sendResize.mockClear();
-  act(() => {
     useAppStore.getState().jumpToPane('p-main');
-  });
-  flushFrames();
-  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
-
-  sendResize.mockClear();
-  act(() => {
     useAppStore.getState().toggleMaximizePane('p-main');
   });
   flushFrames();
   flushFrames();
-  expect(sendResize).toHaveBeenLastCalledWith('p-main', 72, 35, { claim: true });
+  expect(sendResize).not.toHaveBeenCalled();
+
+  // Clear single-pane maximize, switch to 2-pane Review tab, and maximize p-rev -> genuinely alters layout -> emits claim: true!
+  act(() => {
+    useAppStore.getState().toggleMaximizePane('p-main');
+    useAppStore.getState().selectWorkspaceTab('group:Review');
+  });
+  flushFrames();
+  flushFrames();
+  sendResize.mockClear();
+  act(() => {
+    useAppStore.getState().toggleMaximizePane('p-rev');
+  });
+  flushFrames();
+  flushFrames();
+  expect(sendResize).toHaveBeenLastCalledWith('p-rev', 72, 35, { claim: true });
+});
+
+it('defers fit measurement until WebGL finishes attaching on visibility restore to prevent DOM-vs-WebGL double SIGWINCH', () => {
+  const view = mountTerminal();
+  view.setGrid(100, 30);
+  view.settle();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+
+  // Hide pane -> WebGL detaches; simulate DOM renderer proposing 99x30 before WebGL re-attaches back to 100x30
+  view.render({ isPaneVisible: false });
+  expect(webgl.dispose).toHaveBeenCalledTimes(1);
+  view.setGrid(99, 30);
+  webgl.activate.mockImplementationOnce(() => {
+    view.setGrid(100, 30);
+  });
+
+  // Show pane -> manually run fitFrame BEFORE WebGL rAF finishes (simulating eager observer/window resize race)
+  view.render({ isPaneVisible: true });
+  const initialFrames = [...view.frames.entries()];
+  expect(initialFrames.length).toBeGreaterThanOrEqual(2);
+  // First frame clears waitForLayout on fitFrame AND would race if fitFrame ran before WebGL
+  const [fitId1, fitCb1] = initialFrames[0]!;
+  const [webglId, webglCb] = initialFrames[1]!;
+  view.frames.delete(fitId1);
+  act(() => fitCb1(200));
+  // Trigger another fitFrame pass BEFORE webglCb runs -> MUST be deferred while WebGL attach is pending!
+  const deferredFitEntry = [...view.frames.entries()].find(([id]) => id !== webglId)!;
+  view.frames.delete(deferredFitEntry[0]);
+  act(() => deferredFitEntry[1](216));
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  // Now WebGL finishes attaching (restoring 100x30) and schedules fit -> ZERO DOM 99x30 resize ever sent!
+  view.frames.delete(webglId);
+  act(() => webglCb(232));
+  view.frame();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+  expect(view.setPaneVisibility).toHaveBeenLastCalledWith(paneId, true, {
+    size: { cols: 100, rows: 30 },
+  });
+
+  // If WebGL throws on a later visibility restore (GPU-less fallback), fitFrame wakes up cleanly without deadlocking
+  view.render({ isPaneVisible: false });
+  webgl.activate.mockImplementationOnce(() => {
+    throw new Error('WebGL unavailable');
+  });
+  view.setGrid(102, 30);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(view.sendResize).toHaveBeenLastCalledWith(paneId, 102, 30);
+});
+
+it('restores scrolled-up and bottom scroll positions atomically after display:none zeroes box and viewport scrollTop', async () => {
+  const view = mountTerminal();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  const fakeViewport = document.createElement('div');
+  fakeViewport.className = 'xterm-viewport';
+  Object.defineProperties(fakeViewport, {
+    clientHeight: { configurable: true, get: () => 300 },
+    scrollHeight: { configurable: true, get: () => 1500 },
+  });
+  fakeViewport.scrollTop = 400;
+  container.appendChild(fakeViewport);
+
+  view.setGrid(100, 20);
+  view.settle();
+
+  const writeSync = async (chunk: string, seq: number) => {
+    const done = Promise.withResolvers<void>();
+    const originalWrite = view.terminal.write.bind(view.terminal);
+    const spy = vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+      originalWrite(data, () => {
+        cb?.();
+        done.resolve();
+      }),
+    );
+    await act(async () => {
+      view.receive(chunk, seq, false);
+      await done.promise;
+    });
+    spy.mockRestore();
+  };
+
+  const lines = Array.from({ length: 80 }, (_, idx) => `LINE-${String(idx + 1).padStart(3, '0')}`).join('\r\n') + '\r\n';
+  await writeSync(lines, 1);
+  expect(view.terminal.buffer.active.baseY).toBeGreaterThan(20);
+
+  // Case A: User scrolled up to line 18, then pane gets display:none (box becomes 0x0 and browser resets scroll to line 0)
+  act(() => {
+    view.terminal.scrollToLine(18);
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(18);
+
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  // Simulate Chromium display:none resetting viewport scrollTop and xterm ydisp to 0 while hidden
+  act(() => {
+    fakeViewport.scrollTop = 0;
+    view.terminal.scrollToTop();
+  });
+  await writeSync('BG-WHILE-HIDDEN\r\n', 2);
+  expect(view.terminal.buffer.active.viewportY).toBe(0);
+
+  // Return visible -> scroll position MUST restore atomically to line 18 (not stuck at 0, not jumped to bottom)
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  expect(view.terminal.buffer.active.viewportY).toBe(18);
+  view.frame();
+  view.frame();
+  expect(view.terminal.buffer.active.viewportY).toBe(18);
+  expect(fakeViewport.scrollTop).toBeGreaterThan(0);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+
+  // Case B: User jumps to bottom, hides with display:none zeroing scroll to top, gets more output, returns -> pinned to bottom
+  const jumpBtn = document.querySelector<HTMLButtonElement>('[data-testid="terminal-jump-bottom"]')!;
+  act(() => jumpBtn.click());
+  expect(view.terminal.buffer.active.viewportY).toBe(view.terminal.buffer.active.baseY);
+
+  view.setBox(0, 0);
+  view.render({ isPaneVisible: false });
+  act(() => {
+    fakeViewport.scrollTop = 0;
+    view.terminal.scrollToTop();
+  });
+  await writeSync('TAIL-1\r\nTAIL-2\r\nTAIL-3\r\n', 3);
+
+  view.setBox(800, 600);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(view.terminal.buffer.active.viewportY).toBe(view.terminal.buffer.active.baseY);
+  expect(fakeViewport.scrollTop).toBe(1200);
+});
+
+it('uses preventScroll safe focus and guards scrolled-up viewportY against scroll jumps on focus', async () => {
+  const view = mountTerminal({ isFocused: false, isPaneVisible: true });
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  const textarea = document.createElement('textarea');
+  textarea.className = 'xterm-helper-textarea';
+  container.appendChild(textarea);
+
+  view.setGrid(100, 20);
+  view.settle();
+
+  const done = Promise.withResolvers<void>();
+  const originalWrite = view.terminal.write.bind(view.terminal);
+  vi.spyOn(view.terminal, 'write').mockImplementationOnce((data, cb) =>
+    originalWrite(data, () => {
+      cb?.();
+      done.resolve();
+    }),
+  );
+  await act(async () => {
+    const history = Array.from({ length: 70 }, (_, idx) => `ROW-${idx + 1}`).join('\r\n') + '\r\n';
+    view.receive(history, 1, false);
+    await done.promise;
+  });
+
+  act(() => {
+    view.terminal.scrollToLine(14);
+  });
+  expect(view.terminal.buffer.active.viewportY).toBe(14);
+
+  // Simulate a focus side-effect attempting to jump viewportY to line 0 (top)
+  const focusSpy = vi.spyOn(textarea, 'focus').mockImplementation(() => {
+    view.terminal.scrollToTop();
+  });
+
+  view.render({ isFocused: true });
+  expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  expect(view.terminal.buffer.active.viewportY).toBe(14);
+  expect(view.sendResize).toHaveBeenCalledTimes(1);
+});
+
+it('atomically masks terminal with opacity-0 during writeReplay until parse + fit finish and falls back via safety timer', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const view = mountTerminal();
+  view.settle();
+  const container = document.querySelector<HTMLDivElement>(`[data-testid="terminal-pane-${paneId}"]`)!;
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(container.className).not.toContain('opacity-0');
+
+  let finishChunk: (() => void) | undefined;
+  vi.spyOn(view.terminal, 'write').mockImplementation((text, cb) => {
+    if (text === '\x18') cb?.();
+    else finishChunk = cb;
+  });
+
+  // 1. Replay masks container with opacity-0 (layout box intact) while parsing snapshot
+  act(() => {
+    view.receive('line1\r\nline2\r\nline3\r\n', 0, true, { cols: 100, rows: 30 });
+  });
+  expect(container.dataset.replaying).toBe('true');
+  const maskTokens = container.className.split(/\s+/);
+  expect(maskTokens).toContain('opacity-0');
+  expect(maskTokens).not.toContain('hidden');
+  expect(maskTokens).not.toContain('invisible');
+
+  // 2. Finishing replay + fitFrame reveals atomically
+  act(() => finishChunk?.());
+  view.frame();
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(container.className).not.toContain('opacity-0');
+
+  // 3. If a replay stalls without invoking callback, the 1500ms safety timer reveals cleanly
+  finishChunk = undefined;
+  act(() => {
+    view.receive('stalled snapshot', 0, true, { cols: 100, rows: 30 });
+  });
+  expect(container.dataset.replaying).toBe('true');
+  act(() => {
+    vi.advanceTimersByTime(1500);
+  });
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(container.className).not.toContain('opacity-0');
 });
