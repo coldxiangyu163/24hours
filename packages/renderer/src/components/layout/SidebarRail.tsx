@@ -4,7 +4,7 @@ import {
   Check,
   ChevronRight,
   MoreHorizontal,
-  PanelLeftClose,
+  PanelLeft,
   PanelLeftOpen,
   Pencil,
   Plus,
@@ -79,6 +79,9 @@ function WorkspaceStatusIndicator({ status, label, avatar = false }: {
 }
 
 const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
+
+const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
+  'size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
 
 const WORKSPACE_AVATAR_TONES = [
   'bg-emerald-500/[0.12] text-emerald-800 dark:text-emerald-300 border-emerald-500/20',
@@ -410,9 +413,15 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   });
   const collapsedHeaderSpacer =
     titleBarLayout.sidebarCollapsedSpacer || titleBarLayout.sidebarWindowsCollapsedSpacer;
+  const macCrownInset = titleBarLayout.hasTrafficLightInset && !mobileOpen;
 
   const closeDrawer = () => {
     onCloseMobile?.();
+  };
+
+  const navigateHome = () => {
+    setActiveView('panes');
+    closeDrawer();
   };
 
   useEffect(() => {
@@ -677,7 +686,11 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                 ? 'left'
                 : 'none'
           }
-          className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
+          className={`flex shrink-0 items-center max-md:min-h-[44px] md:h-10 ${
+            macCrownInset
+              ? 'border-b-0 mac-titlebar-header '
+              : 'border-b border-[var(--border-subtle)] '
+          }${
             titleBarLayout.enableWindowDrag
               ? 'mac-titlebar-drag '
               : titleBarLayout.enableSidebarWindowDrag
@@ -689,7 +702,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             titleBarLayout.sidebarWindowsExpandedInset ? 'win-sidebar-overlay-inset ' : ''
           }${
             titleBarLayout.sidebarExpandedInset
-              ? 'justify-between gap-1.5 pl-[76px] pr-2.5'
+              ? 'justify-end pl-[76px] pr-2.5'
               : collapsedHeaderSpacer
                 ? 'relative z-[1] justify-center px-1 md:-mr-px md:bg-[var(--bg-rail)]'
                 : effectiveCollapsed
@@ -697,20 +710,17 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   : 'justify-between gap-1.5 px-2.5'
           }`}
         >
-          {!collapsedHeaderSpacer && (
+          {!collapsedHeaderSpacer && !titleBarLayout.sidebarExpandedInset && (
             <button
               type="button"
               data-testid="sidebar-brand-button"
-              onClick={() => {
-                setActiveView('panes');
-                closeDrawer();
-              }}
+              onClick={navigateHome}
               className="mac-titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden text-left"
               title={`${APP_NAME} v${APP_VERSION}`}
             >
-              <BrandIcon className="h-6 w-6 shrink-0" />
+              <BrandIcon className="size-[18px] shrink-0" />
               {!effectiveCollapsed && (
-                <span className="truncate text-[0.8125rem] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                <span className="truncate text-[0.84375rem] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                   {APP_NAME}
                 </span>
               )}
@@ -723,11 +733,11 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
               type="button"
               data-testid="sidebar-collapse-button"
               onClick={toggleRailCollapsed}
-              className="mac-titlebar-no-drag hidden shrink-0 rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:inline-flex"
+              className={`mac-titlebar-no-drag hidden md:inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
               title={t('shell.collapseSidebar')}
               aria-label={t('shell.collapseSidebar')}
             >
-              <PanelLeftClose className="h-3.5 w-3.5" />
+              <PanelLeft className="size-[15px]" strokeWidth={1.5} />
             </button>
           )}
 
@@ -753,22 +763,35 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             effectiveCollapsed ? 'p-1.5' : 'px-2 py-2'
           }`}
         >
+          {titleBarLayout.sidebarExpandedInset && (
+            <div className="mb-2.5 px-2">
+              <button
+                type="button"
+                data-testid="sidebar-brand-button"
+                onClick={navigateHome}
+                className="-mx-1.5 inline-flex min-w-0 max-w-[calc(100%+0.75rem)] items-center gap-2 overflow-hidden rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--text-primary)]/[0.05]"
+                title={`${APP_NAME} v${APP_VERSION}`}
+              >
+                <BrandIcon className="size-[18px] shrink-0" />
+                <span className="truncate text-[0.84375rem] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                  {APP_NAME}
+                </span>
+              </button>
+            </div>
+          )}
           {collapsedHeaderSpacer && (
             <button
               type="button"
               data-testid="sidebar-brand-button"
-              onClick={() => {
-                setActiveView('panes');
-                closeDrawer();
-              }}
+              onClick={navigateHome}
               className="mb-1.5 flex w-full shrink-0 items-center justify-center rounded-md py-1 transition hover:bg-[var(--bg-elevated)]"
               title={`${APP_NAME} v${APP_VERSION}`}
             >
-              <BrandIcon className="h-6 w-6 shrink-0" />
+              <BrandIcon className="size-5 shrink-0" />
             </button>
           )}
           {!effectiveCollapsed && (
-            <div className="mb-1 flex shrink-0 items-center justify-between px-1.5">
+            <div className="mb-1 flex shrink-0 items-center justify-between pl-2 pr-0.5">
               <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">
                 {t('shell.workspaces')}
               </span>
@@ -782,9 +805,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   }}
                   title={t('shell.newWorkspaceShort')}
                   aria-label={t('shell.newWorkspaceShort')}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
                 >
-                  <Plus className="h-3 w-3" />
+                  <Plus className="size-3.5" strokeWidth={1.65} />
                 </button>
                 <button
                   type="button"
@@ -795,9 +818,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   }}
                   title={t('shell.manageWorkspacesShort')}
                   aria-label={t('shell.manageWorkspacesShort')}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
                 >
-                  <SlidersHorizontal className="h-3 w-3" />
+                  <SlidersHorizontal className="size-[13px]" strokeWidth={1.6} />
                 </button>
               </div>
             </div>

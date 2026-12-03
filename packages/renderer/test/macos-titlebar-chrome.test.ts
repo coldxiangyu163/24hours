@@ -74,13 +74,13 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     }
   }
 
-  function renderShell() {
+  function renderShell(mobileOpen = false) {
     act(() => {
       root.render(
         createElement(
           'div',
           null,
-          createElement(SidebarRail),
+          createElement(SidebarRail, { mobileOpen }),
           createElement(TopBar, {
             onQuickNewTask: vi.fn(),
             onOpenCommandPalette: vi.fn(),
@@ -211,20 +211,44 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     }
   });
 
-  it('applies traffic-light safe areas and drag/no-drag isolation on macOS non-fullscreen (expanded & collapsed)', () => {
+  it('applies unified borderless crown, 42px height lock, relocated masthead, and drag/no-drag isolation on macOS non-fullscreen', () => {
     setBridge({ isElectron: true, platform: 'darwin' });
 
-    // 1. Expanded sidebar on macOS non-fullscreen
+    // 1. Expanded sidebar on macOS non-fullscreen: borderless 42px header hosts only collapse button, brand masthead lives in sidebar-workspaces
     renderShell();
     const sidebarHeader = host.querySelector<HTMLElement>('[data-testid="sidebar-header"]')!;
     const topBar = host.querySelector<HTMLElement>('[data-testid="top-bar"]')!;
     expect(sidebarHeader.dataset.macTrafficLightInset).toBe('expanded');
+    expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(true);
+    expect(sidebarHeader.classList.contains('border-b-0')).toBe(true);
+    expect(sidebarHeader.classList.contains('border-b')).toBe(false);
     expect(sidebarHeader.classList.contains('pl-[76px]')).toBe(true);
+    expect(sidebarHeader.classList.contains('justify-end')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(true);
-    expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')?.classList.contains('mac-titlebar-no-drag')).toBe(true);
-    expect(sidebarHeader.querySelector('[data-testid="sidebar-collapse-button"]')?.classList.contains('mac-titlebar-no-drag')).toBe(true);
+    const expandedHeaderButtons = sidebarHeader.querySelectorAll('button');
+    expect(expandedHeaderButtons).toHaveLength(1);
+    const collapseBtn = sidebarHeader.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-button"]')!;
+    expect(collapseBtn).toBe(expandedHeaderButtons[0]);
+    expect(collapseBtn.classList.contains('mac-titlebar-no-drag')).toBe(true);
+    expect(collapseBtn.classList.contains('hidden')).toBe(true);
+    expect(collapseBtn.classList.contains('md:inline-flex')).toBe(true);
+    expect(collapseBtn.classList.contains('inline-flex')).toBe(false);
+    expect(collapseBtn.classList.contains('flex')).toBe(false);
+    expect(collapseBtn.classList.contains('size-6')).toBe(true);
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).toBeNull();
+
+    const expandedBrand = host.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]',
+    )!;
+    expect(expandedBrand).not.toBeNull();
+    expect(expandedBrand.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    act(() => useAppStore.setState({ activeView: 'settings' }));
+    act(() => expandedBrand.click());
+    expect(useAppStore.getState().activeView).toBe('panes');
 
     expect(topBar.dataset.macTrafficLightInset).toBe('mobile-only');
+    expect(topBar.classList.contains('mac-titlebar-header')).toBe(true);
+    expect(topBar.classList.contains('border-b')).toBe(true);
     expect(topBar.classList.contains('mac-titlebar-drag')).toBe(true);
     expect(topBar.classList.contains('mac-topbar-mobile-inset')).toBe(true);
     expect(topBar.classList.contains('mac-topbar-collapsed-inset')).toBe(false);
@@ -242,22 +266,38 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     // 2. Collapsed narrow rail on macOS non-fullscreen
     act(() => useAppStore.setState({ railCollapsed: true }));
     expect(sidebarHeader.dataset.macTrafficLightInset).toBe('collapsed-spacer');
+    expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(true);
+    expect(sidebarHeader.classList.contains('border-b-0')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(true);
-    // No button overlaps the traffic-light strip inside the 40px collapsed header
+    // No button overlaps the traffic-light strip inside the 42px collapsed header
     expect(sidebarHeader.querySelectorAll('button')).toHaveLength(0);
-    // Brand home button is relocated cleanly inside the workspace rail below the 40px header
+    // Brand home button is relocated cleanly inside the workspace rail below the 42px header
     const relocatedBrand = host.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]',
     );
     expect(relocatedBrand).not.toBeNull();
+    expect(relocatedBrand!.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-5');
     act(() => useAppStore.setState({ activeView: 'settings' }));
     act(() => relocatedBrand!.click());
     expect(useAppStore.getState().activeView).toBe('panes');
 
-    // TopBar clears the rightmost traffic light dynamically relative to --rail-width
+    // TopBar clears the rightmost traffic light dynamically relative to --rail-width and shares 42px lock
     expect(topBar.dataset.macTrafficLightInset).toBe('collapsed-topbar');
+    expect(topBar.classList.contains('mac-titlebar-header')).toBe(true);
     expect(topBar.classList.contains('mac-topbar-collapsed-inset')).toBe(true);
     expect(topBar.classList.contains('mac-titlebar-drag')).toBe(true);
+
+    // 3. Mobile slide-over drawer keeps 44px close header border-b intact while clearing top-left traffic lights
+    renderShell(true);
+    expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);
+    expect(sidebarHeader.classList.contains('border-b')).toBe(true);
+    expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
+    expect(sidebarHeader.classList.contains('pl-[76px]')).toBe(true);
+    expect(sidebarHeader.querySelector('[data-testid="mobile-nav-close"]')).not.toBeNull();
+    expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).toBeNull();
+    expect(
+      host.querySelector('[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]'),
+    ).not.toBeNull();
   });
 
   it('removes all extra safe-area insets in macOS fullscreen and on Linux, Windows, and Web', () => {
@@ -270,7 +310,14 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(sidebarHeader.dataset.macTrafficLightInset).toBe('none');
     expect(sidebarHeader.classList.contains('pl-[76px]')).toBe(false);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
+    expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);
+    expect(sidebarHeader.classList.contains('border-b')).toBe(true);
+    expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
+    const fullscreenBrand = sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]');
+    expect(fullscreenBrand).not.toBeNull();
+    expect(fullscreenBrand?.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
     expect(topBar.dataset.macTrafficLightInset).toBe('none');
+    expect(topBar.classList.contains('mac-titlebar-header')).toBe(false);
     expect(topBar.classList.contains('mac-topbar-collapsed-inset')).toBe(false);
     expect(topBar.classList.contains('mac-topbar-mobile-inset')).toBe(false);
     expect(topBar.classList.contains('mac-titlebar-drag')).toBe(false);
@@ -279,6 +326,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(sidebarHeader.dataset.macTrafficLightInset).toBe('none');
     expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();
     expect(topBar.dataset.macTrafficLightInset).toBe('none');
+    expect(topBar.classList.contains('mac-titlebar-header')).toBe(false);
     expect(topBar.classList.contains('mac-topbar-collapsed-inset')).toBe(false);
 
     // Linux, Windows, and Web (no bridge)
@@ -293,12 +341,18 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       expect(sidebarHeader.dataset.macTrafficLightInset).toBe('none');
       expect(sidebarHeader.classList.contains('pl-[76px]')).toBe(false);
       expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
+      expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);
+      expect(sidebarHeader.classList.contains('border-b')).toBe(true);
+      expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
+      expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();
       expect(topBar.dataset.macTrafficLightInset).toBe('none');
+      expect(topBar.classList.contains('mac-titlebar-header')).toBe(false);
       expect(topBar.classList.contains('mac-titlebar-drag')).toBe(false);
 
       act(() => useAppStore.setState({ railCollapsed: true }));
       expect(sidebarHeader.dataset.macTrafficLightInset).toBe('none');
       expect(topBar.dataset.macTrafficLightInset).toBe('none');
+      expect(topBar.classList.contains('mac-titlebar-header')).toBe(false);
       expect(topBar.classList.contains('mac-topbar-collapsed-inset')).toBe(false);
     }
   });
@@ -434,6 +488,20 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).toContain('.mac-titlebar-drag');
+    expect(css.match(/\.mac-titlebar-header\s*\{/g)).toHaveLength(2);
+    expect(css.match(/^\.mac-titlebar-header\s*\{/gm)).toHaveLength(1);
+    expect(css.match(/^[ \t]+\.mac-titlebar-header\s*\{/gm)).toHaveLength(1);
+    expect(css).toContain('height: 42px;');
+    expect(css).toContain('min-height: 42px;');
+    expect(css).toContain(".mac-titlebar-header [data-testid='top-pane-pills']");
+    expect(css).toContain('max-height: 36px;');
+    expect(css).toContain('overflow-y: hidden;');
+    expect(css).toContain('scrollbar-width: none;');
+    expect(css).toContain(".mac-titlebar-header [data-testid='top-pane-pills']::-webkit-scrollbar");
+    expect(css).toContain(".mac-titlebar-header :is(button, input, .h-7):not(\n      [data-testid='topbar-squad-menu'] *\n    )");
+    expect(css).toContain('max-height: 32px;');
+    expect(css).toContain(".mac-titlebar-header [data-testid='sidebar-collapse-button']");
+    expect(css).toContain('max-width: 32px;');
     expect(css).toContain('-webkit-app-region: drag');
     expect(css).toContain('.mac-titlebar-no-drag');
     expect(css).toContain("-webkit-app-region: no-drag");

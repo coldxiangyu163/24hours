@@ -382,6 +382,8 @@ export function TopBar({
       className={`@container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
         titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
       }${
+        titleBarLayout.hasTrafficLightInset ? 'mac-titlebar-header ' : ''
+      }${
         titleBarLayout.topBarWindowsOverlayInset
           ? 'win-titlebar-drag win-titlebar-header win-topbar-overlay-inset '
           : ''
