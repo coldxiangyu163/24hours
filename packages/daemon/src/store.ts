@@ -2,9 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+  BUILTIN_TEMPLATE_SYSTEM_PROMPTS,
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
   DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  DEFAULT_AGENT_LANGUAGE,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_MERGE_AUTHORITY,
@@ -13,14 +15,15 @@ import {
   DEFAULT_SQUAD_TEMPLATE,
   DEFAULT_STALL_TIMEOUT_MS,
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
-  SQUAD_TEMPLATES,
   getSquadTemplate,
+  isAgentLanguage,
   isMergeAuthority,
   isReviewMode,
   isTaskStatus,
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
   sanitizeWorktreeLinkPaths,
+  type AgentLanguage,
   type Alert,
   type AlertKind,
   type AlertSeverity,
@@ -154,6 +157,7 @@ export interface RepoWorkspaceFile {
   maxReviewRounds?: number;
   reviewMode?: ReviewMode;
   mergeAuthority?: MergeAuthority;
+  agentLanguage?: AgentLanguage;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   advisorWatchdogEnabled?: boolean;
@@ -171,14 +175,6 @@ export interface RepoWorkspaceInspection {
   hasExecFields: boolean;
   summary: RepoConfigTrustSummary | null;
 }
-
-const BUILTIN_TEMPLATE_SYSTEM_PROMPTS = new Set<string>(
-  SQUAD_TEMPLATES.flatMap((tpl) =>
-    tpl.panes
-      .map((p) => p.systemPrompt?.trim())
-      .filter((s): s is string => typeof s === 'string' && s.length > 0),
-  ),
-);
 
 function isReplaceableSystemPrompt(prompt: string | undefined | null): boolean {
   if (prompt === undefined || prompt === null) return true;
@@ -548,6 +544,7 @@ export class DaemonStore {
         maxReviewRounds: workspace.maxReviewRounds,
         reviewMode: workspace.reviewMode ?? DEFAULT_REVIEW_MODE,
         mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
+        agentLanguage: workspace.agentLanguage ?? DEFAULT_AGENT_LANGUAGE,
         draftWaitMs: workspace.draftWaitMs,
         stallTimeoutMs: workspace.stallTimeoutMs,
         ...(includeAdvisorWatchdogEnabled
@@ -652,6 +649,9 @@ export class DaemonStore {
     const mergeAuthority: MergeAuthority = isMergeAuthority(row.merge_authority)
       ? row.merge_authority
       : DEFAULT_MERGE_AUTHORITY;
+    const agentLanguage: AgentLanguage = isAgentLanguage(row.agent_language)
+      ? row.agent_language
+      : DEFAULT_AGENT_LANGUAGE;
     const blockGitPush =
       row.block_git_push === undefined || row.block_git_push === null
         ? true
@@ -693,6 +693,7 @@ export class DaemonStore {
       maxReviewRounds: Number(row.max_review_rounds),
       reviewMode,
       mergeAuthority,
+      agentLanguage,
       draftWaitMs: Number(row.draft_wait_ms),
       stallTimeoutMs: Number(row.stall_timeout_ms),
       advisorWatchdogEnabled,
@@ -971,6 +972,11 @@ export class DaemonStore {
         : undefined;
     const mergeAuthority: MergeAuthority =
       req.mergeAuthority ?? repoMergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+    const repoAgentLanguage = isAgentLanguage(repoCfg?.agentLanguage)
+      ? repoCfg.agentLanguage
+      : undefined;
+    const agentLanguage: AgentLanguage =
+      req.agentLanguage ?? repoAgentLanguage ?? DEFAULT_AGENT_LANGUAGE;
 
     const autoStartPanes =
       req.autoStartPanes ?? (repoConfigTrusted ? repoCfg?.autoStartPanes : undefined) ?? false;
@@ -1009,12 +1015,12 @@ export class DaemonStore {
           `INSERT INTO workspaces (
             id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
             worktree_link_paths_json, worktree_setup_command, worktree_setup_command_source, short_tmp_dir_enabled,
-            block_git_push, block_git_push_source, max_review_rounds, review_mode, merge_authority, draft_wait_ms,
+            block_git_push, block_git_push_source, max_review_rounds, review_mode, merge_authority, agent_language, draft_wait_ms,
             stall_timeout_ms, advisor_watchdog_enabled, advisor_watchdog_enabled_source,
             advisor_watchdog_interval_seconds, advisor_watchdog_cooldown_seconds,
             verify_commands_json, auto_start_panes, repo_config_trusted,
             untrusted_repo_config_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -1032,6 +1038,7 @@ export class DaemonStore {
           maxReviewRounds,
           reviewMode,
           mergeAuthority,
+          agentLanguage,
           draftWaitMs,
           stallTimeoutMs,
           advisorWatchdogEnabled ? 1 : 0,
@@ -1360,6 +1367,7 @@ export class DaemonStore {
     const maxReviewRounds = req.maxReviewRounds ?? existing.maxReviewRounds;
     const reviewMode = req.reviewMode ?? existing.reviewMode ?? DEFAULT_REVIEW_MODE;
     const mergeAuthority = req.mergeAuthority ?? existing.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+    const agentLanguage = req.agentLanguage ?? existing.agentLanguage ?? DEFAULT_AGENT_LANGUAGE;
     const draftWaitMs = req.draftWaitMs ?? existing.draftWaitMs;
     const stallTimeoutMs = req.stallTimeoutMs ?? existing.stallTimeoutMs;
     const existingAdvisorWatchdogEnabled =
@@ -1397,7 +1405,7 @@ export class DaemonStore {
             WHEN ? = 1 AND (? = 1 OR block_git_push_source != 'repo_trust') THEN 'local'
             ELSE block_git_push_source
           END,
-          max_review_rounds = ?, review_mode = ?, merge_authority = ?,
+          max_review_rounds = ?, review_mode = ?, merge_authority = ?, agent_language = ?,
           draft_wait_ms = ?, stall_timeout_ms = ?,
           advisor_watchdog_enabled = ?,
           advisor_watchdog_enabled_source = CASE
@@ -1425,6 +1433,7 @@ export class DaemonStore {
         maxReviewRounds,
         reviewMode,
         mergeAuthority,
+        agentLanguage,
         draftWaitMs,
         stallTimeoutMs,
         advisorWatchdogEnabled ? 1 : 0,

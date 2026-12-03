@@ -122,7 +122,7 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
 
     const migrated = openDaemonDatabase(dbPath);
     try {
-      expect(migrated.schemaVersion).toBe(13);
+      expect(migrated.schemaVersion).toBeGreaterThanOrEqual(13);
       expect(migrated.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
       expect(
         listSchemaMigrations(migrated.db).some(

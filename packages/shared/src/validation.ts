@@ -50,22 +50,24 @@ import {
   type UpdateTaskRequest,
   type UpdateWorkspaceRequest,
 } from './types/api.js';
-import type {
-  AlertKind,
-  AlertSeverity,
-  HandoffKind,
-  MergeAuthority,
-  MergeStrategy,
-  PaneDeliveryMode,
-  PanePermissionScope,
-  PaneRole,
-  PaneStatus,
-  PatrolKind,
-  PatrolOutcome,
-  ReviewMode,
-  TaskPriority,
-  TaskSource,
-  TaskStatus,
+import {
+  AGENT_LANGUAGES,
+  type AgentLanguage,
+  type AlertKind,
+  type AlertSeverity,
+  type HandoffKind,
+  type MergeAuthority,
+  type MergeStrategy,
+  type PaneDeliveryMode,
+  type PanePermissionScope,
+  type PaneRole,
+  type PaneStatus,
+  type PatrolKind,
+  type PatrolOutcome,
+  type ReviewMode,
+  type TaskPriority,
+  type TaskSource,
+  type TaskStatus,
 } from './types/domain.js';
 import type { WsClientMessage, WsServerEvent } from './types/ws.js';
 import { WS_CLIENT_MESSAGE_TYPES, WS_SERVER_EVENT_TYPES } from './types/ws.js';
@@ -318,6 +320,10 @@ export function isReviewMode(value: unknown): value is ReviewMode {
 
 export function isMergeAuthority(value: unknown): value is MergeAuthority {
   return typeof value === 'string' && (MERGE_AUTHORITIES as readonly string[]).includes(value);
+}
+
+export function isAgentLanguage(value: unknown): value is AgentLanguage {
+  return typeof value === 'string' && (AGENT_LANGUAGES as readonly string[]).includes(value);
 }
 
 export function isGitSha(value: unknown): value is string {
@@ -639,6 +645,9 @@ export function validateCreateWorkspaceRequest(
   if (input.mergeAuthority !== undefined && !isMergeAuthority(input.mergeAuthority)) {
     errors.push(`mergeAuthority must be one of: ${MERGE_AUTHORITIES.join(', ')}.`);
   }
+  if (input.agentLanguage !== undefined && !isAgentLanguage(input.agentLanguage)) {
+    errors.push(`agentLanguage must be one of: ${AGENT_LANGUAGES.join(', ')}.`);
+  }
   if (input.draftWaitMs !== undefined && !isNonNegativeInt(input.draftWaitMs)) {
     errors.push('draftWaitMs must be a non-negative integer.');
   }
@@ -746,6 +755,9 @@ export function validateUpdateWorkspaceRequest(
   }
   if (input.mergeAuthority !== undefined && !isMergeAuthority(input.mergeAuthority)) {
     errors.push(`mergeAuthority must be one of: ${MERGE_AUTHORITIES.join(', ')}.`);
+  }
+  if (input.agentLanguage !== undefined && !isAgentLanguage(input.agentLanguage)) {
+    errors.push(`agentLanguage must be one of: ${AGENT_LANGUAGES.join(', ')}.`);
   }
   if (input.draftWaitMs !== undefined && !isNonNegativeInt(input.draftWaitMs)) {
     errors.push('draftWaitMs must be a non-negative integer.');

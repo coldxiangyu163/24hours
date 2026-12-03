@@ -43,6 +43,8 @@ export {
   ensureWindowsNativeGitExe,
   ensureGitPrePushHook,
   ensureClaudeScopedHookSettings,
+  resolvePanePromptRuleDir,
+  ensurePanePromptRuleDir,
   resolveDarwinLsofExecutable,
   GIT_PUSH_BLOCKED_URL_KEY,
   GIT_SHIM_BINARY_MARKER,

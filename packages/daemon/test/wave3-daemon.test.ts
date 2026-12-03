@@ -1827,6 +1827,9 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
       const first = await record(reviewB.id, 'approved', 'First B', { headSha: sha });
       expect(first.verdict.createdAt).toBe(firstTime);
       expect(first.handoff?.deliveryStatus).toBe('delivered');
+      await vi.waitFor(() => {
+        expect(daemon.ptyManager['sessions'].get(advisorPane.id)?.activeWrite).toBeUndefined();
+      });
       vi.setSystemTime(new Date(collision));
       const oldMessage = first.handoff!.message.replace('.\nCollected verdicts', '. Collected verdicts');
       const storedMessage =

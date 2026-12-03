@@ -1,14 +1,20 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { PaneConfig, ReviewVerdict, TaskAttachment } from '@24hours/shared';
+import {
+  AGENT_LANGUAGES,
+  buildHandoffLanguageReminder,
+  type PaneConfig,
+  type ReviewVerdict,
+  type TaskAttachment,
+} from '@24hours/shared';
 import {
   appendMissingAttachments,
   computeSynthesisKey,
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 13 as const;
+export const LATEST_SCHEMA_VERSION = 14 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -58,6 +64,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   worktree_setup_command_source TEXT NOT NULL DEFAULT 'default',
   short_tmp_dir_enabled INTEGER NOT NULL DEFAULT 1,
   max_review_rounds INTEGER NOT NULL DEFAULT 2,
+  agent_language TEXT NOT NULL DEFAULT 'auto',
   draft_wait_ms INTEGER NOT NULL DEFAULT 15000,
   stall_timeout_ms INTEGER NOT NULL DEFAULT 600000,
   advisor_watchdog_enabled INTEGER NOT NULL DEFAULT 1,
@@ -259,6 +266,8 @@ function migrateSynthesisKeys(db: DatabaseSync): void {
   const tasks = db.prepare(`SELECT id, workspace_id, review_verdicts_json FROM tasks
     WHERE json_valid(review_verdicts_json)`);
 
+  const languageReminders = AGENT_LANGUAGES.map((lang) => buildHandoffLanguageReminder(lang));
+
   for (const task of tasks.iterate()) {
     const receipts = loadReceipts.all(task.id) as Array<{
       id: string;
@@ -294,6 +303,12 @@ function migrateSynthesisKeys(db: DatabaseSync): void {
           const text = body.slice(0, attachmentOffset);
           const attachments: TaskAttachment[] = JSON.parse(receipt.attachments_json);
           if (appendMissingAttachments(text, attachments) === body) body = text;
+        }
+        for (const reminder of languageReminders) {
+          if (body.endsWith(`\n${reminder}`) || body.endsWith(` ${reminder}`)) {
+            body = body.slice(0, body.length - reminder.length - 1);
+            break;
+          }
         }
         // Legacy messages used a space or a newline before the complete collected-verdicts section,
         // and pre-#31 receipts used the shorter tail sentence without the triage anchor.
@@ -491,6 +506,19 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         'workspaces',
         'advisor_watchdog_cooldown_seconds',
         'INTEGER NOT NULL DEFAULT 600',
+      );
+    },
+  },
+  {
+    version: 14,
+    name: 'workspace_agent_language',
+    up: (db) => {
+      if (!hasTable(db, 'workspaces')) return;
+      addColumnIfMissing(
+        db,
+        'workspaces',
+        'agent_language',
+        `TEXT NOT NULL DEFAULT 'auto'`,
       );
     },
   },

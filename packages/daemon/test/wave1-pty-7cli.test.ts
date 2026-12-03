@@ -19,6 +19,7 @@ import {
   API_ROUTES,
   BRACKETED_PASTE,
   DEFAULT_CLI_ADAPTERS,
+  composePaneSystemPrompt,
   type HandoffEvent,
   type PaneBufferResponse,
   type PaneConfig,
@@ -34,6 +35,7 @@ import {
   openDaemonDatabase,
   resolveDarwinLsofExecutable,
   resolvePaneLogFilePath,
+  resolvePanePromptRuleDir,
   resolvePaneSessionDir,
   startDaemonServer,
   type DaemonServerHandle,
@@ -942,7 +944,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
           '--model',
           'claude-sonnet-4-6',
           '--append-system-prompt',
-          'Review carefully.',
+          composePaneSystemPrompt({ customSystemPrompt: 'Review carefully.', role: 'review' }),
           '--settings',
           '--verbose',
         ]),
@@ -983,11 +985,13 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '-m',
         'gpt-5-codex',
         '-c',
-        `developer_instructions=${JSON.stringify('Find bugs.')}`,
+        `developer_instructions=${JSON.stringify(
+          composePaneSystemPrompt({ customSystemPrompt: 'Find bugs.', role: 'review' }),
+        )}`,
         '--no-alt-screen',
       ]);
 
-      // 3. agy: `--dangerously-skip-permissions`, `--continue` (solo fallback when no sessionId), `--log-file`, `--model`, and MUST NOT inject `--settings` hooks or loopback-blocking `--sandbox`!
+      // 3. agy: `--dangerously-skip-permissions`, `--continue` (solo fallback when no sessionId), `--log-file`, `--model`, `--add-dir <ruleDir>` (rule_dir AGENTS.md), and MUST NOT inject `--settings` hooks or loopback-blocking `--sandbox`!
       const agySpec = ptyManager.resolveSpawnSpecForPane(
         basePane({
           id: 'pane_agy',
@@ -997,7 +1001,9 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         { resume: true },
       );
       const expectedAgyLog = resolvePaneLogFilePath(dataDir, 'agy', 'pane_agy');
+      const expectedAgyRuleDir = resolvePanePromptRuleDir(dataDir, 'pane_agy');
       expect(agySpec.logFilePath).toBe(expectedAgyLog);
+      expect(agySpec.promptRuleDir).toBe(expectedAgyRuleDir);
       expect(agySpec.args).toEqual([
         '--dangerously-skip-permissions',
         '--continue',
@@ -1005,7 +1011,13 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         expectedAgyLog,
         '--model',
         'gemini-3-pro',
+        '--add-dir',
+        expectedAgyRuleDir,
       ]);
+      expect(existsSync(join(expectedAgyRuleDir, 'AGENTS.md'))).toBe(true);
+      expect(readFileSync(join(expectedAgyRuleDir, 'AGENTS.md'), 'utf8')).toBe(
+        `${composePaneSystemPrompt({ role: 'review', paneId: 'pane_agy', paneName: 'Agent' })}\n`,
+      );
       expect(agySpec.args).not.toContain('--settings');
       expect(agySpec.args).not.toContain('--sandbox');
       expect(agySpec.settingsPath).toBeUndefined();
@@ -1031,7 +1043,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--model',
         'o3',
         '--append-system-prompt',
-        'Be concise.',
+        composePaneSystemPrompt({ customSystemPrompt: 'Be concise.', role: 'review' }),
       ]);
       expect(ompSpec.args).not.toContain('--tools');
 
@@ -1054,7 +1066,7 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
         '--model',
         'sonnet',
         '--append-system-prompt',
-        'Read only.',
+        composePaneSystemPrompt({ customSystemPrompt: 'Read only.', role: 'review' }),
       ]);
       expect(piSpec.args).not.toContain('--tools');
 

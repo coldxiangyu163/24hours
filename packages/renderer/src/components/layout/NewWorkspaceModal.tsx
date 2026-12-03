@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  DEFAULT_AGENT_LANGUAGE,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
   SQUAD_TEMPLATES,
@@ -423,6 +424,7 @@ export function WorkspaceCreatorForm({
         defaultBranch: resolvedDefaultBranch,
         squadTemplateId: trustedRepoPanes ? undefined : selectedTemplate?.id,
         reviewMode: trustedRepoPanes ? undefined : selectedTemplate?.defaultReviewMode,
+        ...(inspection?.hasRepoConfig ? {} : { agentLanguage: DEFAULT_AGENT_LANGUAGE }),
         panes: trustedRepoPanes
           ? undefined
           : paneDrafts.map(({ model, ...pane }) => {

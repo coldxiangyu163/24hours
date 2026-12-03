@@ -11,6 +11,7 @@ import {
   readFileSync,
   readSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -34,6 +35,7 @@ import {
   DEFAULT_SCROLLBACK_LINES,
   HOOK_ENV_VARS,
   OSC_STATUS_CODE,
+  composePaneSystemPrompt,
   formatBlockedPaneDeliveryError,
   getAdapterPreset,
   getDraftShieldRemainingMs,
@@ -1845,6 +1847,7 @@ export interface ResolvedPaneSpawnSpec {
   command: string;
   args: string[];
   settingsPath?: string;
+  promptRuleDir?: string;
   sessionDir?: string;
   logFilePath?: string;
   sessionId?: string;
@@ -1865,6 +1868,98 @@ const OPENCODE_SESSION_ID_OUTPUT_RE = /\bsession\s+id:\s*(ses_[a-zA-Z0-9_-]{8,})
 
 function sanitizePathSegment(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function assertSafeOwnedDirectoryPath(
+  dirPath: string,
+  purpose: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  let existing: ReturnType<typeof lstatSync> | undefined;
+  try {
+    existing = lstatSync(dirPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new Error(
+        `Refusing to ${purpose} in unsafe directory (symlink or non-directory): ${dirPath}`,
+      );
+    }
+  } else {
+    mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  }
+  const st = lstatSync(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(
+      `Refusing to ${purpose} in unsafe directory (symlink or non-directory): ${dirPath}`,
+    );
+  }
+  if (
+    platform !== 'win32' &&
+    typeof process.getuid === 'function' &&
+    st.uid !== process.getuid()
+  ) {
+    throw new Error(
+      `Refusing to ${purpose} in directory not owned by current user: ${dirPath}`,
+    );
+  }
+  if (platform !== 'win32') {
+    try {
+      chmodSync(dirPath, 0o700);
+    } catch {
+      // ignore chmod errors on filesystems that do not support POSIX modes
+    }
+  }
+}
+
+/**
+ * Returns the ephemeral per-pane prompt rule directory under `<dataDir>/prompts/<paneId>`
+ * used by adapters with `systemPromptMode === 'rule_dir'` (e.g. `agy --add-dir <dir>`).
+ */
+export function resolvePanePromptRuleDir(dataDir: string, paneId: string): string {
+  const safePaneId = sanitizePathSegment(paneId.trim() || 'pane');
+  return join(resolve(dataDir), 'prompts', safePaneId);
+}
+
+/**
+ * Materializes `<dataDir>/prompts/<paneId>/AGENTS.md` atomically inside a symlink-safe,
+ * user-owned (`0o700`) directory so adapters with `systemPromptMode === 'rule_dir'`
+ * cumulatively load per-pane role & language instructions without polluting the repo or global config.
+ */
+export function ensurePanePromptRuleDir(
+  dataDir: string,
+  paneId: string,
+  promptText: string,
+): string {
+  const promptsRoot = join(resolve(dataDir), 'prompts');
+  const ruleDir = resolvePanePromptRuleDir(dataDir, paneId);
+  assertSafeOwnedDirectoryPath(promptsRoot, 'write pane prompt rules');
+  assertSafeOwnedDirectoryPath(ruleDir, 'write pane prompt rules');
+
+  const targetPath = join(ruleDir, 'AGENTS.md');
+  const tmpPath = join(ruleDir, `.AGENTS.md.${process.pid}.${randomUUID()}.tmp`);
+  const content = `${promptText.trim()}\n`;
+  try {
+    writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    if (process.platform !== 'win32') {
+      try {
+        chmodSync(tmpPath, 0o600);
+      } catch {
+        // ignore chmod errors on filesystems that do not support POSIX modes
+      }
+    }
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
+  return ruleDir;
 }
 
 /**
@@ -3406,17 +3501,32 @@ export class PtyManager {
       args.push(preset.modelFlag, pane.model.trim());
     }
 
-    // 7. System prompt (`flag` vs `codex_config`)
-    if (pane.systemPrompt && pane.systemPrompt.trim().length > 0) {
-      const promptText = pane.systemPrompt.trim();
-      if (preset.systemPromptMode === 'codex_config') {
-        const configKey = preset.systemPromptConfigKey || 'developer_instructions';
-        args.push('-c', `${configKey}=${JSON.stringify(promptText)}`);
-      } else if (
-        (preset.systemPromptMode === 'flag' || preset.systemPromptMode === undefined) &&
-        preset.systemPromptFlag
-      ) {
-        args.push(preset.systemPromptFlag, promptText);
+    // 7. System prompt (`flag`, `codex_config`, or `rule_dir`) — dynamic inheritance + language directive
+    let promptRuleDir: string | undefined;
+    if (pane.adapterId !== 'shell') {
+      const workspace = this.store.getWorkspace(pane.workspaceId);
+      const effectivePrompt = composePaneSystemPrompt({
+        customSystemPrompt: pane.systemPrompt,
+        role: pane.role,
+        paneId: pane.id,
+        paneName: pane.name,
+        peerPanes: workspace?.panes,
+        agentLanguage: workspace?.agentLanguage,
+      });
+      if (effectivePrompt && effectivePrompt.trim().length > 0) {
+        const promptText = effectivePrompt.trim();
+        if (preset.systemPromptMode === 'codex_config') {
+          const configKey = preset.systemPromptConfigKey || 'developer_instructions';
+          args.push('-c', `${configKey}=${JSON.stringify(promptText)}`);
+        } else if (preset.systemPromptMode === 'rule_dir' && preset.systemPromptFlag) {
+          promptRuleDir = ensurePanePromptRuleDir(this.dataDir, pane.id, promptText);
+          args.push(preset.systemPromptFlag, promptRuleDir);
+        } else if (
+          (preset.systemPromptMode === 'flag' || preset.systemPromptMode === undefined) &&
+          preset.systemPromptFlag
+        ) {
+          args.push(preset.systemPromptFlag, promptText);
+        }
       }
     }
 
@@ -3440,6 +3550,7 @@ export class PtyManager {
       command: resolvedCmd,
       args,
       settingsPath,
+      ...(promptRuleDir ? { promptRuleDir } : {}),
       ...(sessionDir ? { sessionDir } : {}),
       ...(logFilePath ? { logFilePath } : {}),
       ...(sessionId ? { sessionId } : {}),
@@ -4339,6 +4450,13 @@ export class PtyManager {
     const settingsPath = join(resolve(this.dataDir), 'hooks', `claude-${safePaneId}.json`);
     try {
       rmSync(settingsPath, { force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+
+    // Clean up ephemeral per-pane rule_dir prompt directory if present
+    try {
+      rmSync(resolvePanePromptRuleDir(this.dataDir, paneId), { recursive: true, force: true });
     } catch {
       // ignore cleanup errors
     }

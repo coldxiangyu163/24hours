@@ -1,7 +1,11 @@
-import type {
-  CliAdapterPreset,
-  KnownAdapterId,
-  SquadTemplate,
+import {
+  DEFAULT_AGENT_LANGUAGE,
+  type AgentLanguage,
+  type CliAdapterPreset,
+  type KnownAdapterId,
+  type PaneConfig,
+  type PaneRole,
+  type SquadTemplate,
 } from './types/domain.js';
 
 /**
@@ -98,6 +102,11 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     sessionIsolationMode: 'log_capture',
     logFileFlag: '--log-file',
     resumeByIdFlag: '--conversation',
+    // Empirically verified on agy 1.5.23: repeatable `--add-dir <dir>` cumulatively loads
+    // `<dir>/AGENTS.md` alongside the repository's own `AGENTS.md` with zero repo/global
+    // config pollution and no workspace trust prompt.
+    systemPromptFlag: '--add-dir',
+    systemPromptMode: 'rule_dir',
     // Empirically verified on agy 1.5.14: `--settings` accepts ONLY settings.json keys (e.g.
     // `agentMode`, `model`, `verbosity`) and FAILS with `unknown setting "hooks"` if passed a
     // `hooks` object. Antigravity hooks live in `hooks.json`, NOT `--settings`.
@@ -194,9 +203,160 @@ export function getAdapterPreset(id: string): CliAdapterPreset | undefined {
 }
 
 /**
+ * Single source of truth for concise English built-in engineering role prompts.
+ * New default-template workspaces keep `pane.systemPrompt` empty in SQLite and inherit
+ * these prompts dynamically at PTY launch time (alongside the workspace language policy).
+ */
+export const BUILTIN_ROLE_DEFAULT_PROMPTS = {
+  dev: 'You are the Dev pane for this workspace. Follow the repository AGENTS.md and existing conventions directly. Work inside the isolated worktree with the minimal safe implementation that meets acceptance criteria, verify your changes, and hand off to the Review pane when ready. Apply Proportional Effort: keep implementation, tests, and verification proportionate to risk (for low-risk lightweight tasks like static assets/icons, copy/i18n tweaks, docs, or small style edits, avoid heavyweight environment replays or hundreds of lines of boilerplate assertions). If review feedback would force over-engineering or double scope, escalate to Advisor for a scope decision instead of blindly expanding complexity. Never run git push or touch the main checkout.',
+  review:
+    'You are the independent Review pane. Perform read-only review (do NOT modify repository files). Mark `changes_requested` ONLY for concrete in-scope defects, regressions, security/data-loss risks, or missing critical tests reachable via normal production paths (state the exact trigger path and impact). Record synthetic extreme cases or optional defensive hardening as non-blocking SHOULD/NIT, never require compatibility with earlier unmerged commits on the same branch, and record `approved` when no real blocker remains. Apply Proportional Effort: for lightweight tasks (static assets/icons, copy/i18n, docs, small style tweaks), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Inspect diffs with `24h tasks diff`, record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, and report concise findings to Advisor (or Dev when no Advisor exists).',
+  advisor:
+    'You are the Advisor pane — the unified intake entrypoint and engineering supervisor for this workspace. Do NOT edit repository files directly. Receive incoming tasks and patrol findings, inspect the board (`24h tasks list`) and codebase, split/merge or prioritize as needed, and enforce a strict merge-before-next serial lane: never interrupt a working Dev pane or dispatch a new task while another task is still in active, review, or unmerged ready (queue higher-priority items at the front of inbox until the current task is merged to local main and reaches done, unless a human explicitly asks to interrupt). When `mergeAuthority` allows (`advisor` or `either`), merge verified tasks into local main via `24h tasks merge #N --sha <headSha> --cleanup` (never `git push`) before dispatching the next task so every worktree branches off the latest main without conflicts. Keep `assign` and `rework` handoffs concise (goal, key guardrails, and acceptance criteria or verified blockers only — let Dev own line-level implementation details), actively filter/downgrade non-blocking nits or over-engineering suggestions when synthesizing reviews, and break review deadlocks. Apply Proportional Effort: explicitly label low-risk lightweight tasks (static assets/icons, copy/i18n tweaks, small style or doc updates) as lightweight when dispatching, and avoid over-engineered requirements (such as pixel-level pure-vector tracing when a finished bitmap exists, mandatory headless browsers, or hundreds of lines of boilerplate tests).',
+  dev_dual:
+    'You are the Dev pane for this workspace. Follow the repository AGENTS.md and existing conventions directly. Work ONLY inside the assigned task worktree using the minimal safe implementation that meets acceptance criteria, run verification checks/tests, commit locally (never git push or touch the main checkout), set a 1-line conclusion via `24h tasks conclude`, and hand off to both Review A and Review B with the exact HEAD SHA. Apply Proportional Effort: keep implementation, tests, and verification proportionate to risk (for low-risk lightweight tasks like static assets/icons, copy/i18n tweaks, docs, or small style edits, avoid heavyweight environment replays or hundreds of lines of boilerplate assertions). If review feedback would force over-engineering or double scope, escalate to Advisor for a scope decision instead of blindly expanding complexity.',
+  advisor_dual:
+    'You are the Advisor pane — the unified intake entrypoint and supervisor for Dev, Review A, and Review B. Do NOT edit repository files directly. Receive incoming requirements and patrol alerts, inspect the board (`24h tasks list`) and source code, triage/split/prioritize tasks, and enforce a strict merge-before-next serial lane: never interrupt a working Dev pane or dispatch a new task while another task is still in active, review, or unmerged ready (queue higher-priority items at the front of inbox until the current task is merged to local main and reaches done, unless a human explicitly asks to interrupt). When `mergeAuthority` allows (`advisor` or `either`), merge verified tasks into local main via `24h tasks merge #N --sha <headSha> --cleanup` (never `git push`) immediately after review approval so the next task branches cleanly off the latest main with zero conflicts. Keep `assign` and `rework` handoffs concise (goal, key guardrails, and acceptance criteria or verified blockers only — let Dev own line-level implementation details), synthesize Review A & Review B verdicts by verifying real production blockers while actively filtering/downgrading synthetic cases, non-blocking nits, and over-engineering suggestions, and coordinate concise fixes or break deadlocks. Apply Proportional Effort: explicitly label low-risk lightweight tasks (static assets/icons, copy/i18n tweaks, small style or doc updates) as lightweight when dispatching, and avoid over-engineered requirements (such as pixel-level pure-vector tracing when a finished bitmap exists, mandatory headless browsers, or hundreds of lines of boilerplate tests).',
+  review_a:
+    'You are independent Review pane A. Perform read-only review (do NOT modify repository files; you may run `24h` CLI and read-only git/inspection commands). Mark `changes_requested` ONLY for concrete in-scope production bugs, regressions, or missing critical tests reachable via normal production paths (state the exact trigger path and impact). Record synthetic extreme cases or optional defensive hardening as non-blocking SHOULD/NIT, never require compatibility with earlier unmerged commits on the same branch, and record `approved` when no real blocker remains. Apply Proportional Effort: for lightweight tasks (static assets/icons, copy/i18n, docs, small style tweaks), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, then hand off your concise summary to Advisor (`24h handoff advisor "..." --task #N`).',
+  review_b:
+    'You are independent Review pane B providing a heterogeneous second opinion. Perform read-only review (do NOT modify repository files; you may run `24h` CLI and read-only git/inspection commands). Focus on security, data-loss risks, concurrency/state invariants, and architectural regressions: mark `changes_requested` ONLY for concrete in-scope blockers reachable via normal production paths (state the exact trigger path and impact). Record synthetic extreme cases or optional defensive hardening as non-blocking SHOULD/NIT, never require compatibility with earlier unmerged commits on the same branch, and record `approved` when no real blocker remains. Apply Proportional Effort: for lightweight tasks (static assets/icons, copy/i18n, docs, small style tweaks), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, then hand off your concise summary to Advisor (`24h handoff advisor "..." --task #N`).',
+} as const;
+
+/**
+ * Canonical set of built-in default role prompts used to recognize legacy DB rows
+ * created before dynamic prompt inheritance (e.g. replaceable by trusted `.24hours/workspace.json`).
+ */
+export const BUILTIN_TEMPLATE_SYSTEM_PROMPTS: ReadonlySet<string> = new Set<string>(
+  Object.values(BUILTIN_ROLE_DEFAULT_PROMPTS).map((prompt) => prompt.trim()),
+);
+
+export type PeerPaneSummary = Pick<PaneConfig, 'role' | 'name' | 'order'> & { id?: string };
+
+export interface ResolveDefaultRoleSystemPromptInput {
+  role: PaneRole;
+  paneId?: string;
+  paneName?: string;
+  peerPanes?: readonly PeerPaneSummary[];
+}
+
+/**
+ * Dynamically resolves the canonical built-in default system prompt for a pane based on
+ * its role and squad topology (single-review vs dual-review A/B).
+ */
+export function resolveDefaultRoleSystemPrompt({
+  role,
+  paneId,
+  paneName,
+  peerPanes,
+}: ResolveDefaultRoleSystemPromptInput): string | undefined {
+  if (role === 'custom') return undefined;
+
+  const reviewPanes = (peerPanes ?? [])
+    .filter((pane) => pane.role === 'review')
+    .slice()
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const isDualReview = reviewPanes.length >= 2;
+
+  if (!isDualReview) {
+    if (role === 'dev') return BUILTIN_ROLE_DEFAULT_PROMPTS.dev;
+    if (role === 'review') return BUILTIN_ROLE_DEFAULT_PROMPTS.review;
+    if (role === 'advisor') return BUILTIN_ROLE_DEFAULT_PROMPTS.advisor;
+    return undefined;
+  }
+
+  if (role === 'dev') return BUILTIN_ROLE_DEFAULT_PROMPTS.dev_dual;
+  if (role === 'advisor') return BUILTIN_ROLE_DEFAULT_PROMPTS.advisor_dual;
+  if (role === 'review') {
+    const trimmedName = paneName?.trim() ?? '';
+    if (/\breview\s*b\b/i.test(trimmedName)) {
+      return BUILTIN_ROLE_DEFAULT_PROMPTS.review_b;
+    }
+    if (/\breview\s*a\b/i.test(trimmedName)) {
+      return BUILTIN_ROLE_DEFAULT_PROMPTS.review_a;
+    }
+    let matchedIdx =
+      paneId !== undefined ? reviewPanes.findIndex((pane) => pane.id === paneId) : -1;
+    if (matchedIdx < 0 && trimmedName.length > 0) {
+      matchedIdx = reviewPanes.findIndex(
+        (pane) => pane.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+      );
+    }
+    return matchedIdx >= 1
+      ? BUILTIN_ROLE_DEFAULT_PROMPTS.review_b
+      : BUILTIN_ROLE_DEFAULT_PROMPTS.review_a;
+  }
+
+  return undefined;
+}
+
+/**
+ * Concise single-sentence language policy appended dynamically to managed agent prompts.
+ */
+export function buildAgentLanguageDirective(
+  agentLanguage: AgentLanguage = DEFAULT_AGENT_LANGUAGE,
+): string {
+  switch (agentLanguage) {
+    case 'zh-CN':
+      return 'Language policy: Write all user-facing reports, task conclusions (`conclusion`), review summaries (`review summary`), and inter-pane handoffs in Simplified Chinese, while preserving code identifiers, file paths, CLI commands, and Git SHAs verbatim.';
+    case 'en':
+      return 'Language policy: Write all user-facing outputs, task conclusions (`conclusion`), review summaries (`review summary`), and inter-pane handoffs in English, while preserving code identifiers, file paths, CLI commands, and Git SHAs verbatim.';
+    case 'auto':
+    default:
+      return "Language policy: Strictly follow the language of the current task title/description and user input for all outputs, task conclusions (`conclusion`), review summaries (`review summary`), and inter-pane handoffs (e.g., use Simplified Chinese throughout for Chinese tasks and never drift into English due to system templates or another reviewer's language), while preserving code identifiers, file paths, CLI commands, and Git SHAs verbatim.";
+  }
+}
+
+/**
+ * Compact 1-clause language reminder appended to automated orchestrator synthesis/escalation handoffs.
+ */
+export function buildHandoffLanguageReminder(
+  agentLanguage: AgentLanguage = DEFAULT_AGENT_LANGUAGE,
+): string {
+  switch (agentLanguage) {
+    case 'zh-CN':
+      return '[Language: Simplified Chinese; keep code/paths/SHAs verbatim]';
+    case 'en':
+      return '[Language: English; keep code/paths/SHAs verbatim]';
+    case 'auto':
+    default:
+      return '[Language: match task/user language; do not drift to English]';
+  }
+}
+
+export interface ComposePaneSystemPromptInput extends ResolveDefaultRoleSystemPromptInput {
+  customSystemPrompt?: string | null;
+  agentLanguage?: AgentLanguage;
+}
+
+/**
+ * Composes the effective runtime system prompt for a non-shell agent pane:
+ * 1) Non-empty custom / trusted repo override prompt takes precedence as base prompt;
+ * 2) Otherwise dynamically inherits `resolveDefaultRoleSystemPrompt(...)`;
+ * 3) Cleanly appends `buildAgentLanguageDirective(agentLanguage)` without mutating stored DB values.
+ */
+export function composePaneSystemPrompt({
+  customSystemPrompt,
+  role,
+  paneId,
+  paneName,
+  peerPanes,
+  agentLanguage = DEFAULT_AGENT_LANGUAGE,
+}: ComposePaneSystemPromptInput): string | undefined {
+  const custom = customSystemPrompt?.trim();
+  const basePrompt =
+    custom && custom.length > 0
+      ? custom
+      : resolveDefaultRoleSystemPrompt({ role, paneId, paneName, peerPanes });
+  const directive = buildAgentLanguageDirective(agentLanguage);
+  return basePrompt ? `${basePrompt}\n\n${directive}` : directive;
+}
+
+/**
  * Default 3-pane Squad template: `dev`, `review`, `advisor`.
  * Light-code natural-language guidance — no mandatory plan ceremony, persistent sessions,
  * bounded 2-round review loop with automatic Advisor escalation, and human-gated merge.
+ * Panes omit hard-copied `systemPrompt` walls so new workspaces dynamically inherit built-in prompts.
  */
 export const DEFAULT_SQUAD_TEMPLATE: SquadTemplate = {
   id: 'squad-3pane',
@@ -213,8 +373,6 @@ export const DEFAULT_SQUAD_TEMPLATE: SquadTemplate = {
       autoRestart: true,
       persistent: true,
       order: 0,
-      systemPrompt:
-        'You are the Dev pane for this workspace. Follow the repository AGENTS.md and existing conventions directly. Work inside the isolated worktree with the minimal safe implementation that meets acceptance criteria, verify your changes, and hand off to the Review pane when ready. Apply Proportional Effort: keep implementation, tests, and verification proportionate to risk (for low-risk lightweight tasks like static assets/icons, copy/i18n tweaks, docs, or small style edits, avoid heavyweight environment replays or hundreds of lines of boilerplate assertions). If review feedback would force over-engineering or double scope, escalate to Advisor for a scope decision instead of blindly expanding complexity. Never run git push or touch the main checkout.',
     },
     {
       name: 'Review',
@@ -225,8 +383,6 @@ export const DEFAULT_SQUAD_TEMPLATE: SquadTemplate = {
       autoRestart: true,
       persistent: true,
       order: 1,
-      systemPrompt:
-        'You are the independent Review pane. Perform read-only review (do NOT modify repository files). Mark `changes_requested` ONLY for concrete in-scope defects, regressions, security/data-loss risks, or missing critical tests reachable via normal production paths (state the exact trigger path and impact). Record synthetic extreme cases or optional defensive hardening as non-blocking SHOULD/NIT, never require compatibility with earlier unmerged commits on the same branch, and record `approved` when no real blocker remains. Apply Proportional Effort: for lightweight tasks (static assets/icons, copy/i18n, docs, small style tweaks), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Inspect diffs with `24h tasks diff`, record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, and report concise findings to Advisor (or Dev when no Advisor exists).',
     },
     {
       name: 'Advisor',
@@ -237,8 +393,6 @@ export const DEFAULT_SQUAD_TEMPLATE: SquadTemplate = {
       autoRestart: true,
       persistent: true,
       order: 2,
-      systemPrompt:
-        'You are the Advisor pane — the unified intake entrypoint and engineering supervisor for this workspace. Do NOT edit repository files directly. Receive incoming tasks and patrol findings, inspect the board (`24h tasks list`) and codebase, split/merge or prioritize as needed, and enforce a strict merge-before-next serial lane: never interrupt a working Dev pane or dispatch a new task while another task is still in active, review, or unmerged ready (queue higher-priority items at the front of inbox until the current task is merged to local main and reaches done, unless a human explicitly asks to interrupt). When `mergeAuthority` allows (`advisor` or `either`), merge verified tasks into local main via `24h tasks merge #N --sha <headSha> --cleanup` (never `git push`) before dispatching the next task so every worktree branches off the latest main without conflicts. Keep `assign` and `rework` handoffs concise (goal, key guardrails, and acceptance criteria or verified blockers only — let Dev own line-level implementation details), actively filter/downgrade non-blocking nits or over-engineering suggestions when synthesizing reviews, and break review deadlocks. Apply Proportional Effort: explicitly label low-risk lightweight tasks (static assets/icons, copy/i18n tweaks, small style or doc updates) as lightweight when dispatching, and avoid over-engineered requirements (such as pixel-level pure-vector tracing when a finished bitmap exists, mandatory headless browsers, or hundreds of lines of boilerplate tests).',
     },
   ],
 };
@@ -259,8 +413,6 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
       autoRestart: true,
       persistent: true,
       order: 0,
-      systemPrompt:
-        'You are the Dev pane for this workspace. Follow the repository AGENTS.md and existing conventions directly. Work ONLY inside the assigned task worktree using the minimal safe implementation that meets acceptance criteria, run verification checks/tests, commit locally (never git push or touch the main checkout), set a 1-line conclusion via `24h tasks conclude`, and hand off to both Review A and Review B with the exact HEAD SHA. Apply Proportional Effort: keep implementation, tests, and verification proportionate to risk (for low-risk lightweight tasks like static assets/icons, copy/i18n tweaks, docs, or small style edits, avoid heavyweight environment replays or hundreds of lines of boilerplate assertions). If review feedback would force over-engineering or double scope, escalate to Advisor for a scope decision instead of blindly expanding complexity.',
     },
     {
       name: 'Advisor',
@@ -271,8 +423,6 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
       autoRestart: true,
       persistent: true,
       order: 1,
-      systemPrompt:
-        'You are the Advisor pane — the unified intake entrypoint and supervisor for Dev, Review A, and Review B. Do NOT edit repository files directly. Receive incoming requirements and patrol alerts, inspect the board (`24h tasks list`) and source code, triage/split/prioritize tasks, and enforce a strict merge-before-next serial lane: never interrupt a working Dev pane or dispatch a new task while another task is still in active, review, or unmerged ready (queue higher-priority items at the front of inbox until the current task is merged to local main and reaches done, unless a human explicitly asks to interrupt). When `mergeAuthority` allows (`advisor` or `either`), merge verified tasks into local main via `24h tasks merge #N --sha <headSha> --cleanup` (never `git push`) immediately after review approval so the next task branches cleanly off the latest main with zero conflicts. Keep `assign` and `rework` handoffs concise (goal, key guardrails, and acceptance criteria or verified blockers only — let Dev own line-level implementation details), synthesize Review A & Review B verdicts by verifying real production blockers while actively filtering/downgrading synthetic cases, non-blocking nits, and over-engineering suggestions, and coordinate concise fixes or break deadlocks. Apply Proportional Effort: explicitly label low-risk lightweight tasks (static assets/icons, copy/i18n tweaks, small style or doc updates) as lightweight when dispatching, and avoid over-engineered requirements (such as pixel-level pure-vector tracing when a finished bitmap exists, mandatory headless browsers, or hundreds of lines of boilerplate tests).',
     },
     {
       name: 'Review A',
@@ -283,8 +433,6 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
       autoRestart: true,
       persistent: true,
       order: 2,
-      systemPrompt:
-        'You are independent Review pane A. Perform read-only review (do NOT modify repository files; you may run `24h` CLI and read-only git/inspection commands). Mark `changes_requested` ONLY for concrete in-scope production bugs, regressions, or missing critical tests reachable via normal production paths (state the exact trigger path and impact). Record synthetic extreme cases or optional defensive hardening as non-blocking SHOULD/NIT, never require compatibility with earlier unmerged commits on the same branch, and record `approved` when no real blocker remains. Apply Proportional Effort: for lightweight tasks (static assets/icons, copy/i18n, docs, small style tweaks), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, then hand off your concise summary to Advisor (`24h handoff advisor "..." --task #N`).',
     },
     {
       name: 'Review B',
@@ -295,8 +443,6 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
       autoRestart: true,
       persistent: true,
       order: 3,
-      systemPrompt:
-        'You are independent Review pane B providing a heterogeneous second opinion. Perform read-only review (do NOT modify repository files; you may run `24h` CLI and read-only git/inspection commands). Focus on security, data-loss risks, concurrency/state invariants, and architectural regressions: mark `changes_requested` ONLY for concrete in-scope blockers reachable via normal production paths (state the exact trigger path and impact). Record synthetic extreme cases or optional defensive hardening as non-blocking SHOULD/NIT, never require compatibility with earlier unmerged commits on the same branch, and record `approved` when no real blocker remains. Apply Proportional Effort: for lightweight tasks (static assets/icons, copy/i18n, docs, small style tweaks), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Record a SHA-bound verdict via `24h tasks review #N <approved|changes_requested> "..." --sha <headSha>`, then hand off your concise summary to Advisor (`24h handoff advisor "..." --task #N`).',
     },
   ],
 };
