@@ -230,6 +230,10 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     const collapseBtn = sidebarHeader.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-button"]')!;
     expect(collapseBtn).toBe(expandedHeaderButtons[0]);
     expect(collapseBtn.classList.contains('mac-titlebar-no-drag')).toBe(true);
+    expect(collapseBtn.classList.contains('hidden')).toBe(true);
+    expect(collapseBtn.classList.contains('md:inline-flex')).toBe(true);
+    expect(collapseBtn.classList.contains('inline-flex')).toBe(false);
+    expect(collapseBtn.classList.contains('flex')).toBe(false);
     expect(collapseBtn.classList.contains('size-6')).toBe(true);
     expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).toBeNull();
 
@@ -484,9 +488,20 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
     expect(css).toContain('.mac-titlebar-drag');
-    expect(css).toContain('.mac-titlebar-header');
+    expect(css.match(/\.mac-titlebar-header\s*\{/g)).toHaveLength(2);
+    expect(css.match(/^\.mac-titlebar-header\s*\{/gm)).toHaveLength(1);
+    expect(css.match(/^[ \t]+\.mac-titlebar-header\s*\{/gm)).toHaveLength(1);
     expect(css).toContain('height: 42px;');
     expect(css).toContain('min-height: 42px;');
+    expect(css).toContain(".mac-titlebar-header [data-testid='top-pane-pills']");
+    expect(css).toContain('max-height: 36px;');
+    expect(css).toContain('overflow-y: hidden;');
+    expect(css).toContain('scrollbar-width: none;');
+    expect(css).toContain(".mac-titlebar-header [data-testid='top-pane-pills']::-webkit-scrollbar");
+    expect(css).toContain(".mac-titlebar-header :is(button, input, .h-7):not(\n      [data-testid='topbar-squad-menu'] *\n    )");
+    expect(css).toContain('max-height: 32px;');
+    expect(css).toContain(".mac-titlebar-header [data-testid='sidebar-collapse-button']");
+    expect(css).toContain('max-width: 32px;');
     expect(css).toContain('-webkit-app-region: drag');
     expect(css).toContain('.mac-titlebar-no-drag');
     expect(css).toContain("-webkit-app-region: no-drag");

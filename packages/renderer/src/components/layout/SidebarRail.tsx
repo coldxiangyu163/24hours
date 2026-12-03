@@ -81,7 +81,7 @@ function WorkspaceStatusIndicator({ status, label, avatar = false }: {
 const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
 
 const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
-  'inline-flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
+  'size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
 
 const WORKSPACE_AVATAR_TONES = [
   'bg-emerald-500/[0.12] text-emerald-800 dark:text-emerald-300 border-emerald-500/20',
@@ -805,7 +805,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   }}
                   title={t('shell.newWorkspaceShort')}
                   aria-label={t('shell.newWorkspaceShort')}
-                  className={SIDEBAR_GHOST_ICON_BUTTON_CLASS}
+                  className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
                 >
                   <Plus className="size-3.5" strokeWidth={1.65} />
                 </button>
@@ -818,7 +818,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   }}
                   title={t('shell.manageWorkspacesShort')}
                   aria-label={t('shell.manageWorkspacesShort')}
-                  className={SIDEBAR_GHOST_ICON_BUTTON_CLASS}
+                  className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
                 >
                   <SlidersHorizontal className="size-[13px]" strokeWidth={1.6} />
                 </button>

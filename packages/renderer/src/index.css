@@ -470,6 +470,29 @@ body,
     height: 42px;
     min-height: 42px;
   }
+
+  .mac-titlebar-header [data-testid='top-pane-pills'] {
+    padding-top: 0;
+    padding-bottom: 0;
+    max-height: 36px;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .mac-titlebar-header [data-testid='top-pane-pills']::-webkit-scrollbar {
+    display: none;
+    height: 0;
+  }
+
+  .mac-titlebar-header :is(button, input, .h-7):not(
+      [data-testid='topbar-squad-menu'] *
+    ) {
+    max-height: 32px;
+  }
+
+  .mac-titlebar-header [data-testid='sidebar-collapse-button'] {
+    max-width: 32px;
+  }
 }
 
 .win-titlebar-header {
@@ -477,18 +500,7 @@ body,
 }
 
 @media (min-width: 48rem) {
-  .mac-titlebar-header {
-  min-height: 42px;
-}
-
-@media (min-width: 48rem) {
-  .mac-titlebar-header {
-    height: 42px;
-    min-height: 42px;
-  }
-}
-
-.win-titlebar-header {
+  .win-titlebar-header {
     height: 40px;
     min-height: 40px;
   }

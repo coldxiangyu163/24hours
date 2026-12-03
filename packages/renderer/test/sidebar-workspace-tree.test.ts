@@ -584,6 +584,9 @@ describe('sidebar workspace tree', () => {
     const brandBtn = item('sidebar-brand-button');
     const collapseBtn = item('sidebar-collapse-button');
     expect(collapseBtn.classList.contains('hidden')).toBe(true);
+    expect(collapseBtn.classList.contains('md:inline-flex')).toBe(true);
+    expect(collapseBtn.classList.contains('inline-flex')).toBe(false);
+    expect(collapseBtn.classList.contains('flex')).toBe(false);
     act(() => brandBtn.focus());
     const visited: Element[] = [];
     for (let step = 0; step < 30; step += 1) {
@@ -654,10 +657,17 @@ describe('sidebar workspace tree', () => {
   it('aligns Workspaces header actions to the same right plumb line as sidebar-collapse-button with refined 18px BrandIcon', () => {
     render();
     expect(item('sidebar-brand-button').querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
-    expect(item('sidebar-collapse-button').className).toContain('size-6');
+    const collapseBtn = item('sidebar-collapse-button');
+    expect(collapseBtn.className).toContain('size-6');
+    expect(collapseBtn.classList.contains('hidden')).toBe(true);
+    expect(collapseBtn.classList.contains('md:inline-flex')).toBe(true);
+    expect(collapseBtn.classList.contains('inline-flex')).toBe(false);
+    expect(collapseBtn.classList.contains('flex')).toBe(false);
     const newWsBtn = item('new-workspace-button');
     const manageWsBtn = item('manage-workspaces-button');
+    expect(newWsBtn.classList.contains('inline-flex')).toBe(true);
     expect(newWsBtn.className).toContain('size-6');
+    expect(manageWsBtn.classList.contains('inline-flex')).toBe(true);
     expect(manageWsBtn.className).toContain('size-6');
     const sectionHeaderRow = manageWsBtn.parentElement?.parentElement;
     expect(sectionHeaderRow?.className).toContain('pl-2 pr-0.5');
