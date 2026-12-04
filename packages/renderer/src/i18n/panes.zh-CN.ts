@@ -117,7 +117,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
 
   // Changes & Merge Companion Drawer
   'panes.changes.ariaLabel': '变更与合并门禁伴读栏',
-  'panes.changes.tabWorkingTree': '变更',
+  'panes.changes.tabWorkingTree': '差异',
   'panes.changes.tabTaskGate': '合并门禁',
   'panes.changes.refreshTitle': '刷新 Git 变更',
   'panes.changes.closeTitle': '关闭伴读栏',
@@ -148,11 +148,14 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
 
   // Workspace Files
   'panes.files.tab': '文件',
+  'panes.files.drawerAriaLabel': '工作区文件栏',
+  'panes.files.closeTitle': '关闭文件栏',
   'panes.files.root': '工作区根目录',
   'panes.files.focusedPane': '当前窗格（{name}）',
   'panes.files.treeLabel': '工作区文件',
   'panes.files.refreshTree': '刷新目录',
   'panes.files.filterLabel': '检索仓库文件',
+  'panes.files.filterPlaceholder': '搜索文件名或路径…',
   'panes.files.filterHint': '支持全仓库路径检索，同时筛选已展开目录。',
   'panes.files.noMatches': '已加载的目录中没有匹配的名称。',
   'panes.files.searchResultsLabel': '全仓库文件检索结果',

@@ -637,12 +637,21 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('>Squad<');
     expect(html).not.toContain('>Pane stopped<');
 
-    useAppStore.setState({ focusedPaneId: 'p-rev', changesDrawerOpen: true });
+    useAppStore.setState({ focusedPaneId: 'p-rev', changesDrawerOpen: true, companionDrawerTab: 'changes' });
     const changesHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
     expect(changesHtml).toContain('data-testid="changes-companion-drawer"');
-    expect(changesHtml).toContain('>变更</span>');
-    expect(changesHtml).toContain('>文件</span>');
+    expect(changesHtml).toContain('data-drawer-mode="changes"');
+    expect(changesHtml).toContain('>差异</span>');
+    expect(changesHtml).toContain('>提交</span>');
     expect(changesHtml).toContain('>合并门禁</span>');
+    expect(changesHtml).not.toContain('data-testid="changes-tab-files"');
+
+    useAppStore.setState({ focusedPaneId: 'p-rev', changesDrawerOpen: true, companionDrawerTab: 'files' });
+    const filesHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
+    expect(filesHtml).toContain('data-drawer-mode="files"');
+    expect(filesHtml).toContain('aria-label="工作区文件栏"');
+    expect(filesHtml).toContain('data-testid="workspace-files-context"');
+    expect(filesHtml).not.toContain('role="tablist"');
 
     // Bound task in pane header prioritizes `#seq title`, tucks branch name into tooltip, and hides raw worktree slug
     useAppStore.setState({

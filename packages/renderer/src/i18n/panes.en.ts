@@ -117,7 +117,7 @@ export const PANES_EN = {
 
   // Changes & Merge Companion Drawer
   'panes.changes.ariaLabel': 'Changes and Merge Gate companion drawer',
-  'panes.changes.tabWorkingTree': 'Changes',
+  'panes.changes.tabWorkingTree': 'Diff',
   'panes.changes.tabTaskGate': 'Merge Gate',
   'panes.changes.refreshTitle': 'Refresh Git changes',
   'panes.changes.closeTitle': 'Close companion drawer',
@@ -148,11 +148,14 @@ export const PANES_EN = {
 
   // Workspace Files
   'panes.files.tab': 'Files',
+  'panes.files.drawerAriaLabel': 'Workspace files drawer',
+  'panes.files.closeTitle': 'Close files drawer',
   'panes.files.root': 'Workspace root',
   'panes.files.focusedPane': 'Focused pane ({name})',
   'panes.files.treeLabel': 'Workspace files',
   'panes.files.refreshTree': 'Refresh folders',
   'panes.files.filterLabel': 'Search repository files',
+  'panes.files.filterPlaceholder': 'Search files or paths…',
   'panes.files.filterHint': 'Searches paths across the repository and filters loaded folders.',
   'panes.files.noMatches': 'No matching names in loaded folders.',
   'panes.files.searchResultsLabel': 'Repository search results',

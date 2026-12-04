@@ -439,7 +439,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
   });
 
   describe('2. TopBar companion highlights & Squad "+ Add Pane" shortcut', () => {
-    it('highlights Changes/Files ONLY when companionDrawerTab is changes/files and navigates to Squad new-pane form from TopBar menu', async () => {
+    it('highlights Changes across changes/commits/gate and Files only on files, and navigates to Squad new-pane form from TopBar menu', async () => {
       await act(async () => {
         root.render(createElement(App));
       });
@@ -459,13 +459,13 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       await act(async () => {
         useAppStore.getState().openCompanionDrawer('commits');
       });
-      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('false');
+      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('true');
       expect(byId('topbar-files-toggle').getAttribute('aria-pressed')).toBe('false');
 
       await act(async () => {
         useAppStore.getState().openCompanionDrawer('gate');
       });
-      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('false');
+      expect(byId('topbar-changes-toggle').getAttribute('aria-pressed')).toBe('true');
       expect(byId('topbar-files-toggle').getAttribute('aria-pressed')).toBe('false');
 
       // Open TopBar squad menu -> click "+ Add Pane" -> jumps to Settings > Squad with new-pane form open

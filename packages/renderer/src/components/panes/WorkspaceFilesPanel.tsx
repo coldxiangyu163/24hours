@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Link2, RefreshCw, Search } from 'lucide-react';
+import { ArrowLeft, ChevronRight, FileText, Folder, FolderOpen, Link2, RefreshCw, Search, X } from 'lucide-react';
 import type {
   WorkspaceFileContentResponse,
   WorkspaceFileEntry,
@@ -22,6 +22,7 @@ const SEARCH_DEBOUNCE_MS = 150;
 const FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
 const ACTION = `inline-flex min-h-7 items-center justify-center rounded-md px-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${FOCUS}`;
 const ICON_ACTION = `${ACTION} min-w-7 shrink-0`;
+const HEADER_ACTION = `inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px] ${FOCUS}`;
 
 interface WorkspaceFilesPanelProps {
   workspaceId: string;
@@ -30,6 +31,8 @@ interface WorkspaceFilesPanelProps {
   contextPath: string;
   initialFileOpen?: { path: string; seq: number } | null;
   onInitialFileOpenConsumed?: (seq: number) => void;
+  onCloseDrawer?: () => void;
+  headerHeightRem?: number;
 }
 
 type LoadState<T> =
@@ -437,6 +440,8 @@ function WorkspaceFilesScope({
   contextPath,
   initialFileOpen,
   onInitialFileOpenConsumed,
+  onCloseDrawer,
+  headerHeightRem,
 }: WorkspaceFilesPanelProps) {
   const { locale, t } = useI18n();
   const [directories, setDirectories] = useState(() => new Map<string, DirectoryState>());
@@ -835,94 +840,130 @@ function WorkspaceFilesScope({
   }, [directories, locale, needle]);
 
   function renderDirectory(path: string, depth: number): ReactNode {
+    const showIndentGuide = depth > 0 && depth <= 4;
     return (
       <DirectoryContents path={path} depth={depth} directory={directories.get(path)} load={loadDirectory}>
         {(entries) => (
-          <ul>
-            {entries.map((entry) => {
-              const entryPath = entry.path;
-              const isDirectory = entry.kind === 'directory' || (entryPath !== undefined && directoryLinks.has(entryPath));
-              if (needle && !isDirectory && !entry.name.toLocaleLowerCase(locale).includes(needle)) return null;
-              const isLink = entry.kind === 'symlink' || entry.isSymlink;
-              if (entryPath === undefined) {
-                const Icon = isLink ? Link2 : isDirectory ? Folder : FileText;
+          <div className={showIndentGuide ? 'relative' : undefined}>
+            {showIndentGuide && (
+              <span
+                aria-hidden="true"
+                data-testid="workspace-files-indent-guide"
+                className="pointer-events-none absolute inset-y-0.5 w-px bg-[var(--border-subtle)]/75"
+                style={{ insetInlineStart: `calc(${indentation(depth - 1)} + 0.375rem)` }}
+              />
+            )}
+            <ul className="space-y-px">
+              {entries.map((entry) => {
+                const entryPath = entry.path;
+                const isDirectory = entry.kind === 'directory' || (entryPath !== undefined && directoryLinks.has(entryPath));
+                if (needle && !isDirectory && !entry.name.toLocaleLowerCase(locale).includes(needle)) return null;
+                const isLink = entry.kind === 'symlink' || entry.isSymlink;
+                if (entryPath === undefined) {
+                  const Icon = isLink ? Link2 : isDirectory ? Folder : FileText;
+                  return (
+                    <li
+                      key={`bytes:${entry.nameBytes}`}
+                      data-testid="workspace-files-unavailable-entry"
+                      title={t('panes.files.unavailableNameTitle', { name: entry.name, bytes: entry.nameBytes })}
+                      className="flex min-h-7 min-w-0 items-center gap-1.5 py-0.5 pe-2 text-[var(--text-secondary)]"
+                      style={{ paddingInlineStart: indentation(depth) }}
+                    >
+                      <span className="size-3 shrink-0" aria-hidden="true" />
+                      <Icon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                      <span className="min-w-0 truncate">{entry.name}</span>
+                      <span className="ms-auto shrink-0 text-[0.6875rem]">{t('panes.files.unavailableName')}</span>
+                    </li>
+                  );
+                }
+                const matched = matchingAncestors.has(entryPath);
+                const isOpen = expanded.has(entryPath) || (matched && !collapsedMatches.has(entryPath));
+                const active = selectedPath === entryPath;
+                const attachTreeSelectedRef =
+                  active &&
+                  !(
+                    openedFromSearch &&
+                    trimmedFilter &&
+                    searchState?.status === 'ready' &&
+                    searchState.query === trimmedFilter &&
+                    searchState.data.matches.some((match) => match.path === entryPath)
+                  );
+                const Icon = isLink ? Link2 : isDirectory ? (isOpen ? FolderOpen : Folder) : FileText;
+                const size = formatAttachmentSize(entry.sizeBytes);
                 return (
-                  <li
-                    key={`bytes:${entry.nameBytes}`}
-                    data-testid="workspace-files-unavailable-entry"
-                    title={t('panes.files.unavailableNameTitle', { name: entry.name, bytes: entry.nameBytes })}
-                    className="flex min-h-7 min-w-0 items-center gap-1.5 py-0.5 pr-2 text-[var(--text-secondary)]"
-                    style={{ paddingInlineStart: indentation(depth) }}
-                  >
-                    <span className="size-3 shrink-0" aria-hidden="true" />
-                    <Icon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{entry.name}</span>
-                    <span className="ms-auto shrink-0 text-[0.6875rem]">{t('panes.files.unavailableName')}</span>
+                  <li key={`path:${entryPath}`}>
+                    <button
+                      ref={attachTreeSelectedRef ? selectedRef : undefined}
+                      type="button"
+                      data-testid="workspace-files-entry"
+                      data-path={entryPath}
+                      title={isLink ? t('panes.files.symbolicLinkTitle', { path: entryPath }) : entryPath}
+                      aria-expanded={isDirectory ? isOpen : undefined}
+                      aria-current={active || undefined}
+                      className={`group flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md py-0.5 pe-2 text-start transition-colors duration-100 motion-reduce:transition-none pointer-coarse:min-h-[44px] ${FOCUS} ${
+                        active
+                          ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)]'
+                      }`}
+                      style={{ paddingInlineStart: indentation(depth) }}
+                      onClick={() => {
+                        setSelectedPath(entryPath);
+                        if (!isDirectory) {
+                          savedListScrollTopRef.current = treeRef.current?.scrollTop ?? 0;
+                          setOpenedFromSearch(false);
+                          void loadFile(entryPath);
+                          return;
+                        }
+                        setExpanded((current) => {
+                          const next = new Set(current);
+                          if (isOpen) next.delete(entryPath);
+                          else next.add(entryPath);
+                          return next;
+                        });
+                        if (isOpen && matched) setCollapsedMatches((current) => new Set(current).add(entryPath));
+                      }}
+                    >
+                      {isDirectory ? (
+                        <ChevronRight
+                          aria-hidden="true"
+                          strokeWidth={1.75}
+                          data-testid="workspace-files-chevron"
+                          className={`size-3 shrink-0 transition-[rotate,transform,color] duration-[150ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                            isOpen
+                              ? 'rotate-90 text-[var(--text-muted)]'
+                              : 'rotate-0 text-[var(--text-faint)] group-hover:text-[var(--text-muted)]'
+                          }`}
+                        />
+                      ) : (
+                        <span className="size-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <Icon
+                        className={`size-3.5 shrink-0 transition-colors duration-100 motion-reduce:transition-none ${
+                          active
+                            ? 'text-[var(--accent-fg)]'
+                            : isDirectory && isOpen
+                              ? 'text-[var(--text-secondary)]'
+                              : 'text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 truncate">{entry.name}</span>
+                      {size && (
+                        <span
+                          data-testid="workspace-file-entry-size"
+                          className="font-mono-code ms-auto shrink-0 tabular-nums text-[0.65625rem] text-[var(--text-faint)]"
+                        >
+                          {size}
+                        </span>
+                      )}
+                      {isLink && <span className="sr-only">{t('panes.files.symbolicLink')}</span>}
+                    </button>
+                    {isDirectory && isOpen && renderDirectory(entryPath, depth + 1)}
                   </li>
                 );
-              }
-              const matched = matchingAncestors.has(entryPath);
-              const isOpen = expanded.has(entryPath) || (matched && !collapsedMatches.has(entryPath));
-              const active = selectedPath === entryPath;
-              const attachTreeSelectedRef =
-                active &&
-                !(
-                  openedFromSearch &&
-                  trimmedFilter &&
-                  searchState?.status === 'ready' &&
-                  searchState.query === trimmedFilter &&
-                  searchState.data.matches.some((match) => match.path === entryPath)
-                );
-              const Icon = isLink ? Link2 : isDirectory ? (isOpen ? FolderOpen : Folder) : FileText;
-              const size = formatAttachmentSize(entry.sizeBytes);
-              return (
-                <li key={`path:${entryPath}`}>
-                  <button
-                    ref={attachTreeSelectedRef ? selectedRef : undefined}
-                    type="button"
-                    data-testid="workspace-files-entry"
-                    data-path={entryPath}
-                    title={isLink ? t('panes.files.symbolicLinkTitle', { path: entryPath }) : entryPath}
-                    aria-expanded={isDirectory ? isOpen : undefined}
-                    aria-current={active || undefined}
-                    className={`flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 pr-2 text-start hover:bg-[var(--bg-hover)] ${FOCUS} ${active ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}
-                    style={{ paddingInlineStart: indentation(depth) }}
-                    onClick={() => {
-                      setSelectedPath(entryPath);
-                      if (!isDirectory) {
-                        savedListScrollTopRef.current = treeRef.current?.scrollTop ?? 0;
-                        setOpenedFromSearch(false);
-                        void loadFile(entryPath);
-                        return;
-                      }
-                      setExpanded((current) => {
-                        const next = new Set(current);
-                        if (isOpen) next.delete(entryPath);
-                        else next.add(entryPath);
-                        return next;
-                      });
-                      if (isOpen && matched) setCollapsedMatches((current) => new Set(current).add(entryPath));
-                    }}
-                  >
-                    {isDirectory ? (
-                      isOpen ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <span className="size-3 shrink-0" aria-hidden="true" />
-                    )}
-                    <Icon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{entry.name}</span>
-                    {size && (
-                      <span data-testid="workspace-file-entry-size" className="ml-auto shrink-0 tabular-nums text-[0.6875rem] text-[var(--text-secondary)]">
-                        {size}
-                      </span>
-                    )}
-                    {isLink && <span className="sr-only">{t('panes.files.symbolicLink')}</span>}
-                  </button>
-                  {isDirectory && isOpen && renderDirectory(entryPath, depth + 1)}
-                </li>
-              );
-            })}
-          </ul>
+              })}
+            </ul>
+          </div>
         )}
       </DirectoryContents>
     );
@@ -932,50 +973,70 @@ function WorkspaceFilesScope({
   const refreshLabel = t('panes.files.refreshTree');
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
-      <div data-testid="workspace-files-context" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1">
-        <Folder className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-        <span title={contextPath || rootName} className="min-w-0 truncate font-medium text-[var(--text-primary)]">
-          {rootName}
-        </span>
-        {paneName && (
-          <span title={t('panes.files.focusedPane', { name: paneName })} className="min-w-0 truncate border-s border-[var(--border-default)] ps-2 text-[0.6875rem] text-[var(--text-secondary)]">
-            {paneName}
+      <header
+        data-testid="workspace-files-context"
+        style={headerHeightRem ? { minHeight: `${headerHeightRem}rem` } : undefined}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 ${headerHeightRem ? '' : 'min-h-8'}`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <Folder className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+          <span title={contextPath || rootName} className="min-w-0 truncate text-xs font-medium text-[var(--text-primary)]">
+            {rootName}
           </span>
-        )}
-        {!file && (
-          <button
-            type="button"
-            data-testid="workspace-files-refresh"
-            aria-label={refreshLabel}
-            title={refreshLabel}
-            onClick={refreshTree}
-            className={`${ICON_ACTION} ms-auto min-h-6 min-w-6`}
-          >
-            <RefreshCw className="size-3.5" aria-hidden="true" />
-          </button>
-        )}
-      </div>
+          {paneName && (
+            <span title={t('panes.files.focusedPane', { name: paneName })} className="min-w-0 truncate border-s border-[var(--border-subtle)] ps-2 text-[0.6875rem] font-normal text-[var(--text-muted)]">
+              {paneName}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {!file && (
+            <button
+              type="button"
+              data-testid="workspace-files-refresh"
+              aria-label={refreshLabel}
+              title={refreshLabel}
+              onClick={refreshTree}
+              className={HEADER_ACTION}
+            >
+              <RefreshCw className="size-3" aria-hidden="true" />
+            </button>
+          )}
+          {onCloseDrawer && (
+            <button
+              type="button"
+              data-testid="changes-close-btn"
+              onClick={onCloseDrawer}
+              title={t('panes.files.closeTitle')}
+              aria-label={t('panes.files.closeTitle')}
+              className={HEADER_ACTION}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </header>
 
       <div hidden={file !== null} className={`${file ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col`}>
-        <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] px-3 py-2">
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
           <label className="relative block">
-            <Search className="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
+            <Search className="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-faint)]" aria-hidden="true" />
             <input
               ref={filterRef}
               type="search"
               data-testid="workspace-files-filter"
               aria-label={t('panes.files.filterLabel')}
               aria-describedby={filterHintId}
-              placeholder={t('panes.files.filterLabel')}
+              placeholder={t('panes.files.filterPlaceholder')}
               value={filter}
               onChange={(event) => {
                 setFilter(event.currentTarget.value);
                 setCollapsedMatches(new Set());
               }}
-              className={`min-h-7 w-full min-w-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] py-1 pe-2 ps-7 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)] ${FOCUS}`}
+              className={`min-h-7 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 py-1 pe-2 ps-7 text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition-colors motion-reduce:transition-none hover:border-[var(--border-default)] focus:border-[var(--accent-fg)] focus:bg-[var(--bg-app)] ${FOCUS}`}
             />
           </label>
-          <p id={filterHintId} className="text-[0.6875rem] leading-snug text-[var(--text-secondary)]">
+          <p id={filterHintId} className="sr-only">
             {t('panes.files.filterHint')}
           </p>
         </div>

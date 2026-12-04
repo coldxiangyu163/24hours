@@ -101,6 +101,13 @@ describe('WorkspaceFilesPanel', () => {
       .mockResolvedValueOnce(listing('src/nested', [entry('src/nested/later.ts')]));
     await render();
     expect(get('workspace-files-context').textContent).toBe('sample-repoDev');
+    expect(query('changes-close-btn')).toBeNull();
+    const filterInput = get<HTMLInputElement>('workspace-files-filter');
+    const hintId = filterInput.getAttribute('aria-describedby')!;
+    expect(document.getElementById(hintId)?.classList.contains('sr-only')).toBe(true);
+    const srcChevron = get(entryId, 'src').querySelector('[data-testid="workspace-files-chevron"]')!;
+    expect(srcChevron.getAttribute('class')).toContain('transition-[rotate,transform,color]');
+    expect(srcChevron.getAttribute('class')).toContain('rotate-0');
     expect(get(entryId, 'README.md').querySelector('[data-testid="workspace-file-entry-size"]')?.textContent).toBe('1.5 KB');
     expect(list).toHaveBeenCalledExactlyOnceWith('work', {
       path: '', paneId: 'dev', maxEntries: 250, signal: expect.any(AbortSignal),
@@ -114,6 +121,8 @@ describe('WorkspaceFilesPanel', () => {
 
     await click(entryId, 'src');
     expect(get(entryId, 'src').getAttribute('aria-expanded')).toBe('true');
+    expect(srcChevron.getAttribute('class')).toContain('rotate-90');
+    expect(host.querySelector('[data-testid="workspace-files-indent-guide"]')).not.toBeNull();
     expect(get(entryId, 'src/hello.ts').textContent).toBe('hello.ts');
     expect(get(entryId, 'src/nested').getAttribute('aria-expanded')).toBe('false');
     expect(list.mock.calls.map(([, query]) => query?.path)).toEqual(['', 'src']);

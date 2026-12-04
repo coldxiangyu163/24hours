@@ -722,12 +722,29 @@ describe('P2 keyboard focus & accessibility flows', () => {
     });
     expect(document.activeElement).toBe(terminalTarget);
 
-    // Open Files companion drawer from terminal via Ctrl+Shift+E
+    // Open pure Files companion drawer from terminal via Ctrl+Shift+E -> focus lands in Files search input (no tablist)
     pressKey(terminalTarget!, 'E', { ctrlKey: true, shiftKey: true });
     expect(byTestId('changes-companion-drawer').dataset.overlay).toBe('true');
-    expect(document.activeElement).toBe(byTestId('changes-tab-files'));
+    expect(byTestId('changes-companion-drawer').dataset.drawerMode).toBe('files');
+    expect(byTestId('changes-companion-drawer').querySelector('[role="tablist"]')).toBeNull();
+    expect(document.activeElement).toBe(byTestId('workspace-files-filter'));
 
-    // Navigate tabs with ArrowRight / End / Home / ArrowLeft
+    // IME-composing Escape inside Files search does NOT dismiss overlay
+    const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true });
+    act(() => {
+      document.activeElement!.dispatchEvent(imeEsc);
+    });
+    expect(byTestId('changes-companion-drawer')).toBeTruthy();
+
+    // Regular Escape closes Files overlay -> focus restores back to xterm textarea for continued typing
+    pressKey(document.activeElement!, 'Escape');
+    expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
+    expect(document.activeElement).toBe(terminalTarget);
+
+    // Open 3-tab Git Changes drawer via Ctrl+Shift+D -> focus lands on Diff tab and cycles across Diff / Commits / Merge Gate
+    pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
+    expect(byTestId('changes-companion-drawer').dataset.drawerMode).toBe('changes');
+    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
     pressKey(document.activeElement!, 'ArrowRight');
     expect(document.activeElement).toBe(byTestId('changes-tab-commits'));
     pressKey(document.activeElement!, 'End');
@@ -737,7 +754,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     pressKey(document.activeElement!, 'ArrowLeft');
     expect(document.activeElement).toBe(byTestId('changes-tab-task-gate'));
 
-    // Close overlay drawer via Escape -> focus restores back to xterm textarea for continued typing
+    // Escape closes Changes overlay -> focus restores back to terminal
     pressKey(document.activeElement!, 'Escape');
     expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
     expect(document.activeElement).toBe(terminalTarget);

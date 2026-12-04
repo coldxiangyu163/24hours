@@ -11,7 +11,6 @@ import {
 } from 'react';
 import {
   FileDiff,
-  FolderOpen,
   GitBranch,
   GitCommitHorizontal,
   GitMerge,
@@ -112,14 +111,14 @@ function needsFilePreview(file: WorkspaceGitChangeFile, truncated: boolean): boo
   return truncated || !file.hunks?.length;
 }
 
-const COMPANION_TABS = [
+const CHANGES_REVIEW_TABS = [
   { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: FileDiff },
-  { id: 'files', testId: 'changes-tab-files', label: 'panes.files.tab', icon: FolderOpen },
   { id: 'commits', testId: 'changes-tab-commits', label: 'panes.commits.tab', icon: GitCommitHorizontal },
   { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: GitMerge },
 ] as const;
 
 const HEADER_ACTION_CLASS = 'focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
+const SUBHEADER_STRIP_CLASS = 'flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-0.5 text-[0.6875rem]';
 
 export interface ChangesCompanionDrawerProps {
   isViewVisible?: boolean;
@@ -468,6 +467,8 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
     };
   }, [activeTab, clearAutoRefreshTimer, scheduleAutoRefresh, workspaceId]);
 
+  const isFilesMode = activeTab === 'files';
+
   useLayoutEffect(() => {
     const overlayVisible = isOverlayViewport && isViewVisible;
     if (!overlayVisible) {
@@ -477,18 +478,23 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const alreadyInsideDrawer = Boolean(activeEl && asideRef.current?.contains(activeEl));
     const onInactiveTab =
+      !isFilesMode &&
       activeEl instanceof HTMLElement &&
       Boolean(tabListRef.current?.contains(activeEl)) &&
       activeEl.getAttribute('role') === 'tab' &&
       activeEl.getAttribute('aria-selected') !== 'true';
     if (!wasOverlayVisibleRef.current || !alreadyInsideDrawer || onInactiveTab) {
       wasOverlayVisibleRef.current = true;
-      const selectedTab = tabListRef.current?.querySelector<HTMLButtonElement>(
-        '[role="tab"][aria-selected="true"]',
-      );
-      selectedTab?.focus({ preventScroll: true });
+      const target = isFilesMode
+        ? asideRef.current?.querySelector<HTMLElement>('[data-testid="workspace-file-back"]') ??
+          asideRef.current?.querySelector<HTMLElement>('[data-testid="workspace-files-filter"]') ??
+          asideRef.current?.querySelector<HTMLElement>('[data-testid="changes-close-btn"]')
+        : tabListRef.current?.querySelector<HTMLButtonElement>(
+            '[role="tab"][aria-selected="true"]',
+          );
+      target?.focus({ preventScroll: true });
     }
-  }, [isOverlayViewport, isViewVisible, activeTab]);
+  }, [isOverlayViewport, isViewVisible, activeTab, isFilesMode]);
 
   const handleAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (
@@ -520,7 +526,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const last = COMPANION_TABS.length - 1;
+    const last = CHANGES_REVIEW_TABS.length - 1;
     let next: number;
     switch (event.key) {
       case 'ArrowLeft': next = index === 0 ? last : index - 1; break;
@@ -531,7 +537,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
     }
     event.preventDefault();
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-    openCompanionDrawer(COMPANION_TABS[next]!.id);
+    openCompanionDrawer(CHANGES_REVIEW_TABS[next]!.id);
   };
 
   const toggleFileExpand = async (file: WorkspaceGitChangeFile) => {
@@ -649,8 +655,9 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
       ref={asideRef}
       id="changes-companion-drawer"
       data-testid="changes-companion-drawer"
+      data-drawer-mode={isFilesMode ? 'files' : 'changes'}
       data-overlay={isOverlayViewport ? 'true' : 'false'}
-      aria-label={t('companion.ariaLabel')}
+      aria-label={isFilesMode ? t('panes.files.drawerAriaLabel') : t('panes.changes.ariaLabel')}
       onKeyDown={handleAsideKeyDown}
       style={isOverlayViewport ? undefined : { width: `${effectiveDrawerWidth}px` }}
       className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:relative xl:inset-auto xl:z-auto xl:h-full xl:shrink-0 xl:border-l xl:border-[var(--border-subtle)]"
@@ -674,289 +681,294 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
           }`}
         />
       )}
-      <header
-        style={{ minHeight: `${PANE_HEADER_HEIGHT_REM}rem` }}
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3"
-      >
-        <div
-          ref={tabListRef}
-          role="tablist"
-          aria-label={t('companion.ariaLabel')}
-          className="flex min-w-0 flex-wrap items-center gap-x-3.5 self-stretch"
-        >
-          {COMPANION_TABS.map(({ id, testId, label, icon: Icon }, index) => (
-            <button
-              key={id}
-              id={`${tabId}-${id}`}
-              type="button"
-              role="tab"
-              data-testid={testId}
-              aria-controls={`${tabId}-${id}-panel`}
-              aria-selected={activeTab === id}
-              tabIndex={activeTab === id ? 0 : -1}
-              onClick={() => openCompanionDrawer(id)}
-              onKeyDown={(event) => handleTabKeyDown(event, index)}
-              className={`focus-ring relative inline-flex min-h-[1.8125rem] min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-t-sm text-left text-[0.6875rem] font-medium transition-colors motion-reduce:transition-none max-lg:min-h-[44px] ${
-                activeTab === id
-                  ? 'text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Icon
-                aria-hidden="true"
-                className={`size-3 shrink-0 ${activeTab === id ? 'text-[var(--accent-fg)]' : ''}`}
-              />
-              <span className="min-w-0 [overflow-wrap:anywhere]">{t(label)}</span>
-              {id === 'changes' && changes && changes.files.length > 0 && (
-                <span aria-hidden="true" className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] leading-4 text-[var(--text-secondary)]">
-                  {changes.files.length}
-                </span>
-              )}
-              {id === 'gate' && hasReadyTask && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-500" />}
-              {activeTab === id && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-[var(--accent-fg)]"
-                />
-              )}
-            </button>
-          ))}
-        </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          {activeTab === 'changes' && (
-            <button
-              type="button"
-              data-testid="changes-refresh-btn"
-              disabled={loading}
-              onClick={() => void loadChanges()}
-              title={t('panes.changes.refreshTitle')}
-              aria-label={t('panes.changes.refreshTitle')}
-              className={`${HEADER_ACTION_CLASS} disabled:opacity-50`}
-            >
-              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="changes-close-btn"
-            onClick={() => setChangesDrawerOpen(false)}
-            title={t('panes.changes.closeTitle')}
-            aria-label={t('panes.changes.closeTitle')}
-            className={HEADER_ACTION_CLASS}
+      {isFilesMode ? (
+        <WorkspaceFilesPanel
+          workspaceId={workspaceId}
+          paneId={paneId}
+          paneName={focusedConfig?.name}
+          contextPath={contextPath}
+          initialFileOpen={
+            pendingFileOpen && pendingFileOpen.scope === changesScope
+              ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
+              : null
+          }
+          onInitialFileOpenConsumed={(seq) => {
+            setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
+          }}
+          onCloseDrawer={() => setChangesDrawerOpen(false)}
+          headerHeightRem={PANE_HEADER_HEIGHT_REM}
+        />
+      ) : (
+        <>
+          <header
+            data-testid="changes-drawer-header"
+            style={{ minHeight: `${PANE_HEADER_HEIGHT_REM}rem` }}
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 max-lg:py-1 max-sm:px-2"
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </header>
-
-      {COMPANION_TABS.map(({ id }) => id !== activeTab && (
-        <div key={id} id={`${tabId}-${id}-panel`} role="tabpanel" aria-labelledby={`${tabId}-${id}`} hidden />
-      ))}
-      {activeTab === 'changes' ? (
-        <div {...panelProps}>
-          {/* Context strip: branch + SHA + focused pane scope + totals */}
-          <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1 text-[0.6875rem]">
-            <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
-              {changes && (
-                <>
-                  <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                  <span className="font-mono-code truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
-                  {changes.headSha && (
-                    <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
-                      {shortSha(changes.headSha)}
-                    </span>
-                  )}
-                </>
-              )}
-              {focusedConfig && (
-                <span className="truncate text-[0.625rem] text-[var(--text-muted)]">
-                  {changes && '· '}{focusedConfig.name}
-                </span>
-              )}
-            </div>
-
-            {changes && !changes.clean && changes.files.length > 0 && (
-              <div className="flex shrink-0 items-center gap-1.5">
-                <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem]">
-                  <span className="text-emerald-600 dark:text-emerald-400">
-                    +{changes.totalAdditions}
-                  </span>
-                  <span className="text-rose-600 dark:text-rose-400">
-                    -{changes.totalDeletions}
-                  </span>
-                </div>
-                <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
+            <div
+              ref={tabListRef}
+              role="tablist"
+              aria-label={t('panes.changes.ariaLabel')}
+              className="inline-flex min-w-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 p-0.5"
+            >
+              {CHANGES_REVIEW_TABS.map(({ id, testId, label, icon: Icon }, index) => (
                 <button
+                  key={id}
+                  id={`${tabId}-${id}`}
                   type="button"
-                  data-testid="changes-wrap-toggle"
-                  aria-pressed={wrapLines}
-                  title={t('panes.changes.wrapLinesTitle')}
-                  onClick={() => setWrapLines((v) => !v)}
-                  className={`inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[0.625rem] font-medium transition ${
-                    wrapLines
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  role="tab"
+                  data-testid={testId}
+                  aria-controls={`${tabId}-${id}-panel`}
+                  aria-selected={activeTab === id}
+                  tabIndex={activeTab === id ? 0 : -1}
+                  onClick={() => openCompanionDrawer(id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  className={`focus-ring inline-flex h-[22px] min-w-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-[0.6875rem] font-medium transition-colors duration-150 motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[36px] max-sm:px-1.5 pointer-coarse:min-h-[44px] ${
+                    activeTab === id
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-inset ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/50 hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{t('panes.changes.wrapLines')}</span>
+                  <Icon
+                    aria-hidden="true"
+                    className={`size-3 shrink-0 ${activeTab === id ? 'text-[var(--accent-fg)]' : ''}`}
+                  />
+                  <span>{t(label)}</span>
+                  {id === 'changes' && changes && changes.files.length > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-app)] px-1 text-[0.625rem] leading-4 text-[var(--text-secondary)] dark:bg-[var(--bg-surface)]/80"
+                    >
+                      {changes.files.length}
+                    </span>
+                  )}
+                  {id === 'gate' && hasReadyTask && (
+                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
+                  )}
                 </button>
+              ))}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              {activeTab === 'changes' && (
                 <button
                   type="button"
-                  data-testid="changes-expand-all-toggle"
-                  onClick={handleToggleAllChangesFiles}
-                  className="inline-flex h-5 cursor-pointer items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  data-testid="changes-refresh-btn"
+                  disabled={loading}
+                  onClick={() => void loadChanges()}
+                  title={t('panes.changes.refreshTitle')}
+                  aria-label={t('panes.changes.refreshTitle')}
+                  className={`${HEADER_ACTION_CLASS} disabled:opacity-50`}
                 >
-                  {allChangesExpanded
-                    ? t('panes.changes.collapseAll')
-                    : t('panes.changes.expandAll')}
+                  <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
                 </button>
-              </div>
-            )}
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
-            {error ? (
-              <div role="alert" className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
-                {error}
-              </div>
-            ) : !changes ? (
-              <div role="status" className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>{t('panes.changes.loading')}</span>
-              </div>
-            ) : changes.clean || changes.files.length === 0 ? (
-              <div
-                data-testid="changes-clean-state"
-                className="flex flex-col items-center justify-center px-4 py-12 text-center"
-              >
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                  <FileDiff className="h-4 w-4" />
-                </div>
-                <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
-                  {t('panes.changes.cleanTitle')}
-                </p>
-                <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                  {t('panes.changes.cleanDesc', {
-                    branch: changes?.branch ?? activeWorkspace.defaultBranch,
-                  })}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {changes.truncated && (
-                  <div className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
-                    {t('panes.changes.truncatedNotice')}
-                  </div>
-                )}
-
-                <GitDiffFileList
-                  files={changes.files}
-                  fileDetails={fileDetails}
-                  expandedFiles={expandedFiles}
-                  loadingFiles={loadingFiles}
-                  fileErrors={fileErrors}
-                  fileTruncated={fileTruncated}
-                  onRetryFile={(file) => void fetchSingleFileDetail(file.path)}
-                  onToggleFile={(file) => void toggleFileExpand(file)}
-                  onOpenFile={(file) => {
-                    setPendingFileOpen((prev) => ({
-                      path: file.path,
-                      scope: changesScope,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }));
-                    openCompanionDrawer('files');
-                  }}
-                  testIdPrefix="changes-file"
-                  showStagedTag
-                  wrapLines={wrapLines}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      ) : activeTab === 'files' ? (
-        <div {...panelProps}>
-          <WorkspaceFilesPanel
-            workspaceId={workspaceId}
-            paneId={paneId}
-            paneName={focusedConfig?.name}
-            contextPath={contextPath}
-            initialFileOpen={
-              pendingFileOpen && pendingFileOpen.scope === changesScope
-                ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
-                : null
-            }
-            onInitialFileOpenConsumed={(seq) => {
-              setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
-            }}
-          />
-        </div>
-      ) : activeTab === 'commits' ? (
-        <div {...panelProps}>
-          <WorkspaceCommitsPanel
-            workspaceId={workspaceId}
-            defaultBranch={activeWorkspace.defaultBranch}
-            paneId={paneId}
-            paneName={focusedConfig?.name}
-            contextPath={contextPath}
-          />
-        </div>
-      ) : (
-        <div {...panelProps}>
-          {openTasks.length > 0 && selectedTask ? (
-            <>
-              <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-1">
-                <label
-                  htmlFor="companion-gate-task-select"
-                  className="shrink-0 text-[0.65625rem] font-medium text-[var(--text-muted)]"
-                >
-                  {t('panes.changes.selectTaskLabel')}
-                </label>
-                <select
-                  id="companion-gate-task-select"
-                  data-testid="companion-gate-task-select"
-                  value={selectedTask.id}
-                  onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}
-                  className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
-                >
-                  {openTasks.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {typeof item.seq === 'number' ? `#${item.seq} ` : ''}
-                      {item.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <MergeGateCard
-                  key={selectedTask.id}
-                  workspaceId={activeWorkspace.id}
-                  task={selectedTask}
-                  onMerged={() => void refreshActiveWorkspace()}
-                />
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center px-5 py-12 text-center">
-              <GitMerge className="h-5 w-5 text-[var(--text-muted)]" />
-              <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
-                {t('panes.changes.noTasksTitle')}
-              </p>
-              <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                {t('panes.changes.noTasksDesc')}
-              </p>
+              )}
               <button
                 type="button"
-                onClick={() => setActiveView('board')}
-                className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                data-testid="changes-close-btn"
+                onClick={() => setChangesDrawerOpen(false)}
+                title={t('panes.changes.closeTitle')}
+                aria-label={t('panes.changes.closeTitle')}
+                className={HEADER_ACTION_CLASS}
               >
-                {t('panes.changes.openBoard')}
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
+          </header>
+
+          {CHANGES_REVIEW_TABS.map(({ id }) => id !== activeTab && (
+            <div key={id} id={`${tabId}-${id}-panel`} role="tabpanel" aria-labelledby={`${tabId}-${id}`} hidden />
+          ))}
+          {activeTab === 'changes' ? (
+            <div {...panelProps}>
+              {/* Context strip: branch + SHA + focused pane scope + totals */}
+              <div data-testid="changes-diff-context" className={SUBHEADER_STRIP_CLASS}>
+                <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+                  {changes && (
+                    <>
+                      <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                      <span className="font-mono-code truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
+                      {changes.headSha && (
+                        <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
+                          {shortSha(changes.headSha)}
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {focusedConfig && (
+                    <span className="truncate text-[0.6875rem] text-[var(--text-muted)]">
+                      {changes && '· '}{focusedConfig.name}
+                    </span>
+                  )}
+                </div>
+
+                {changes && !changes.clean && changes.files.length > 0 && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem]">
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        +{changes.totalAdditions}
+                      </span>
+                      <span className="text-rose-600 dark:text-rose-400">
+                        -{changes.totalDeletions}
+                      </span>
+                    </div>
+                    <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      data-testid="changes-wrap-toggle"
+                      aria-pressed={wrapLines}
+                      title={t('panes.changes.wrapLinesTitle')}
+                      onClick={() => setWrapLines((v) => !v)}
+                      className={`inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none ${
+                        wrapLines
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                          : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{t('panes.changes.wrapLines')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="changes-expand-all-toggle"
+                      onClick={handleToggleAllChangesFiles}
+                      className="inline-flex h-5 cursor-pointer items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      {allChangesExpanded
+                        ? t('panes.changes.collapseAll')
+                        : t('panes.changes.expandAll')}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+                {error ? (
+                  <div role="alert" className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+                    {error}
+                  </div>
+                ) : !changes ? (
+                  <div role="status" className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                    <span>{t('panes.changes.loading')}</span>
+                  </div>
+                ) : changes.clean || changes.files.length === 0 ? (
+                  <div
+                    data-testid="changes-clean-state"
+                    className="flex flex-col items-center justify-center px-4 py-12 text-center"
+                  >
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                      <FileDiff className="h-4 w-4" />
+                    </div>
+                    <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
+                      {t('panes.changes.cleanTitle')}
+                    </p>
+                    <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                      {t('panes.changes.cleanDesc', {
+                        branch: changes?.branch ?? activeWorkspace.defaultBranch,
+                      })}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {changes.truncated && (
+                      <div className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
+                        {t('panes.changes.truncatedNotice')}
+                      </div>
+                    )}
+
+                    <GitDiffFileList
+                      files={changes.files}
+                      fileDetails={fileDetails}
+                      expandedFiles={expandedFiles}
+                      loadingFiles={loadingFiles}
+                      fileErrors={fileErrors}
+                      fileTruncated={fileTruncated}
+                      onRetryFile={(file) => void fetchSingleFileDetail(file.path)}
+                      onToggleFile={(file) => void toggleFileExpand(file)}
+                      onOpenFile={(file) => {
+                        setPendingFileOpen((prev) => ({
+                          path: file.path,
+                          scope: changesScope,
+                          seq: (prev?.seq ?? 0) + 1,
+                        }));
+                        openCompanionDrawer('files');
+                      }}
+                      testIdPrefix="changes-file"
+                      showStagedTag
+                      wrapLines={wrapLines}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : activeTab === 'commits' ? (
+            <div {...panelProps}>
+              <WorkspaceCommitsPanel
+                workspaceId={workspaceId}
+                defaultBranch={activeWorkspace.defaultBranch}
+                paneId={paneId}
+                paneName={focusedConfig?.name}
+                contextPath={contextPath}
+              />
+            </div>
+          ) : (
+            <div {...panelProps}>
+              {openTasks.length > 0 && selectedTask ? (
+                <>
+                  <div data-testid="changes-gate-context" className={SUBHEADER_STRIP_CLASS}>
+                    <label
+                      htmlFor="companion-gate-task-select"
+                      className="shrink-0 font-medium text-[var(--text-muted)]"
+                    >
+                      {t('panes.changes.selectTaskLabel')}
+                    </label>
+                    <select
+                      id="companion-gate-task-select"
+                      data-testid="companion-gate-task-select"
+                      value={selectedTask.id}
+                      onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}
+                      className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
+                    >
+                      {openTasks.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {typeof item.seq === 'number' ? `#${item.seq} ` : ''}
+                          {item.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                    <MergeGateCard
+                      key={selectedTask.id}
+                      workspaceId={activeWorkspace.id}
+                      task={selectedTask}
+                      onMerged={() => void refreshActiveWorkspace()}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center px-5 py-12 text-center">
+                  <GitMerge className="h-5 w-5 text-[var(--text-muted)]" />
+                  <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
+                    {t('panes.changes.noTasksTitle')}
+                  </p>
+                  <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                    {t('panes.changes.noTasksDesc')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('board')}
+                    className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                  >
+                    {t('panes.changes.openBoard')}
+                  </button>
+                </div>
+              )}
+            </div>
           )}
-        </div>
+        </>
       )}
     </aside>
   );
