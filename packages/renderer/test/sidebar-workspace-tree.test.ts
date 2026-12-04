@@ -399,36 +399,65 @@ describe('sidebar workspace tree', () => {
     expect(host.querySelector('[data-testid="live-agent-duration-alpha-dev"]')).toBeNull();
   });
 
-  it('hides daemon-status when local default daemon is healthy and reveals it on offline, ws disconnect, or remote URL', () => {
-    useAppStore.setState({
-      daemonUrl: 'http://127.0.0.1:24042',
-      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
-      wsStatus: 'connected',
-      railCollapsed: false,
-    });
-    render();
-    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
-    expect(item('theme-toggle')).toBeTruthy();
+  it('hides daemon-status across linux, darwin, and win32 whenever daemon and ws are healthy (local or remote) and reveals it only on offline or ws disconnect', () => {
+    const openSettingsTab = vi.fn();
+    const platformCases = [
+      { platform: 'linux', navPlatform: 'Linux x86_64' },
+      { platform: 'darwin', navPlatform: 'MacIntel' },
+      { platform: 'win32', navPlatform: 'Win32' },
+    ] as const;
 
-    act(() => useAppStore.setState({ railCollapsed: true }));
-    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
-    expect(item('theme-toggle')).toBeTruthy();
+    for (const { navPlatform } of platformCases) {
+      const platformSpy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(navPlatform);
+      try {
+        for (const daemonUrl of ['http://127.0.0.1:24042', 'http://10.0.0.8:24042']) {
+          useAppStore.setState({
+            daemonUrl,
+            health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+            wsStatus: 'connected',
+            railCollapsed: false,
+            openSettingsTab,
+          });
+          render();
+          expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+          expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
+          expect(item('theme-toggle')).toBeTruthy();
 
-    // WS reconnecting reveals status
-    act(() => useAppStore.setState({ railCollapsed: false, wsStatus: 'reconnecting' }));
-    expect(item('daemon-status').textContent).toContain('WS reconnecting');
+          act(() => useAppStore.setState({ railCollapsed: true }));
+          expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+          expect(item('theme-toggle')).toBeTruthy();
+        }
+      } finally {
+        platformSpy.mockRestore();
+      }
+    }
 
-    // Offline reveals status
-    act(() => useAppStore.setState({ health: { ok: false, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 }, wsStatus: 'connected' }));
-    expect(item('daemon-status').textContent).toContain('Daemon offline');
-
-    // Non-default remote URL reveals status even when healthy
+    // WS reconnecting reveals status as Row 4 and opens daemon settings on click
     act(() => useAppStore.setState({
       daemonUrl: 'http://10.0.0.8:24042',
       health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      railCollapsed: false,
+      wsStatus: 'reconnecting',
+    }));
+    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(4);
+    expect(item('daemon-status').textContent).toContain('WS reconnecting');
+    click('daemon-status');
+    expect(openSettingsTab).toHaveBeenCalledWith('daemon');
+
+    // Offline reveals status
+    act(() => useAppStore.setState({
+      health: { ok: false, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
       wsStatus: 'connected',
     }));
-    expect(item('daemon-status').textContent).toContain('Daemon live');
+    expect(item('daemon-status').textContent).toContain('Daemon offline');
+
+    // Recovering to healthy hides daemon-status back to the 3-row minimal footer even on remote URL
+    act(() => useAppStore.setState({
+      health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
+      wsStatus: 'connected',
+    }));
+    expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
+    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
   });
 
   it('provides fixed-slot 0px-shift workspace quick menu with inline rename, policy navigation, and ConfirmDialog delete', async () => {

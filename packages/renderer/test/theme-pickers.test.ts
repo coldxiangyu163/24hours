@@ -114,7 +114,7 @@ describe('theme pickers', () => {
   });
 
   it('keeps Tab and Shift+Tab inside the open mobile drawer after dismissing the theme menu', () => {
-    // 1. Healthy default local daemon (showDaemonStatus === false): theme-toggle is the last focusable button
+    // 1. Healthy daemon (showDaemonStatus === false): theme-toggle is the last focusable button
     useAppStore.setState({
       daemonUrl: 'http://127.0.0.1:24042',
       health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
@@ -133,7 +133,7 @@ describe('theme pickers', () => {
     expect(press(first, 'Tab', true).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(trigger);
 
-    // 2. Degraded/remote daemon (showDaemonStatus === true): daemon-status is the last focusable button after theme-toggle
+    // 2. Degraded daemon (showDaemonStatus === true): daemon-status is the last focusable button after theme-toggle
     act(() => useAppStore.setState({ wsStatus: 'reconnecting' }));
     const daemonBtn = button('[data-testid="daemon-status"]');
     click(trigger);
@@ -184,7 +184,7 @@ describe('theme pickers', () => {
     });
     act(() => root.render(createElement(SidebarRail)));
 
-    // Healthy default local daemon renders frameless icon-only trigger on Row 3 (showDaemonStatus === false)
+    // Healthy daemon renders frameless icon-only trigger on Row 3 (showDaemonStatus === false)
     const initialTrigger = button('[data-testid="theme-toggle"]');
     expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
     expect(initialTrigger.textContent).toBe('');

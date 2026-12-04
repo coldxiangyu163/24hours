@@ -24,7 +24,7 @@ import {
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { isDefaultLocalDaemonUrl, useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
+import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
 import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
 import {
@@ -416,7 +416,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
-  const showDaemonStatus = !isDefaultLocalDaemonUrl(daemonUrl) || !isOnline || !isWsLive;
+  const showDaemonStatus = !isOnline || !isWsLive;
   const daemonTooltip = t('shell.daemonTooltip', {
     url: daemonUrl,
     httpStatus: isOnline ? t('shell.online') : t('shell.offline'),
