@@ -59,6 +59,7 @@ import {
   type WorkspaceGitCommitsScope,
   type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
+  type WorkspaceTaskSummary,
   type WorkspaceUpdateAction,
   type WsPtyDataEvent,
   type WsServerEvent,
@@ -1037,6 +1038,18 @@ export async function startDaemonServer(
           const wsTasks = store.listTasks(ws.id);
           const openTaskCount = wsTasks.filter((t) => !t.archived && t.status !== 'done').length;
           const readyTaskCount = wsTasks.filter((t) => !t.archived && t.status === 'ready').length;
+          const boundTaskIds = new Set(
+            paneStates
+              .map((p) => p.activeTaskId)
+              .filter((taskId): taskId is string => Boolean(taskId)),
+          );
+          const taskSummaries: WorkspaceTaskSummary[] = wsTasks
+            .filter((t) => boundTaskIds.has(t.id) || (!t.archived && t.status !== 'done'))
+            .map((t) => ({
+              id: t.id,
+              ...(t.seq !== undefined ? { seq: t.seq } : {}),
+              title: t.title,
+            }));
           const enabledPatrolCount = store
             .listPatrols(ws.id)
             .filter((p) => p.enabled).length;
@@ -1046,6 +1059,7 @@ export async function startDaemonServer(
             enabledPatrolCount,
             readyTaskCount,
             panes: paneStates,
+            tasks: taskSummaries,
           };
         }
         const payload: ListWorkspacesResponse = { workspaces, summaries };

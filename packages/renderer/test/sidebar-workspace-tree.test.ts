@@ -1333,11 +1333,11 @@ describe('sidebar workspace tree', () => {
     expect(setActiveView).toHaveBeenCalledWith('board');
     expect(onCloseMobile).toHaveBeenCalledTimes(1);
 
-    // Clicking background workspace pinned task switches via navigateToWorkspace before selecting task
+    // Clicking background workspace pinned task (legacy daemon without summary.tasks) strips `task_` prefix & navigates
     setSelectedTaskId.mockClear();
     setActiveView.mockClear();
     pressKey('workspace-option-beta', 'ArrowRight');
-    expect(item('workspace-active-task-seq-beta').textContent).toBe('#task_b');
+    expect(item('workspace-active-task-seq-beta').textContent).toBe('#bg9988');
     expect(item('workspace-active-task-title-beta').textContent).toBe('进行中任务');
     await act(async () => {
       item('workspace-active-task-beta').click();
@@ -1401,5 +1401,115 @@ describe('sidebar workspace tree', () => {
         spy.mockRestore();
       }
     }
+  });
+
+  it('renders real #seq, title, divergent #M, duplicate statusDetail suppression, and live board:updated title sync for expanded background workspaces', () => {
+    vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [], summaries: {} });
+    const betaSquad: WorkspaceConfig = {
+      ...beta,
+      panes: [
+        { ...beta.panes[0]!, id: 'beta-dev', name: 'Dev', role: 'dev', order: 0 },
+        { ...beta.panes[0]!, id: 'beta-adv', name: 'Advisor', role: 'advisor', order: 1 },
+        { ...beta.panes[0]!, id: 'beta-ra', name: 'Review A', role: 'review', order: 2 },
+        { ...beta.panes[0]!, id: 'beta-rb', name: 'Review B', role: 'review', order: 3 },
+      ],
+    };
+    const bgTitle1 = '校对部署记录并验证第二个工作区';
+    const bgTitle1Renamed = '校对部署记录并完成第二工作区验收';
+    const bgTitle2 = '补齐跨工作区迁移脚本';
+
+    useAppStore.setState({
+      locale: 'zh-CN',
+      activeWorkspace: alpha,
+      activeWorkspaceId: alpha.id,
+      workspaces: [alpha, betaSquad],
+      workspaceSummaries: {
+        beta: {
+          runningPaneCount: 4,
+          openTaskCount: 2,
+          enabledPatrolCount: 0,
+          readyTaskCount: 0,
+          tasks: [
+            { id: 'task_0a1b2c3d4e5f', seq: 1, title: bgTitle1 },
+            { id: 'task_9f8e7d6c5b4a', seq: 2, title: bgTitle2 },
+          ],
+          panes: [
+            { ...betaRuntime, paneId: 'beta-dev', workspaceId: 'beta', name: 'Dev', role: 'dev', status: 'idle', activeTaskId: 'task_0a1b2c3d4e5f' },
+            { ...betaRuntime, paneId: 'beta-adv', workspaceId: 'beta', name: 'Advisor', role: 'advisor', status: 'working', activeTaskId: 'task_0a1b2c3d4e5f', statusDetail: bgTitle1 },
+            { ...betaRuntime, paneId: 'beta-ra', workspaceId: 'beta', name: 'Review A', role: 'review', status: 'working', activeTaskId: 'task_0a1b2c3d4e5f', statusDetail: bgTitle1 },
+            { ...betaRuntime, paneId: 'beta-rb', workspaceId: 'beta', name: 'Review B', role: 'review', status: 'waiting_input', activeTaskId: 'task_9f8e7d6c5b4a', statusDetail: '确认回滚开关' },
+          ],
+        },
+      },
+    });
+
+    render(false);
+    pressKey('workspace-option-beta', 'ArrowRight');
+
+    // Background Beta renders real #1 + title (never `#task_0 进行中任务`)
+    expect(item('workspace-active-task-seq-beta').textContent).toBe('#1');
+    expect(item('workspace-active-task-title-beta').textContent).toBe(bgTitle1);
+    expect(item('workspace-active-task-beta').title).toContain(`#1：${bgTitle1}`);
+
+    // Duplicate statusDetail matching #1 title under Advisor & Review A is suppressed; only divergent Review B shows #2 + exclusive detail
+    expect(host.querySelector('[data-testid="live-agent-task-beta-dev"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-task-beta-adv"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-task-beta-ra"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-detail-beta-adv"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-detail-beta-ra"]')).toBeNull();
+    expect(item('live-agent-task-beta-rb').textContent).toBe('#2');
+    expect(item('live-agent-detail-beta-rb').textContent).toBe('确认回滚开关');
+    expect(item('live-agent-beta-rb').title).toContain(`#2 ${bgTitle2}`);
+
+    // Live pty:status on background Beta must preserve summary.tasks
+    act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'pty:status',
+        workspaceId: 'beta',
+        paneId: 'beta-adv',
+        state: {
+          ...betaRuntime,
+          paneId: 'beta-adv',
+          workspaceId: 'beta',
+          name: 'Advisor',
+          role: 'advisor',
+          status: 'working',
+          activeTaskId: 'task_0a1b2c3d4e5f',
+          statusDetail: bgTitle1,
+        },
+        ts: new Date().toISOString(),
+      });
+    });
+    expect(item('workspace-active-task-seq-beta').textContent).toBe('#1');
+    expect(item('workspace-active-task-title-beta').textContent).toBe(bgTitle1);
+    expect(host.querySelector('[data-testid="live-agent-detail-beta-adv"]')).toBeNull();
+
+    // Live board:updated title rename on background Beta immediately updates pinned headline without waiting for HTTP
+    act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated',
+        workspaceId: 'beta',
+        reason: 'task_updated',
+        task: {
+          id: 'task_0a1b2c3d4e5f',
+          workspaceId: 'beta',
+          seq: 1,
+          title: bgTitle1Renamed,
+          description: '',
+          status: 'active',
+          priority: 'high',
+          source: 'manual',
+          labels: [],
+          archived: false,
+          reviewRound: 0,
+          maxReviewRounds: 2,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:01:00.000Z',
+        },
+        ts: new Date().toISOString(),
+      });
+    });
+    expect(item('workspace-active-task-seq-beta').textContent).toBe('#1');
+    expect(item('workspace-active-task-title-beta').textContent).toBe(bgTitle1Renamed);
   });
 });

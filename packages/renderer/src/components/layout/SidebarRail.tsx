@@ -30,6 +30,7 @@ import {
   type Task,
   type WorkspaceConfig,
   type WorkspaceRuntimeSummary,
+  type WorkspaceTaskSummary,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
@@ -248,11 +249,15 @@ export function isActiveTaskPaneStatus(status: PaneStatus): boolean {
   return (ACTIVE_TASK_PANE_STATUS_RANK[status] ?? 0) > 0;
 }
 
-function formatTaskSeqLabel(task: Task | undefined, taskId: string): string {
-  if (task) {
-    return task.seq !== undefined ? `#${task.seq}` : `#${task.id.slice(0, 6)}`;
+function formatTaskSeqLabel(
+  task: Pick<WorkspaceTaskSummary, 'id' | 'seq'> | undefined,
+  taskId: string,
+): string {
+  if (task?.seq !== undefined) {
+    return `#${task.seq}`;
   }
-  return `#${taskId.slice(0, 6)}`;
+  const raw = (task?.id ?? taskId).replace(/^task[-_]/i, '');
+  return `#${(raw || taskId).slice(0, 6)}`;
 }
 
 export function resolveWorkspacePrimaryTask({
@@ -261,7 +266,7 @@ export function resolveWorkspacePrimaryTask({
   focusedPaneId,
 }: {
   agents: readonly WorkspaceAgent[];
-  taskById?: ReadonlyMap<string, Task>;
+  taskById?: ReadonlyMap<string, Pick<Task, 'id' | 'seq' | 'title'>>;
   focusedPaneId?: string | null;
 }): WorkspacePrimaryTask | null {
   const candidates = new Map<
@@ -1500,9 +1505,15 @@ export function SidebarRail({
                   </div>
 
                   {!effectiveCollapsed && (() => {
+                    const workspaceTaskById: ReadonlyMap<string, WorkspaceTaskSummary> | undefined =
+                      isSelected
+                        ? taskById
+                        : summary?.tasks
+                          ? new Map(summary.tasks.map((task) => [task.id, task]))
+                          : undefined;
                     const primaryTask = resolveWorkspacePrimaryTask({
                       agents,
-                      taskById: isSelected ? taskById : undefined,
+                      taskById: workspaceTaskById,
                       focusedPaneId: isSelected ? focusedPaneId : null,
                     });
                     const primaryTaskTitle = primaryTask
@@ -1573,10 +1584,9 @@ export function SidebarRail({
                         const duration = isActivePane
                           ? formatCompactDuration(agent.statusSince, nowMs)
                           : null;
-                        const boundTask =
-                          isSelected && agent.activeTaskId
-                            ? taskById.get(agent.activeTaskId)
-                            : undefined;
+                        const boundTask = agent.activeTaskId
+                          ? workspaceTaskById?.get(agent.activeTaskId)
+                          : undefined;
                         const tooltipTaskSeqLabel = agent.activeTaskId
                           ? formatTaskSeqLabel(boundTask, agent.activeTaskId)
                           : null;
