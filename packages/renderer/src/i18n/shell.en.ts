@@ -43,6 +43,8 @@ export const SHELL_EN = {
   'shell.collapseWorkspaceAgents': 'Collapse agents in {workspace}',
   'shell.workspaceAgents': 'Agents in {workspace}',
   'shell.workspaceAgentStatus': 'Agent status: {status}',
+  'shell.activeTaskFallback': 'Active task',
+  'shell.openActiveTaskTitle': 'Open task {seq}: {title}',
   'shell.noLiveAgents': 'No agents configured',
   'shell.jumpToAgentTitle': 'Jump to {name} in {workspace} ({status})',
   'shell.workspaceRunningRatio': '{running}/{total} active',

@@ -1592,10 +1592,11 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
       expect(res.status).toBe(201);
       return ((await res.json()) as { task: Task }).task;
     };
-    await postTask('Open Inbox Task');
+    const taskInbox = await postTask('Open Inbox Task');
     const taskActive = await postTask('Open Active Task');
     const taskDone = await postTask('Completed Task');
     const taskArchived = await postTask('Archived Task');
+    const taskDoneBound = await postTask('Completed But Pane-Bound Task');
 
     await fetch(`${daemon.url}${API_ROUTES.task(wsA.id, taskActive.id)}`, {
       method: 'PATCH',
@@ -1612,6 +1613,12 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ archived: true }),
     });
+    await fetch(`${daemon.url}${API_ROUTES.task(wsA.id, taskDoneBound.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'done' }),
+    });
+    daemon.ptyManager.setActiveTask(wsA.panes[0]!.id, taskDoneBound.id);
 
     // Create 3 patrols in Workspace A: 2 enabled, 1 disabled
     for (const [name, enabled] of [
@@ -1648,11 +1655,21 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
       'exited',
       'idle',
     ]);
+    expect(body.summaries?.[wsA.id]?.tasks).toEqual(
+      expect.arrayContaining([
+        { id: taskInbox.id, seq: taskInbox.seq, title: 'Open Inbox Task' },
+        { id: taskActive.id, seq: taskActive.seq, title: 'Open Active Task' },
+        { id: taskDoneBound.id, seq: taskDoneBound.seq, title: 'Completed But Pane-Bound Task' },
+      ]),
+    );
+    expect(body.summaries?.[wsA.id]?.tasks?.map((t) => t.id)).not.toContain(taskDone.id);
+    expect(body.summaries?.[wsA.id]?.tasks?.map((t) => t.id)).not.toContain(taskArchived.id);
     expect(body.summaries?.[wsB.id]).toMatchObject({
       runningPaneCount: 0,
       openTaskCount: 0,
       readyTaskCount: 0,
       enabledPatrolCount: 0,
+      tasks: [],
     });
     expect(body.summaries?.[wsB.id]?.panes).toHaveLength(3);
     expect(body.summaries?.[wsB.id]?.panes?.every((p) => p.status === 'exited')).toBe(true);

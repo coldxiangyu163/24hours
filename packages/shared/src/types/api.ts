@@ -341,12 +341,19 @@ export interface UpdateWorkspaceRequest {
   autoStartPanes?: boolean;
 }
 
+export interface WorkspaceTaskSummary {
+  id: string;
+  seq?: number;
+  title: string;
+}
+
 export interface WorkspaceRuntimeSummary {
   runningPaneCount: number;
   openTaskCount: number;
   enabledPatrolCount: number;
   readyTaskCount?: number;
   panes?: PaneRuntimeState[];
+  tasks?: WorkspaceTaskSummary[];
 }
 
 export interface ListWorkspacesResponse {

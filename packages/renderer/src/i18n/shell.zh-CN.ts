@@ -45,6 +45,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shell.collapseWorkspaceAgents': '收起 {workspace} 的 Agent',
   'shell.workspaceAgents': '{workspace} 的 Agent',
   'shell.workspaceAgentStatus': 'Agent 状态：{status}',
+  'shell.activeTaskFallback': '进行中任务',
+  'shell.openActiveTaskTitle': '打开任务 {seq}：{title}',
   'shell.noLiveAgents': '暂无已配置 Agent',
   'shell.jumpToAgentTitle': '跳转到 {workspace} 的 {name}（{status}）',
   'shell.workspaceRunningRatio': '{running}/{total} 运行中',
