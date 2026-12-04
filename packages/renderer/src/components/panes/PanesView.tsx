@@ -68,6 +68,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const activeWorkspaceTabId = useAppStore((s) => s.activeWorkspaceTabId);
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
   const changesDrawerOpen = useAppStore((s) => s.changesDrawerOpen);
+  const sidebarResizing = useAppStore((s) => s.sidebarResizing);
   const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const focusPane = useAppStore((s) => s.focusPane);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
@@ -91,6 +92,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
 
   const [draggingDivider, setDraggingDivider] = useState<SplitDividerSpec | null>(null);
   const draggingDividerId = draggingDivider?.id ?? null;
+  const isLayoutDragging = Boolean(draggingDividerId) || sidebarResizing;
   const [layoutCommitSeq, setLayoutCommitSeq] = useState(0);
   const [committedResizeSeq, setCommittedResizeSeq] = useState(0);
 
@@ -482,7 +484,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
               isCompactViewport
                 ? 'flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden'
                 : 'relative min-h-0 flex-1 overflow-hidden'
-            } ${draggingDividerId ? 'select-none' : ''}`}
+            } ${isLayoutDragging ? 'select-none' : ''}`}
             style={isCompactViewport ? undefined : { minHeight: minimumStageHeight }}
           >
             {/* Flat list: EVERY workspace pane stays mounted at the exact same parent & depth */}
@@ -507,7 +509,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                           ? 'flex min-h-0 w-full flex-1 flex-col'
                           : 'flex w-full shrink-0 flex-col'
                         : `absolute box-border flex flex-col ${isFlushSinglePane ? 'p-0' : 'p-0.5'} ${
-                            draggingDividerId ? 'pointer-events-none' : ''
+                            isLayoutDragging ? 'pointer-events-none' : ''
                           }`
                   }
                   style={
@@ -542,7 +544,7 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     isPaneVisible={paneVisible}
                     layoutKey={layoutSignature}
                     committedResizeSeq={committedResizeSeq}
-                    isLayoutDragging={Boolean(draggingDividerId)}
+                    isLayoutDragging={isLayoutDragging}
                     onFocus={() => focusPane(cfg.id, false)}
                   />
                 </div>

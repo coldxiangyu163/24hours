@@ -24,6 +24,9 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   // Shell / Sidebar
   'shell.collapseSidebar': '收起侧边栏',
   'shell.expandSidebar': '展开侧边栏',
+  'shell.resizeSidebarAria': '调整侧边栏宽度',
+  'shell.resizeSidebarTitle': '拖动或按方向键调整侧边栏宽度 · 双击或按 0 重置',
+  'shell.resizeSidebarValueText': '{width}px',
   'shell.closeNavMenu': '关闭导航菜单',
   'shell.primaryNav': '主导航',
   'shell.selectWorkspace': '选择工作区',

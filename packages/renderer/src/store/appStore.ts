@@ -431,6 +431,7 @@ export interface AppState {
   pendingSettingsNavigation: (() => void) | null;
   pendingSquadNewPane: boolean;
   railCollapsed: boolean;
+  sidebarResizing: boolean;
   windowFullScreen: boolean;
   paneLayout: PaneLayoutMode;
   activePaneTab: string | null;
@@ -500,6 +501,7 @@ export interface AppState {
   openAddPaneInSettings: () => void;
   consumePendingSquadNewPane: () => void;
   toggleRailCollapsed: () => void;
+  setSidebarResizing: (resizing: boolean) => void;
   setWindowFullScreen: (fullScreen: boolean) => void;
   setPaneLayout: (layout: PaneLayoutMode) => void;
   setActivePaneTab: (tab: string | null) => void;
@@ -1594,6 +1596,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingSettingsNavigation: null,
   pendingSquadNewPane: false,
   railCollapsed: readStorage(STORAGE_KEYS.railCollapsed) === '1',
+  sidebarResizing: false,
   windowFullScreen: false,
   paneLayout: (readStorage(STORAGE_KEYS.paneLayout) as PaneLayoutMode) || 'autopilot',
   activePaneTab: null,
@@ -1781,6 +1784,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     const next = !get().railCollapsed;
     writeStorage(STORAGE_KEYS.railCollapsed, next ? '1' : '0');
     set({ railCollapsed: next });
+  },
+
+  setSidebarResizing: (sidebarResizing) => {
+    if (get().sidebarResizing !== sidebarResizing) {
+      set({ sidebarResizing });
+    }
   },
 
   setWindowFullScreen: (windowFullScreen) => set({ windowFullScreen }),

@@ -405,9 +405,9 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       await Promise.resolve();
     });
 
-    // Expanded App shell reserves wider breathing room for single-row macOS header
+    // Expanded App shell defaults to 256px dynamic rail width (safe clearance for single-row macOS header)
     const appShell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
-    expect(appShell.style.getPropertyValue('--rail-width')).toBe('clamp(256px, 16rem, 296px)');
+    expect(appShell.style.getPropertyValue('--rail-width')).toBe('256px');
 
     // Initial theme sync ran on mount
     expect(setWindowTheme).toHaveBeenCalledWith({
