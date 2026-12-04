@@ -750,6 +750,7 @@ describe('sidebar workspace tree', () => {
     expect(chevronSlotA.classList.contains('size-4')).toBe(true);
     expect(chevronSlotA.classList.contains('shrink-0')).toBe(true);
     const chevronSvgA = chevronSlotA.querySelector('svg')!;
+    expect(chevronSvgA.getAttribute('class')).toContain('transition-[rotate,transform,color]');
     expect(chevronSvgA.getAttribute('class')).toContain('rotate-90');
     expect(chevronSvgA.getAttribute('class')).toContain('duration-[180ms]');
     expect(chevronSvgA.getAttribute('class')).toContain('ease-[cubic-bezier(0.16,1,0.3,1)]');
@@ -760,6 +761,8 @@ describe('sidebar workspace tree', () => {
     expect(optionB.getAttribute('aria-controls')).toBe('workspace-agents-beta');
     const metaB = item('workspace-row-beta').querySelector<HTMLElement>('[data-workspace-meta]')!;
     const chevronSvgB = metaB.querySelector<HTMLElement>('[data-workspace-chevron] svg')!;
+    expect(chevronSvgB.getAttribute('class')).toContain('transition-[rotate,transform,color]');
+    expect(chevronSvgB.getAttribute('class')).toContain('rotate-0');
     expect(chevronSvgB.getAttribute('class')).not.toContain('rotate-90');
     expect(item('workspace-row-beta').className).toContain('hover:bg-[var(--bg-elevated)]/55');
 
@@ -836,15 +839,23 @@ describe('sidebar workspace tree', () => {
     expect(agentsA.hasAttribute('inert')).toBe(false);
     expect(agentsA.getAttribute('aria-hidden')).toBeNull();
     expect(spineA.className).toContain('ml-[calc(0.5rem+8.5px)]');
+    expect(spineA.className).toContain('transition-[opacity,translate,transform,border-color]');
+    expect(spineA.className).toContain('duration-[180ms]');
+    expect(spineA.className).toContain('ease-[cubic-bezier(0.16,1,0.3,1)]');
+    expect(spineA.className).toContain('motion-reduce:transition-none');
+    expect(spineA.className).toContain('translate-y-0');
     expect(spineA.className).toContain('border-[var(--border-default)]');
     expect(spineB.className).toContain('border-[var(--border-subtle)]');
 
     // Whole-row click on Alpha collapses accordion with inert + aria-hidden and restores clean elevated surface onto Alpha row
     click('workspace-option-alpha');
     expect(optionA.getAttribute('aria-expanded')).toBe('false');
+    expect(chevronSvgA.getAttribute('class')).toContain('rotate-0');
+    expect(chevronSvgA.getAttribute('class')).not.toContain('rotate-90');
     expect(agentsA.classList.contains('grid-rows-[0fr]')).toBe(true);
     expect(agentsA.hasAttribute('inert')).toBe(true);
     expect(agentsA.getAttribute('aria-hidden')).toBe('true');
+    expect(spineA.classList.contains('-translate-y-1')).toBe(true);
     expect(spineA.classList.contains('opacity-0')).toBe(true);
     expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
     expect(rowA.className).not.toContain('shadow-[');

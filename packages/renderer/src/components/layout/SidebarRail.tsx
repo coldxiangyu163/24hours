@@ -1147,10 +1147,10 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                             <ChevronRight
                               aria-hidden="true"
                               strokeWidth={1.75}
-                              className={`size-3 transition-[transform,color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                              className={`size-3 transition-[rotate,transform,color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
                                 isExpanded
                                   ? 'rotate-90 text-[var(--text-muted)]'
-                                  : 'text-[var(--text-faint)]'
+                                  : 'rotate-0 text-[var(--text-faint)]'
                               }`}
                             />
                           </span>
@@ -1201,7 +1201,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       <div className="min-h-0 overflow-hidden">
                         <div
                           data-workspace-spine=""
-                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-2.5 transition-[opacity,transform,border-color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-2.5 transition-[opacity,translate,transform,border-color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
                             isSelected ? 'border-[var(--border-default)]' : 'border-[var(--border-subtle)]'
                           } ${
                             isExpanded
