@@ -300,6 +300,8 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const { locale, t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
+  const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const windowFullScreen = useAppStore((s) => s.windowFullScreen);
@@ -342,6 +344,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const [pendingDeleteWorkspace, setPendingDeleteWorkspace] = useState<WorkspaceConfig | null>(null);
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
   const lastSavedExpansion = useRef(expandedWorkspaces);
+  const pendingExpandWorkspaceRef = useRef<string | null>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
@@ -395,6 +398,39 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
       [workspaceId]: !isWorkspaceExpanded(workspaceId, selectedWorkspaceId, previous),
     }));
   };
+
+  const setWorkspaceExpanded = (workspaceId: string, expanded: boolean) => {
+    setExpandedWorkspaces((previous) => {
+      const current = isWorkspaceExpanded(workspaceId, selectedWorkspaceId, previous);
+      if (current === expanded && previous[workspaceId] === expanded) return previous;
+      return {
+        ...previous,
+        [workspaceId]: expanded,
+      };
+    });
+  };
+
+  const ensureWorkspaceExpanded = (workspaceId: string) => {
+    setExpandedWorkspaces((previous) => {
+      if (previous[workspaceId] !== false) return previous;
+      const next = { ...previous };
+      delete next[workspaceId];
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const pendingId = pendingExpandWorkspaceRef.current;
+    if (!pendingId) return;
+    if (displayedWorkspaceId === pendingId) {
+      pendingExpandWorkspaceRef.current = null;
+      ensureWorkspaceExpanded(pendingId);
+      return;
+    }
+    if (!pendingSettingsNavigation && activeWorkspaceId !== pendingId) {
+      pendingExpandWorkspaceRef.current = null;
+    }
+  }, [displayedWorkspaceId, activeWorkspaceId, pendingSettingsNavigation]);
 
   useEffect(() => {
     if (lastSavedExpansion.current === expandedWorkspaces) return;
@@ -927,14 +963,27 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                   : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/55 hover:text-[var(--text-primary)]';
               const handleSelectWorkspace = () => {
-                closeDrawer();
                 if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
                   if (activeView === 'settings' || activeView === 'patrols') {
-                    setActiveView('panes');
+                    closeDrawer();
+                    requestSettingsNavigation(() => {
+                      setActiveView('panes');
+                      if (!effectiveCollapsed) {
+                        ensureWorkspaceExpanded(ws.id);
+                      }
+                    });
+                  } else if (!effectiveCollapsed) {
+                    toggleWorkspaceExpanded(ws.id);
+                  } else {
+                    closeDrawer();
                   }
-                } else {
-                  void selectWorkspace(ws.id);
+                  return;
                 }
+                closeDrawer();
+                if (!effectiveCollapsed) {
+                  pendingExpandWorkspaceRef.current = ws.id;
+                }
+                void selectWorkspace(ws.id);
               };
 
               return (
@@ -943,7 +992,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                     data-testid={`workspace-row-${ws.id}`}
                     className={
                       !effectiveCollapsed && !isRenaming
-                        ? `sidebar-workspace-row group/ws relative flex min-h-[44px] items-center rounded-md px-2 transition-colors md:min-h-[30px] pointer-coarse:pr-1 md:pointer-coarse:min-h-[44px] ${expandedRowSurfaceClass}`
+                        ? `sidebar-workspace-row group/ws relative flex min-h-[44px] items-center rounded-md px-2 transition-colors duration-150 md:min-h-[30px] pointer-coarse:pr-1 md:pointer-coarse:min-h-[44px] ${expandedRowSurfaceClass}`
                         : 'flex items-stretch gap-0.5'
                     }
                   >
@@ -1027,10 +1076,22 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           type="button"
                           data-testid={`workspace-option-${ws.id}`}
                           aria-current={isSelected || undefined}
+                          aria-expanded={isExpanded}
+                          aria-controls={agentsId}
                           aria-label={workspaceLabel}
-                          title={tooltip}
+                          title={`${tooltip}\n${toggleLabel}`}
                           onClick={handleSelectWorkspace}
-                          className="flex min-w-0 max-w-full cursor-pointer items-center gap-2 py-1 text-left after:absolute after:inset-0 after:rounded-md after:content-[''] pointer-coarse:gap-1.5"
+                          onKeyDown={(e) => {
+                            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                            if (e.key === 'ArrowRight') {
+                              e.preventDefault();
+                              setWorkspaceExpanded(ws.id, true);
+                            } else if (e.key === 'ArrowLeft') {
+                              e.preventDefault();
+                              setWorkspaceExpanded(ws.id, false);
+                            }
+                          }}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-left after:absolute after:inset-0 after:rounded-md after:content-[''] pointer-coarse:gap-1.5"
                         >
                           <span
                             aria-hidden="true"
@@ -1040,7 +1101,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                             {getWorkspaceInitial(ws.name)}
                           </span>
                           <span
-                            className={`truncate text-xs leading-tight ${
+                            className={`min-w-0 flex-1 truncate text-xs leading-tight ${
                               isSelected ? 'font-semibold text-[var(--text-primary)]' : 'font-medium'
                             }`}
                           >
@@ -1048,32 +1109,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                           </span>
                         </button>
 
-                        <button
-                          type="button"
-                          data-testid={`workspace-toggle-${ws.id}`}
-                          aria-expanded={isExpanded}
-                          aria-controls={agentsId}
-                          aria-label={toggleLabel}
-                          title={toggleLabel}
-                          onClick={() => toggleWorkspaceExpanded(ws.id)}
-                          className="relative z-[1] ml-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[5px] transition-[color,background-color] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)] pointer-coarse:ml-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
-                        >
-                          <ChevronRight
-                            aria-hidden="true"
-                            strokeWidth={1.75}
-                            className={`size-3 transition-[transform,color] duration-150 ease-out ${
-                              isExpanded
-                                ? 'rotate-90 text-[var(--text-muted)] group-hover/ws:text-[var(--text-primary)]'
-                                : 'text-[var(--text-muted)]/75 group-hover/ws:text-[var(--text-primary)]'
-                            }`}
-                          />
-                        </button>
-
-                        <span aria-hidden="true" className="pointer-events-none flex-1" />
-
                         <span
                           data-workspace-meta=""
-                          className={`ml-1.5 flex min-w-5 shrink-0 items-center gap-1.5 transition-opacity duration-150 pointer-coarse:ml-0.5 pointer-coarse:min-w-0 pointer-coarse:gap-1 ${
+                          className={`pointer-events-none ml-1.5 flex min-w-5 shrink-0 items-center justify-end gap-1.5 transition-opacity duration-150 ease-out motion-reduce:transition-none pointer-coarse:ml-0.5 pointer-coarse:min-w-0 pointer-coarse:gap-1 ${
                             isMenuOpen
                               ? 'pointer-fine:opacity-0'
                               : 'pointer-fine:group-hover/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0'
@@ -1101,6 +1139,21 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                               {readyCount}
                             </span>
                           )}
+                          <span
+                            aria-hidden="true"
+                            data-workspace-chevron=""
+                            className="inline-flex size-4 shrink-0 items-center justify-center"
+                          >
+                            <ChevronRight
+                              aria-hidden="true"
+                              strokeWidth={1.75}
+                              className={`size-3 transition-[transform,color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                                isExpanded
+                                  ? 'rotate-90 text-[var(--text-muted)]'
+                                  : 'text-[var(--text-faint)]'
+                              }`}
+                            />
+                          </span>
                         </span>
 
                         <button
@@ -1121,7 +1174,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                               openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
                             }
                           }}
-                          className={`workspace-menu-trigger absolute right-1 top-1/2 z-[1] flex size-6 -translate-y-1/2 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-[opacity,background-color,color] hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)] pointer-coarse:static pointer-coarse:-mr-1 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] pointer-coarse:translate-y-0 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 ${
+                          className={`workspace-menu-trigger absolute right-1 top-1/2 z-[1] flex size-6 -translate-y-1/2 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-[opacity,background-color,color] duration-150 ease-out motion-reduce:transition-none hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)] pointer-coarse:static pointer-coarse:-mr-1 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] pointer-coarse:translate-y-0 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 ${
                             isMenuOpen
                               ? 'pointer-events-auto bg-[var(--bg-hover)]/75 text-[var(--text-primary)] opacity-100'
                               : 'pointer-events-none opacity-0 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
@@ -1138,12 +1191,25 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                       id={agentsId}
                       role="group"
                       aria-label={t('shell.workspaceAgents', workspaceParams)}
-                      hidden={!isExpanded}
-                      className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-1.5 space-y-0.5 border-l pl-2.5 transition-colors ${
-                        isSelected ? 'border-[var(--border-default)]' : 'border-[var(--border-subtle)]'
+                      aria-hidden={!isExpanded || undefined}
+                      inert={!isExpanded}
+                      data-expanded={isExpanded ? 'true' : 'false'}
+                      className={`grid transition-[grid-template-rows] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                        isExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
                       }`}
                     >
-                      {isExpanded && (agents.length > 0 ? agents.map((agent) => {
+                      <div className="min-h-0 overflow-hidden">
+                        <div
+                          data-workspace-spine=""
+                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-2.5 transition-[opacity,transform,border-color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                            isSelected ? 'border-[var(--border-default)]' : 'border-[var(--border-subtle)]'
+                          } ${
+                            isExpanded
+                              ? 'translate-y-0 opacity-100'
+                              : '-translate-y-1 opacity-0'
+                          }`}
+                        >
+                          {agents.length > 0 ? agents.map((agent) => {
                         const statusMeta = PANE_STATUS_META[agent.status];
                         const statusLabel = getPaneStatusLabel(agent.status, locale);
                         const duration =
@@ -1255,11 +1321,13 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
                             )}
                           </button>
                         );
-                      }) : (
-                        <p className="px-2 py-1.5 text-[0.6875rem] text-[var(--text-muted)]">
-                          {t('shell.noLiveAgents')}
-                        </p>
-                      ))}
+                        }) : (
+                          <p className="px-2 py-1.5 text-[0.6875rem] text-[var(--text-muted)]">
+                            {t('shell.noLiveAgents')}
+                          </p>
+                        )}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
