@@ -935,6 +935,12 @@ describe('terminal companion drawer', () => {
       expect(tab.className).not.toContain('min-w-0');
     }
 
+    // 1b. Header right action container reserves identical dual-button width across all 3 review tabs (0px wrap jump)
+    const headerActions = item('changes-close-btn').parentElement as HTMLElement;
+    expect(headerActions.className).toContain('justify-end');
+    expect(headerActions.className).toContain('min-w-[3.125rem]');
+    expect(headerActions.className).toContain('max-lg:min-w-[calc(88px+0.125rem)]');
+
     // 2. Diff sub-strip shares unified height class, clips left metadata cleanly, and coordinates max-lg 44px controls
     const diffContext = item('changes-diff-context');
     expect(diffContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
