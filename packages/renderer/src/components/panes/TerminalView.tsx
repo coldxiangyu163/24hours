@@ -511,6 +511,7 @@ export function TerminalView({
     const term = termRef.current;
     const container = containerRef.current;
     if (!term) return;
+    if (container?.closest('[inert], [hidden], [aria-hidden="true"]')) return;
 
     let prevViewportY: number | null = null;
     let prevBaseY = 0;

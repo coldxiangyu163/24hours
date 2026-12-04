@@ -291,10 +291,10 @@ export function TopBar({
   const modKey = isMac ? '⌘K' : 'Ctrl+K';
   const shiftModKey = isMac ? '⇧⌘' : 'Ctrl+Shift+';
   const activeDrawerEntry =
-    activeView === 'panes' &&
-    changesDrawerOpen &&
-    (companionDrawerTab === 'changes' || companionDrawerTab === 'files')
-      ? companionDrawerTab
+    activeView === 'panes' && changesDrawerOpen
+      ? companionDrawerTab === 'files'
+        ? 'files'
+        : 'changes'
       : null;
 
   const canSplitCompare =

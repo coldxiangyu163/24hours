@@ -16,6 +16,7 @@ import {
 } from '../src/components/panes/ChangesCompanionDrawer';
 import { GitDiffFileList } from '../src/components/panes/GitDiffFileList';
 import { COMPANION_AUTO_REFRESH_THROTTLE_MS } from '../src/components/panes/companionRefresh';
+import { COMPANION_SUBHEADER_STRIP_CLASS } from '../src/components/panes/WorkspaceCommitsPanel';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 vi.hoisted(() => {
@@ -47,7 +48,6 @@ const filesToggle = 'topbar-files-toggle';
 const changesToggle = 'topbar-changes-toggle';
 const drawer = 'changes-companion-drawer';
 const changesTab = 'changes-tab-working-tree';
-const filesTab = 'changes-tab-files';
 const commitsTab = 'changes-tab-commits';
 const gateTab = 'changes-tab-task-gate';
 const terminalId = `terminal-pane-${config.id}`;
@@ -211,7 +211,7 @@ describe('terminal companion drawer', () => {
     }));
   });
 
-  it('switches one narrow drawer between all four tabs and keeps the terminal mounted', async () => {
+  it('decouples pure Files mode from 3-tab Git Changes mode in a narrow drawer and keeps the terminal mounted', async () => {
     mockFilesList();
     useAppStore.setState({ activeView: 'board' });
     await renderApp(true);
@@ -223,18 +223,38 @@ describe('terminal companion drawer', () => {
     expect(item(filesToggle).classList).toContain('max-md:min-w-[44px]');
     expectPressed(false, false);
 
+    // Pure Files mode: zero cross-domain tablist, unified single-row context header, sr-only hint, focus on search filter
     await click(filesToggle);
     const panel = item(drawer);
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(stage.parentElement?.hasAttribute('inert')).toBe(true);
     expect(panel.parentElement).toBe(stage.parentElement?.parentElement);
+    expect(panel.getAttribute('data-drawer-mode')).toBe('files');
+    expect(panel.getAttribute('aria-label')).toBe('Workspace files drawer');
     expectPressed(false, true);
-    expect(item(filesTab).getAttribute('aria-selected')).toBe('true');
-    expect(item(filesTab).tabIndex).toBe(0);
-    expect(item(changesTab).tabIndex).toBe(-1);
+    expect(panel.querySelector('[role="tablist"]')).toBeNull();
+    expect(panel.querySelector('[data-testid^="changes-tab-"]')).toBeNull();
+    expect(item('workspace-files-context').contains(item('workspace-files-refresh'))).toBe(true);
+    expect(item('workspace-files-context').contains(item('changes-close-btn'))).toBe(true);
+    const filterInput = item<HTMLInputElement>('workspace-files-filter');
+    const hintId = filterInput.getAttribute('aria-describedby');
+    expect(hintId).toBeTruthy();
+    expect(document.getElementById(hintId!)?.classList.contains('sr-only')).toBe(true);
+    expect(document.activeElement).toBe(filterInput);
+
+    // Switch directly to 3-tab Git Changes review mode via TopBar Changes button
+    await click(changesToggle);
+    expect(panel.getAttribute('data-drawer-mode')).toBe('changes');
+    expect(panel.getAttribute('aria-label')).toBe('Changes and Merge Gate companion drawer');
+    expectPressed(true, false);
+    expect(item(changesTab).getAttribute('aria-selected')).toBe('true');
+    expect(item(changesTab).textContent).toBe('Diff');
+    expect(item(changesTab).tabIndex).toBe(0);
+    expect(item(commitsTab).tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(item(changesTab));
 
     const tabs = panel.querySelectorAll<HTMLElement>('[role="tablist"] [role="tab"]');
-    expect(Array.from(tabs, (tab) => tab.dataset.testid)).toEqual([changesTab, filesTab, commitsTab, gateTab]);
+    expect(Array.from(tabs, (tab) => tab.dataset.testid)).toEqual([changesTab, commitsTab, gateTab]);
     for (const tab of tabs) {
       const content = document.getElementById(tab.getAttribute('aria-controls')!);
       expect(content?.getAttribute('aria-labelledby')).toBe(tab.id);
@@ -242,38 +262,83 @@ describe('terminal companion drawer', () => {
       expect(content?.hidden).toBe(tab.getAttribute('aria-selected') !== 'true');
     }
 
-    item(filesTab).focus();
-    expect(await press(item(filesTab), 'ArrowRight')).toBe(true);
+    // Arrow/Home/End roving focus across the 3 Git tabs while TopBar Changes stays highlighted throughout
+    expect(await press(item(changesTab), 'ArrowRight')).toBe(true);
     expect(document.activeElement).toBe(item(commitsTab));
     expect(item(commitsTab).getAttribute('aria-selected')).toBe('true');
-    expectPressed(false, false);
+    expectPressed(true, false);
     expect(await press(item(commitsTab), 'ArrowRight')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
     expect(item(gateTab).getAttribute('aria-selected')).toBe('true');
-    expectPressed(false, false);
+    expectPressed(true, false);
     expect(await press(item(gateTab), 'Home')).toBe(true);
     expect(document.activeElement).toBe(item(changesTab));
     expectPressed(true, false);
     expect(await press(item(changesTab), 'ArrowLeft')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
-    expectPressed(false, false);
+    expectPressed(true, false);
     expect(await press(item(gateTab), 'End')).toBe(true);
     expect(document.activeElement).toBe(item(gateTab));
     expect(item(drawer)).toBe(panel);
     expect(item(terminalId)).toBe(terminal);
 
+    // Clicking active TopBar Changes button while on Merge Gate closes the drawer
     await click(changesToggle);
     expect(host.contains(panel)).toBe(false);
     expect(stage.parentElement?.hasAttribute('inert')).toBe(false);
     expect(item(terminalId)).toBe(terminal);
     expectPressed(false, false);
+
+    // Reopening Changes switches to Diff; clicking Files switches directly to pure Files; clicking Files again closes
     await click(changesToggle);
     expect(item(changesTab).getAttribute('aria-selected')).toBe('true');
+    expectPressed(true, false);
     await click(filesToggle);
+    expect(item(drawer).getAttribute('data-drawer-mode')).toBe('files');
     expectPressed(false, true);
     await click(filesToggle);
     expectPressed(false, false);
     expect(host.querySelector(`[data-testid="${drawer}"]`)).toBeNull();
+  });
+
+  it('opens a diff file seamlessly from Diff mode into pure Files viewer mode', async () => {
+    mockFilesList();
+    vi.mocked(apiClient.getWorkspaceGitChanges).mockResolvedValueOnce({
+      ...worktreeChanges,
+      files: [{
+        ...worktreeChanges.files[0]!,
+        status: 'untracked',
+        previewTruncated: true,
+        previewTruncatedReason: 'line_limit',
+        previewLines: 1,
+        totalLines: 500,
+      }],
+    });
+    const readFile = vi.spyOn(apiClient, 'readWorkspaceFileContent').mockResolvedValueOnce({
+      workspaceId: workspaceA.id,
+      paneId: config.id,
+      rootPath: runtime.worktreePath!,
+      path: 'feature.txt',
+      content: 'line from the old worktree\n',
+      sizeBytes: 27,
+      modifiedAt: timestamp,
+      truncated: false,
+      isBinary: false,
+      generatedAt: timestamp,
+    });
+
+    await renderApp(true);
+    await click(changesToggle);
+    expect(item(drawer).getAttribute('data-drawer-mode')).toBe('changes');
+    expectPressed(true, false);
+
+    await click('untracked-open-file-viewer');
+    expect(item(drawer).getAttribute('data-drawer-mode')).toBe('files');
+    expect(item(drawer).querySelector('[role="tablist"]')).toBeNull();
+    expectPressed(false, true);
+    expect(readFile).toHaveBeenCalledWith(workspaceA.id, expect.objectContaining({ path: 'feature.txt', paneId: config.id }));
+    expect(item('workspace-file-current-name').textContent).toBe('feature.txt');
+    expect(document.activeElement).toBe(item('workspace-file-back'));
   });
 
   it('passes the resolved pane and resets Files when the worktree changes or its pane disappears', async () => {
@@ -421,8 +486,8 @@ describe('terminal companion drawer', () => {
   });
 
   it.each([
-    { locale: 'en', query: '文件树', platform: 'Linux x86_64', key: 'Ctrl+Shift+E', title: 'Toggle Files Drawer', label: 'Toggle Files drawer', files: 'Files' },
-    { locale: 'zh-CN', query: 'explorer', platform: 'MacIntel', key: '⇧⌘E', title: '展开 / 收起文件伴读栏', label: '展开 / 收起文件伴读栏', files: '文件' },
+    { locale: 'en', query: '文件树', platform: 'Linux x86_64', key: 'Ctrl+Shift+E', title: 'Toggle Files Drawer', label: 'Toggle Files drawer', files: 'Files', drawerAria: 'Workspace files drawer' },
+    { locale: 'zh-CN', query: 'explorer', platform: 'MacIntel', key: '⇧⌘E', title: '展开 / 收起文件伴读栏', label: '展开 / 收起文件伴读栏', files: '文件', drawerAria: '工作区文件栏' },
   ] as const)('opens Files from the real command palette and describes the shortcut in $locale', async (copy) => {
     mockFilesList();
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue(copy.platform);
@@ -444,7 +509,10 @@ describe('terminal companion drawer', () => {
     expectPressed(false, true);
     expect(item(filesToggle).getAttribute('aria-label')).toBe(copy.files);
     expect(item(filesToggle).getAttribute('title')).toContain(copy.key);
-    expect(item(filesTab).textContent).toBe(copy.files);
+    expect(item(drawer).getAttribute('data-drawer-mode')).toBe('files');
+    expect(item(drawer).getAttribute('aria-label')).toBe(copy.drawerAria);
+    expect(item(drawer).querySelector('[role="tablist"]')).toBeNull();
+    expect(item('workspace-files-context')).toBeTruthy();
 
     await click('command-palette-trigger');
     await click('command-item-action-shortcuts-about');
@@ -454,8 +522,8 @@ describe('terminal companion drawer', () => {
   });
 
   it.each([
-    { locale: 'en', query: '提交记录', title: 'Open Git Commits', tabLabel: 'Commits' },
-    { locale: 'zh-CN', query: 'commits', title: '查看提交记录', tabLabel: '提交' },
+    { locale: 'en', query: '提交记录', title: 'Open Git Commits', tabLabel: 'Commits', diffLabel: 'Diff' },
+    { locale: 'zh-CN', query: 'commits', title: '查看提交记录', tabLabel: '提交', diffLabel: '差异' },
   ] as const)('opens Git Commits directly from the command palette in $locale', async (copy) => {
     useAppStore.setState({ locale: copy.locale, activeView: 'board' });
     await renderApp();
@@ -475,9 +543,10 @@ describe('terminal companion drawer', () => {
       changesDrawerOpen: true,
       companionDrawerTab: 'commits',
     });
+    expect(item(changesTab).textContent).toBe(copy.diffLabel);
     expect(item(commitsTab).getAttribute('aria-selected')).toBe('true');
     expect(item(commitsTab).textContent).toBe(copy.tabLabel);
-    expectPressed(false, false);
+    expectPressed(true, false);
   });
 
   it('persists clamped drawer width via left-edge drag resize, switches to overlay below 1280px, and removes max-h-72 from diff hunks', async () => {
@@ -846,5 +915,86 @@ describe('terminal companion drawer', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('wraps narrow/large-font review tabs cleanly, prevents diff/commits sub-strip collisions, and preserves quiet sub-strip in empty Merge Gate', async () => {
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockResolvedValue(worktreeChanges);
+
+    await renderApp(true);
+    await click(changesToggle);
+
+    // 1. Segmented tablist allows wrapping and each tab stays shrink-0 max-w-full (no text spill across hitboxes)
+    const tablist = host.querySelector<HTMLElement>('[data-testid="changes-drawer-header"] [role="tablist"]');
+    expect(tablist).not.toBeNull();
+    expect(tablist!.className).toContain('flex-wrap');
+    const tabs = Array.from(tablist!.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabs).toHaveLength(3);
+    for (const tab of tabs) {
+      expect(tab.className).toContain('shrink-0');
+      expect(tab.className).toContain('max-w-full');
+      expect(tab.className).not.toContain('min-w-0');
+    }
+
+    // 1b. Header right action container reserves identical dual-button width across all 3 review tabs (0px wrap jump)
+    const headerActions = item('changes-close-btn').parentElement as HTMLElement;
+    expect(headerActions.className).toContain('justify-end');
+    expect(headerActions.className).toContain('min-w-[3.125rem]');
+    expect(headerActions.className).toContain('max-lg:min-w-[calc(88px+0.125rem)]');
+
+    // 2. Diff sub-strip shares unified height class, clips left metadata cleanly, and coordinates max-lg 44px controls
+    const diffContext = item('changes-diff-context');
+    expect(diffContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(diffContext.className).toContain('max-lg:min-h-[55px]');
+    expect(diffContext.className).not.toContain('flex-wrap');
+    const diffLeft = diffContext.firstElementChild as HTMLElement;
+    expect(diffLeft.className).toContain('overflow-hidden');
+    expect(diffLeft.className).toContain('min-w-0');
+    expect(diffLeft.className).toContain('flex-1');
+    expect(item('changes-wrap-toggle').className).toContain('max-lg:min-h-[44px]');
+    expect(item('changes-expand-all-toggle').className).toContain('max-lg:min-h-[44px]');
+
+    // 3. Commits sub-strip shares the exact same unified height class without premature min-w-[9.5rem] wrap
+    await click(commitsTab);
+    const commitsContext = item('workspace-commits-context');
+    expect(commitsContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(commitsContext.className).not.toContain('flex-wrap');
+    const commitsLeft = commitsContext.firstElementChild as HTMLElement;
+    expect(commitsLeft.className).toContain('overflow-hidden');
+    expect(commitsLeft.className).toContain('min-w-0');
+    expect(commitsLeft.className).not.toContain('min-w-[9.5rem]');
+    expect(item('commits-scope-head').className).toContain('max-lg:min-h-[44px]');
+    expect(item('commits-scope-default').className).toContain('max-lg:min-h-[44px]');
+
+    // 4. Empty Merge Gate still renders a matching-height quiet context sub-strip with default branch + focused pane
+    await click(gateTab);
+    const emptyGateContext = item('changes-gate-context');
+    expect(emptyGateContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(emptyGateContext.textContent).toContain(workspaceA.defaultBranch);
+    expect(emptyGateContext.textContent).toContain(config.name);
+    expect(host.querySelector('[data-testid="companion-gate-task-select"]')).toBeNull();
+
+    // 5. Populated Merge Gate keeps the same unified sub-strip and coordinates select height on max-lg
+    const openTask: Task = {
+      id: 'task-gate-1',
+      workspaceId: workspaceA.id,
+      seq: 76,
+      title: 'Align companion drawer sub-strips',
+      description: '',
+      status: 'inbox',
+      priority: 'high',
+      source: 'manual',
+      labels: [],
+      archived: false,
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await act(async () => {
+      useAppStore.setState({ tasks: [openTask] });
+    });
+    const activeGateContext = item('changes-gate-context');
+    expect(activeGateContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(item('companion-gate-task-select').className).toContain('max-lg:h-[44px]');
   });
 });
