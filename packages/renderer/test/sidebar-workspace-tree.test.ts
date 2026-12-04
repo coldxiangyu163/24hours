@@ -51,7 +51,15 @@ function click(id: string) {
 const expansionKey = '24hours:sidebarExpandedWorkspaces';
 
 function expanded(workspaceId: string) {
-  return item(`workspace-toggle-${workspaceId}`).getAttribute('aria-expanded');
+  return item(`workspace-option-${workspaceId}`).getAttribute('aria-expanded');
+}
+
+function pressKey(id: string, key: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  act(() => {
+    item(id).dispatchEvent(event);
+  });
+  return event;
 }
 
 const alpha = workspace('alpha', 'Alpha');
@@ -119,15 +127,20 @@ describe('sidebar workspace tree', () => {
   it('keeps explicit expansion and collapse across selection changes and remounts after invalid storage', () => {
     localStorage.setItem(expansionKey, '{invalid');
     render();
+    expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
     expect(expanded('alpha')).toBe('true');
     expect(expanded('beta')).toBe('false');
-    expect(document.getElementById('workspace-agents-beta')?.hidden).toBe(true);
+    const betaGroup = document.getElementById('workspace-agents-beta')!;
+    expect(betaGroup.hasAttribute('inert')).toBe(true);
+    expect(betaGroup.getAttribute('aria-hidden')).toBe('true');
+    expect(betaGroup.classList.contains('grid-rows-[0fr]')).toBe(true);
     // Worktree flag lives only in tooltip; expanded workspace row omits persistent `wt` badge
     expect(item('workspace-option-alpha').textContent).not.toContain('wt');
     expect(item('workspace-option-alpha').title).toContain('· worktree');
 
-    click('workspace-toggle-alpha');
-    click('workspace-toggle-beta');
+    // Whole-row click collapses currently selected Alpha; ArrowRight expands unselected Beta in place
+    click('workspace-option-alpha');
+    pressKey('workspace-option-beta', 'ArrowRight');
     act(() => useAppStore.setState({ activeWorkspaceId: gamma.id, activeWorkspace: gamma }));
     expect(expanded('alpha')).toBe('false');
     expect(expanded('beta')).toBe('true');
@@ -145,18 +158,28 @@ describe('sidebar workspace tree', () => {
   it('persists batched toggles across workspaces and applies repeated toggles in order', () => {
     render();
     act(() => {
-      item('workspace-toggle-alpha').click();
-      item('workspace-toggle-beta').click();
-      item('workspace-toggle-beta').click();
+      item('workspace-option-alpha').click();
+      item('workspace-option-beta').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      item('workspace-option-beta').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
     });
     expect(expanded('alpha')).toBe('false');
     expect(expanded('beta')).toBe('false');
     expect(JSON.parse(localStorage.getItem(expansionKey)!)).toEqual({ alpha: false, beta: false });
   });
 
-  it('expands background agents without switching or dismissing, then jumps to the clicked pane', () => {
+  it('expands background agents via ArrowRight and toggles active row without dismissing mobile drawer, then jumps to the clicked pane', () => {
     render(true);
-    click('workspace-toggle-beta');
+    // Clicking already-selected Alpha in panes view toggles in place without closing mobile drawer
+    click('workspace-option-alpha');
+    expect(expanded('alpha')).toBe('false');
+    expect(selectWorkspace).not.toHaveBeenCalled();
+    expect(onCloseMobile).not.toHaveBeenCalled();
+    click('workspace-option-alpha');
+    expect(expanded('alpha')).toBe('true');
+    expect(onCloseMobile).not.toHaveBeenCalled();
+
+    // ArrowRight expands unselected Beta without switching or closing drawer
+    pressKey('workspace-option-beta', 'ArrowRight');
     expect(expanded('beta')).toBe('true');
     expect(item('workspace-option-alpha').getAttribute('aria-current')).toBe('true');
     expect(selectWorkspace).not.toHaveBeenCalled();
@@ -164,6 +187,8 @@ describe('sidebar workspace tree', () => {
 
     const group = document.getElementById('workspace-agents-beta');
     expect(group?.getAttribute('aria-label')).toBe('Agents in Beta');
+    expect(group?.hasAttribute('inert')).toBe(false);
+    expect(group?.getAttribute('aria-hidden')).toBeNull();
     expect(group?.contains(item('live-agent-beta-dev'))).toBe(true);
     click('live-agent-beta-dev');
     expect(onCloseMobile).toHaveBeenCalledOnce();
@@ -225,7 +250,7 @@ describe('sidebar workspace tree', () => {
     emit('created', external);
     expect(item('workspace-option-delta').getAttribute('aria-label')).toContain('External workspace');
     expect(item('workspace-option-alpha').getAttribute('aria-current')).toBe('true');
-    click('workspace-toggle-delta');
+    pressKey('workspace-option-delta', 'ArrowRight');
     expect(item('live-agent-delta-dev').textContent).toContain('Dev');
 
     const renamed = { ...external, name: 'Renamed external', panes: [
@@ -260,7 +285,7 @@ describe('sidebar workspace tree', () => {
         state: { ...betaRuntime, status: 'working' }, ts: beta.updatedAt,
       });
     });
-    click('workspace-toggle-beta');
+    pressKey('workspace-option-beta', 'ArrowRight');
 
     await act(async () => {
       list.resolve({
@@ -686,8 +711,8 @@ describe('sidebar workspace tree', () => {
 
     const rowA = item('workspace-row-alpha');
     const optionA = item('workspace-option-alpha');
-    const toggleA = item('workspace-toggle-alpha');
     const menuA = item('sidebar-workspace-menu-trigger-alpha');
+    expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
     expect(rowA.classList.contains('sidebar-workspace-row')).toBe(true);
     expect(rowA.classList.contains('group/ws')).toBe(true);
     expect(rowA.classList.contains('px-2')).toBe(true);
@@ -696,13 +721,16 @@ describe('sidebar workspace tree', () => {
     expect(rowA.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
     expect(rowA.classList.contains('pointer-coarse:pr-1')).toBe(true);
     expect(rowA.contains(optionA)).toBe(true);
-    expect(rowA.contains(toggleA)).toBe(true);
     expect(rowA.contains(menuA)).toBe(true);
 
-    // Permanent frameless monogram sits inside workspace-option (never vanishes on hover, zero border/inset shadow), with full-row ::after stretch
+    // Unified whole-row disclosure button carries aria-expanded/aria-controls, frameless monogram, and full-row ::after stretch
     expect(optionA.classList.contains('relative')).toBe(false);
+    expect(optionA.classList.contains('flex-1')).toBe(true);
+    expect(optionA.classList.contains('min-w-0')).toBe(true);
     expect(optionA.className).toContain("after:absolute after:inset-0 after:rounded-md after:content-['']");
     expect(optionA.classList.contains('pointer-coarse:gap-1.5')).toBe(true);
+    expect(optionA.getAttribute('aria-expanded')).toBe('true');
+    expect(optionA.getAttribute('aria-controls')).toBe('workspace-agents-alpha');
     const monogramA = optionA.querySelector<HTMLElement>('[data-workspace-monogram]')!;
     expect(monogramA).not.toBeNull();
     expect(monogramA.textContent).toBe('A');
@@ -713,25 +741,35 @@ describe('sidebar workspace tree', () => {
     expect(monogramA.className).not.toContain('group-hover/ws:opacity-0');
     expect(optionA.textContent).toContain('Alpha');
 
-    // Inline whisper disclosure chevron sits directly after workspace-option with physical 44px touch targets
-    expect(optionA.nextElementSibling).toBe(toggleA);
-    expect(toggleA.getAttribute('aria-expanded')).toBe('true');
-    expect(toggleA.getAttribute('aria-controls')).toBe('workspace-agents-alpha');
-    expect(toggleA.querySelector('svg')?.getAttribute('class')).toContain('rotate-90');
-    expect(toggleA.classList.contains('pointer-coarse:min-h-[44px]')).toBe(true);
-    expect(toggleA.classList.contains('pointer-coarse:min-w-[44px]')).toBe(true);
-    expect(toggleA.classList.contains('pointer-coarse:min-h-11')).toBe(false);
-    expect(toggleA.classList.contains('pointer-coarse:min-w-11')).toBe(false);
-    expect(toggleA.classList.contains('pointer-coarse:ml-0')).toBe(true);
+    // Rightmost fixed-column decorative chevron sits as last slot inside data-workspace-meta and rotates 90deg on expand
+    const metaA = rowA.querySelector<HTMLElement>('[data-workspace-meta]')!;
+    const chevronSlotA = metaA.querySelector<HTMLElement>('[data-workspace-chevron]')!;
+    expect(chevronSlotA).not.toBeNull();
+    expect(metaA.lastElementChild).toBe(chevronSlotA);
+    expect(chevronSlotA.getAttribute('aria-hidden')).toBe('true');
+    expect(chevronSlotA.classList.contains('size-4')).toBe(true);
+    expect(chevronSlotA.classList.contains('shrink-0')).toBe(true);
+    const chevronSvgA = chevronSlotA.querySelector('svg')!;
+    expect(chevronSvgA.getAttribute('class')).toContain('transition-[rotate,transform,color]');
+    expect(chevronSvgA.getAttribute('class')).toContain('rotate-90');
+    expect(chevronSvgA.getAttribute('class')).toContain('duration-[180ms]');
+    expect(chevronSvgA.getAttribute('class')).toContain('ease-[cubic-bezier(0.16,1,0.3,1)]');
+    expect(chevronSvgA.getAttribute('class')).toContain('motion-reduce:transition-none');
 
-    const toggleB = item('workspace-toggle-beta');
-    expect(toggleB.getAttribute('aria-expanded')).toBe('false');
-    expect(toggleB.querySelector('svg')?.getAttribute('class')).not.toContain('rotate-90');
+    const optionB = item('workspace-option-beta');
+    expect(optionB.getAttribute('aria-expanded')).toBe('false');
+    expect(optionB.getAttribute('aria-controls')).toBe('workspace-agents-beta');
+    const metaB = item('workspace-row-beta').querySelector<HTMLElement>('[data-workspace-meta]')!;
+    const chevronSvgB = metaB.querySelector<HTMLElement>('[data-workspace-chevron] svg')!;
+    expect(chevronSvgB.getAttribute('class')).toContain('transition-[rotate,transform,color]');
+    expect(chevronSvgB.getAttribute('class')).toContain('rotate-0');
+    expect(chevronSvgB.getAttribute('class')).not.toContain('rotate-90');
     expect(item('workspace-row-beta').className).toContain('hover:bg-[var(--bg-elevated)]/55');
 
-    // Right metadata reserves min-w-5 on fine pointers (0px on coarse), and gates fade-out strictly via pointer-fine:
-    const metaB = item('workspace-row-beta').querySelector<HTMLElement>('[data-workspace-meta]')!;
+    // Right metadata + chevron reserve min-w-5 on fine pointers (0px on coarse), and gate fade-out strictly via pointer-fine:
     expect(metaB).not.toBeNull();
+    expect(metaB.classList.contains('pointer-events-none')).toBe(true);
+    expect(metaB.classList.contains('justify-end')).toBe(true);
     expect(metaB.classList.contains('min-w-5')).toBe(true);
     expect(metaB.classList.contains('pointer-coarse:min-w-0')).toBe(true);
     expect(metaB.classList.contains('pointer-coarse:ml-0.5')).toBe(true);
@@ -747,14 +785,14 @@ describe('sidebar workspace tree', () => {
     expect(readyB.className).not.toContain('border');
     expect(readyB.className).not.toContain('shadow-[');
 
-    // Open menu also gates metadata fade-out strictly to fine pointers (stays visible on coarse pointers)
+    // Open menu also gates metadata + chevron fade-out strictly to fine pointers (stays visible on coarse pointers)
     click('sidebar-workspace-menu-trigger-beta');
     expect(metaB.classList.contains('pointer-fine:opacity-0')).toBe(true);
     expect(metaB.classList.contains('opacity-0')).toBe(false);
     click('sidebar-workspace-menu-trigger-beta');
 
-    // Empty workspace (panes: [], readyCount: 0) still reserves right-slot min-w-5 on fine pointers so chevron stays disjoint from ⋯
-    const emptyWs = { ...workspace('empty-ws', 'very-long-empty-workspace-name'), panes: [] };
+    // Empty workspace (panes: [], readyCount: 0) still aligns rightmost chevron inside min-w-5 slot cleanly
+    const emptyWs = { ...workspace('empty-ws', 'very-long-empty-workspace-name-for-ellipsis-alignment-verification'), panes: [] };
     act(() => {
       useAppStore.setState((s) => ({ workspaces: [...s.workspaces, emptyWs] }));
     });
@@ -762,10 +800,11 @@ describe('sidebar workspace tree', () => {
     expect(emptyMeta).not.toBeNull();
     expect(emptyMeta.classList.contains('min-w-5')).toBe(true);
     expect(emptyMeta.classList.contains('pointer-coarse:min-w-0')).toBe(true);
+    expect(emptyMeta.lastElementChild?.hasAttribute('data-workspace-chevron')).toBe(true);
 
-    // Toggling Beta background workspace neither selects Beta nor closes mobile drawer
-    click('workspace-toggle-beta');
-    expect(toggleB.getAttribute('aria-expanded')).toBe('true');
+    // Expanding Beta via ArrowRight neither selects Beta nor closes mobile drawer
+    pressKey('workspace-option-beta', 'ArrowRight');
+    expect(optionB.getAttribute('aria-expanded')).toBe('true');
     expect(selectWorkspace).not.toHaveBeenCalled();
     expect(onCloseMobile).not.toHaveBeenCalled();
 
@@ -787,24 +826,48 @@ describe('sidebar workspace tree', () => {
     expect(taskChip.className).not.toContain('shadow-[');
     expect(taskChip.className).not.toContain('bg-');
 
-    // Font-scale-invariant mathematical tree spine and selected vs unselected border tint
+    // CSS Grid accordion + font-scale-invariant mathematical tree spine and selected vs unselected border tint
     const agentsA = document.getElementById('workspace-agents-alpha')!;
     const agentsB = document.getElementById('workspace-agents-beta')!;
-    expect(agentsA.className).toContain('ml-[calc(0.5rem+8.5px)]');
-    expect(agentsA.className).toContain('border-[var(--border-default)]');
-    expect(agentsB.className).toContain('border-[var(--border-subtle)]');
+    const spineA = agentsA.querySelector<HTMLElement>('[data-workspace-spine]')!;
+    const spineB = agentsB.querySelector<HTMLElement>('[data-workspace-spine]')!;
+    expect(agentsA.classList.contains('grid')).toBe(true);
+    expect(agentsA.classList.contains('grid-rows-[1fr]')).toBe(true);
+    expect(agentsA.className).toContain('duration-[180ms]');
+    expect(agentsA.className).toContain('ease-[cubic-bezier(0.16,1,0.3,1)]');
+    expect(agentsA.className).toContain('motion-reduce:transition-none');
+    expect(agentsA.hasAttribute('inert')).toBe(false);
+    expect(agentsA.getAttribute('aria-hidden')).toBeNull();
+    expect(spineA.className).toContain('ml-[calc(0.5rem+8.5px)]');
+    expect(spineA.className).toContain('transition-[opacity,translate,transform,border-color]');
+    expect(spineA.className).toContain('duration-[180ms]');
+    expect(spineA.className).toContain('ease-[cubic-bezier(0.16,1,0.3,1)]');
+    expect(spineA.className).toContain('motion-reduce:transition-none');
+    expect(spineA.className).toContain('translate-y-0');
+    expect(spineA.className).toContain('border-[var(--border-default)]');
+    expect(spineB.className).toContain('border-[var(--border-subtle)]');
 
-    // Collapsing Alpha hides tree and restores clean elevated surface onto Alpha row
-    click('workspace-toggle-alpha');
-    expect(agentsA.hidden).toBe(true);
+    // Whole-row click on Alpha collapses accordion with inert + aria-hidden and restores clean elevated surface onto Alpha row
+    click('workspace-option-alpha');
+    expect(optionA.getAttribute('aria-expanded')).toBe('false');
+    expect(chevronSvgA.getAttribute('class')).toContain('rotate-0');
+    expect(chevronSvgA.getAttribute('class')).not.toContain('rotate-90');
+    expect(agentsA.classList.contains('grid-rows-[0fr]')).toBe(true);
+    expect(agentsA.hasAttribute('inert')).toBe(true);
+    expect(agentsA.getAttribute('aria-hidden')).toBe('true');
+    expect(spineA.classList.contains('-translate-y-1')).toBe(true);
+    expect(spineA.classList.contains('opacity-0')).toBe(true);
     expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
     expect(rowA.className).not.toContain('shadow-[');
+    expect(onCloseMobile).not.toHaveBeenCalled();
 
-    // Collapsed desktop rail removes workspace-toggle-* and preserves aligned h-11 md:h-8 rhythm & 15px Plus
+    // Collapsed desktop rail removes aria-expanded / sub-tree and preserves aligned h-11 md:h-8 rhythm & 15px Plus
     render(false);
     act(() => useAppStore.setState({ railCollapsed: true }));
     expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
     const collapsedOptA = item('workspace-option-alpha');
+    expect(collapsedOptA.getAttribute('aria-expanded')).toBeNull();
+    expect(collapsedOptA.getAttribute('aria-controls')).toBeNull();
     expect(collapsedOptA.classList.contains('h-11')).toBe(true);
     expect(collapsedOptA.classList.contains('md:h-8')).toBe(true);
     expect(collapsedOptA.className).not.toContain('shadow-[');
@@ -821,6 +884,129 @@ describe('sidebar workspace tree', () => {
     expect(css).toContain(".sidebar-workspace-row:has(> [data-testid^='workspace-option-'][aria-current='true']:not(:focus-visible))");
     expect(css).toContain('[data-workspace-monogram]');
     expect(css).toContain("[data-testid^='workspace-ready-']");
+  });
+
+  it('handles unified whole-row click across views, respects dirty-draft cancellation, supports ArrowLeft/ArrowRight, and traps Tab out of inert collapsed items across platforms', async () => {
+    // 1. Selected workspace in board view toggles expand <-> collapse in place without closing mobile drawer
+    useAppStore.setState({ activeView: 'board' });
+    render(true);
+    expect(expanded('alpha')).toBe('true');
+    click('workspace-option-alpha');
+    expect(expanded('alpha')).toBe('false');
+    expect(onCloseMobile).not.toHaveBeenCalled();
+
+    // 2. Selected workspace in patrols view switches back to panes, closes drawer, and ensures expanded even when previously collapsed
+    act(() => useAppStore.setState({ activeView: 'patrols' }));
+    click('workspace-option-alpha');
+    expect(useAppStore.getState().activeView).toBe('panes');
+    expect(expanded('alpha')).toBe('true');
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+
+    // 3. Selected workspace in dirty settings: cancelling dirty-draft guard keeps settings & collapsed; confirming switches to panes & expands
+    click('workspace-option-alpha'); // collapse alpha
+    expect(expanded('alpha')).toBe('false');
+    act(() => useAppStore.setState({ activeView: 'settings', settingsGuardrailsDirty: true }));
+    click('workspace-option-alpha');
+    expect(useAppStore.getState().activeView).toBe('settings');
+    expect(useAppStore.getState().pendingSettingsNavigation).not.toBeNull();
+    expect(expanded('alpha')).toBe('false');
+
+    act(() => useAppStore.getState().cancelPendingSettingsNavigation());
+    expect(useAppStore.getState().activeView).toBe('settings');
+    expect(expanded('alpha')).toBe('false');
+
+    click('workspace-option-alpha');
+    act(() => useAppStore.getState().confirmPendingSettingsNavigation());
+    expect(useAppStore.getState().activeView).toBe('panes');
+    expect(expanded('alpha')).toBe('true');
+
+    // 4. Unselected workspace click under dirty settings: cancelling MUST NOT expand target; real switch expands previously collapsed target
+    const realSelect = originalState.selectWorkspace;
+    let resolveSnap: (() => void) | null = null;
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockImplementation(
+      (id) => new Promise((resolve) => {
+        resolveSnap = () => resolve({
+          workspace: id === beta.id ? beta : alpha,
+          panes: [],
+          tasks: [],
+          handoffs: [],
+          patrols: [],
+          alerts: [],
+        });
+      }),
+    );
+    // Explicitly record beta as collapsed override first
+    pressKey('workspace-option-beta', 'ArrowRight');
+    pressKey('workspace-option-beta', 'ArrowLeft');
+    expect(expanded('beta')).toBe('false');
+
+    act(() => useAppStore.setState({
+      selectWorkspace: realSelect,
+      activeView: 'settings',
+      settingsGuardrailsDirty: true,
+    }));
+    click('workspace-option-beta');
+    expect(useAppStore.getState().pendingSettingsNavigation).not.toBeNull();
+    expect(useAppStore.getState().activeWorkspaceId).toBe(alpha.id);
+    expect(expanded('beta')).toBe('false');
+
+    // Cancel dirty draft -> beta MUST stay collapsed
+    act(() => useAppStore.getState().cancelPendingSettingsNavigation());
+    expect(useAppStore.getState().activeWorkspaceId).toBe(alpha.id);
+    expect(expanded('beta')).toBe('false');
+
+    // Click beta again & confirm dirty draft -> still not expanded until real snapshot commits, then expands!
+    click('workspace-option-beta');
+    act(() => useAppStore.getState().confirmPendingSettingsNavigation());
+    expect(useAppStore.getState().activeWorkspaceId).toBe(beta.id);
+    expect(expanded('beta')).toBe('false');
+
+    await act(async () => {
+      resolveSnap?.();
+      await Promise.resolve();
+    });
+    expect(useAppStore.getState().activeWorkspace?.id).toBe(beta.id);
+    expect(expanded('beta')).toBe('true');
+
+    // 5. Keyboard ArrowLeft/ArrowRight ignore modified shortcuts
+    const altLeft = pressKey('workspace-option-beta', 'ArrowLeft', { altKey: true });
+    expect(altLeft.defaultPrevented).toBe(false);
+    expect(expanded('beta')).toBe('true');
+    const plainLeft = pressKey('workspace-option-beta', 'ArrowLeft');
+    expect(plainLeft.defaultPrevented).toBe(true);
+    expect(expanded('beta')).toBe('false');
+
+    // 6. Inert collapsed agents are skipped by mobile drawer Tab focus trap
+    const betaAgents = document.getElementById('workspace-agents-beta')!;
+    expect(betaAgents.hasAttribute('inert')).toBe(true);
+    expect(betaAgents.getAttribute('aria-hidden')).toBe('true');
+    const aside = host.querySelector('aside')!;
+    const betaOption = item('workspace-option-beta');
+    act(() => betaOption.focus());
+    // Pressing Shift+Tab / Tab inside open drawer must never land inside inert betaAgents
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => aside.dispatchEvent(tabEvent));
+    expect(betaAgents.contains(document.activeElement)).toBe(false);
+
+    // 7. Three-platform parity (linux/darwin/win32) + zh-CN & uiFontSize=18 keeps identical 4-column structure
+    for (const navPlatform of ['Linux x86_64', 'MacIntel', 'Win32']) {
+      const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(navPlatform);
+      try {
+        act(() => useAppStore.setState({ locale: 'zh-CN', uiFontSize: 18 }));
+        render();
+        const row = item('workspace-row-beta');
+        const opt = item('workspace-option-beta');
+        const meta = row.querySelector<HTMLElement>('[data-workspace-meta]')!;
+        expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
+        expect(opt.title).toContain('展开 Beta 的 Agent');
+        expect(opt.querySelector('[data-workspace-monogram]')).not.toBeNull();
+        expect(meta.lastElementChild?.hasAttribute('data-workspace-chevron')).toBe(true);
+        expect(document.getElementById('workspace-agents-beta')?.querySelector('[data-workspace-spine]')?.className)
+          .toContain('ml-[calc(0.5rem+8.5px)]');
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 
   it('aligns Workspaces header actions to the same right plumb line as sidebar-collapse-button and left brand to 16px plumb line', () => {
