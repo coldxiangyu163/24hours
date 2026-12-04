@@ -25,8 +25,8 @@
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
   --shadow-control: 0 1px 2px 0 rgb(0 0 0 / 0.06), inset 0 0 0 1px var(--border-default);
-  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.04);
-  --shadow-card-hover: 0 4px 12px -4px rgb(0 0 0 / 0.10), 0 1px 2px 0 rgb(0 0 0 / 0.04);
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.045), 0 1px 1px -1px rgb(0 0 0 / 0.03);
+  --shadow-card-hover: 0 6px 16px -6px rgb(0 0 0 / 0.11), 0 2px 4px -1px rgb(0 0 0 / 0.045);
   --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.18), 0 1px 2px 0 rgb(0 0 0 / 0.14);
 }
 
@@ -41,8 +41,8 @@
   --border-default: color-mix(in srgb, var(--text-primary) 13%, transparent);
   --border-strong: color-mix(in srgb, var(--text-primary) 23%, transparent);
   --shadow-control: inset 0 1px 0 0 rgb(255 255 255 / 0.07), inset 0 0 0 1px var(--border-default), 0 1px 2px 0 rgb(0 0 0 / 0.28);
-  --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.04);
-  --shadow-card-hover: inset 0 1px 0 0 rgb(255 255 255 / 0.07), 0 6px 16px -6px rgb(0 0 0 / 0.42);
+  --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.055), 0 1px 2px 0 rgb(0 0 0 / 0.22);
+  --shadow-card-hover: inset 0 1px 0 0 rgb(255 255 255 / 0.085), 0 8px 20px -8px rgb(0 0 0 / 0.48), 0 2px 4px -1px rgb(0 0 0 / 0.24);
   --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.16), 0 1px 2px 0 rgb(0 0 0 / 0.35);
 }
 

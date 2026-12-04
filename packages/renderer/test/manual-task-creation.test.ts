@@ -830,12 +830,15 @@ describe('BoardView quick create', () => {
 
   it('shows non-overlapping flex inline & narrow quick-create hints without focus/blur layout shift, uses high-contrast focus borders, and filters board lanes & Done section by assignee and source', async () => {
     const group = () => byId('board-quick-create-group');
+    const column = () => byId('board-quick-create-column');
     const box = () => byId('board-quick-create-box');
     const hint = () => container.querySelector('[data-testid="board-quick-create-hint"]');
     const narrowHint = () => container.querySelector('[data-testid="board-quick-create-hint-narrow"]');
     const attach = () => byId('board-quick-create-attach');
 
     const initialGroupClassName = group().className;
+    expect(column().classList.contains('@container/quickbox')).toBe(true);
+    expect(column().classList.contains('flex-[1_1_10rem]')).toBe(true);
     expect(box().classList.contains('flex')).toBe(true);
     expect(box().classList.contains('focus-within:border-[var(--accent-fg)]')).toBe(true);
     expect(quick().classList.contains('flex-1')).toBe(true);
@@ -844,47 +847,57 @@ describe('BoardView quick create', () => {
     expect(box().contains(narrowHint())).toBe(false);
 
     // Wide-screen hint sits strictly after input and before attach button in flex flow (no absolute overlay),
-    // while narrow-screen hint wraps below the box with mutually exclusive @[34rem] visibility classes.
+    // keyed to the quick-create column's own @container/quickbox width so medium toolbars with Queue/Dispatch
+    // and attention chips yield cleanly to the below-box narrow hint instead of pushing attach into submit buttons.
     expect(quick().compareDocumentPosition(hint()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(hint()!.compareDocumentPosition(attach()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(hint()!.classList.contains('absolute')).toBe(false);
     expect(hint()!.classList.contains('hidden')).toBe(true);
-    expect(hint()!.classList.contains('@[34rem]:inline')).toBe(true);
+    expect(hint()!.classList.contains('@[26rem]/quickbox:inline')).toBe(true);
     expect(hint()!.classList.contains('shrink-0')).toBe(true);
-    expect(hint()!.classList.contains('invisible')).toBe(false);
+    expect(hint()!.classList.contains('opacity-0')).toBe(true);
+    expect(hint()!.classList.contains('opacity-100')).toBe(false);
     expect(attach().classList.contains('shrink-0')).toBe(true);
-    expect(narrowHint()!.classList.contains('@[34rem]:hidden')).toBe(true);
+    expect(narrowHint()!.classList.contains('@[26rem]/quickbox:hidden')).toBe(true);
     expect(narrowHint()!.classList.contains('absolute')).toBe(false);
     expect(narrowHint()!.classList.contains('truncate')).toBe(false);
-    expect(narrowHint()!.classList.contains('invisible')).toBe(false);
+    expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
     expect(hint()?.textContent).toContain('Enter queue');
     expect(hint()?.textContent).toContain('+Enter dispatch');
     expect(narrowHint()?.textContent).toContain('Enter queue');
     expect(narrowHint()?.textContent).toContain('+Enter dispatch');
 
-    // Empty focus/blur keeps both hint placeholders mounted with `invisible` and keeps group flex-basis invariant (0px reflow).
+    // Focus reveals hints via opacity-100 without changing flex-basis or causing 0px reflow; blur returns empty hints to quiet opacity-0;
+    // non-empty text keeps both hints mounted and visible (opacity-100) even after blur until input is cleared.
     await act(() => {
       quick().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
     expect(group().className).toBe(initialGroupClassName);
     expect(hint()).not.toBeNull();
     expect(narrowHint()).not.toBeNull();
-    expect(hint()!.classList.contains('invisible')).toBe(true);
-    expect(narrowHint()!.classList.contains('invisible')).toBe(true);
+    expect(hint()!.classList.contains('opacity-100')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
     await act(() => {
       quick().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     });
     expect(group().className).toBe(initialGroupClassName);
-    expect(hint()!.classList.contains('invisible')).toBe(false);
-    expect(narrowHint()!.classList.contains('invisible')).toBe(false);
+    expect(hint()!.classList.contains('opacity-0')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
+    await fill(quick(), '   ');
+    expect(hint()!.classList.contains('opacity-100')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
     await fill(quick(), 'x');
     expect(group().className).toBe(initialGroupClassName);
-    expect(hint()).toBeNull();
-    expect(narrowHint()).toBeNull();
+    expect(hint()).not.toBeNull();
+    expect(narrowHint()).not.toBeNull();
+    expect(hint()!.classList.contains('opacity-100')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
     await fill(quick(), '');
     expect(group().className).toBe(initialGroupClassName);
     expect(hint()).not.toBeNull();
     expect(narrowHint()).not.toBeNull();
+    expect(hint()!.classList.contains('opacity-0')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
 
     // Seed tasks across lanes + Done with varied assignees and sources
     const manualDevActive: Task = {
