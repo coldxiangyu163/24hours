@@ -671,15 +671,20 @@ export function TaskCard({
       ? t('board.card.unassignedJumpPaneTitle', { name: targetPane.name })
       : '';
 
-  const showJumpButton = shouldShowTaskJumpButton({
-    targetPane,
-    jumpButtonLabel,
-    hasJumpHandler: Boolean(onJumpToPane),
-    liveRuntimes,
-    showQuickDispatch,
-    dispatchTargetName,
-    showQuickAdvisor,
-  });
+  const isConfirmingInlineMerge =
+    showQuickMerge && (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging');
+
+  const showJumpButton =
+    !isConfirmingInlineMerge &&
+    shouldShowTaskJumpButton({
+      targetPane,
+      jumpButtonLabel,
+      hasJumpHandler: Boolean(onJumpToPane),
+      liveRuntimes,
+      showQuickDispatch,
+      dispatchTargetName,
+      showQuickAdvisor,
+    });
 
   const showActionFooter =
     showQuickDispatch ||
@@ -723,7 +728,7 @@ export function TaskCard({
       onClick={onClick}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
-      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow,transform] duration-150 ease-out select-none active:cursor-grabbing hover:-translate-y-[1px] motion-reduce:hover:translate-y-0 forced-colors:border-[CanvasText] ${
+      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow,translate,transform] duration-150 ease-out select-none active:cursor-grabbing hover:-translate-y-[1px] motion-reduce:hover:translate-y-0 forced-colors:border-[CanvasText] ${
         isSelected
           ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 shadow-[var(--shadow-card-hover)] forced-colors:border-[Highlight]'
           : isReady
@@ -1026,7 +1031,7 @@ export function TaskCard({
 
                 {showQuickMerge &&
                   (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging' ? (
-                    <div className="flex min-w-0 items-center gap-1">
+                    <div className="flex w-full min-w-0 flex-wrap items-center gap-1">
                       <button
                         type="button"
                         data-testid={`task-confirm-merge-${task.id}`}
@@ -1035,14 +1040,14 @@ export function TaskCard({
                           e.stopPropagation();
                           void handleConfirmInlineMerge(mergePhase.preview);
                         }}
-                        className="inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-left text-[0.71875rem] font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]"
+                        className="inline-flex min-h-6.5 max-w-full cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]"
                       >
                         {mergePhase.kind === 'merging' ? (
-                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                          <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden="true" />
                         ) : (
-                          <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                         )}
-                        <span className="font-mono-code tabular-nums truncate">
+                        <span className="tabular-nums whitespace-nowrap">
                           {mergePhase.kind === 'merging'
                             ? t('board.card.mergeMerging')
                             : t('board.card.mergeConfirm', {
@@ -1060,7 +1065,7 @@ export function TaskCard({
                           e.stopPropagation();
                           setMergePhase({ kind: 'idle' });
                         }}
-                        className="inline-flex size-6.5 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -1091,7 +1096,7 @@ export function TaskCard({
                   ))}
               </div>
 
-              {(inlineAttachmentsInFooter || showJumpButton) && (
+              {!isConfirmingInlineMerge && (inlineAttachmentsInFooter || showJumpButton) && (
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {inlineAttachmentsInFooter && attachmentIndicator}
                   {showJumpButton && targetPane && jumpButtonLabel && onJumpToPane && (

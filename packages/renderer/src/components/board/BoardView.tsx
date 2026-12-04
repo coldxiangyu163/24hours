@@ -729,7 +729,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const isDoneDropTarget = dragOverCol === 'done';
-  const showQuickCreateHintSlot = quickTitle.trim().length === 0;
   const quickCreateHintRevealed = quickFocused || quickTitle.length > 0;
   const quickCreateHintVisibilityClass = quickCreateHintRevealed ? 'opacity-100' : 'opacity-0';
   const quickCreateHintText = intakePane
@@ -764,7 +763,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       >
         <div
           data-testid="board-quick-create-group"
-          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-1.5 @[34rem]:max-w-[34rem] @[34rem]:flex-[1_1_22rem]"
+          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-1.5 @[34rem]:max-w-[40rem] @[34rem]:flex-[1_1_22rem]"
         >
           <div className="flex min-w-0 flex-[1_1_9rem] flex-col gap-0.5">
             <div
@@ -803,15 +802,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 aria-label={t('board.quickCreate.aria')}
                 className="min-w-[5rem] flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none"
               />
-              {showQuickCreateHintSlot && (
-                <span
-                  data-testid="board-quick-create-hint"
-                  aria-hidden="true"
-                  className={`font-mono-code pointer-events-none hidden shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[34rem]:inline ${quickCreateHintVisibilityClass}`}
-                >
-                  {quickCreateHintText}
-                </span>
-              )}
+              <span
+                data-testid="board-quick-create-hint"
+                aria-hidden="true"
+                className={`font-mono-code pointer-events-none hidden shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[34rem]:inline ${quickCreateHintVisibilityClass}`}
+              >
+                {quickCreateHintText}
+              </span>
               <button
                 type="button"
                 data-testid="board-quick-create-attach"
@@ -828,15 +825,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 <Paperclip className="h-3 w-3" />
               </button>
             </div>
-            {showQuickCreateHintSlot && (
-              <p
-                data-testid="board-quick-create-hint-narrow"
-                aria-hidden="true"
-                className={`font-mono-code pointer-events-none break-words pl-0.5 text-[0.625rem] leading-tight text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[34rem]:hidden ${quickCreateHintVisibilityClass}`}
-              >
-                {quickCreateHintText}
-              </p>
-            )}
+            <p
+              data-testid="board-quick-create-hint-narrow"
+              aria-hidden="true"
+              className={`font-mono-code pointer-events-none break-words pl-0.5 text-[0.625rem] leading-tight text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[34rem]:hidden ${quickCreateHintVisibilityClass}`}
+            >
+              {quickCreateHintText}
+            </p>
           </div>
 
           {quickTitle.trim().length > 0 && (

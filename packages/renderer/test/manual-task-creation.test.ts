@@ -863,7 +863,8 @@ describe('BoardView quick create', () => {
     expect(narrowHint()?.textContent).toContain('Enter queue');
     expect(narrowHint()?.textContent).toContain('+Enter dispatch');
 
-    // Focus reveals hints via opacity-100 without changing flex-basis or causing 0px reflow; blur returns them to quiet opacity-0.
+    // Focus reveals hints via opacity-100 without changing flex-basis or causing 0px reflow; blur returns empty hints to quiet opacity-0;
+    // non-empty text keeps both hints mounted and visible (opacity-100) even after blur until input is cleared.
     await act(() => {
       quick().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
@@ -880,14 +881,19 @@ describe('BoardView quick create', () => {
     expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
     await fill(quick(), '   ');
     expect(hint()!.classList.contains('opacity-100')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
     await fill(quick(), 'x');
     expect(group().className).toBe(initialGroupClassName);
-    expect(hint()).toBeNull();
-    expect(narrowHint()).toBeNull();
+    expect(hint()).not.toBeNull();
+    expect(narrowHint()).not.toBeNull();
+    expect(hint()!.classList.contains('opacity-100')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
     await fill(quick(), '');
     expect(group().className).toBe(initialGroupClassName);
     expect(hint()).not.toBeNull();
     expect(narrowHint()).not.toBeNull();
+    expect(hint()!.classList.contains('opacity-0')).toBe(true);
+    expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
 
     // Seed tasks across lanes + Done with varied assignees and sources
     const manualDevActive: Task = {

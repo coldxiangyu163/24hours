@@ -161,7 +161,7 @@ export function TaskActionsMenu({
         onKeyUp={(event) => event.stopPropagation()}
         className={`inline-flex ${
           drawer
-            ? 'size-7 transition-colors'
+            ? 'size-7 transition-colors pointer-coarse:size-11'
             : 'absolute right-0 top-1/2 size-6 -translate-y-1/2 opacity-0 transition-[opacity,background-color,color] duration-150 motion-reduce:transition-none group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 pointer-coarse:static pointer-coarse:size-11 pointer-coarse:translate-y-0 pointer-coarse:opacity-100'
         } shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] aria-expanded:bg-[var(--bg-hover)] aria-expanded:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]`}
       >

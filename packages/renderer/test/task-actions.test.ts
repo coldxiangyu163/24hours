@@ -1528,10 +1528,51 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(conclusionEl.className).not.toContain('pl-2');
     expect(urgentCard.querySelector('[data-testid="task-priority-urgent"]')).toBeTruthy();
 
-    // 5. Low priority explicit indicator & ready card keeps jump button
+    // 5. Low priority explicit indicator, hover translate transition, ready card inline merge full-width SHA confirmation & drawer 44px touch target
     const lowCard = byId(`task-card-${lowReady.id}`);
+    expect(lowCard.className).toContain('transition-[border-color,background-color,box-shadow,translate,transform]');
     expect(lowCard.querySelector('[data-testid="task-priority-low"]')).toBeTruthy();
     expect(byId(`task-jump-pane-${lowReady.id}`)).toBeTruthy();
+
+    const mergeHeadSha = 'd511abc000000000000000000000000000000000';
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValueOnce({
+      preview: {
+        taskId: lowReady.id,
+        workspaceId: source.id,
+        sourceBranch: '24h/task-low',
+        targetBranch: 'main',
+        headSha: mergeHeadSha,
+        targetSha: 'c'.repeat(40),
+        worktreePath: '/tmp/low-ready',
+        shaMatchesVerification: true,
+        verificationOptional: false,
+        shaMatchesReview: true,
+        canMerge: true,
+        hasMainRepoChanges: false,
+        hasWorktreeChanges: false,
+        conflictFiles: [],
+        aheadCount: 1,
+        behindCount: 0,
+        canFastForward: true,
+        mergeAuthority: 'human',
+        filesChanged: [],
+        diffStat: '',
+        warnings: [],
+      },
+    });
+    await click(`task-quick-merge-${lowReady.id}`);
+    const confirmBtn = byId(`task-confirm-merge-${lowReady.id}`);
+    expect(confirmBtn.textContent).toContain('d511abc');
+    expect(confirmBtn.innerHTML).not.toContain('truncate');
+    expect(query(`task-jump-pane-${lowReady.id}`)).toBeNull();
+    await click(`task-cancel-merge-${lowReady.id}`);
+    expect(byId(`task-jump-pane-${lowReady.id}`)).toBeTruthy();
+
+    // Open TaskDetailDrawer and verify drawer TaskActionsMenu retains desktop size-7 + coarse-pointer 44x44px hit target
+    await click(`task-card-${lowReady.id}`);
+    const drawerOverflow = byId('drawer-overflow-menu');
+    expect(drawerOverflow.className).toContain('size-7');
+    expect(drawerOverflow.className).toContain('pointer-coarse:size-11');
   });
 });
 
