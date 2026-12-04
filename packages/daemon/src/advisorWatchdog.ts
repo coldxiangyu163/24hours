@@ -6,6 +6,7 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   isDraftShieldActive,
+  type Alert,
   type AlertKind,
   type HandoffEvent,
   type MergeAuthority,
@@ -90,6 +91,8 @@ export interface AdvisorWatchdogOptions {
   now?: () => number;
   /** Minimum continuous silence required for the Advisor pane before waking (default `60_000`ms). */
   silenceThresholdMs?: number;
+  /** Optional callback invoked when Guard 6 auto-acknowledges stale blocking alerts. */
+  onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
 }
 
 interface WorkspaceTimerEntry {
@@ -164,10 +167,11 @@ function formatTaskRef(task: Task): string {
   return task.seq !== undefined ? `#${task.seq}` : task.id;
 }
 
-function buildWakeMessage(
+export function buildWakeMessage(
   workspace: WorkspaceConfig,
   actionableTasks: readonly Task[],
   paneStates: readonly PaneRuntimeState[],
+  idleInProgressPanes: readonly PaneRuntimeState[] = [],
 ): string {
   const paneNameById = new Map(paneStates.map((pane) => [pane.paneId, pane.name]));
   const shownTasks = actionableTasks.slice(0, MAX_TASKS_IN_WAKE_SUMMARY);
@@ -186,12 +190,18 @@ function buildWakeMessage(
     return `- ${pane.name} (${pane.role}): ${pane.status}${stalledSuffix}`;
   });
 
+  const idleRecoveryLine =
+    idleInProgressPanes.length > 0
+      ? `Note: pane(s) [${idleInProgressPanes.map((pane) => pane.name).join(', ')}] associated with active/review work dropped to idle — run \`24h read\` to inspect recent output (e.g., transient network error or interactive prompt), and if no genuine human blocker exists, retry/resume directly in place.`
+      : undefined;
+
   return [
     `${ADVISOR_WATCHDOG_MESSAGE_PREFIX} Idle check-in for workspace "${workspace.name}": ${actionableTasks.length} actionable task(s) need coordination while no dev/review pane is actively working.`,
     'Actionable tasks:',
     ...taskLines,
     'Pane states:',
     ...paneLines,
+    ...(idleRecoveryLine ? [idleRecoveryLine] : []),
     'Please inspect status (`24h status` / `24h tasks`), unblock stalled work or coordinate next steps, and leave unassigned inbox drafts untouched.',
   ].join('\n');
 }
@@ -208,7 +218,7 @@ function buildWakeMessage(
  *      `mergeAuthority !== 'human'`, or `inbox` explicitly assigned to that Advisor pane;
  *      unassigned `inbox` drafts are NEVER touched).
  *   5. No associated `dev`/`review` (or actionable-task-bound) pane is currently `working` without `stalled`.
- *   6. No unacknowledged `human_input_needed` or `review_escalated` alert is pending in the workspace.
+ *   6. No live unacknowledged `human_input_needed` or `review_escalated` alert is actively blocking the workspace.
  */
 export class AdvisorWatchdog {
   private readonly store: DaemonStore;
@@ -217,6 +227,7 @@ export class AdvisorWatchdog {
   private readonly schedulerEnabled: boolean;
   private readonly now: () => number;
   private readonly silenceThresholdMs: number;
+  private readonly onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
   private readonly timers = new Map<string, WorkspaceTimerEntry>();
   private readonly lastWakeAtMs = new Map<string, number>();
   private readonly inFlight = new Set<string>();
@@ -232,6 +243,7 @@ export class AdvisorWatchdog {
       0,
       options.silenceThresholdMs ?? DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS,
     );
+    this.onAlertUpdated = options.onAlertUpdated;
   }
 
   start(): void {
@@ -357,6 +369,131 @@ export class AdvisorWatchdog {
       return validPersistedMs;
     }
     return undefined;
+  }
+
+  private hasActiveBlockingAlerts(
+    workspaceId: string,
+    paneStates: readonly PaneRuntimeState[],
+    unarchivedTasks: readonly Task[],
+  ): boolean {
+    const candidates = this.store.listUnacknowledgedAlertsByKinds(
+      workspaceId,
+      ADVISOR_WATCHDOG_BLOCKING_ALERT_KINDS,
+    );
+    if (candidates.length === 0) return false;
+
+    const paneById = new Map(paneStates.map((pane) => [pane.paneId, pane]));
+    const openTaskIds = new Set(
+      unarchivedTasks
+        .filter((task) => !task.archived && task.status !== 'done')
+        .map((task) => task.id),
+    );
+
+    let hasBlockingAlert = false;
+    for (const alert of candidates) {
+      if (alert.kind === 'human_input_needed') {
+        if (!alert.paneId) {
+          // Workspace-level or gitManager (merge conflict / worktree cleanup) alert: always blocks.
+          hasBlockingAlert = true;
+          continue;
+        }
+
+        const pane = paneById.get(alert.paneId);
+        const paneActivelyBlocked =
+          pane !== undefined &&
+          this.isPaneAlive(pane) &&
+          (pane.status === 'waiting_input' || pane.status === 'blocked');
+
+        if (alert.taskId) {
+          if (openTaskIds.has(alert.taskId) || paneActivelyBlocked) {
+            hasBlockingAlert = true;
+            continue;
+          }
+          const acked = this.store.acknowledgeAlert(workspaceId, alert.id);
+          if (acked) this.onAlertUpdated?.(workspaceId, acked);
+          continue;
+        }
+
+        if (paneActivelyBlocked) {
+          hasBlockingAlert = true;
+          continue;
+        }
+
+        const acked = this.store.acknowledgeAlert(workspaceId, alert.id);
+        if (acked) this.onAlertUpdated?.(workspaceId, acked);
+        continue;
+      }
+
+      if (alert.kind === 'review_escalated') {
+        if (!alert.taskId || openTaskIds.has(alert.taskId)) {
+          hasBlockingAlert = true;
+          continue;
+        }
+        const acked = this.store.acknowledgeAlert(workspaceId, alert.id);
+        if (acked) this.onAlertUpdated?.(workspaceId, acked);
+        continue;
+      }
+
+      hasBlockingAlert = true;
+    }
+
+    return hasBlockingAlert;
+  }
+
+  private findIdleInProgressPanes(
+    actionableTasks: readonly Task[],
+    paneStates: readonly PaneRuntimeState[],
+    advisorPaneId: string,
+  ): PaneRuntimeState[] {
+    const inProgressTasks = actionableTasks.filter(
+      (task) => task.status === 'active' || task.status === 'review',
+    );
+    if (inProgressTasks.length === 0) return [];
+
+    const associatedPaneIds = new Set<string>();
+    const hasReviewPanes = paneStates.some(
+      (pane) => pane.paneId !== advisorPaneId && pane.role === 'review',
+    );
+
+    for (const task of inProgressTasks) {
+      if (task.status === 'review') {
+        for (const pane of paneStates) {
+          if (pane.paneId === advisorPaneId) continue;
+          if (
+            pane.role === 'review' ||
+            pane.activeTaskId === task.id ||
+            (!hasReviewPanes && task.assignedPaneId === pane.paneId)
+          ) {
+            associatedPaneIds.add(pane.paneId);
+          }
+        }
+        continue;
+      }
+
+      let matchedExplicit = false;
+      for (const pane of paneStates) {
+        if (pane.paneId === advisorPaneId) continue;
+        if (pane.paneId === task.assignedPaneId || pane.activeTaskId === task.id) {
+          associatedPaneIds.add(pane.paneId);
+          matchedExplicit = true;
+        }
+      }
+      if (!matchedExplicit) {
+        for (const pane of paneStates) {
+          if (pane.paneId !== advisorPaneId && pane.role === 'dev') {
+            associatedPaneIds.add(pane.paneId);
+          }
+        }
+      }
+    }
+
+    return paneStates.filter(
+      (pane) =>
+        pane.paneId !== advisorPaneId &&
+        associatedPaneIds.has(pane.paneId) &&
+        this.isPaneAlive(pane) &&
+        pane.status === 'idle',
+    );
   }
 
   async tickWorkspace(workspaceId: string): Promise<AdvisorWatchdogTickResult> {
@@ -502,10 +639,8 @@ export class AdvisorWatchdog {
         };
       }
 
-      // Guard 6: Skip while unacknowledged human-blocking alerts await human intervention
-      if (
-        this.store.hasUnacknowledgedAlertKinds(workspaceId, ADVISOR_WATCHDOG_BLOCKING_ALERT_KINDS)
-      ) {
+      // Guard 6: Skip while live unacknowledged human-blocking alerts still require intervention
+      if (this.hasActiveBlockingAlerts(workspaceId, paneStates, tasks)) {
         return {
           outcome: 'skipped',
           workspaceId,
@@ -516,7 +651,12 @@ export class AdvisorWatchdog {
 
       // All 6 guards passed -> send guarded patrol_wake handoff to Advisor
       const primaryTask = actionableTasks[0]!;
-      const text = buildWakeMessage(workspace, actionableTasks, paneStates);
+      const idleInProgressPanes = this.findIdleInProgressPanes(
+        actionableTasks,
+        paneStates,
+        selectedAdvisor.paneId,
+      );
+      const text = buildWakeMessage(workspace, actionableTasks, paneStates, idleInProgressPanes);
 
       let handoff: HandoffEvent;
       try {

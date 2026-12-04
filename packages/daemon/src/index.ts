@@ -14,6 +14,8 @@ export {
 export { DaemonHttpError } from './errors.js';
 export {
   DaemonStore,
+  PANE_PERMISSION_ALERT_FINGERPRINT_PREFIX,
+  getPanePermissionAlertFingerprint,
   inspectRepoWorkspaceConfig,
   type RepoWorkspaceFile,
   type RepoWorkspaceInspection,
@@ -141,6 +143,7 @@ export {
   ADVISOR_WATCHDOG_BLOCKING_ALERT_KINDS,
   ADVISOR_WATCHDOG_MESSAGE_PREFIX,
   AdvisorWatchdog,
+  buildWakeMessage,
   isTaskActionableForAdvisor,
   type AdvisorWatchdogOptions,
   type AdvisorWatchdogSkipReason,

@@ -415,6 +415,12 @@ export interface CreateHandoffRecordInput {
   deliveryError?: string | null;
 }
 
+export const PANE_PERMISSION_ALERT_FINGERPRINT_PREFIX = 'pane_permission:';
+
+export function getPanePermissionAlertFingerprint(paneId: string): string {
+  return `${PANE_PERMISSION_ALERT_FINGERPRINT_PREFIX}${paneId}`;
+}
+
 export interface CreateAlertRecordInput {
   workspaceId: string;
   kind: AlertKind;
@@ -2565,6 +2571,35 @@ export class DaemonStore {
     return this.getAlert(id)!;
   }
 
+  upsertUnacknowledgedAlertByFingerprint(
+    input: CreateAlertRecordInput & { fingerprint: string },
+  ): { alert: Alert; created: boolean } {
+    const existing = this.findUnacknowledgedAlertByFingerprint(input.workspaceId, input.fingerprint);
+    if (existing) {
+      const updatedAt = new Date().toISOString();
+      this.db
+        .prepare(
+          `UPDATE alerts
+           SET kind = ?, severity = ?, title = ?, message = ?, pane_id = ?, task_id = ?, patrol_id = ?, created_at = ?
+           WHERE workspace_id = ? AND id = ? AND acknowledged = 0`,
+        )
+        .run(
+          input.kind,
+          input.severity,
+          input.title,
+          input.message,
+          input.paneId ?? null,
+          input.taskId ?? null,
+          input.patrolId ?? null,
+          updatedAt,
+          input.workspaceId,
+          existing.id,
+        );
+      return { alert: this.getAlert(existing.id)!, created: false };
+    }
+    return { alert: this.createAlert(input), created: true };
+  }
+
   getAlert(alertId: string): Alert | undefined {
     const row = this.db.prepare('SELECT * FROM alerts WHERE id = ?').get(alertId) as
       | Row
@@ -2581,6 +2616,22 @@ export class DaemonStore {
       ? 'SELECT * FROM alerts WHERE workspace_id = ? AND acknowledged = 0 ORDER BY created_at DESC LIMIT ?'
       : 'SELECT * FROM alerts WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?';
     const rows = this.db.prepare(sql).all(workspaceId, limit) as Row[];
+    return rows.map((row) => this.mapAlert(row));
+  }
+
+  listUnacknowledgedAlertsByKinds(
+    workspaceId: string,
+    kinds: readonly AlertKind[],
+  ): Alert[] {
+    if (kinds.length === 0) return [];
+    const placeholders = kinds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM alerts
+         WHERE workspace_id = ? AND acknowledged = 0 AND kind IN (${placeholders})
+         ORDER BY created_at DESC`,
+      )
+      .all(workspaceId, ...kinds) as Row[];
     return rows.map((row) => this.mapAlert(row));
   }
 
@@ -2626,6 +2677,21 @@ export class DaemonStore {
          RETURNING *`,
       )
       .all(now, workspaceId, taskId, ...(kinds ?? [])) as Row[];
+    return rows.map((row) => this.mapAlert(row));
+  }
+
+  acknowledgePanePermissionAlerts(workspaceId: string, paneId: string): Alert[] {
+    const fingerprint = getPanePermissionAlertFingerprint(paneId);
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
+         WHERE workspace_id = ? AND pane_id = ? AND kind = 'human_input_needed'
+           AND task_id IS NULL AND acknowledged = 0
+           AND (fingerprint = ? OR (fingerprint IS NULL AND title LIKE 'Input requested:%'))
+         RETURNING *`,
+      )
+      .all(now, workspaceId, paneId, fingerprint) as Row[];
     return rows.map((row) => this.mapAlert(row));
   }
 }
