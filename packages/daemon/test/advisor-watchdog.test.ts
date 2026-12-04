@@ -3,17 +3,21 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
 import {
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
   DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  type Alert,
   type WorkspaceConfig,
+  type WsServerEvent,
 } from '@24hours/shared';
 import {
   ADVISOR_WATCHDOG_MESSAGE_PREFIX,
   AdvisorWatchdog,
   DaemonStore,
   LATEST_SCHEMA_VERSION,
+  getPanePermissionAlertFingerprint,
   listSchemaMigrations,
   openDaemonDatabase,
   startDaemonServer,
@@ -764,7 +768,8 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
     fakeNowMs += 600_000;
 
-    // Guard 6: Unacknowledged human_input_needed & review_escalated alerts skip waking Advisor
+    // Guard 6: Unacknowledged active human_input_needed (pane actively waiting_input) & review_escalated alerts skip waking Advisor
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'waiting_input', 'manual');
     const humanAlert = daemon.store.createAlert({
       workspaceId: ws.id,
       kind: 'human_input_needed',
@@ -779,6 +784,7 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
     });
 
     daemon.store.acknowledgeAlert(ws.id, humanAlert.id);
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
     const escalatedAlert = daemon.store.createAlert({
       workspaceId: ws.id,
       kind: 'review_escalated',
@@ -1247,5 +1253,634 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
       outcome: 'skipped',
       reason: 'stopped',
     });
+  });
+
+  it('deduplicates repeated pane PermissionRequest alerts and auto-acknowledges them on recovery without touching gitManager or task-bound alerts', async () => {
+    const root = createTempDir('24h-t81-perm-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: false,
+      silenceIdleMs: 120,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Permission Dedup Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        makeQuietNodePane('Dev', 'dev', 0),
+        makeQuietNodePane('Review', 'review', 1),
+        makeQuietNodePane('Disposable', 'review', 2),
+      ],
+    });
+    const devPane = ws.panes.find((p) => p.name === 'Dev')!;
+    const reviewPane = ws.panes.find((p) => p.name === 'Review')!;
+    const disposablePane = ws.panes.find((p) => p.name === 'Disposable')!;
+    const activeTask = daemon.store.createTask(ws.id, {
+      title: 'Open work',
+      status: 'active',
+      assignedPaneId: devPane.id,
+    })!;
+    const doneTask = daemon.store.createTask(ws.id, {
+      title: 'Merged work needing manual cleanup',
+      status: 'done',
+    })!;
+
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.startPane(ws.id, reviewPane.id);
+    daemon.ptyManager.startPane(ws.id, disposablePane.id);
+
+    const wsEvents: WsServerEvent[] = [];
+    const client = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      client.once('open', () => {
+        client.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+        client.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      });
+      client.on('message', (raw) => {
+        const ev = JSON.parse(raw.toString()) as WsServerEvent;
+        wsEvents.push(ev);
+        if (ev.type === 'pong') resolve();
+      });
+      client.once('error', reject);
+    });
+
+    try {
+      // Seed protected alerts that MUST NEVER be auto-acknowledged when Dev recovers
+      const gitConflictAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Merge conflict: Open work',
+        message: 'Manual merge conflict resolution required',
+        taskId: activeTask.id,
+      });
+      const gitCleanupAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Worktree cleanup required: Merged work',
+        message: 'Could not remove worktree automatically',
+        taskId: doneTask.id,
+      });
+      const taskBoundPaneAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Task-bound manual check',
+        message: 'Confirm migration before proceeding',
+        paneId: devPane.id,
+        taskId: activeTask.id,
+      });
+      const stalledAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'pane_stalled',
+        severity: 'warning',
+        title: 'Pane stalled: Dev',
+        message: 'Dev stalled earlier',
+        paneId: devPane.id,
+      });
+      // Legacy pre-Task-#81 un-fingerprinted permission alert for Dev
+      const legacyPermAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Input requested: Dev',
+        message: 'Legacy permission prompt',
+        paneId: devPane.id,
+      });
+
+      // 1. Consecutive PermissionRequest hooks on the same pane deduplicate in-place (1 row, refreshed message)
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        event: 'PermissionRequest',
+        detail: 'Allow running pnpm test?',
+      });
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        event: 'PermissionRequest',
+        detail: 'Allow writing file A?',
+      });
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        event: 'PermissionRequest',
+        detail: 'Allow writing file B?',
+      });
+
+      // Independent PermissionRequest on Review pane uses its own fingerprint and stays untouched
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: reviewPane.id,
+        event: 'PermissionRequest',
+        detail: 'Review pane prompt',
+      });
+
+      const devFingerprinted = daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter(
+          (a) =>
+            a.paneId === devPane.id &&
+            a.fingerprint === getPanePermissionAlertFingerprint(devPane.id),
+        );
+      expect(devFingerprinted).toHaveLength(1);
+      expect(devFingerprinted[0]!.message).toBe('Allow writing file B?');
+
+      expect(
+        await waitForCondition(
+          () =>
+            wsEvents.filter(
+              (ev) => ev.type === 'alert:created' && ev.alert.id === devFingerprinted[0]!.id,
+            ).length === 1 &&
+            wsEvents.filter(
+              (ev) => ev.type === 'alert:updated' && ev.alert.id === devFingerprinted[0]!.id,
+            ).length >= 2,
+        ),
+      ).toBe(true);
+
+      // 2. Staying in blocked does NOT clear Dev's permission alert
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        event: 'Error',
+        detail: 'Still blocked',
+      });
+      expect(daemon.store.getAlert(devFingerprinted[0]!.id)!.acknowledged).toBe(false);
+
+      // 3. Recovering to working auto-acknowledges Dev's current + legacy permission alerts and broadcasts alert:updated
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        event: 'PostToolUse',
+        detail: 'Approved tool',
+      });
+      expect(daemon.store.getAlert(devFingerprinted[0]!.id)!.acknowledged).toBe(true);
+      expect(daemon.store.getAlert(legacyPermAlert.id)!.acknowledged).toBe(true);
+      expect(
+        await waitForCondition(() =>
+          wsEvents.some(
+            (ev) =>
+              ev.type === 'alert:updated' &&
+              ev.alert.id === devFingerprinted[0]!.id &&
+              ev.alert.acknowledged === true,
+          ),
+        ),
+      ).toBe(true);
+
+      // All protected & unrelated alerts MUST remain unacknowledged
+      expect(daemon.store.getAlert(gitConflictAlert.id)!.acknowledged).toBe(false);
+      expect(daemon.store.getAlert(gitCleanupAlert.id)!.acknowledged).toBe(false);
+      expect(daemon.store.getAlert(taskBoundPaneAlert.id)!.acknowledged).toBe(false);
+      expect(daemon.store.getAlert(stalledAlert.id)!.acknowledged).toBe(false);
+      const reviewPermAlerts = daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.fingerprint === getPanePermissionAlertFingerprint(reviewPane.id));
+      expect(reviewPermAlerts).toHaveLength(1);
+
+      // 4. Subsequent recovery paths: idle (Stop), done, stopPane (exited), restartPane, and DELETE pane
+      const triggerAndVerifyClear = (action: () => void) => {
+        daemon.ptyManager.handleHookEvent({
+          workspaceId: ws.id,
+          paneId: devPane.id,
+          event: 'PermissionRequest',
+          detail: 'Transient prompt',
+        });
+        const activeAlert = daemon.store.findUnacknowledgedAlertByFingerprint(
+          ws.id,
+          getPanePermissionAlertFingerprint(devPane.id),
+        );
+        expect(activeAlert).toBeDefined();
+        action();
+        expect(daemon.store.getAlert(activeAlert!.id)!.acknowledged).toBe(true);
+      };
+
+      triggerAndVerifyClear(() =>
+        daemon.ptyManager.handleHookEvent({ workspaceId: ws.id, paneId: devPane.id, event: 'Stop' }),
+      );
+      triggerAndVerifyClear(() => daemon.ptyManager.reportStatus(ws.id, devPane.id, 'done', 'manual'));
+      triggerAndVerifyClear(() => daemon.ptyManager.stopPane(ws.id, devPane.id));
+      daemon.ptyManager.startPane(ws.id, devPane.id);
+      triggerAndVerifyClear(() => daemon.ptyManager.restartPane(ws.id, devPane.id));
+
+      // DELETE pane clears its permission alert and broadcasts alert:updated
+      daemon.ptyManager.handleHookEvent({
+        workspaceId: ws.id,
+        paneId: disposablePane.id,
+        event: 'PermissionRequest',
+        detail: 'Delete me',
+      });
+      const disposableAlert = daemon.store.findUnacknowledgedAlertByFingerprint(
+        ws.id,
+        getPanePermissionAlertFingerprint(disposablePane.id),
+      )!;
+      expect(disposableAlert).toBeDefined();
+      const delRes = await fetch(
+        `${daemon.url}/api/workspaces/${ws.id}/panes/${disposablePane.id}`,
+        { method: 'DELETE' },
+      );
+      expect(delRes.status).toBe(200);
+      expect(daemon.store.getAlert(disposableAlert.id)!.acknowledged).toBe(true);
+      expect(
+        await waitForCondition(() =>
+          wsEvents.some(
+            (ev) =>
+              ev.type === 'alert:updated' &&
+              ev.alert.id === disposableAlert.id &&
+              ev.alert.acknowledged === true,
+          ),
+        ),
+      ).toBe(true);
+
+      // gitManager alerts STILL unacknowledged after every pane lifecycle transition
+      expect(daemon.store.getAlert(gitConflictAlert.id)!.acknowledged).toBe(false);
+      expect(daemon.store.getAlert(gitCleanupAlert.id)!.acknowledged).toBe(false);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('validates Guard 6 alerts in real time so stale pane/task alerts auto-clear without locking watchdog while live blockers stay enforced', async () => {
+    const root = createTempDir('24h-t81-guard6-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    let fakeNowMs = Date.now();
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: false,
+      advisorWatchdogNow: () => fakeNowMs,
+      silenceIdleMs: 120,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Live Guard 6 Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      advisorWatchdogEnabled: true,
+      advisorWatchdogCooldownSeconds: 60,
+      panes: [
+        makeQuietNodePane('Advisor', 'advisor', 0),
+        makeQuietNodePane('Dev', 'dev', 1),
+        makeQuietNodePane('Review', 'review', 2),
+      ],
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+
+    const activeTask = daemon.store.createTask(ws.id, {
+      title: 'Fix Guard 6 lock',
+      status: 'active',
+      assignedPaneId: devPane.id,
+    })!;
+    const doneTask = daemon.store.createTask(ws.id, {
+      title: 'Already completed task',
+      status: 'done',
+    })!;
+    const archivedTask = daemon.store.createTask(ws.id, {
+      title: 'Already archived task',
+      status: 'review',
+    })!;
+    daemon.store.updateTask(ws.id, archivedTask.id, { archived: true });
+
+    daemon.ptyManager.startPane(ws.id, advisorPane.id);
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.startPane(ws.id, reviewPane.id);
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+    daemon.ptyManager.reportStatus(ws.id, reviewPane.id, 'idle', 'manual');
+
+    const alertUpdates: Alert[] = [];
+    const client = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      client.once('open', () => {
+        client.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+        client.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      });
+      client.on('message', (raw) => {
+        const ev = JSON.parse(raw.toString()) as WsServerEvent;
+        if (ev.type === 'alert:updated') alertUpdates.push(ev.alert);
+        if (ev.type === 'pong') resolve();
+      });
+      client.once('error', reject);
+    });
+
+    try {
+      const baseActivityMs = Math.max(
+        Date.parse(daemon.ptyManager.getPaneState(advisorPane).startedAt ?? '0'),
+        daemon.ptyManager.getPaneIdleSinceMs(advisorPane.id) ?? 0,
+      );
+      fakeNowMs = baseActivityMs + 120_000;
+
+      // 1. Historical stale alerts: idle pane human_input_needed, removed pane human_input_needed,
+      //    and done/archived/deleted task review_escalated -> NONE should block Guard 6, all auto-cleared & broadcast!
+      const staleIdlePaneAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Input requested: Dev',
+        message: 'Old permission prompt after Dev already returned idle',
+        paneId: devPane.id,
+      });
+      const staleRemovedPaneAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Input requested: Ghost',
+        message: 'Pane no longer exists',
+        paneId: 'pane_removed_ghost',
+      });
+      const staleDoneReviewAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'review_escalated',
+        severity: 'error',
+        title: 'Old done review escalation',
+        message: 'Task already done',
+        taskId: doneTask.id,
+      });
+      const staleArchivedReviewAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'review_escalated',
+        severity: 'error',
+        title: 'Old archived review escalation',
+        message: 'Task already archived',
+        taskId: archivedTask.id,
+      });
+      const staleDeletedReviewAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'review_escalated',
+        severity: 'error',
+        title: 'Old deleted review escalation',
+        message: 'Task deleted long ago',
+        taskId: 'task_deleted_ghost',
+      });
+
+      const wakeAfterStale = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(wakeAfterStale.outcome).toBe('woke');
+      for (const stale of [
+        staleIdlePaneAlert,
+        staleRemovedPaneAlert,
+        staleDoneReviewAlert,
+        staleArchivedReviewAlert,
+        staleDeletedReviewAlert,
+      ]) {
+        expect(daemon.store.getAlert(stale.id)!.acknowledged).toBe(true);
+      }
+      expect(
+        await waitForCondition(() =>
+          [
+            staleIdlePaneAlert.id,
+            staleRemovedPaneAlert.id,
+            staleDoneReviewAlert.id,
+            staleArchivedReviewAlert.id,
+            staleDeletedReviewAlert.id,
+          ].every((id) => alertUpdates.some((a) => a.id === id && a.acknowledged)),
+        ),
+      ).toBe(true);
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+
+      // 2. Genuine live blockers MUST strictly block Guard 6:
+      fakeNowMs += 120_000;
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+
+      // 2a. Pane alive + waiting_input / blocked with pane-only human_input_needed
+      daemon.ptyManager.reportStatus(ws.id, devPane.id, 'waiting_input', 'manual');
+      const livePaneWaitingAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Input requested: Dev',
+        message: 'Confirm dangerous command',
+        paneId: devPane.id,
+      });
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+      expect(daemon.store.getAlert(livePaneWaitingAlert.id)!.acknowledged).toBe(false);
+
+      daemon.ptyManager.reportStatus(ws.id, devPane.id, 'blocked', 'manual');
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+      daemon.store.acknowledgeAlert(ws.id, livePaneWaitingAlert.id);
+      daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+
+      // 2b. gitManager merge conflict / post-merge cleanup alert (no paneId) MUST strictly block even on done task
+      const gitCleanupAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Worktree cleanup required',
+        message: 'Manual cleanup needed after merge',
+        taskId: doneTask.id,
+      });
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+      expect(daemon.store.getAlert(gitCleanupAlert.id)!.acknowledged).toBe(false);
+      daemon.store.acknowledgeAlert(ws.id, gitCleanupAlert.id);
+
+      // 2c. Task-bound human_input_needed on an open unarchived task MUST block even if pane is idle
+      const openTaskHumanAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Approval required for task',
+        message: 'Confirm breaking API change',
+        paneId: devPane.id,
+        taskId: activeTask.id,
+      });
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+      expect(daemon.store.getAlert(openTaskHumanAlert.id)!.acknowledged).toBe(false);
+      daemon.store.acknowledgeAlert(ws.id, openTaskHumanAlert.id);
+
+      // 2d. Active review_escalated on an open unarchived task MUST block
+      const openEscalationAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'review_escalated',
+        severity: 'error',
+        title: 'Review round cap reached',
+        message: 'Needs escalation decision',
+        taskId: activeTask.id,
+      });
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+      daemon.store.acknowledgeAlert(ws.id, openEscalationAlert.id);
+
+      // Once all real blockers are cleared, watchdog wakes again cleanly
+      const finalWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(finalWake.outcome).toBe('woke');
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('includes a concise 24h read & retry hint in buildWakeMessage only when active/review panes dropped to idle, without suggesting model switches', async () => {
+    const root = createTempDir('24h-t81-hint-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    let fakeNowMs = Date.now();
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: false,
+      advisorWatchdogNow: () => fakeNowMs,
+      silenceIdleMs: 120,
+      stallCheckIntervalMs: 50,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Idle Recovery Hint Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      mergeAuthority: 'advisor',
+      stallTimeoutMs: 500,
+      advisorWatchdogEnabled: true,
+      advisorWatchdogCooldownSeconds: 60,
+      panes: [
+        makeQuietNodePane('Advisor', 'advisor', 0),
+        makeQuietNodePane('Dev', 'dev', 1),
+        makeQuietNodePane('Review A', 'review', 2),
+      ],
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+    const reviewPane = ws.panes.find((p) => p.role === 'review')!;
+
+    daemon.ptyManager.startPane(ws.id, advisorPane.id);
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.startPane(ws.id, reviewPane.id);
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+    daemon.ptyManager.reportStatus(ws.id, reviewPane.id, 'idle', 'manual');
+
+    const baseActivityMs = Math.max(
+      Date.parse(daemon.ptyManager.getPaneState(advisorPane).startedAt ?? '0'),
+      daemon.ptyManager.getPaneIdleSinceMs(advisorPane.id) ?? 0,
+    );
+    fakeNowMs = baseActivityMs + 120_000;
+
+    // 1. Only a ready task (no active/review task) -> NO dropped-to-idle hint
+    const readyTask = daemon.store.createTask(ws.id, {
+      title: 'Ready for merge',
+      status: 'ready',
+    })!;
+    const readyWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+    expect(readyWake.outcome).toBe('woke');
+    if (readyWake.outcome === 'woke') {
+      expect(readyWake.handoff.message).not.toContain('24h read');
+    }
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
+    daemon.store.updateTask(ws.id, readyTask.id, { status: 'done' });
+
+    // 2. Active task whose assigned Dev pane dropped silently to idle -> includes 24h read + retry hint, NO model-switch inducement
+    const activeTask = daemon.store.createTask(ws.id, {
+      title: 'Recover interrupted dev work',
+      status: 'active',
+      assignedPaneId: devPane.id,
+    })!;
+    fakeNowMs += 120_000;
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    const activeIdleWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+    expect(activeIdleWake.outcome).toBe('woke');
+    if (activeIdleWake.outcome === 'woke') {
+      const msg = activeIdleWake.handoff.message;
+      expect(msg).toContain('24h read');
+      expect(msg).toContain('[Dev]');
+      expect(msg).toMatch(/retry|resume/i);
+      expect(msg).not.toMatch(/switch\s+model|change\s+model|切换模型/i);
+    }
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
+
+    // 3. Review task whose Review A pane dropped to idle -> mentions Review A & 24h read
+    daemon.store.updateTask(ws.id, activeTask.id, { status: 'review' });
+    fakeNowMs += 120_000;
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    const reviewIdleWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+    expect(reviewIdleWake.outcome).toBe('woke');
+    if (reviewIdleWake.outcome === 'woke') {
+      const msg = reviewIdleWake.handoff.message;
+      expect(msg).toContain('24h read');
+      expect(msg).toContain('Review A');
+      expect(msg).not.toMatch(/switch\s+model|change\s+model|切换模型/i);
+    }
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
+
+    // 4. Active task where Dev is working [stalled] (not idle) -> NO dropped-to-idle hint
+    daemon.store.updateTask(ws.id, activeTask.id, { status: 'active' });
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'working', 'manual');
+    expect(
+      await waitForCondition(() => daemon.ptyManager.getPaneState(devPane).stalled === true, 2_000),
+    ).toBe(true);
+    fakeNowMs += 120_000;
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    const stalledWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+    expect(stalledWake.outcome).toBe('woke');
+    if (stalledWake.outcome === 'woke') {
+      expect(stalledWake.handoff.message).not.toContain('24h read');
+    }
+    expect(
+      await waitForCondition(
+        () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+        1_000,
+      ),
+    ).toBe(true);
   });
 });

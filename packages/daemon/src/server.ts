@@ -74,7 +74,7 @@ import { PatrolEngine } from './patrolEngine.js';
 import { PtyManager, isTerminalProtocolResponse } from './ptyManager.js';
 import { CliScanner } from './scanner.js';
 import { ShortTmpDirManager } from './shortTmpDir.js';
-import { DaemonStore } from './store.js';
+import { DaemonStore, getPanePermissionAlertFingerprint } from './store.js';
 import { updateTaskWithAlerts } from './taskAlerts.js';
 import type { PaneSnapshot } from './terminalMirror.js';
 import { listWorkspaceFiles, readWorkspaceFileContent, searchWorkspaceFiles } from './workspaceFiles.js';
@@ -658,6 +658,12 @@ export async function startDaemonServer(
             sendWs(client.ws, wsEvent);
           }
         }
+        if (ev.state.status !== 'waiting_input' && ev.state.status !== 'blocked') {
+          const ackedAlerts = store.acknowledgePanePermissionAlerts(ev.workspaceId, ev.paneId);
+          for (const alert of ackedAlerts) {
+            broadcastAlertUpdated(ev.workspaceId, alert);
+          }
+        }
       },
       onUnexpectedExit: (info) => {
         const alert = store.createAlert({
@@ -684,15 +690,20 @@ export async function startDaemonServer(
         broadcastAlert(info.workspaceId, alert);
       },
       onPermissionRequest: (info) => {
-        const alert = store.createAlert({
+        const { alert, created } = store.upsertUnacknowledgedAlertByFingerprint({
           workspaceId: info.workspaceId,
           kind: 'human_input_needed',
           severity: 'warning',
           title: `Input requested: ${info.paneName}`,
           message: info.detail || `Pane "${info.paneName}" requested permission/input.`,
           paneId: info.paneId,
+          fingerprint: getPanePermissionAlertFingerprint(info.paneId),
         });
-        broadcastAlert(info.workspaceId, alert);
+        if (created) {
+          broadcastAlert(info.workspaceId, alert);
+        } else {
+          broadcastAlertUpdated(info.workspaceId, alert);
+        }
       },
     },
   });
@@ -794,6 +805,7 @@ export async function startDaemonServer(
     schedulerEnabled: options.enableAdvisorWatchdog ?? true,
     now: options.advisorWatchdogNow,
     silenceThresholdMs: options.advisorWatchdogSilenceMs,
+    onAlertUpdated: broadcastAlertUpdated,
   });
 
   const handleApiRequest = async (
@@ -1561,6 +1573,9 @@ export async function startDaemonServer(
             resizeArbitrator.removePane(paneId);
             const deleted = store.deletePane(workspaceId, paneId);
             if (deleted) {
+              for (const alert of store.acknowledgePanePermissionAlerts(workspaceId, paneId)) {
+                broadcastAlertUpdated(workspaceId, alert);
+              }
               broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
             }
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
