@@ -1380,55 +1380,56 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       }),
     );
 
-    // 1. Assigned active card displays live Dev Working + 3m runtime pill and explicit assigned Dev jump button
+    // 1. Assigned active card displays clickable live Dev Working + 3m runtime pill and suppresses redundant bottom-right Dev jump
     const activeRuntimePill = byId(`task-pane-runtime-${assignedActive.id}-p-dev`);
     expect(activeRuntimePill.textContent).toContain('Dev');
     expect(activeRuntimePill.textContent).toContain('Working');
     expect(byId(`task-pane-runtime-duration-${assignedActive.id}-p-dev`).textContent).toBe('3m');
-    const assignedJump = byId(`task-jump-pane-${assignedActive.id}`);
-    expect(assignedJump.getAttribute('data-assigned')).toBe('true');
-    expect(assignedJump.textContent).toBe('Dev');
+    expect(query(`task-jump-pane-${assignedActive.id}`)).toBeNull();
+    await act(() => activeRuntimePill.click());
+    expect(jumpSpy).toHaveBeenCalledWith('p-dev');
 
-    // 2. Unassigned review card bound via activeTaskId surfaces Review A/B, while an unrelated unassigned review card does NOT inherit blocked Review A
+    // 2. Unassigned review card bound via activeTaskId surfaces clickable Review A/B pills (suppressing redundant jump),
+    //    while an unrelated unassigned review card does NOT inherit blocked Review A and retains its Terminal jump button
     const revPills = byId(`task-live-runtimes-${unassignedReview.id}`);
     expect(revPills.textContent).toContain('Review A');
     expect(revPills.textContent).toContain('Blocked');
     expect(revPills.textContent).toContain('Review B');
     expect(byId(`task-pane-runtime-duration-${unassignedReview.id}-p-rev-b`).textContent).toBe('2m');
     expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).getAttribute('title')).toContain('Permission prompt');
+    expect(query(`task-jump-pane-${unassignedReview.id}`)).toBeNull();
 
     expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
     const unrelatedJump = byId(`task-jump-pane-${unrelatedUnassignedReview.id}`);
     expect(unrelatedJump.getAttribute('data-assigned')).toBe('false');
     expect(unrelatedJump.textContent).toBe('Terminal');
+    expect(unrelatedJump.textContent).not.toContain('Rev');
+    expect(unrelatedJump.getAttribute('title')).toContain('Unassigned');
+    await act(() => unrelatedJump.click());
+    expect(jumpSpy).toHaveBeenCalledWith('p-rev-a');
 
-    // Even when a role-matched Review A pane is blocked with NO activeTaskId, unassigned review cards must not borrow Review A's status via resolveTaskTargetPane
+    // When Dev transitions to idle (no clickable live runtime pill), the assigned Dev jump button reappears cleanly
     await act(() =>
       useAppStore.setState({
         panes: [
-          { ...runtimes[0]!, activeTaskId: undefined },
+          { ...runtimes[0]!, status: 'idle', activeTaskId: undefined },
           { ...runtimes[1]!, activeTaskId: undefined },
         ],
       }),
     );
-    expect(byId(`task-pane-runtime-${assignedActive.id}-p-dev`).textContent).toContain('Working');
+    expect(query(`task-live-runtimes-${assignedActive.id}`)).toBeNull();
+    const idleAssignedJump = byId(`task-jump-pane-${assignedActive.id}`);
+    expect(idleAssignedJump.getAttribute('data-assigned')).toBe('true');
+    expect(idleAssignedJump.textContent).toBe('Dev');
     expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
     expect(resolveTaskTargetPane(unrelatedUnassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
+    expect(resolveTaskTargetPane(unassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
+
     await act(() =>
       useAppStore.setState({
         panes: runtimes,
       }),
     );
-
-    const unassignedJump = byId(`task-jump-pane-${unassignedReview.id}`);
-    expect(unassignedJump.getAttribute('data-assigned')).toBe('false');
-    expect(unassignedJump.textContent).toBe('Terminal');
-    expect(unassignedJump.textContent).not.toContain('Rev');
-    expect(unassignedJump.getAttribute('title')).toContain('Unassigned');
-    expect(resolveTaskTargetPane(unassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
-
-    await act(() => unassignedJump.click());
-    expect(jumpSpy).toHaveBeenCalledWith('p-rev-a');
 
     // Expand Done section -> Done card renders quietly with zero live runtime pills
     await click('toggle-done-column');
@@ -1445,9 +1446,92 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
         ],
       }),
     );
-    expect(byId(`task-jump-pane-${unassignedReview.id}`).textContent).toBe('打开终端');
+    expect(byId(`task-jump-pane-${unrelatedUnassignedReview.id}`).textContent).toBe('打开终端');
     expect(byId(`task-pane-runtime-${assignedActive.id}-p-dev`).textContent).toContain('等待输入');
     expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).textContent).toContain('已退出');
+  });
+
+  it('elides duplicate title/description echoes, silences default medium priority, removes left-bar conclusion indentation, and suppresses redundant Advisor jump buttons on frameless lanes', async () => {
+    const advisorWorkspace: WorkspaceConfig = {
+      ...source,
+      panes: [
+        { ...source.panes[0]!, id: 'p-adv', name: 'Advisor', role: 'advisor', order: 0 },
+        { ...source.panes[0]!, id: 'p-dev', name: 'Dev', role: 'dev', order: 1 },
+        { ...source.panes[0]!, id: 'p-rev', name: 'Review', role: 'review', order: 2 },
+      ],
+    };
+
+    const dupInbox: Task = {
+      ...makeTask('t-dup-inbox', source.id, 'inbox'),
+      seq: 78,
+      title: '重做任务看板与卡片',
+      description: '  重做任务看板与卡片  \n',
+      priority: 'medium',
+      attachments: [{ path: '/tmp/a.png', name: 'a.png', kind: 'image' }],
+    };
+    const distinctHighInbox: Task = {
+      ...makeTask('t-high-inbox', source.id, 'inbox'),
+      seq: 79,
+      title: '支持高优筛选',
+      description: '补充独立的验收细节说明',
+      priority: 'high',
+      assignedPaneId: 'p-dev',
+    };
+    const urgentConcludedActive: Task = {
+      ...makeTask('t-urgent-active', source.id, 'active'),
+      seq: 80,
+      title: '修复线上阻塞',
+      description: '与结论区分',
+      conclusion: '已完成核心修复并通过全量门禁',
+      priority: 'urgent',
+    };
+    const lowReady: Task = {
+      ...makeTask('t-low-ready', source.id, 'ready'),
+      seq: 81,
+      title: '清理旧文案',
+      description: '清理旧文案',
+      priority: 'low',
+    };
+
+    await act(() =>
+      useAppStore.setState({
+        locale: 'zh-CN',
+        activeWorkspace: advisorWorkspace,
+        workspaces: [advisorWorkspace, advisorTarget, queueTarget],
+        tasks: [dupInbox, distinctHighInbox, urgentConcludedActive, lowReady],
+        panes: [],
+      }),
+    );
+
+    // 1. Frameless architectural columns (no boxed bg-[var(--bg-rail)] shells)
+    expect(byId('kanban-col-inbox').className).not.toContain('bg-[var(--bg-rail)]');
+    expect(byId('kanban-col-review').className).not.toContain('bg-[var(--bg-rail)]');
+
+    // 2. Duplicate description hidden & default medium priority completely silent & redundant Adv jump suppressed
+    const dupCard = byId(`task-card-${dupInbox.id}`);
+    expect(dupCard.querySelector('[data-testid="task-card-description"]')).toBeNull();
+    expect(dupCard.querySelector('[data-testid^="task-priority-"]')).toBeNull();
+    expect(query(`task-jump-pane-${dupInbox.id}`)).toBeNull();
+    expect(byId(`task-card-attachments-${dupInbox.id}`).textContent).toBe('1');
+
+    // 3. Distinct description rendered, high priority visible, and explicit Dev assignment (distinct from Advisor CTA) keeps Dev jump
+    const highCard = byId(`task-card-${distinctHighInbox.id}`);
+    expect(highCard.querySelector('[data-testid="task-card-description"]')?.textContent).toBe('补充独立的验收细节说明');
+    expect(highCard.querySelector('[data-testid="task-priority-high"]')).toBeTruthy();
+    expect(byId(`task-jump-pane-${distinctHighInbox.id}`).textContent).toBe('Dev');
+
+    // 4. Conclusion aligns flush left without legacy border-l-2 pl-2 indentation, urgent priority visible
+    const urgentCard = byId(`task-card-${urgentConcludedActive.id}`);
+    const conclusionEl = urgentCard.querySelector('[data-testid="task-card-conclusion"]')!;
+    expect(conclusionEl.textContent).toContain('已完成核心修复并通过全量门禁');
+    expect(conclusionEl.className).not.toContain('border-l-2');
+    expect(conclusionEl.className).not.toContain('pl-2');
+    expect(urgentCard.querySelector('[data-testid="task-priority-urgent"]')).toBeTruthy();
+
+    // 5. Low priority explicit indicator & ready card keeps jump button
+    const lowCard = byId(`task-card-${lowReady.id}`);
+    expect(lowCard.querySelector('[data-testid="task-priority-low"]')).toBeTruthy();
+    expect(byId(`task-jump-pane-${lowReady.id}`)).toBeTruthy();
   });
 });
 

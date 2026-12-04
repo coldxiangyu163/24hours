@@ -760,11 +760,13 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('全部已知悉');
     expect(html).toContain('已知悉');
 
-    // Non-overlapping TaskCard footer primary CTAs + persistent terminal jump pills
+    // Non-overlapping TaskCard footer primary CTAs + deduplicated terminal jump controls
     expect(html).toContain('交给 Advisor');
     expect(html).toContain('提交评审');
     expect(html).toContain('合入 main');
-    expect(html).toContain('data-testid="task-jump-pane-t-inbox"');
+    // Inbox card already targets Advisor via "交给 Advisor" — suppress redundant Adv jump button
+    expect(html).not.toContain('data-testid="task-jump-pane-t-inbox"');
+    // Ready & non-active cards keep direct terminal access
     expect(html).toContain('data-testid="task-jump-pane-t-ready"');
     expect(html).toContain('暂无任务');
 

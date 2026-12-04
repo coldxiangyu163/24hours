@@ -15,15 +15,21 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CircleCheck,
+  CircleCheckBig,
+  CircleDashed,
+  CircleDot,
   Clock,
   Filter,
   Loader2,
+  LoaderCircle,
   Paperclip,
   Plus,
   Radar,
   Search,
   Send,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import {
   shouldEscalateReview,
@@ -74,27 +80,32 @@ interface TaskActionDialog {
 const ACTIVE_COLUMNS: Array<{
   id: Exclude<TaskStatus, 'done'>;
   subtitleKey: TranslationKey;
-  dotClass: string;
+  icon: LucideIcon;
+  iconClass: string;
 }> = [
   {
     id: 'inbox',
     subtitleKey: 'board.col.inbox.subtitle',
-    dotClass: 'bg-zinc-400 dark:bg-zinc-500',
+    icon: CircleDashed,
+    iconClass: 'text-[var(--text-muted)]',
   },
   {
     id: 'active',
     subtitleKey: 'board.col.active.subtitle',
-    dotClass: 'bg-sky-500',
+    icon: LoaderCircle,
+    iconClass: 'text-sky-600/85 dark:text-sky-400/85',
   },
   {
     id: 'review',
     subtitleKey: 'board.col.review.subtitle',
-    dotClass: 'bg-amber-500',
+    icon: CircleDot,
+    iconClass: 'text-amber-600/85 dark:text-amber-400/85',
   },
   {
     id: 'ready',
     subtitleKey: 'board.col.ready.subtitle',
-    dotClass: 'bg-emerald-500',
+    icon: CircleCheck,
+    iconClass: 'text-emerald-600/85 dark:text-emerald-400/85',
   },
 ];
 
@@ -718,8 +729,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const isDoneDropTarget = dragOverCol === 'done';
-  const showQuickCreateHintSlot = quickTitle.length === 0;
-  const quickCreateHintVisibilityClass = quickFocused ? 'invisible' : '';
+  const showQuickCreateHintSlot = quickTitle.trim().length === 0;
+  const quickCreateHintRevealed = quickFocused || quickTitle.length > 0;
+  const quickCreateHintVisibilityClass = quickCreateHintRevealed ? 'opacity-100' : 'opacity-0';
   const quickCreateHintText = intakePane
     ? t('board.quickCreate.inlineHint', { shortcut: modKey })
     : t('board.quickCreate.inlineQueueOnlyHint');
@@ -746,15 +758,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         onDrop={(e) => {
           void handleQuickDrop(e);
         }}
-        className={`relative flex shrink-0 flex-wrap items-start gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] px-2.5 py-1.5 transition-colors sm:px-3 sm:py-1.5 @[34rem]:items-center ${
+        className={`relative flex shrink-0 flex-wrap items-start justify-between gap-x-3 gap-y-1.5 border-b border-[var(--border-subtle)]/75 px-3 py-1.5 transition-colors sm:px-4 @[34rem]:items-center ${
           quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
         }`}
       >
         <div
           data-testid="board-quick-create-group"
-          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-1.5 @[34rem]:flex-[1_1_22rem]"
+          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-1.5 @[34rem]:max-w-[34rem] @[34rem]:flex-[1_1_22rem]"
         >
-          <div className="flex min-w-0 flex-[1_1_9rem] flex-col gap-1">
+          <div className="flex min-w-0 flex-[1_1_9rem] flex-col gap-0.5">
             <div
               data-testid="board-quick-create-box"
               onMouseDown={(e) => {
@@ -763,11 +775,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   quickInputRef.current?.focus();
                 }
               }}
-              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 shadow-[var(--shadow-card)] transition-colors focus-within:border-[var(--accent-fg)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)]"
+              className="group/quick flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg border border-transparent bg-[var(--bg-surface)]/75 px-2.5 transition-[border-color,background-color,box-shadow] duration-150 hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] focus-within:border-[var(--accent-fg)] focus-within:bg-[var(--bg-surface)] focus-within:shadow-[var(--shadow-card)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] forced-colors:border-[ButtonText]"
             >
               <Plus
                 aria-hidden="true"
-                className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[var(--text-faint)] transition-colors group-focus-within/quick:text-[var(--accent-fg)]"
               />
               <input
                 type="text"
@@ -795,7 +807,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 <span
                   data-testid="board-quick-create-hint"
                   aria-hidden="true"
-                  className={`font-mono-code pointer-events-none hidden shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-faint)] @[34rem]:inline ${quickCreateHintVisibilityClass}`.trim()}
+                  className={`font-mono-code pointer-events-none hidden shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[34rem]:inline ${quickCreateHintVisibilityClass}`}
                 >
                   {quickCreateHintText}
                 </span>
@@ -810,7 +822,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 className={`focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded transition ${
                   quickAttachments.length > 0
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    : 'text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Paperclip className="h-3 w-3" />
@@ -820,7 +832,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               <p
                 data-testid="board-quick-create-hint-narrow"
                 aria-hidden="true"
-                className={`font-mono-code pointer-events-none break-words pl-0.5 text-[0.625rem] leading-tight text-[var(--text-faint)] @[34rem]:hidden ${quickCreateHintVisibilityClass}`.trim()}
+                className={`font-mono-code pointer-events-none break-words pl-0.5 text-[0.625rem] leading-tight text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[34rem]:hidden ${quickCreateHintVisibilityClass}`}
               >
                 {quickCreateHintText}
               </p>
@@ -894,7 +906,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         {hasBoardAttentionChips && (
           <div
             data-testid="board-attention-chips"
-            className="order-3 flex w-full flex-wrap items-center gap-1 @[40rem]:order-2 @[40rem]:w-auto @[40rem]:shrink-0 @[40rem]:flex-nowrap @[40rem]:border-r @[40rem]:border-[var(--border-subtle)] @[40rem]:pr-2"
+            className="order-3 flex w-full flex-wrap items-center gap-1 @[40rem]:order-2 @[40rem]:ml-auto @[40rem]:w-auto @[40rem]:shrink-0 @[40rem]:flex-nowrap @[40rem]:border-r @[40rem]:border-[var(--border-subtle)] @[40rem]:pr-2.5"
           >
             {boardReadyTasks.length > 0 && (
               <button
@@ -991,10 +1003,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               });
             }}
             title={t('board.toolbar.filterTitle')}
-            className={`focus-ring inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
+            className={`focus-ring inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
               hasActiveFilter || filterOpen
                 ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] forced-colors:border-[ButtonText]'
             }`}
           >
             <Filter className="h-3 w-3 shrink-0" />
@@ -1007,7 +1019,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             ) : (
               <kbd
                 aria-hidden="true"
-                className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[0.59375rem] leading-tight text-[var(--text-muted)] @[56rem]:inline"
+                className="font-mono-code hidden rounded border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-1 text-[0.59375rem] leading-tight text-[var(--text-faint)] @[56rem]:inline"
               >
                 /
               </kbd>
@@ -1365,12 +1377,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         </div>
       )}
 
-      {/* Kanban columns */}
+      {/* Kanban architectural lanes (frameless on desktop so TaskCard is the sole elevated surface) */}
       <div
         data-testid="kanban-board"
-        className="grid min-h-0 flex-1 grid-cols-1 content-start gap-2.5 overflow-y-auto p-2.5 sm:p-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch lg:@[46rem]:grid-cols-4 lg:@[46rem]:overflow-hidden"
+        className="grid min-h-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-y-auto px-3 py-2.5 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
       >
-        {ACTIVE_COLUMNS.map((col) => {
+        {ACTIVE_COLUMNS.map((col, colIndex) => {
+          const ColIcon = col.icon;
           const colTitle = getTaskStatusLabel(col.id, locale);
           const colSubtitle = t(col.subtitleKey);
           const colTasks = activeLaneTasks
@@ -1389,6 +1402,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           const isEmptyColumn = primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0;
           const isDropTarget = dragOverCol === col.id;
           const collapseEmptySingleCol = isEmptyColumn && !isDropTarget;
+          const desktopEdgePadClass =
+            colIndex === 0
+              ? 'lg:@[46rem]:pl-0 lg:@[46rem]:pr-3'
+              : colIndex === ACTIVE_COLUMNS.length - 1
+                ? 'lg:@[46rem]:pl-3 lg:@[46rem]:pr-0'
+                : 'lg:@[46rem]:px-3';
 
           return (
             <section
@@ -1408,27 +1427,37 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 }
               }}
               onDrop={(e) => handleDropOnColumn(e, col.id)}
-              className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg transition-colors md:@[26rem]:min-h-[13.75rem] lg:@[46rem]:min-h-0 ${
+              className={`flex min-h-0 min-w-0 flex-col transition-[background-color,box-shadow,border-color] duration-150 md:@[26rem]:min-h-[13.75rem] lg:@[46rem]:min-h-0 lg:@[46rem]:overflow-hidden ${desktopEdgePadClass} ${
+                colIndex > 0 ? 'lg:@[46rem]:border-l lg:@[46rem]:border-[var(--border-subtle)]/55' : ''
+              } ${
                 isDropTarget
-                  ? 'bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
-                  : 'border border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 dark:border-[var(--border-subtle)]/75 dark:bg-[var(--bg-rail)]/85'
+                  ? 'rounded-xl bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)] forced-colors:outline forced-colors:outline-2 forced-colors:outline-[Highlight]'
+                  : 'rounded-lg bg-transparent'
               }`}
             >
-              {/* Single Column Header */}
+              {/* Sculpted Column Header */}
               <header
                 title={colSubtitle}
-                className={`flex h-9 shrink-0 items-center justify-between gap-2 px-3 ${
+                className={`flex h-8 shrink-0 items-center justify-between gap-2 px-0.5 ${
                   collapseEmptySingleCol
-                    ? 'border-b-0 md:@[26rem]:border-b'
-                    : 'border-b'
-                } border-[var(--border-subtle)]/60`}
+                    ? 'border-b border-[var(--border-subtle)]/50 md:@[26rem]:border-b-0'
+                    : ''
+                }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
-                  <h3 className="truncate text-[0.78125rem] font-medium text-[var(--text-primary)]">
+                  <ColIcon
+                    aria-hidden="true"
+                    strokeWidth={1.75}
+                    className={`h-3.5 w-3.5 shrink-0 ${col.iconClass}`}
+                  />
+                  <h3 className="truncate text-[0.78125rem] font-medium tracking-[-0.005em] text-[var(--text-primary)]">
                     {colTitle}
                   </h3>
-                  <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)]/80 px-1.5 py-px text-[0.65625rem] font-medium text-[var(--text-muted)]">
+                  <span
+                    className={`font-mono-code tabular-nums text-[0.71875rem] font-normal ${
+                      colTasks.length > 0 ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]/65'
+                    }`}
+                  >
                     {colTasks.length}
                   </span>
                 </div>
@@ -1442,19 +1471,26 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               {/* Card Stack */}
               <div
                 data-testid={`kanban-col-body-${col.id}`}
-                className={`relative min-h-0 flex-1 space-y-2 overflow-y-auto p-2 ${
+                className={`relative space-y-2.5 px-0.5 pb-2 pt-1.5 lg:@[46rem]:min-h-0 lg:@[46rem]:flex-1 lg:@[46rem]:overflow-y-auto ${
                   collapseEmptySingleCol ? 'hidden md:@[26rem]:block' : ''
                 }`.trim()}
               >
                 {isDropTarget && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute left-2 right-2 top-0.5 z-10 h-0.5 rounded-full bg-[var(--accent-fg)]"
+                    className="pointer-events-none absolute left-1 right-1 top-0.5 z-10 h-0.5 rounded-full bg-[var(--accent-fg)]"
                   />
                 )}
 
                 {primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
-                  <div className="flex min-h-[5.5rem] items-center justify-center rounded-md px-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
+                  <div
+                    data-testid={`kanban-col-empty-${col.id}`}
+                    className={`flex items-center rounded-[10px] border border-dashed px-3.5 py-2.5 text-[0.71875rem] transition-colors ${
+                      isDropTarget
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/30 text-[var(--accent-fg)]'
+                        : 'border-[var(--border-subtle)]/55 text-[var(--text-faint)]/65'
+                    }`}
+                  >
                     {isDropTarget
                       ? t('board.col.dropToMove', { title: colTitle })
                       : t(hasActiveFilter ? 'board.filter.noMatches' : 'board.col.empty')}
@@ -1620,10 +1656,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     e.stopPropagation();
                     handleDropOnColumn(e, 'done');
                   }}
-                  className={`flex shrink-0 flex-col border-t transition-colors ${
+                  className={`mt-1 flex shrink-0 flex-col border-t transition-colors ${
                     isDoneDropTarget
-                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]/80'
+                      ? 'rounded-lg border-[var(--accent-border)] bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
+                      : 'border-[var(--border-subtle)]/65 bg-transparent'
                   } ${doneExpanded ? 'max-h-[24rem] lg:@[46rem]:max-h-[48%]' : ''}`}
                 >
                   <button
@@ -1632,16 +1668,26 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     data-testid="toggle-done-column"
                     onClick={() => setDoneExpanded((v) => !v)}
                     aria-expanded={doneExpanded}
-                    className="flex h-8 w-full shrink-0 items-center justify-between gap-2 px-2.5 text-left transition hover:bg-[var(--bg-hover)]/45"
+                    className="flex h-8 w-full shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 text-left transition hover:bg-[var(--bg-hover)]/45"
                   >
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500/55" />
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CircleCheckBig
+                        aria-hidden="true"
+                        strokeWidth={1.75}
+                        className="h-3.5 w-3.5 shrink-0 text-emerald-600/65 dark:text-emerald-400/65"
+                      />
                       <span className="truncate text-[0.71875rem] font-medium text-[var(--text-secondary)]">
                         {isDoneDropTarget
                           ? t('board.doneSection.dropHint')
                           : t('board.doneSection.title')}
                       </span>
-                      <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
+                      <span
+                        className={`font-mono-code tabular-nums text-[0.6875rem] ${
+                          visibleDoneAndArchivedTasks.length > 0
+                            ? 'text-[var(--text-muted)]'
+                            : 'text-[var(--text-faint)]/65'
+                        }`}
+                      >
                         {visibleDoneAndArchivedTasks.length}
                       </span>
                     </div>
