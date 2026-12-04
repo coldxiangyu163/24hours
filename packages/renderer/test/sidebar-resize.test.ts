@@ -9,10 +9,12 @@ import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
   getMaxSidebarWidth,
+  loadPreferredSidebarWidth,
   loadSidebarWidth,
   MAX_SIDEBAR_VIEWPORT_RATIO,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
+  normalizePreferredSidebarWidth,
   saveSidebarWidth,
   SIDEBAR_KEYBOARD_LARGE_STEP_PX,
   SIDEBAR_KEYBOARD_STEP_PX,
@@ -145,8 +147,17 @@ describe('sidebar width helpers', () => {
 
     expect(saveSidebarWidth(360, 1440)).toBe(360);
     expect(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('360');
+    expect(loadPreferredSidebarWidth()).toBe(360);
     expect(loadSidebarWidth(1440)).toBe(360);
     expect(loadSidebarWidth(768)).toBe(322);
+
+    // Preferred width clamps strictly to [MIN, MAX] without truncating to a narrow startup viewport
+    localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, '440');
+    expect(loadPreferredSidebarWidth()).toBe(440);
+    localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, '999');
+    expect(loadPreferredSidebarWidth()).toBe(MAX_SIDEBAR_WIDTH);
+    expect(normalizePreferredSidebarWidth(100)).toBe(MIN_SIDEBAR_WIDTH);
+    expect(normalizePreferredSidebarWidth(Number.NaN)).toBe(DEFAULT_SIDEBAR_WIDTH);
   });
 });
 
@@ -324,6 +335,31 @@ describe('sidebar drag resize, keyboard accessibility, terminal debounce, and OS
     });
     expect(appShell.style.getPropertyValue('--rail-width')).toBe('256px');
     expect(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('256');
+  });
+
+  it('preserves a 440px saved preference when booting at 768px (clamped to 322px) and restores 440px when enlarged back to 1440px', async () => {
+    localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, '440');
+    setViewportWidth(768);
+
+    await renderApp();
+
+    const appShell = item('app-shell');
+    const handle = item('sidebar-resize-handle');
+    // Displays 322px on 768px startup without truncating the stored 440px preference
+    expect(appShell.style.getPropertyValue('--rail-width')).toBe('322px');
+    expect(handle.getAttribute('aria-valuemax')).toBe('322');
+    expect(handle.getAttribute('aria-valuenow')).toBe('322');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('440');
+
+    // Enlarging back to 1440px automatically restores the full 440px preference
+    await act(async () => {
+      setViewportWidth(1440);
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(appShell.style.getPropertyValue('--rail-width')).toBe('440px');
+    expect(handle.getAttribute('aria-valuemax')).toBe('440');
+    expect(handle.getAttribute('aria-valuenow')).toBe('440');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('440');
   });
 
   it('supports keyboard resizing (±16px, Shift ±40px, Home/End, 0 reset), IME guard, and bilingual labels', async () => {

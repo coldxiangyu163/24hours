@@ -10,7 +10,7 @@ import { SidebarRail } from './components/layout/SidebarRail';
 import {
   clampSidebarWidth,
   getMaxSidebarWidth,
-  loadSidebarWidth,
+  loadPreferredSidebarWidth,
   readSidebarViewportWidth,
   saveSidebarWidth,
 } from './components/layout/sidebarWidth';
@@ -103,7 +103,7 @@ export function App() {
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
   const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(readSidebarViewportWidth);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
+  const [sidebarWidth, setSidebarWidth] = useState<number>(loadPreferredSidebarWidth);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const commandPaletteRef = useRef<HTMLDivElement>(null);
   const mobileNavOpen = navigationDialog === 'drawer';

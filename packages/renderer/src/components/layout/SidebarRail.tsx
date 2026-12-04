@@ -48,7 +48,7 @@ import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
   getMaxSidebarWidth,
-  loadSidebarWidth,
+  loadPreferredSidebarWidth,
   MIN_SIDEBAR_WIDTH,
   readSidebarViewportWidth,
   saveSidebarWidth,
@@ -60,10 +60,12 @@ export {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
   getMaxSidebarWidth,
+  loadPreferredSidebarWidth,
   loadSidebarWidth,
   MAX_SIDEBAR_VIEWPORT_RATIO,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
+  normalizePreferredSidebarWidth,
   saveSidebarWidth,
   SIDEBAR_KEYBOARD_LARGE_STEP_PX,
   SIDEBAR_KEYBOARD_STEP_PX,
@@ -388,7 +390,7 @@ export function SidebarRail({
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
   const isWidthControlled = controlledSidebarWidth !== undefined && onSidebarWidthChange !== undefined;
   const [uncontrolledViewportWidth, setUncontrolledViewportWidth] = useState<number>(readSidebarViewportWidth);
-  const [uncontrolledSidebarWidth, setUncontrolledSidebarWidth] = useState<number>(() => loadSidebarWidth());
+  const [uncontrolledSidebarWidth, setUncontrolledSidebarWidth] = useState<number>(loadPreferredSidebarWidth);
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
   const resizeDragCleanupRef = useRef<(() => void) | null>(null);
   const lastSavedExpansion = useRef(expandedWorkspaces);
@@ -594,6 +596,7 @@ export function SidebarRail({
     const startX = event.clientX;
     const startWidth = effectiveSidebarWidth;
     let latestWidth = startWidth;
+    let didMove = false;
     const prevCursor = document.body.style.cursor;
     const prevUserSelect = document.body.style.userSelect;
     document.body.style.cursor = 'col-resize';
@@ -602,6 +605,9 @@ export function SidebarRail({
     setSidebarResizing(true);
 
     const onPointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.clientX !== startX) {
+        didMove = true;
+      }
       latestWidth = clampSidebarWidth(
         startWidth + (moveEvent.clientX - startX),
         readSidebarViewportWidth(),
@@ -622,7 +628,9 @@ export function SidebarRail({
 
     const finish = () => {
       cleanup();
-      applySidebarWidth(latestWidth, true);
+      if (didMove) {
+        applySidebarWidth(latestWidth, true);
+      }
     };
 
     resizeDragCleanupRef.current = cleanup;

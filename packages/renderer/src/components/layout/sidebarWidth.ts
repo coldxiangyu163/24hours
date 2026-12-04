@@ -17,6 +17,13 @@ export function getMaxSidebarWidth(viewportWidth: number = readSidebarViewportWi
   return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, ratioMax));
 }
 
+export function normalizePreferredSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
+}
+
 export function clampSidebarWidth(
   width: number,
   viewportWidth: number = readSidebarViewportWidth(),
@@ -28,21 +35,25 @@ export function clampSidebarWidth(
   return Math.min(maxWidth, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
 }
 
-export function loadSidebarWidth(viewportWidth: number = readSidebarViewportWidth()): number {
+export function loadPreferredSidebarWidth(): number {
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
       if (raw !== null && raw.trim() !== '') {
         const parsed = Number(raw);
         if (Number.isFinite(parsed) && parsed > 0) {
-          return clampSidebarWidth(parsed, viewportWidth);
+          return normalizePreferredSidebarWidth(parsed);
         }
       }
     }
   } catch {
     // ignore storage access errors
   }
-  return clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH, viewportWidth);
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+export function loadSidebarWidth(viewportWidth: number = readSidebarViewportWidth()): number {
+  return clampSidebarWidth(loadPreferredSidebarWidth(), viewportWidth);
 }
 
 export function saveSidebarWidth(
