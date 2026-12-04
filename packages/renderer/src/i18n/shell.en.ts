@@ -22,6 +22,9 @@ export const SHELL_EN = {
   // Shell / Sidebar
   'shell.collapseSidebar': 'Collapse sidebar',
   'shell.expandSidebar': 'Expand sidebar',
+  'shell.resizeSidebarAria': 'Resize sidebar',
+  'shell.resizeSidebarTitle': 'Drag or use arrow keys to resize sidebar · Double-click or press 0 to reset',
+  'shell.resizeSidebarValueText': '{width}px',
   'shell.closeNavMenu': 'Close navigation menu',
   'shell.primaryNav': 'Primary navigation',
   'shell.selectWorkspace': 'Select Workspace',

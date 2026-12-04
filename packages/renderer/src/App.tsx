@@ -7,6 +7,13 @@ import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
 import { syncNativeWindowTheme, useAppStore } from './store/appStore';
 import { hasOpenOverlay } from './components/common/overlayStack';
 import { SidebarRail } from './components/layout/SidebarRail';
+import {
+  clampSidebarWidth,
+  getMaxSidebarWidth,
+  loadSidebarWidth,
+  readSidebarViewportWidth,
+  saveSidebarWidth,
+} from './components/layout/sidebarWidth';
 import { TopBar } from './components/layout/TopBar';
 import { CommandPalette } from './components/layout/CommandPalette';
 import {
@@ -95,6 +102,8 @@ export function App() {
   const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
   const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(readSidebarViewportWidth);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
   const sidebarRef = useRef<HTMLDivElement>(null);
   const commandPaletteRef = useRef<HTMLDivElement>(null);
   const mobileNavOpen = navigationDialog === 'drawer';
@@ -391,8 +400,25 @@ export function App() {
     handleWsEvent,
   ]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setViewportWidth(readSidebarViewportWidth());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const maxSidebarWidth = getMaxSidebarWidth(viewportWidth);
+  const effectiveSidebarWidth = clampSidebarWidth(sidebarWidth, viewportWidth);
+  const handleSidebarWidthChange = useCallback((nextWidth: number, commit: boolean) => {
+    const currentViewport = readSidebarViewportWidth();
+    const resolved = commit
+      ? saveSidebarWidth(nextWidth, currentViewport)
+      : clampSidebarWidth(nextWidth, currentViewport);
+    setSidebarWidth(resolved);
+  }, []);
+
   const appShellStyle = {
-    '--rail-width': railCollapsed ? '3rem' : 'clamp(256px, 16rem, 296px)',
+    '--rail-width': railCollapsed ? '3rem' : `${effectiveSidebarWidth}px`,
   } as CSSProperties;
 
   return (
@@ -405,6 +431,9 @@ export function App() {
         <SidebarRail
           mobileOpen={mobileNavOpen}
           onCloseMobile={closeNavigationDialog}
+          sidebarWidth={effectiveSidebarWidth}
+          maxSidebarWidth={maxSidebarWidth}
+          onSidebarWidthChange={handleSidebarWidthChange}
         />
       </div>
 

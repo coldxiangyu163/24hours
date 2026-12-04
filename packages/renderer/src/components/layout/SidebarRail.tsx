@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   Bell,
   Check,
@@ -27,6 +34,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
 import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import {
   getWindowControlsOverlay,
   hasWindowsLeftOverlay,
@@ -36,10 +44,38 @@ import {
 import { BrandIcon } from '../common/BrandIcon';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
+import {
+  clampSidebarWidth,
+  DEFAULT_SIDEBAR_WIDTH,
+  getMaxSidebarWidth,
+  loadSidebarWidth,
+  MIN_SIDEBAR_WIDTH,
+  readSidebarViewportWidth,
+  saveSidebarWidth,
+  SIDEBAR_KEYBOARD_LARGE_STEP_PX,
+  SIDEBAR_KEYBOARD_STEP_PX,
+} from './sidebarWidth';
+
+export {
+  clampSidebarWidth,
+  DEFAULT_SIDEBAR_WIDTH,
+  getMaxSidebarWidth,
+  loadSidebarWidth,
+  MAX_SIDEBAR_VIEWPORT_RATIO,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  saveSidebarWidth,
+  SIDEBAR_KEYBOARD_LARGE_STEP_PX,
+  SIDEBAR_KEYBOARD_STEP_PX,
+  SIDEBAR_WIDTH_STORAGE_KEY,
+} from './sidebarWidth';
 
 interface SidebarRailProps {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  sidebarWidth?: number;
+  maxSidebarWidth?: number;
+  onSidebarWidthChange?: (nextWidth: number, commit: boolean) => void;
 }
 
 interface WorkspaceAgent {
@@ -296,7 +332,13 @@ function collectDrawerFocusables(
   return [...drawerItems, ...menuItems];
 }
 
-export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailProps) {
+export function SidebarRail({
+  mobileOpen = false,
+  onCloseMobile,
+  sidebarWidth: controlledSidebarWidth,
+  maxSidebarWidth: controlledMaxSidebarWidth,
+  onSidebarWidthChange,
+}: SidebarRailProps) {
   const { locale, t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -304,6 +346,7 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
+  const setSidebarResizing = useAppStore((s) => s.setSidebarResizing);
   const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const toggleRailCollapsed = useAppStore((s) => s.toggleRailCollapsed);
 
@@ -343,6 +386,11 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
   const [savingWorkspaceRename, setSavingWorkspaceRename] = useState(false);
   const [pendingDeleteWorkspace, setPendingDeleteWorkspace] = useState<WorkspaceConfig | null>(null);
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
+  const isWidthControlled = controlledSidebarWidth !== undefined && onSidebarWidthChange !== undefined;
+  const [uncontrolledViewportWidth, setUncontrolledViewportWidth] = useState<number>(readSidebarViewportWidth);
+  const [uncontrolledSidebarWidth, setUncontrolledSidebarWidth] = useState<number>(() => loadSidebarWidth());
+  const [isSidebarResizing, setIsSidebarResizing] = useState(false);
+  const resizeDragCleanupRef = useRef<(() => void) | null>(null);
   const lastSavedExpansion = useRef(expandedWorkspaces);
   const pendingExpandWorkspaceRef = useRef<string | null>(null);
   const drawerRef = useRef<HTMLElement>(null);
@@ -490,6 +538,142 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
 
   // Always show expanded labels when opened inside the mobile slide-over drawer
   const effectiveCollapsed = railCollapsed && !mobileOpen;
+  const canResizeSidebar = !effectiveCollapsed && !mobileOpen;
+
+  useEffect(() => {
+    if (isWidthControlled || typeof window === 'undefined') return;
+    const onResize = () => setUncontrolledViewportWidth(readSidebarViewportWidth());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [isWidthControlled]);
+
+  useEffect(() => {
+    if (!canResizeSidebar) {
+      resizeDragCleanupRef.current?.();
+    }
+  }, [canResizeSidebar]);
+
+  useEffect(() => {
+    return () => {
+      resizeDragCleanupRef.current?.();
+    };
+  }, []);
+
+  const effectiveMaxSidebarWidth = isWidthControlled
+    ? (controlledMaxSidebarWidth ?? getMaxSidebarWidth())
+    : getMaxSidebarWidth(uncontrolledViewportWidth);
+  const effectiveSidebarWidth = isWidthControlled
+    ? controlledSidebarWidth
+    : clampSidebarWidth(uncontrolledSidebarWidth, uncontrolledViewportWidth);
+
+  const applySidebarWidth = (nextWidth: number, commit: boolean) => {
+    if (onSidebarWidthChange) {
+      onSidebarWidthChange(nextWidth, commit);
+      return;
+    }
+    const currentViewport = readSidebarViewportWidth();
+    const resolved = commit
+      ? saveSidebarWidth(nextWidth, currentViewport)
+      : clampSidebarWidth(nextWidth, currentViewport);
+    setUncontrolledSidebarWidth(resolved);
+  };
+
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canResizeSidebar || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resizeDragCleanupRef.current?.();
+    if (workspaceMenuState) setWorkspaceMenuState(null);
+
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // ignore synthetic events without active pointerId
+    }
+
+    const startX = event.clientX;
+    const startWidth = effectiveSidebarWidth;
+    let latestWidth = startWidth;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    setIsSidebarResizing(true);
+    setSidebarResizing(true);
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      latestWidth = clampSidebarWidth(
+        startWidth + (moveEvent.clientX - startX),
+        readSidebarViewportWidth(),
+      );
+      applySidebarWidth(latestWidth, false);
+    };
+
+    const cleanup = () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      resizeDragCleanupRef.current = null;
+      setIsSidebarResizing(false);
+      setSidebarResizing(false);
+    };
+
+    const finish = () => {
+      cleanup();
+      applySidebarWidth(latestWidth, true);
+    };
+
+    resizeDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
+  const handleResizeDoubleClick = () => {
+    if (!canResizeSidebar) return;
+    applySidebarWidth(DEFAULT_SIDEBAR_WIDTH, true);
+  };
+
+  const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      !canResizeSidebar ||
+      isImeComposingEvent(event.nativeEvent) ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    ) {
+      return;
+    }
+
+    const step = event.shiftKey ? SIDEBAR_KEYBOARD_LARGE_STEP_PX : SIDEBAR_KEYBOARD_STEP_PX;
+    let targetWidth: number | null = null;
+    switch (event.key) {
+      case 'ArrowLeft':
+        targetWidth = effectiveSidebarWidth - step;
+        break;
+      case 'ArrowRight':
+        targetWidth = effectiveSidebarWidth + step;
+        break;
+      case 'Home':
+        targetWidth = MIN_SIDEBAR_WIDTH;
+        break;
+      case 'End':
+        targetWidth = effectiveMaxSidebarWidth;
+        break;
+      case '0':
+        targetWidth = DEFAULT_SIDEBAR_WIDTH;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    applySidebarWidth(targetWidth, true);
+  };
+
   const titleBarLayout = resolveWindowTitleBarLayout({
     bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
     isFullScreen: windowFullScreen,
@@ -754,7 +938,9 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
           mobileOpen
             ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
             : 'hidden'
-        } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] md:static md:z-auto md:flex md:w-[var(--rail-width)] md:shadow-none`}
+        } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] md:relative md:z-auto md:flex md:w-[var(--rail-width)] md:shadow-none ${
+          isSidebarResizing ? 'select-none' : ''
+        }`}
       >
         <div
           data-testid="sidebar-header"
@@ -1596,6 +1782,35 @@ export function SidebarRail({ mobileOpen = false, onCloseMobile }: SidebarRailPr
             )}
           </div>
         </div>
+
+        {canResizeSidebar && (
+          <div
+            role="separator"
+            tabIndex={0}
+            data-testid="sidebar-resize-handle"
+            data-resizing={isSidebarResizing ? 'true' : 'false'}
+            aria-orientation="vertical"
+            aria-label={t('shell.resizeSidebarAria')}
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={effectiveMaxSidebarWidth}
+            aria-valuenow={effectiveSidebarWidth}
+            aria-valuetext={t('shell.resizeSidebarValueText', { width: effectiveSidebarWidth })}
+            title={t('shell.resizeSidebarTitle')}
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={handleResizeDoubleClick}
+            onKeyDown={handleResizeKeyDown}
+            className="mac-titlebar-no-drag win-titlebar-no-drag group/sidebar-resize absolute inset-y-0 -right-[3px] z-30 hidden w-[7px] cursor-col-resize select-none touch-none items-center justify-center focus-visible:outline-none md:flex"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-full w-0.5 transition-colors duration-150 motion-reduce:transition-none ${
+                isSidebarResizing
+                  ? 'bg-[var(--accent)]'
+                  : 'bg-transparent group-hover/sidebar-resize:bg-[var(--accent-fg)]/45 group-focus-visible/sidebar-resize:bg-[var(--accent)] group-focus-visible/sidebar-resize:ring-2 group-focus-visible/sidebar-resize:ring-[var(--accent)]/35'
+              }`}
+            />
+          </div>
+        )}
       </aside>
 
       {activeMenuWorkspace && workspaceMenuState && (
