@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ListWorkspacesResponse, PaneRuntimeState, WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
 import { SidebarRail } from '../src/components/layout/SidebarRail';
+import { PANE_STATUS_META } from '../src/utils/format';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 function workspace(id: string, name: string): WorkspaceConfig {
@@ -382,23 +383,32 @@ describe('sidebar workspace tree', () => {
 
     render();
 
-    // Right column consistently keeps BOTH status label and duration (never swaps status out for duration)
+    // Shared active task #52 is pinned ONCE at the top of the workspace spine (zero duplicate row echo)
+    const pinnedTask = item('workspace-active-task-alpha');
+    expect(item('workspace-active-task-seq-alpha').textContent).toBe('#52');
+    expect(item('workspace-active-task-title-alpha').textContent).toBe('Pane controls and live state');
+    expect(pinnedTask.title).toContain('#52');
+    expect(pinnedTask.title).toContain('Pane controls and live state');
+
+    // Right column consistently keeps BOTH status label and duration with unified emerald working hue
     expect(item('live-agent-status-alpha-dev').textContent).toBe('Working');
+    expect(item('live-agent-status-alpha-dev').className).toContain('text-emerald-700');
+    expect(item('live-agent-status-alpha-dev').className).toContain('dark:text-emerald-400');
     expect(item('live-agent-duration-alpha-dev').textContent).toBe('3m');
-    expect(item('live-agent-task-alpha-dev').textContent).toBe('#52');
-    expect(item('live-agent-detail-alpha-dev').textContent).toBe('Pane controls and live state');
+    expect(host.querySelector('[data-testid="live-agent-task-alpha-dev"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-detail-alpha-dev"]')).toBeNull();
     expect(item('live-agent-alpha-dev').title).toContain('Working · 3m');
     expect(item('live-agent-alpha-dev').title).toContain('#52 Pane controls and live state');
 
-    // Background Review A surfaces #52, waiting_input + 2m, statusDetail summary, and full tooltip
+    // Background Review A omits duplicate #52 while keeping waiting_input + 2m, exclusive statusDetail, and full tooltip
     expect(item('live-agent-status-alpha-rev').textContent).toBe('Waiting Input');
     expect(item('live-agent-duration-alpha-rev').textContent).toBe('2m');
-    expect(item('live-agent-task-alpha-rev').textContent).toBe('#52');
+    expect(host.querySelector('[data-testid="live-agent-task-alpha-rev"]')).toBeNull();
     expect(item('live-agent-detail-alpha-rev').textContent).toBe('Confirm R1 findings before approving');
     expect(item('live-agent-alpha-rev').title).toContain('#52 Pane controls and live state');
     expect(item('live-agent-alpha-rev').title).toContain('Confirm R1 findings before approving');
 
-    // Transitioning to idle cleanly swaps to Idle without stale duration
+    // Transitioning to idle cleanly swaps to quiet Idle without stale duration, task chip, or subtitle
     act(() => {
       useAppStore.getState().handleWsEvent({
         type: 'pty:status',
@@ -412,6 +422,7 @@ describe('sidebar workspace tree', () => {
           adapterId: 'shell',
           status: 'idle',
           statusSource: 'hook',
+          activeTaskId: 't-52',
           cols: 100,
           rows: 30,
           restartCount: 0,
@@ -421,7 +432,10 @@ describe('sidebar workspace tree', () => {
       });
     });
     expect(item('live-agent-status-alpha-dev').textContent).toBe('Idle');
+    expect(item('live-agent-status-alpha-dev').className).toContain('text-[var(--text-faint)]');
     expect(host.querySelector('[data-testid="live-agent-duration-alpha-dev"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-task-alpha-dev"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-detail-alpha-dev"]')).toBeNull();
   });
 
   it('hides daemon-status across linux, darwin, and win32 whenever daemon and ws are healthy (local or remote) and reveals it only on offline or ws disconnect', () => {
@@ -820,11 +834,12 @@ describe('sidebar workspace tree', () => {
     const focusedAgent = item('live-agent-alpha-dev');
     expect(focusedAgent.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
     expect(focusedAgent.className).not.toContain('shadow-[');
-    const taskChip = item('live-agent-task-alpha-dev');
-    expect(taskChip.textContent).toBe('#64');
-    expect(taskChip.className).not.toContain('border');
-    expect(taskChip.className).not.toContain('shadow-[');
-    expect(taskChip.className).not.toContain('bg-');
+    expect(host.querySelector('[data-testid="live-agent-task-alpha-dev"]')).toBeNull();
+    const pinnedTask = item('workspace-active-task-alpha');
+    expect(item('workspace-active-task-seq-alpha').textContent).toBe('#64');
+    expect(item('workspace-active-task-title-alpha').textContent).toBe('Sidebar craft');
+    expect(pinnedTask.className).not.toContain('border');
+    expect(pinnedTask.className).not.toContain('shadow-[');
 
     // CSS Grid accordion + font-scale-invariant mathematical tree spine and selected vs unselected border tint
     const agentsA = document.getElementById('workspace-agents-alpha')!;
@@ -1215,5 +1230,176 @@ describe('sidebar workspace tree', () => {
     expect(css).toContain("[data-testid='sidebar-footer'] [data-testid='daemon-status-dot']");
     expect(css).not.toContain("[data-testid='sidebar-footer'] kbd");
     expect(css).not.toContain("[data-testid='theme-toggle-swatch']");
+  });
+
+  it('deduplicates shared active task once at spine top, strips idle/exited noise, forks divergent #M, reveals exclusive statusDetail, opens task detail, and unifies emerald working hue across platforms', async () => {
+    const now = Date.now();
+    const squadWs: WorkspaceConfig = {
+      ...alpha,
+      panes: [
+        { ...alpha.panes[0]!, id: 'p-dev', name: 'Dev', role: 'dev', order: 0 },
+        { ...alpha.panes[0]!, id: 'p-adv', name: 'Advisor', role: 'advisor', order: 1 },
+        { ...alpha.panes[0]!, id: 'p-ra', name: 'Review A', role: 'review', order: 2 },
+        { ...alpha.panes[0]!, id: 'p-rb', name: 'Review B', role: 'review', order: 3 },
+      ],
+    };
+    const task75 = {
+      id: 'task-75',
+      workspaceId: squadWs.id,
+      seq: 75,
+      title: '现在的展开方式要点击这个小按钮不够优雅',
+      description: '',
+      status: 'review' as const,
+      priority: 'high' as const,
+      source: 'manual' as const,
+      labels: [],
+      archived: false,
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const task78 = {
+      ...task75,
+      id: 'task-78',
+      seq: 78,
+      title: '重做左侧边栏工作状态与任务描述展示',
+    };
+
+    const setSelectedTaskId = vi.fn();
+    const setActiveView = vi.fn();
+    const navigateToWorkspace = vi.fn(async (_wsId: string | undefined, navigate: () => void) => {
+      navigate();
+    });
+
+    // 1. Unified emerald working hue in PANE_STATUS_META (never warm accent-fg yellow clash)
+    expect(PANE_STATUS_META.working.dotClass).toContain('bg-emerald-500');
+    expect(PANE_STATUS_META.working.textClass).toBe('text-emerald-700 dark:text-emerald-400');
+
+    // 2. Attachment repro: 4 panes bound to #75 (Dev idle + Advisor/Review A/Review B working)
+    useAppStore.setState({
+      locale: 'zh-CN',
+      activeWorkspace: squadWs,
+      activeWorkspaceId: squadWs.id,
+      workspaces: [squadWs, beta],
+      tasks: [task75, task78],
+      panes: [
+        { ...betaRuntime, paneId: 'p-dev', workspaceId: squadWs.id, name: 'Dev', role: 'dev', status: 'idle', activeTaskId: 'task-75', statusDetail: 'stale idle detail' },
+        { ...betaRuntime, paneId: 'p-adv', workspaceId: squadWs.id, name: 'Advisor', role: 'advisor', status: 'working', activeTaskId: 'task-75', statusDetail: task75.title },
+        { ...betaRuntime, paneId: 'p-ra', workspaceId: squadWs.id, name: 'Review A', role: 'review', status: 'working', activeTaskId: 'task-75' },
+        { ...betaRuntime, paneId: 'p-rb', workspaceId: squadWs.id, name: 'Review B', role: 'review', status: 'working', activeTaskId: 'task-75' },
+      ],
+      workspaceSummaries: {
+        beta: {
+          runningPaneCount: 1,
+          openTaskCount: 1,
+          enabledPatrolCount: 0,
+          panes: [{ ...betaRuntime, paneId: 'beta-dev', workspaceId: 'beta', status: 'blocked', activeTaskId: 'task_bg998877' }],
+        },
+      },
+      paneStatusSince: { 'p-ra': now - 60_000, 'p-rb': now - 60_000 },
+      focusedPaneId: 'p-dev',
+      setSelectedTaskId,
+      setActiveView,
+      navigateToWorkspace,
+    });
+
+    render(true);
+
+    // Pinned headline renders ONCE at the top of alpha's spine; zero duplicate #75 or title echoes across the 4 pane rows
+    const spine = document.getElementById(`workspace-agents-${squadWs.id}`)!.querySelector('[data-workspace-spine]')!;
+    expect(spine.firstElementChild?.contains(item(`workspace-active-task-${squadWs.id}`))).toBe(true);
+    expect(item(`workspace-active-task-seq-${squadWs.id}`).textContent).toBe('#75');
+    expect(item(`workspace-active-task-title-${squadWs.id}`).textContent).toBe(task75.title);
+    expect(spine.querySelectorAll('[data-testid^="live-agent-task-"]')).toHaveLength(0);
+    // statusDetail identical to pinned title (Advisor) and stale idle statusDetail (Dev) are both suppressed
+    expect(spine.querySelectorAll('[data-testid^="live-agent-detail-"]')).toHaveLength(0);
+
+    // Working panes use emerald text (never amber/accent-fg); idle Dev uses quiet --text-faint and preserves full tooltip
+    for (const workingId of ['p-adv', 'p-ra', 'p-rb']) {
+      const statusEl = item(`live-agent-status-${workingId}`);
+      expect(statusEl.textContent).toBe('工作中');
+      expect(statusEl.className).toContain('text-emerald-700');
+      expect(statusEl.className).toContain('dark:text-emerald-400');
+      expect(statusEl.className).not.toContain('accent-fg');
+    }
+    expect(item('live-agent-status-p-dev').textContent).toBe('空闲');
+    expect(item('live-agent-status-p-dev').className).toContain('text-[var(--text-faint)]');
+    expect(item('live-agent-p-dev').title).toContain(`#75 ${task75.title}`);
+
+    // Clicking active workspace pinned task opens task detail & switches to board, closing mobile drawer
+    click(`workspace-active-task-${squadWs.id}`);
+    expect(setSelectedTaskId).toHaveBeenCalledWith('task-75');
+    expect(setActiveView).toHaveBeenCalledWith('board');
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+
+    // Clicking background workspace pinned task switches via navigateToWorkspace before selecting task
+    setSelectedTaskId.mockClear();
+    setActiveView.mockClear();
+    pressKey('workspace-option-beta', 'ArrowRight');
+    expect(item('workspace-active-task-seq-beta').textContent).toBe('#task_b');
+    expect(item('workspace-active-task-title-beta').textContent).toBe('进行中任务');
+    await act(async () => {
+      item('workspace-active-task-beta').click();
+      await Promise.resolve();
+    });
+    expect(navigateToWorkspace).toHaveBeenCalledWith('beta', expect.any(Function));
+    expect(setSelectedTaskId).toHaveBeenCalledWith('task_bg998877');
+    expect(setActiveView).toHaveBeenCalledWith('board');
+
+    // 3. Multi-task fork: 2 panes working #75 + 1 pane waiting_input on #78 with exclusive statusDetail
+    act(() => {
+      useAppStore.setState({
+        panes: [
+          { ...betaRuntime, paneId: 'p-dev', workspaceId: squadWs.id, name: 'Dev', role: 'dev', status: 'waiting_input', activeTaskId: 'task-78', statusDetail: '确认 rebase?' },
+          { ...betaRuntime, paneId: 'p-adv', workspaceId: squadWs.id, name: 'Advisor', role: 'advisor', status: 'working', activeTaskId: 'task-75' },
+          { ...betaRuntime, paneId: 'p-ra', workspaceId: squadWs.id, name: 'Review A', role: 'review', status: 'working', activeTaskId: 'task-75' },
+          { ...betaRuntime, paneId: 'p-rb', workspaceId: squadWs.id, name: 'Review B', role: 'review', status: 'done', activeTaskId: 'task-78', statusDetail: 'done stale detail' },
+        ],
+      });
+    });
+    // #75 stays pinned (2 active panes vs 1); ONLY active divergent Dev shows inline #78 + exclusive detail; done Review B shows neither
+    expect(item(`workspace-active-task-seq-${squadWs.id}`).textContent).toBe('#75');
+    expect(item('live-agent-task-p-dev').textContent).toBe('#78');
+    expect(item('live-agent-detail-p-dev').textContent).toBe('确认 rebase?');
+    expect(host.querySelector('[data-testid="live-agent-task-p-adv"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-task-p-ra"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-task-p-rb"]')).toBeNull();
+    expect(host.querySelector('[data-testid="live-agent-detail-p-rb"]')).toBeNull();
+
+    // 4. All panes idle / exited / done -> NO pinned headline and zero residual task badges/subtitles
+    act(() => {
+      useAppStore.setState({
+        panes: [
+          { ...betaRuntime, paneId: 'p-dev', workspaceId: squadWs.id, name: 'Dev', role: 'dev', status: 'idle', activeTaskId: 'task-75', statusDetail: 'old' },
+          { ...betaRuntime, paneId: 'p-adv', workspaceId: squadWs.id, name: 'Advisor', role: 'advisor', status: 'exited', activeTaskId: 'task-75' },
+          { ...betaRuntime, paneId: 'p-ra', workspaceId: squadWs.id, name: 'Review A', role: 'review', status: 'done', activeTaskId: 'task-75' },
+          { ...betaRuntime, paneId: 'p-rb', workspaceId: squadWs.id, name: 'Review B', role: 'review', status: 'idle', activeTaskId: 'task-78' },
+        ],
+      });
+    });
+    expect(host.querySelector(`[data-testid="workspace-active-task-${squadWs.id}"]`)).toBeNull();
+    expect(spine.querySelectorAll('[data-testid^="live-agent-task-"]')).toHaveLength(0);
+    expect(spine.querySelectorAll('[data-testid^="live-agent-detail-"]')).toHaveLength(0);
+
+    // 5. Three-platform parity (linux / darwin / win32) + en locale
+    act(() => {
+      useAppStore.setState({
+        locale: 'en',
+        panes: [
+          { ...betaRuntime, paneId: 'p-dev', workspaceId: squadWs.id, name: 'Dev', role: 'dev', status: 'working', activeTaskId: 'task-75' },
+        ],
+      });
+    });
+    for (const navPlatform of ['Linux x86_64', 'MacIntel', 'Win32']) {
+      const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(navPlatform);
+      try {
+        render(false);
+        expect(item(`workspace-active-task-${squadWs.id}`).title).toBe(`Open task #75: ${task75.title}`);
+        expect(item('live-agent-status-p-dev').className).toContain('text-emerald-700');
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 });

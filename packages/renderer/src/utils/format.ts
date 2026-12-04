@@ -208,7 +208,7 @@ export const PANE_STATUS_META: Record<
   working: {
     label: 'Working',
     dotClass: 'bg-emerald-500 status-pulse-working',
-    textClass: 'text-[var(--accent-fg)]',
+    textClass: 'text-emerald-700 dark:text-emerald-400',
     animated: true,
     pulse: true,
   },

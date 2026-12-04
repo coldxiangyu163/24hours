@@ -27,6 +27,7 @@ import {
   APP_VERSION,
   type PaneRuntimeState,
   type PaneStatus,
+  type Task,
   type WorkspaceConfig,
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
@@ -230,6 +231,108 @@ export function buildWorkspaceAgentGroups({
   });
 }
 
+export interface WorkspacePrimaryTask {
+  id: string;
+  seqLabel: string;
+  title: string;
+  boundCount: number;
+}
+
+const ACTIVE_TASK_PANE_STATUS_RANK: Readonly<Partial<Record<PaneStatus, number>>> = {
+  blocked: 3,
+  waiting_input: 2,
+  working: 1,
+};
+
+export function isActiveTaskPaneStatus(status: PaneStatus): boolean {
+  return (ACTIVE_TASK_PANE_STATUS_RANK[status] ?? 0) > 0;
+}
+
+function formatTaskSeqLabel(task: Task | undefined, taskId: string): string {
+  if (task) {
+    return task.seq !== undefined ? `#${task.seq}` : `#${task.id.slice(0, 6)}`;
+  }
+  return `#${taskId.slice(0, 6)}`;
+}
+
+export function resolveWorkspacePrimaryTask({
+  agents,
+  taskById,
+  focusedPaneId,
+}: {
+  agents: readonly WorkspaceAgent[];
+  taskById?: ReadonlyMap<string, Task>;
+  focusedPaneId?: string | null;
+}): WorkspacePrimaryTask | null {
+  const candidates = new Map<
+    string,
+    {
+      id: string;
+      count: number;
+      maxUrgency: number;
+      hasFocused: boolean;
+      firstIndex: number;
+    }
+  >();
+
+  agents.forEach((agent, index) => {
+    const urgency = ACTIVE_TASK_PANE_STATUS_RANK[agent.status] ?? 0;
+    if (urgency === 0 || !agent.activeTaskId) return;
+    const existing = candidates.get(agent.activeTaskId);
+    const isFocused = Boolean(focusedPaneId && agent.paneId === focusedPaneId);
+    if (existing) {
+      existing.count += 1;
+      if (urgency > existing.maxUrgency) existing.maxUrgency = urgency;
+      if (isFocused) existing.hasFocused = true;
+    } else {
+      candidates.set(agent.activeTaskId, {
+        id: agent.activeTaskId,
+        count: 1,
+        maxUrgency: urgency,
+        hasFocused: isFocused,
+        firstIndex: index,
+      });
+    }
+  });
+
+  let winner:
+    | {
+        id: string;
+        count: number;
+        maxUrgency: number;
+        hasFocused: boolean;
+        firstIndex: number;
+      }
+    | undefined;
+
+  for (const candidate of candidates.values()) {
+    if (
+      !winner ||
+      candidate.count > winner.count ||
+      (candidate.count === winner.count && candidate.maxUrgency > winner.maxUrgency) ||
+      (candidate.count === winner.count &&
+        candidate.maxUrgency === winner.maxUrgency &&
+        candidate.hasFocused &&
+        !winner.hasFocused) ||
+      (candidate.count === winner.count &&
+        candidate.maxUrgency === winner.maxUrgency &&
+        candidate.hasFocused === winner.hasFocused &&
+        candidate.firstIndex < winner.firstIndex)
+    ) {
+      winner = candidate;
+    }
+  }
+
+  if (!winner) return null;
+  const boundTask = taskById?.get(winner.id);
+  return {
+    id: winner.id,
+    seqLabel: formatTaskSeqLabel(boundTask, winner.id),
+    title: boundTask?.title?.trim() ?? '',
+    boundCount: winner.count,
+  };
+}
+
 export function getWorkspaceAggregateStatus(
   agents: readonly Pick<WorkspaceAgent, 'status'>[],
 ): WorkspaceAggregateStatus | null {
@@ -363,6 +466,7 @@ export function SidebarRail({
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
+  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
   const panes = useAppStore((s) => s.panes);
@@ -891,6 +995,22 @@ export function SidebarRail({
     });
   };
 
+  const handleOpenWorkspaceTask = async (workspaceId: string, taskId: string) => {
+    setWorkspaceMenuState(null);
+    closeDrawer();
+    if (workspaceId === activeWorkspaceId && activeWorkspace?.id === workspaceId) {
+      requestSettingsNavigation(() => {
+        setSelectedTaskId(taskId);
+        setActiveView('board');
+      });
+      return;
+    }
+    await navigateToWorkspace(workspaceId, () => {
+      setSelectedTaskId(taskId);
+      setActiveView('board');
+    });
+  };
+
   const handleConfirmDeleteWorkspace = async () => {
     if (!pendingDeleteWorkspace) return;
     setDeletingWorkspace(true);
@@ -1379,7 +1499,23 @@ export function SidebarRail({
                     )}
                   </div>
 
-                  {!effectiveCollapsed && (
+                  {!effectiveCollapsed && (() => {
+                    const primaryTask = resolveWorkspacePrimaryTask({
+                      agents,
+                      taskById: isSelected ? taskById : undefined,
+                      focusedPaneId: isSelected ? focusedPaneId : null,
+                    });
+                    const primaryTaskTitle = primaryTask
+                      ? primaryTask.title || t('shell.activeTaskFallback')
+                      : '';
+                    const primaryTaskTooltip = primaryTask
+                      ? t('shell.openActiveTaskTitle', {
+                          seq: primaryTask.seqLabel,
+                          title: primaryTaskTitle,
+                        })
+                      : '';
+
+                    return (
                     <div
                       id={agentsId}
                       role="group"
@@ -1402,27 +1538,61 @@ export function SidebarRail({
                               : '-translate-y-1 opacity-0'
                           }`}
                         >
+                          {primaryTask && (
+                            <div className="mb-1 border-b border-[var(--border-subtle)]/70 pb-1">
+                              <button
+                                type="button"
+                                data-testid={`workspace-active-task-${ws.id}`}
+                                onClick={() => {
+                                  void handleOpenWorkspaceTask(ws.id, primaryTask.id);
+                                }}
+                                title={primaryTaskTooltip}
+                                aria-label={primaryTaskTooltip}
+                                className="group/task focus-ring-inset flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--bg-elevated)]/60 md:min-h-[26px] md:pointer-coarse:min-h-[44px]"
+                              >
+                                <span
+                                  data-testid={`workspace-active-task-seq-${ws.id}`}
+                                  className="font-mono-code tabular-nums shrink-0 text-[0.625rem] font-medium leading-none text-[var(--text-faint)] transition-colors group-hover/task:text-[var(--text-secondary)]"
+                                >
+                                  {primaryTask.seqLabel}
+                                </span>
+                                <span
+                                  data-testid={`workspace-active-task-title-${ws.id}`}
+                                  className="min-w-0 flex-1 truncate text-[0.6875rem] font-medium leading-tight text-[var(--text-secondary)] transition-colors group-hover/task:text-[var(--text-primary)]"
+                                >
+                                  {primaryTaskTitle}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+
                           {agents.length > 0 ? agents.map((agent) => {
                         const statusMeta = PANE_STATUS_META[agent.status];
                         const statusLabel = getPaneStatusLabel(agent.status, locale);
-                        const duration =
-                          agent.status === 'working' ||
-                          agent.status === 'waiting_input' ||
-                          agent.status === 'blocked'
-                            ? formatCompactDuration(agent.statusSince, nowMs)
-                            : null;
+                        const isActivePane = isActiveTaskPaneStatus(agent.status);
+                        const duration = isActivePane
+                          ? formatCompactDuration(agent.statusSince, nowMs)
+                          : null;
                         const boundTask =
                           isSelected && agent.activeTaskId
                             ? taskById.get(agent.activeTaskId)
                             : undefined;
-                        const taskSeqLabel = boundTask
-                          ? boundTask.seq !== undefined
-                            ? `#${boundTask.seq}`
-                            : `#${boundTask.id.slice(0, 6)}`
-                          : agent.activeTaskId
-                            ? `#${agent.activeTaskId.slice(0, 6)}`
+                        const tooltipTaskSeqLabel = agent.activeTaskId
+                          ? formatTaskSeqLabel(boundTask, agent.activeTaskId)
+                          : null;
+                        const inlineTaskSeqLabel =
+                          isActivePane &&
+                          agent.activeTaskId &&
+                          agent.activeTaskId !== primaryTask?.id
+                            ? tooltipTaskSeqLabel
                             : null;
-                        const secondarySummary = agent.statusDetail || boundTask?.title || '';
+                        const trimmedStatusDetail = agent.statusDetail?.trim() ?? '';
+                        const exclusiveStatusDetail =
+                          isActivePane &&
+                          trimmedStatusDetail.length > 0 &&
+                          trimmedStatusDetail !== (primaryTask?.title ?? '')
+                            ? trimmedStatusDetail
+                            : '';
                         const isFocused = activeView === 'panes' && isSelected && focusedPaneId === agent.paneId;
                         const statusSummary = duration ? `${statusLabel} · ${duration}` : statusLabel;
                         const label = t('shell.jumpToAgentTitle', {
@@ -1431,22 +1601,26 @@ export function SidebarRail({
                           status: statusSummary,
                         });
                         const tooltipLines = [label];
-                        if (taskSeqLabel) {
+                        if (tooltipTaskSeqLabel) {
                           tooltipLines.push(
-                            boundTask?.title ? `${taskSeqLabel} ${boundTask.title}` : taskSeqLabel,
+                            boundTask?.title ? `${tooltipTaskSeqLabel} ${boundTask.title}` : tooltipTaskSeqLabel,
                           );
                         }
-                        if (agent.statusDetail) {
-                          tooltipLines.push(agent.statusDetail);
+                        if (trimmedStatusDetail) {
+                          tooltipLines.push(trimmedStatusDetail);
                         }
                         const tooltip = tooltipLines.join('\n');
                         const statusClass = agent.status === 'blocked'
                           ? 'font-semibold text-rose-700 dark:text-rose-300'
                           : agent.status === 'waiting_input'
                             ? 'font-semibold text-amber-800 dark:text-amber-300'
-                            : agent.status === 'exited'
-                              ? 'text-[var(--text-faint)] opacity-75'
-                              : statusMeta.textClass;
+                            : agent.status === 'working'
+                              ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                              : agent.status === 'idle'
+                                ? 'text-[var(--text-faint)]'
+                                : agent.status === 'exited'
+                                  ? 'text-[var(--text-faint)] opacity-75'
+                                  : statusMeta.textClass;
 
                         return (
                           <button
@@ -1478,12 +1652,12 @@ export function SidebarRail({
                                 }`}>
                                   {agent.name}
                                 </span>
-                                {taskSeqLabel && (
+                                {inlineTaskSeqLabel && (
                                   <span
                                     data-testid={`live-agent-task-${agent.paneId}`}
                                     className="font-mono-code tabular-nums shrink-0 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]"
                                   >
-                                    {taskSeqLabel}
+                                    {inlineTaskSeqLabel}
                                   </span>
                                 )}
                               </span>
@@ -1504,12 +1678,12 @@ export function SidebarRail({
                                 )}
                               </span>
                             </span>
-                            {secondarySummary && (
+                            {exclusiveStatusDetail && (
                               <span
                                 data-testid={`live-agent-detail-${agent.paneId}`}
                                 className="w-full truncate pl-[0.8125rem] text-[0.625rem] leading-tight text-[var(--text-muted)]"
                               >
-                                {secondarySummary}
+                                {exclusiveStatusDetail}
                               </span>
                             )}
                           </button>
@@ -1522,7 +1696,8 @@ export function SidebarRail({
                         </div>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               );
             })}
