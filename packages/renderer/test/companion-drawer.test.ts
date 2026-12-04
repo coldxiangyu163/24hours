@@ -16,6 +16,7 @@ import {
 } from '../src/components/panes/ChangesCompanionDrawer';
 import { GitDiffFileList } from '../src/components/panes/GitDiffFileList';
 import { COMPANION_AUTO_REFRESH_THROTTLE_MS } from '../src/components/panes/companionRefresh';
+import { COMPANION_SUBHEADER_STRIP_CLASS } from '../src/components/panes/WorkspaceCommitsPanel';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 vi.hoisted(() => {
@@ -914,5 +915,80 @@ describe('terminal companion drawer', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('wraps narrow/large-font review tabs cleanly, prevents diff/commits sub-strip collisions, and preserves quiet sub-strip in empty Merge Gate', async () => {
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockResolvedValue(worktreeChanges);
+
+    await renderApp(true);
+    await click(changesToggle);
+
+    // 1. Segmented tablist allows wrapping and each tab stays shrink-0 max-w-full (no text spill across hitboxes)
+    const tablist = host.querySelector<HTMLElement>('[data-testid="changes-drawer-header"] [role="tablist"]');
+    expect(tablist).not.toBeNull();
+    expect(tablist!.className).toContain('flex-wrap');
+    const tabs = Array.from(tablist!.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabs).toHaveLength(3);
+    for (const tab of tabs) {
+      expect(tab.className).toContain('shrink-0');
+      expect(tab.className).toContain('max-w-full');
+      expect(tab.className).not.toContain('min-w-0');
+    }
+
+    // 2. Diff sub-strip shares unified height class, clips left metadata cleanly, and coordinates max-lg 44px controls
+    const diffContext = item('changes-diff-context');
+    expect(diffContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(diffContext.className).toContain('max-lg:min-h-[55px]');
+    expect(diffContext.className).not.toContain('flex-wrap');
+    const diffLeft = diffContext.firstElementChild as HTMLElement;
+    expect(diffLeft.className).toContain('overflow-hidden');
+    expect(diffLeft.className).toContain('min-w-0');
+    expect(diffLeft.className).toContain('flex-1');
+    expect(item('changes-wrap-toggle').className).toContain('max-lg:min-h-[44px]');
+    expect(item('changes-expand-all-toggle').className).toContain('max-lg:min-h-[44px]');
+
+    // 3. Commits sub-strip shares the exact same unified height class without premature min-w-[9.5rem] wrap
+    await click(commitsTab);
+    const commitsContext = item('workspace-commits-context');
+    expect(commitsContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(commitsContext.className).not.toContain('flex-wrap');
+    const commitsLeft = commitsContext.firstElementChild as HTMLElement;
+    expect(commitsLeft.className).toContain('overflow-hidden');
+    expect(commitsLeft.className).toContain('min-w-0');
+    expect(commitsLeft.className).not.toContain('min-w-[9.5rem]');
+    expect(item('commits-scope-head').className).toContain('max-lg:min-h-[44px]');
+    expect(item('commits-scope-default').className).toContain('max-lg:min-h-[44px]');
+
+    // 4. Empty Merge Gate still renders a matching-height quiet context sub-strip with default branch + focused pane
+    await click(gateTab);
+    const emptyGateContext = item('changes-gate-context');
+    expect(emptyGateContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(emptyGateContext.textContent).toContain(workspaceA.defaultBranch);
+    expect(emptyGateContext.textContent).toContain(config.name);
+    expect(host.querySelector('[data-testid="companion-gate-task-select"]')).toBeNull();
+
+    // 5. Populated Merge Gate keeps the same unified sub-strip and coordinates select height on max-lg
+    const openTask: Task = {
+      id: 'task-gate-1',
+      workspaceId: workspaceA.id,
+      seq: 76,
+      title: 'Align companion drawer sub-strips',
+      description: '',
+      status: 'inbox',
+      priority: 'high',
+      source: 'manual',
+      labels: [],
+      archived: false,
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await act(async () => {
+      useAppStore.setState({ tasks: [openTask] });
+    });
+    const activeGateContext = item('changes-gate-context');
+    expect(activeGateContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
+    expect(item('companion-gate-task-select').className).toContain('max-lg:h-[44px]');
   });
 });

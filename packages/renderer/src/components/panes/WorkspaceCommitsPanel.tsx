@@ -33,6 +33,8 @@ const FOCUS =
   'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
 const ACTION = `inline-flex min-h-7 cursor-pointer items-center justify-center rounded-md px-1.5 font-medium text-[var(--text-secondary)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const ICON_ACTION = `${ACTION} min-w-7 shrink-0 max-lg:min-h-[44px] max-lg:min-w-[44px]`;
+export const COMPANION_SUBHEADER_STRIP_CLASS =
+  'flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-0.5 text-[0.6875rem] max-lg:min-h-[55px] max-lg:py-[2px] max-sm:px-2';
 
 export interface WorkspaceCommitsPanelProps {
   workspaceId: string;
@@ -600,9 +602,9 @@ function WorkspaceCommitsScope({
       {/* Context strip: branch + HEAD SHA + focused pane + head/default scope + refresh */}
       <div
         data-testid="workspace-commits-context"
-        className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-0.5 text-[0.6875rem]"
+        className={COMPANION_SUBHEADER_STRIP_CLASS}
       >
-        <div className="flex min-w-[9.5rem] max-w-full flex-1 items-center gap-1.5 text-[var(--text-secondary)]">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)] @container">
           <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
           {branchLoading ? (
             <span
@@ -633,7 +635,7 @@ function WorkspaceCommitsScope({
             <span
               data-testid="commits-head-sha"
               title={displayHeadSha}
-              className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]"
+              className="font-mono-code tabular-nums hidden shrink-0 text-[0.625rem] text-[var(--text-faint)] @[10rem]:inline"
             >
               {shortSha(displayHeadSha)}
             </span>
@@ -641,7 +643,7 @@ function WorkspaceCommitsScope({
           {paneName && (
             <span
               title={t('panes.files.focusedPane', { name: paneName })}
-              className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]"
+              className="hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[8rem]:inline"
             >
               · {paneName}
             </span>
@@ -652,7 +654,7 @@ function WorkspaceCommitsScope({
           <div
             role="group"
             aria-label={t('panes.commits.scopeGroup')}
-            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 max-lg:p-[2px]"
           >
             <button
               type="button"
@@ -660,7 +662,7 @@ function WorkspaceCommitsScope({
               aria-pressed={scope === 'head'}
               title={t('panes.commits.scopeHeadTitle')}
               onClick={() => handleScopeChange('head')}
-              className={`inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[0.625rem] font-medium leading-none transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${FOCUS} ${
+              className={`inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded-sm px-1.5 text-[0.625rem] font-medium leading-none transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${FOCUS} ${
                 scope === 'head'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -674,7 +676,7 @@ function WorkspaceCommitsScope({
               aria-pressed={scope === 'default'}
               title={t('panes.commits.scopeDefaultTitle', { branch: defaultBranch })}
               onClick={() => handleScopeChange('default')}
-              className={`inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[0.625rem] font-medium leading-none transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${FOCUS} ${
+              className={`inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded-sm px-1.5 text-[0.625rem] font-medium leading-none transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${FOCUS} ${
                 scope === 'default'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'

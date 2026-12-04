@@ -37,7 +37,7 @@ import {
 } from './companionRefresh';
 import { GitDiffFileList } from './GitDiffFileList';
 import { COMPANION_OVERLAY_QUERY, PANE_HEADER_HEIGHT_REM } from './splitLayout';
-import { WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
+import { COMPANION_SUBHEADER_STRIP_CLASS, WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 
 export const COMPANION_DRAWER_WIDTH_STORAGE_KEY = '24hours:companionDrawerWidth';
@@ -118,7 +118,6 @@ const CHANGES_REVIEW_TABS = [
 ] as const;
 
 const HEADER_ACTION_CLASS = 'focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
-const SUBHEADER_STRIP_CLASS = 'flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-0.5 text-[0.6875rem]';
 
 export interface ChangesCompanionDrawerProps {
   isViewVisible?: boolean;
@@ -710,7 +709,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
               ref={tabListRef}
               role="tablist"
               aria-label={t('panes.changes.ariaLabel')}
-              className="inline-flex min-w-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 p-0.5"
+              className="flex min-w-0 flex-wrap items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 p-0.5"
             >
               {CHANGES_REVIEW_TABS.map(({ id, testId, label, icon: Icon }, index) => (
                 <button
@@ -724,7 +723,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                   tabIndex={activeTab === id ? 0 : -1}
                   onClick={() => openCompanionDrawer(id)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  className={`focus-ring inline-flex h-[22px] min-w-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-[0.6875rem] font-medium transition-colors duration-150 motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[36px] max-sm:px-1.5 pointer-coarse:min-h-[44px] ${
+                  className={`focus-ring inline-flex h-[22px] max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-[0.6875rem] font-medium transition-colors duration-150 motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[36px] max-sm:px-1.5 pointer-coarse:min-h-[44px] ${
                     activeTab === id
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-inset ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                       : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/50 hover:text-[var(--text-primary)]'
@@ -783,29 +782,29 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
           {activeTab === 'changes' ? (
             <div {...panelProps}>
               {/* Context strip: branch + SHA + focused pane scope + totals */}
-              <div data-testid="changes-diff-context" className={SUBHEADER_STRIP_CLASS}>
-                <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+              <div data-testid="changes-diff-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)] @container">
                   {changes && (
                     <>
                       <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                      <span className="font-mono-code truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
+                      <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
                       {changes.headSha && (
-                        <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
+                        <span className="font-mono-code tabular-nums hidden shrink-0 text-[0.625rem] text-[var(--text-faint)] @[10rem]:inline">
                           {shortSha(changes.headSha)}
                         </span>
                       )}
                     </>
                   )}
                   {focusedConfig && (
-                    <span className="truncate text-[0.6875rem] text-[var(--text-muted)]">
+                    <span className="hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[8rem]:inline">
                       {changes && '· '}{focusedConfig.name}
                     </span>
                   )}
                 </div>
 
                 {changes && !changes.clean && changes.files.length > 0 && (
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem]">
+                  <div className="flex shrink-0 items-center gap-1.5 max-sm:gap-1">
+                    <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem] max-sm:gap-1">
                       <span className="text-emerald-600 dark:text-emerald-400">
                         +{changes.totalAdditions}
                       </span>
@@ -820,7 +819,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                       aria-pressed={wrapLines}
                       title={t('panes.changes.wrapLinesTitle')}
                       onClick={() => setWrapLines((v) => !v)}
-                      className={`inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none ${
+                      className={`focus-ring inline-flex h-5 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${
                         wrapLines
                           ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                           : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -833,7 +832,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                       type="button"
                       data-testid="changes-expand-all-toggle"
                       onClick={handleToggleAllChangesFiles}
-                      className="inline-flex h-5 cursor-pointer items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="focus-ring inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:h-auto max-lg:min-h-[44px]"
                     >
                       {allChangesExpanded
                         ? t('panes.changes.collapseAll')
@@ -917,7 +916,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
             <div {...panelProps}>
               {openTasks.length > 0 && selectedTask ? (
                 <>
-                  <div data-testid="changes-gate-context" className={SUBHEADER_STRIP_CLASS}>
+                  <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
                     <label
                       htmlFor="companion-gate-task-select"
                       className="shrink-0 font-medium text-[var(--text-muted)]"
@@ -929,7 +928,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                       data-testid="companion-gate-task-select"
                       value={selectedTask.id}
                       onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}
-                      className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
+                      className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none max-lg:h-[44px]"
                     >
                       {openTasks.map((item) => (
                         <option key={item.id} value={item.id}>
@@ -949,22 +948,37 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                   </div>
                 </>
               ) : (
-                <div className="flex flex-1 flex-col items-center justify-center px-5 py-12 text-center">
-                  <GitMerge className="h-5 w-5 text-[var(--text-muted)]" />
-                  <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
-                    {t('panes.changes.noTasksTitle')}
-                  </p>
-                  <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                    {t('panes.changes.noTasksDesc')}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('board')}
-                    className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-                  >
-                    {t('panes.changes.openBoard')}
-                  </button>
-                </div>
+                <>
+                  <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)]">
+                      <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                      <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">
+                        {activeWorkspace.defaultBranch}
+                      </span>
+                      {focusedConfig && (
+                        <span className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]">
+                          · {focusedConfig.name}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-1 flex-col items-center justify-center px-5 py-12 text-center">
+                    <GitMerge className="h-5 w-5 text-[var(--text-muted)]" />
+                    <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
+                      {t('panes.changes.noTasksTitle')}
+                    </p>
+                    <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                      {t('panes.changes.noTasksDesc')}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('board')}
+                      className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                    >
+                      {t('panes.changes.openBoard')}
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           )}
