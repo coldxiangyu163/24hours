@@ -64,12 +64,18 @@ function renderPrompt(
       .replaceAll('{{exitCode}}', errorInfo?.exitCode !== undefined && errorInfo?.exitCode !== null ? String(errorInfo.exitCode) : '');
   }
   const taskSuffix = taskId ? ` (task: ${taskId})` : '';
-  const wrappedOutput = wrapUntrustedPatrolOutput(outputSnippet);
   if (errorInfo) {
     const codeLabel = errorInfo.exitCode !== null ? ` [exit ${errorInfo.exitCode}]` : '';
-    return `[Patrol Error: ${patrol.name}]${codeLabel} ${errorInfo.error}${taskSuffix}:\n${wrappedOutput}`;
+    const trimmedError = errorInfo.error.trim();
+    const trimmedOutput = outputSnippet.trim();
+    const combinedError = !trimmedOutput
+      ? trimmedError
+      : !trimmedError || trimmedOutput === trimmedError
+        ? outputSnippet
+        : `${trimmedError}\n${outputSnippet}`;
+    return `[Patrol Error: ${patrol.name}]${codeLabel}${taskSuffix}:\n${wrapUntrustedPatrolOutput(combinedError)}`;
   }
-  return `[Patrol: ${patrol.name}] New change detected${taskSuffix}:\n${wrappedOutput}`;
+  return `[Patrol: ${patrol.name}] New change detected${taskSuffix}:\n${wrapUntrustedPatrolOutput(outputSnippet)}`;
 }
 
 export class PatrolEngine {
