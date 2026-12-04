@@ -351,6 +351,15 @@ describe('sidebar drag resize, keyboard accessibility, terminal debounce, and OS
     expect(handle.getAttribute('aria-valuenow')).toBe('322');
     expect(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('440');
 
+    // Clicking the handle with vertical-only pointer jitter (clientX === startX) must NOT overwrite in-memory preference
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 322, clientY: 200 }));
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 322, clientY: 204 }));
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 322, clientY: 204 }));
+    });
+    expect(appShell.style.getPropertyValue('--rail-width')).toBe('322px');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('440');
+
     // Enlarging back to 1440px automatically restores the full 440px preference
     await act(async () => {
       setViewportWidth(1440);

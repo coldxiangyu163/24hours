@@ -605,9 +605,8 @@ export function SidebarRail({
     setSidebarResizing(true);
 
     const onPointerMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.clientX !== startX) {
-        didMove = true;
-      }
+      if (!didMove && moveEvent.clientX === startX) return;
+      didMove = true;
       latestWidth = clampSidebarWidth(
         startWidth + (moveEvent.clientX - startX),
         readSidebarViewportWidth(),
