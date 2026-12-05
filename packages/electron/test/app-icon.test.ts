@@ -91,15 +91,20 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  WINDOWS_WM_SETTINGCHANGE,
   applyMacDockIcon,
   createAppTray,
   createFallbackTrayIconImage,
   createFallbackTrayIconPngBuffer,
   createTrayIconImage,
   loadAppIconImage,
+  parseWindowsSystemUsesLightTheme,
+  queryWindowsSystemTaskbarIsDark,
   resolveAppIconPath,
   resolveTrayIconPath,
   resolveTrayIconTone,
+  resolveWindowsRegExePath,
+  type TrayBindableWindow,
   type TrayIconTone,
 } from '../src/main/tray.js';
 
@@ -452,11 +457,18 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       }
     }
 
-    // macOS fallback sets template image true and encodes template tone
+    // macOS fallback sets template image true ONLY for template tone (never for loadAppIconImage's 'dark' fallback)
+    setTemplateImageMock.mockClear();
     const darwinFallback = createFallbackTrayIconImage(undefined, 'darwin');
     expect(darwinFallback.isEmpty()).toBe(false);
     expect(createFromBufferMock).toHaveBeenLastCalledWith(createFallbackTrayIconPngBuffer('template'));
+    expect(setTemplateImageMock).toHaveBeenCalledTimes(1);
     expect(setTemplateImageMock).toHaveBeenCalledWith(true);
+
+    setTemplateImageMock.mockClear();
+    const darwinDarkFallback = createFallbackTrayIconImage('dark', 'darwin');
+    expect(darwinDarkFallback.isEmpty()).toBe(false);
+    expect(setTemplateImageMock).not.toHaveBeenCalled();
   });
 
   it('selects platform-native borderless tray icons without 16x16 downsampling and isolates Windows taskbar tone from App theme', () => {
@@ -548,9 +560,75 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(createFromBufferMock).toHaveBeenCalledTimes(1);
   });
 
-  it('refreshes tray icon dynamically on nativeTheme updated for Linux/Windows and removes listener on destroy', () => {
+  it('parses Windows SystemUsesLightTheme registry output and falls back cleanly on ENOENT or failure', async () => {
+    expect(resolveWindowsRegExePath({ SystemRoot: 'C:\\Windows' })).toBe(
+      'C:\\Windows\\System32\\reg.exe',
+    );
+    expect(resolveWindowsRegExePath({})).toBe('reg.exe');
+
+    expect(
+      parseWindowsSystemUsesLightTheme(
+        '\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\r\n' +
+          '    SystemUsesLightTheme    REG_DWORD    0x0\r\n',
+      ),
+    ).toBe(false);
+    expect(
+      parseWindowsSystemUsesLightTheme(
+        '    SystemUsesLightTheme    REG_DWORD    0x00000001\n',
+      ),
+    ).toBe(true);
+    expect(parseWindowsSystemUsesLightTheme('ERROR: The system was unable to find the specified key')).toBeNull();
+    expect(parseWindowsSystemUsesLightTheme('SystemUsesLightTheme REG_DWORD 0x2')).toBeNull();
+
+    // 0x0 (dark taskbar) -> true, 0x1 (light taskbar) -> false, with windowsHide: true
+    const runner = vi.fn(async () => ({
+      stdout: '    SystemUsesLightTheme    REG_DWORD    0x0\r\n',
+    }));
+    await expect(
+      queryWindowsSystemTaskbarIsDark({ env: { SystemRoot: 'C:\\Windows' }, execFileText: runner }),
+    ).resolves.toBe(true);
+    expect(runner).toHaveBeenCalledWith(
+      'C:\\Windows\\System32\\reg.exe',
+      [
+        'query',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
+        '/v',
+        'SystemUsesLightTheme',
+      ],
+      expect.objectContaining({ windowsHide: true }),
+    );
+
+    // ENOENT on SystemRoot path retries plain reg.exe
+    const enoentRunner = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('not found'), { code: 'ENOENT' }))
+      .mockResolvedValueOnce({ stdout: '    SystemUsesLightTheme    REG_DWORD    0x1\r\n' });
+    await expect(
+      queryWindowsSystemTaskbarIsDark({
+        env: { SystemRoot: 'C:\\MissingWin' },
+        execFileText: enoentRunner,
+      }),
+    ).resolves.toBe(false);
+    expect(enoentRunner).toHaveBeenNthCalledWith(
+      2,
+      'reg.exe',
+      expect.any(Array),
+      expect.objectContaining({ windowsHide: true }),
+    );
+
+    // Hard failure / timeout returns null so callers fall back smoothly to nativeTheme
+    const failRunner = vi.fn(async () => {
+      throw new Error('timed out');
+    });
+    await expect(
+      queryWindowsSystemTaskbarIsDark({ env: {}, execFileText: failRunner }),
+    ).resolves.toBeNull();
+  });
+
+  it('refreshes tray icon dynamically on nativeTheme updated for Linux/Windows and removes listener on destroy', async () => {
     const prevDisplay = process.env.DISPLAY;
     process.env.DISPLAY = prevDisplay || ':99';
+    vi.useFakeTimers();
     try {
       const dummyWin = {
         isDestroyed: () => false,
@@ -569,7 +647,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
         onQuit: vi.fn(),
       };
 
-      // Windows: reacts to shouldUseDarkColorsForSystemIntegratedUI changes, ignores App-only flips, cleans up on destroy
+      // Windows fallback when reg.exe returns null: uses shouldUseDarkColorsForSystemIntegratedUI, ignores App-only flips, cleans up on destroy
       const winListeners = new Set<() => void>();
       const winTheme = {
         shouldUseDarkColors: true,
@@ -581,19 +659,29 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
           if (ev === 'updated') winListeners.delete(fn);
         }),
       };
-      const winHandle = createAppTray({ ...baseCallbacks, platform: 'win32', theme: winTheme });
+      const winHandle = createAppTray({
+        ...baseCallbacks,
+        platform: 'win32',
+        theme: winTheme,
+        queryWindowsTaskbarIsDark: async () => null,
+        windowsSettingChangeDebounceMs: 50,
+        windowsNoWindowPollIntervalMs: 10_000,
+      });
       expect(winHandle).not.toBeNull();
       expect(winListeners.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(0);
       const winTray = createdTrays[0]!;
 
       // App theme changes alone (system taskbar stays dark) -> no redundant tray.setImage
       winTheme.shouldUseDarkColors = false;
       for (const fn of winListeners) fn();
+      await vi.advanceTimersByTimeAsync(60);
       expect(winTray.setImage).not.toHaveBeenCalled();
 
       // OS taskbar switches to light -> tray refreshes to tray-icon-dark.png
       winTheme.shouldUseDarkColorsForSystemIntegratedUI = false;
       for (const fn of winListeners) fn();
+      await vi.advanceTimersByTimeAsync(60);
       expect(winTray.setImage).toHaveBeenCalledTimes(1);
       expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
 
@@ -601,7 +689,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(winListeners.size).toBe(0);
       expect(winTheme.off).toHaveBeenCalledTimes(1);
 
-      // Linux: reacts to shouldUseDarkColors flips and cleans up on destroy
+      // Linux: reacts to shouldUseDarkColors flips, zero reg.exe / WM_SETTINGCHANGE / poll overhead, cleans up on destroy
       const linuxListeners = new Set<() => void>();
       const linuxTheme = {
         shouldUseDarkColors: true,
@@ -612,8 +700,18 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
           if (ev === 'updated') linuxListeners.delete(fn);
         }),
       };
-      const linuxHandle = createAppTray({ ...baseCallbacks, platform: 'linux', theme: linuxTheme });
+      const linuxQuerySpy = vi.fn(async () => true);
+      const linuxWinHook = vi.fn();
+      const linuxHandle = createAppTray({
+        ...baseCallbacks,
+        platform: 'linux',
+        theme: linuxTheme,
+        queryWindowsTaskbarIsDark: linuxQuerySpy,
+      });
       expect(linuxHandle).not.toBeNull();
+      linuxHandle!.bindWindow({ isDestroyed: () => false, hookWindowMessage: linuxWinHook });
+      expect(linuxQuerySpy).not.toHaveBeenCalled();
+      expect(linuxWinHook).not.toHaveBeenCalled();
       expect(linuxListeners.size).toBe(1);
       const linuxTray = createdTrays[1]!;
 
@@ -625,17 +723,210 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       linuxHandle!.destroy();
       expect(linuxListeners.size).toBe(0);
 
-      // macOS: native template image auto-inverts, so no nativeTheme listener is registered
+      // macOS: native template image auto-inverts, zero nativeTheme/reg.exe/WM_SETTINGCHANGE overhead
       const macTheme = {
         shouldUseDarkColors: true,
         on: vi.fn(),
         off: vi.fn(),
       };
-      const macHandle = createAppTray({ ...baseCallbacks, platform: 'darwin', theme: macTheme });
+      const macQuerySpy = vi.fn(async () => true);
+      const macWinHook = vi.fn();
+      const macHandle = createAppTray({
+        ...baseCallbacks,
+        platform: 'darwin',
+        theme: macTheme,
+        queryWindowsTaskbarIsDark: macQuerySpy,
+      });
       expect(macHandle).not.toBeNull();
+      macHandle!.bindWindow({ isDestroyed: () => false, hookWindowMessage: macWinHook });
       expect(macTheme.on).not.toHaveBeenCalled();
+      expect(macQuerySpy).not.toHaveBeenCalled();
+      expect(macWinHook).not.toHaveBeenCalled();
       macHandle!.destroy();
     } finally {
+      vi.useRealTimers();
+      if (prevDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = prevDisplay;
+    }
+  });
+
+  it('syncs Windows taskbar tone on cold start, WM_SETTINGCHANGE bidirectional toggle, no-window suspend poll, and guards destroy races', async () => {
+    const prevDisplay = process.env.DISPLAY;
+    process.env.DISPLAY = prevDisplay || ':99';
+    vi.useFakeTimers();
+
+    const makeMockWin = () => {
+      let winDestroyed = false;
+      const hooks = new Map<number, (wParam: Buffer, lParam: Buffer) => void>();
+      const closedListeners = new Set<() => void>();
+      const win: TrayBindableWindow & {
+        emitSettingChange: () => void;
+        emitClosed: () => void;
+        hooks: Map<number, (wParam: Buffer, lParam: Buffer) => void>;
+        unhookSpy: ReturnType<typeof vi.fn>;
+        closedListeners: Set<() => void>;
+      } = {
+        hooks,
+        closedListeners,
+        unhookSpy: vi.fn((msg: number) => {
+          hooks.delete(msg);
+        }),
+        isDestroyed: () => winDestroyed,
+        hookWindowMessage: vi.fn((msg: number, cb: (wParam: Buffer, lParam: Buffer) => void) => {
+          hooks.set(msg, cb);
+        }),
+        unhookWindowMessage: (msg: number) => win.unhookSpy(msg),
+        isWindowMessageHooked: (msg: number) => hooks.has(msg),
+        once: vi.fn((event: 'closed', fn: () => void) => {
+          if (event === 'closed') closedListeners.add(fn);
+        }),
+        off: vi.fn((event: 'closed', fn: () => void) => {
+          if (event === 'closed') closedListeners.delete(fn);
+        }),
+        emitSettingChange: () => {
+          hooks.get(WINDOWS_WM_SETTINGCHANGE)?.(Buffer.alloc(0), Buffer.alloc(0));
+        },
+        emitClosed: () => {
+          winDestroyed = true;
+          for (const fn of [...closedListeners]) {
+            closedListeners.delete(fn);
+            fn();
+          }
+        },
+      };
+      return win;
+    };
+
+    try {
+      // Simulate Windows Custom mode cold start: App is light (shouldUseDarkColors = false,
+      // Electron's SystemUsesLightTheme cache is uninitialized/undefined), while Windows taskbar is DARK (0x0 -> true).
+      let taskbarIsDark = true;
+      const querySpy = vi.fn(async () => taskbarIsDark);
+      const winTheme = {
+        shouldUseDarkColors: false,
+        shouldUseDarkColorsForSystemIntegratedUI: undefined,
+        on: vi.fn(),
+        off: vi.fn(),
+      };
+
+      const handle = createAppTray({
+        mainDir: electronMainDir,
+        platform: 'win32',
+        theme: winTheme,
+        queryWindowsTaskbarIsDark: querySpy,
+        windowsSettingChangeDebounceMs: 100,
+        windowsNoWindowPollIntervalMs: 5_000,
+        getMainWindow: () => null,
+        ensureMainWindow: () => makeMockWin() as never,
+        onNavigate: vi.fn(),
+        onQuit: vi.fn(),
+      });
+      expect(handle).not.toBeNull();
+      const tray = createdTrays[0]!;
+
+      // Initial synchronous creation used nativeTheme fallback ('dark'), then async cold-start sync corrects it to 'light'
+      expect(createFromPathMock).toHaveBeenCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(tray.setImage).toHaveBeenCalledTimes(1);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+
+      // 1. Bind live main window -> hooks WM_SETTINGCHANGE and pauses no-window fallback polling
+      const win1 = makeMockWin();
+      handle!.bindWindow(win1);
+      expect(win1.hooks.has(WINDOWS_WM_SETTINGCHANGE)).toBe(true);
+      querySpy.mockClear();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(querySpy).not.toHaveBeenCalled();
+
+      // 2. App stays light; Windows taskbar toggles dark -> light via WM_SETTINGCHANGE burst (debounced to 1 query)
+      taskbarIsDark = false;
+      win1.emitSettingChange();
+      win1.emitSettingChange();
+      win1.emitSettingChange();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(tray.setImage).toHaveBeenCalledTimes(2);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+
+      // 3. Bidirectional toggle back light -> dark while App mode still unchanged
+      taskbarIsDark = true;
+      win1.emitSettingChange();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(querySpy).toHaveBeenCalledTimes(2);
+      expect(tray.setImage).toHaveBeenCalledTimes(3);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+
+      // 4. Window closes (suspendWindowInTray) -> resumes lightweight fallback polling without hidden window
+      win1.emitClosed();
+      querySpy.mockClear();
+      taskbarIsDark = false;
+      await vi.advanceTimersByTimeAsync(5_050);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(tray.setImage).toHaveBeenCalledTimes(4);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+
+      // 5. Tray right-click interaction while window suspended also refreshes immediately
+      const rightClickHandler = tray.on.mock.calls.find(([ev]) => ev === 'right-click')?.[1] as
+        | (() => void)
+        | undefined;
+      expect(rightClickHandler).toBeTypeOf('function');
+      taskbarIsDark = true;
+      rightClickHandler!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tray.setImage).toHaveBeenCalledTimes(5);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+
+      // 6. Single-flight serialization: overlapping trigger while query #1 is in flight queues 1 trailing rerun
+      const win2 = makeMockWin();
+      handle!.bindWindow(win2);
+      expect(win2.hooks.has(WINDOWS_WM_SETTINGCHANGE)).toBe(true);
+
+      let resolveFirst!: (val: boolean | null) => void;
+      querySpy.mockClear();
+      querySpy
+        .mockImplementationOnce(
+          () =>
+            new Promise<boolean | null>((res) => {
+              resolveFirst = res;
+            }),
+        )
+        .mockImplementationOnce(async () => false);
+      win2.emitSettingChange();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      // Fire a second setting change while query #1 is still pending -> serialized, not overlapping
+      win2.emitSettingChange();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      resolveFirst(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(querySpy).toHaveBeenCalledTimes(2);
+      expect(tray.setImage).toHaveBeenCalledTimes(6);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+
+      // 7. destroy() unhooks WM_SETTINGCHANGE, clears listeners & guards in-flight query race
+      let resolveDeferred!: (val: boolean | null) => void;
+      const deferred = new Promise<boolean | null>((res) => {
+        resolveDeferred = res;
+      });
+      querySpy.mockImplementationOnce(() => deferred);
+
+      win2.emitSettingChange();
+      await vi.advanceTimersByTimeAsync(120);
+      // Destroy while async reg.exe query is still in flight
+      handle!.destroy();
+      expect(win2.unhookSpy).toHaveBeenCalledWith(WINDOWS_WM_SETTINGCHANGE);
+      expect(win2.closedListeners.size).toBe(0);
+      expect(winTheme.off).toHaveBeenCalledTimes(1);
+
+      // Resolving the stale in-flight query after destroy MUST NOT call tray.setImage
+      const setImageCountAtDestroy = tray.setImage.mock.calls.length;
+      resolveDeferred(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(tray.setImage).toHaveBeenCalledTimes(setImageCountAtDestroy);
+    } finally {
+      vi.useRealTimers();
       if (prevDisplay === undefined) delete process.env.DISPLAY;
       else process.env.DISPLAY = prevDisplay;
     }

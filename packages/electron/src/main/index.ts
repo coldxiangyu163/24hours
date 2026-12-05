@@ -285,6 +285,9 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     },
   });
   mainWindow = win;
+  if (appTray && !appTray.isDestroyed()) {
+    appTray.bindWindow(win);
+  }
 
   let revealed = false;
   let pendingInitialMaximize = Boolean(restored.isMaximized);
