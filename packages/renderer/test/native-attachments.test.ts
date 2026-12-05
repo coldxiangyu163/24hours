@@ -395,7 +395,7 @@ describe('Desktop-native attachments & desktop-only UI', () => {
     const winFilePath = 'C:\\Users\\Administrator\\Desktop\\huge-report.log';
     const remoteClipAtt: TaskAttachment = {
       id: 'att_remote_1',
-      path: '/home/coldxiangyu/.local/share/24hours/clipboard/clip-20261205-205517-deadbeef.png',
+      path: '/home/host/.local/share/24hours/clipboard/clip-20261205-205517-deadbeef.png',
       name: 'clip-20261205-205517.png',
       kind: 'image',
       mimeType: 'image/png',
@@ -404,7 +404,7 @@ describe('Desktop-native attachments & desktop-only UI', () => {
     };
     const remoteFileAtt: TaskAttachment = {
       id: 'att_remote_2',
-      path: '/home/coldxiangyu/.local/share/24hours/attachments/att-20261205-deadbeef-huge-report.log',
+      path: '/home/host/.local/share/24hours/attachments/att-20261205-deadbeef-huge-report.log',
       name: 'huge-report.log',
       kind: 'file',
       mimeType: 'text/plain',
@@ -549,7 +549,7 @@ describe('Desktop-native attachments & desktop-only UI', () => {
   });
 
   it('supports direct Web mode paste/drop uploads and authenticated remote thumbnail fallback with Blob URL revocation', async () => {
-    const remotePath = '/home/coldxiangyu/.local/share/24hours/clipboard/clip-web-1.png';
+    const remotePath = '/home/host/.local/share/24hours/clipboard/clip-web-1.png';
     const remoteAtt: TaskAttachment = {
       id: 'att_web_1',
       path: remotePath,
