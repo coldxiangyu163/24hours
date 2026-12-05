@@ -1311,10 +1311,10 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
     }
   });
 
-  it('reconnects TWENTYFOUR_REMOTE_URL env override directly on 503->401->200 without falling back to local until explicit selectMachine', async () => {
+  it('classifies TWENTYFOUR_REMOTE_URL on port containing 401 returning 503 as remote_daemon_unreachable, sets envOverride, and reconnects 503->401->200 without falling back to local', async () => {
     const prevRemoteUrl = process.env.TWENTYFOUR_REMOTE_URL;
     const prevAuthToken = process.env.TWENTYFOUR_AUTH_TOKEN;
-    const remoteUrl = 'http://198.51.100.42:24042';
+    const remoteUrl = 'http://198.51.100.42:40142';
     const remoteToken = 'env-remote-token-only';
 
     process.env.TWENTYFOUR_REMOTE_URL = remoteUrl;
@@ -1352,12 +1352,12 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
       }));
 
       let bridgeInfo = {
-        url: remoteUrl,
+        url: '',
         mode: 'remote' as const,
         embedded: false,
         connected: false,
-        authToken: remoteToken,
-        error: 'Remote daemon at http://198.51.100.42:24042 is not reachable yet.',
+        authToken: '',
+        error: '',
         dataDir: '',
         dbPath: '',
       };
@@ -1398,6 +1398,13 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
           probeCalls.push({ url, token: authToken });
           probeIdx += 1;
           if (probeIdx === 1) {
+            return {
+              status: 'unreachable',
+              httpStatus: 503,
+              errorMessage: `HTTP 503 from ${url}`,
+            };
+          }
+          if (probeIdx === 2) {
             return { status: 'auth_failed', httpStatus: 401, errorMessage: 'HTTP 401 Unauthorized' };
           }
           return { status: 'ok', httpStatus: 200 };
@@ -1411,25 +1418,28 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
         },
       });
 
-      // 1. Cold start under TWENTYFOUR_REMOTE_URL when remote is 503
+      // 1. Cold start under TWENTYFOUR_REMOTE_URL on port :40142 returning 503 must classify as remote_daemon_unreachable (never auth_failed via regex)
       const initInfo = await controller.initialize();
       expect(initInfo.connected).toBe(false);
+      expect(probeCalls[0]).toEqual({ url: remoteUrl, token: remoteToken });
       expect(controller.listMachines().runtime).toMatchObject({
         machineId: LOCAL_MACHINE_ID,
         status: 'error',
         resolvedUrl: remoteUrl,
         errorCode: 'remote_daemon_unreachable',
+        envOverride: true,
       });
 
       // 2. First reconnect hits 401 -> classifies auth_failed against remoteUrl with isolated env token, NEVER switches local
       const authErrRes = await controller.reconnectMachine();
       expect(switchTargetSpy).not.toHaveBeenCalled();
-      expect(probeCalls[0]).toEqual({ url: remoteUrl, token: remoteToken });
+      expect(probeCalls[1]).toEqual({ url: remoteUrl, token: remoteToken });
       expect(authErrRes.runtime).toMatchObject({
         machineId: LOCAL_MACHINE_ID,
         status: 'error',
         resolvedUrl: remoteUrl,
         errorCode: 'auth_failed',
+        envOverride: true,
       });
       expect(authErrRes.daemonInfo).toMatchObject({
         mode: 'remote',
@@ -1440,11 +1450,12 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
       // 3. Remote recovers to 200 -> reconnectMachine succeeds against remoteUrl without switching to local
       const okRes = await controller.reconnectMachine();
       expect(switchTargetSpy).not.toHaveBeenCalled();
-      expect(probeCalls[1]).toEqual({ url: remoteUrl, token: remoteToken });
+      expect(probeCalls[2]).toEqual({ url: remoteUrl, token: remoteToken });
       expect(okRes.runtime).toMatchObject({
         machineId: LOCAL_MACHINE_ID,
         status: 'connected',
         resolvedUrl: remoteUrl,
+        envOverride: true,
       });
       expect(okRes.daemonInfo).toMatchObject({
         mode: 'remote',
@@ -1456,6 +1467,7 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
       // 4. Explicit selectMachine('local') clears envRemoteOverride so future reconnects target local
       const localRes = await controller.selectMachine(LOCAL_MACHINE_ID);
       expect(switchTargetSpy).toHaveBeenCalledTimes(1);
+      expect(localRes.runtime.envOverride).toBeUndefined();
       expect(localRes.daemonInfo).toMatchObject({
         mode: 'embedded',
         url: 'http://127.0.0.1:24042',
@@ -1464,7 +1476,7 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
 
       await controller.reconnectMachine();
       expect(switchTargetSpy).toHaveBeenCalledTimes(2);
-      expect(probeCalls).toHaveLength(2);
+      expect(probeCalls).toHaveLength(3);
 
       await controller.dispose();
     } finally {

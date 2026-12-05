@@ -209,39 +209,33 @@ export class MachineController {
     if (envRemoteUrl) {
       const normalizedEnvUrl = envRemoteUrl.replace(/\/+$/, '');
       const envAuthToken = process.env.TWENTYFOUR_AUTH_TOKEN?.trim() || undefined;
+      const activeMachineId = config.activeMachineId || LOCAL_MACHINE_ID;
       this.envRemoteOverride = {
         url: normalizedEnvUrl,
         ...(envAuthToken ? { authToken: envAuthToken } : {}),
       };
-      const started = await this.daemonBridge.startOrConnect(config.daemon, {
-        respectEnvOverrides: true,
-      });
-      const info = started ?? this.safeGetDaemonInfo();
-      const resolvedUrl = (info.url || normalizedEnvUrl).trim().replace(/\/+$/, '');
-      if (resolvedUrl) {
-        this.envRemoteOverride = {
-          url: resolvedUrl,
-          ...(envAuthToken ? { authToken: envAuthToken } : {}),
-        };
+      const probe = await this.probeHealth(normalizedEnvUrl, envAuthToken, 2_500);
+      if (epoch !== this.selectionEpoch || this.disposed) {
+        return this.safeGetDaemonInfo();
       }
-      const isAuthError =
-        !info.connected &&
-        typeof info.error === 'string' &&
-        /auth|401|403|unauthorized|forbidden/i.test(info.error);
-      this.runtime = {
-        machineId: config.activeMachineId,
-        status: info.connected ? 'connected' : 'error',
-        resolvedUrl: resolvedUrl || undefined,
-        ...(info.connected
-          ? {}
-          : {
-              errorCode: isAuthError
-                ? ('auth_failed' as const)
-                : ('remote_daemon_unreachable' as const),
-              errorMessage: info.error,
-            }),
-        reconnectAttempt: 0,
+      const syntheticProfile: HttpMachineProfile = {
+        id: activeMachineId,
+        name: normalizedEnvUrl,
+        kind: 'http',
+        url: normalizedEnvUrl,
+        ...(envAuthToken ? { authToken: envAuthToken } : {}),
       };
+      const runtime: MachineRuntimeState = {
+        ...this.probeResultToHttpRuntime(syntheticProfile, probe),
+        envOverride: true,
+      };
+      const info = this.syncRemoteDaemonBridge({
+        url: normalizedEnvUrl,
+        authToken: envAuthToken,
+        connected: runtime.status === 'connected',
+        error: runtime.errorMessage,
+      });
+      this.runtime = { ...runtime };
       return info;
     }
     this.envRemoteOverride = null;
@@ -443,6 +437,7 @@ export class MachineController {
       status: 'connecting',
       resolvedUrl: override.url,
       reconnectAttempt: 0,
+      envOverride: true,
     };
     const connectingInfo = this.syncRemoteDaemonBridge({
       url: override.url,
@@ -468,7 +463,10 @@ export class MachineController {
       url: override.url,
       ...(override.authToken ? { authToken: override.authToken } : {}),
     };
-    const runtime = this.probeResultToHttpRuntime(syntheticProfile, probe);
+    const runtime: MachineRuntimeState = {
+      ...this.probeResultToHttpRuntime(syntheticProfile, probe),
+      envOverride: true,
+    };
     const daemonInfo = this.syncRemoteDaemonBridge({
       url: override.url,
       authToken: override.authToken,
@@ -561,7 +559,10 @@ export class MachineController {
         url: override.url,
         ...(override.authToken ? { authToken: override.authToken } : {}),
       };
-      const runtime = this.probeResultToHttpRuntime(syntheticProfile, probe);
+      const runtime: MachineRuntimeState = {
+        ...this.probeResultToHttpRuntime(syntheticProfile, probe),
+        envOverride: true,
+      };
       const daemonInfo = this.syncRemoteDaemonBridge({
         url: override.url,
         authToken: override.authToken,

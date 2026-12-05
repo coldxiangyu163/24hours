@@ -98,6 +98,7 @@ export interface MachineRuntimeState {
   errorCode?: MachineErrorCode;
   errorMessage?: string;
   reconnectAttempt: number;
+  readonly envOverride?: boolean;
 }
 
 export interface SshConfigHostCandidate {

@@ -1430,4 +1430,79 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     expect(savedList.filter((m) => m.kind === 'http')).toHaveLength(1);
     expect(useAppStore.getState().addMachineModalOpen).toBe(false);
   });
+
+  it('shows real env remote host and reconnect toast when TWENTYFOUR_REMOTE_URL (envOverride=true) overrides a saved SSH machine, without falsely marking saved machines Active', async () => {
+    const envUrl = 'https://env-override.example.com:40142';
+    const { bridge } = createMockDesktopBridge({
+      reconnectMachine: vi.fn(async (): Promise<SelectMachineResult> => ({
+        activeMachineId: SSH_MACHINE.id,
+        runtime: {
+          machineId: SSH_MACHINE.id,
+          status: 'connected',
+          resolvedUrl: envUrl,
+          reconnectAttempt: 0,
+          envOverride: true,
+        },
+        daemonInfo: {
+          mode: 'remote',
+          embedded: false,
+          url: envUrl,
+          daemonUrl: envUrl,
+          connected: true,
+        },
+      })),
+    });
+    window.twentyFourHours = bridge;
+
+    await act(async () => {
+      useAppStore.setState({
+        machines: [DEFAULT_LOCAL_MACHINE, SSH_MACHINE, HTTP_MACHINE],
+        activeMachineId: SSH_MACHINE.id,
+        daemonUrl: envUrl,
+        daemonInfo: {
+          mode: 'remote',
+          embedded: false,
+          url: envUrl,
+          daemonUrl: envUrl,
+          connected: true,
+        },
+        machineRuntime: {
+          machineId: SSH_MACHINE.id,
+          status: 'connected',
+          resolvedUrl: envUrl,
+          reconnectAttempt: 0,
+          envOverride: true,
+        },
+        toasts: [],
+      });
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement(SidebarRail, { mobileOpen: false, onCloseMobile: vi.fn() }),
+          createElement(DaemonConnectionSection),
+        ),
+      );
+    });
+
+    // Sidebar and Active Card show real env remote host, NOT the previously saved SSH machine or Local
+    expect(byTestId('sidebar-machine-switcher').textContent).toContain('env-override.example.com:40142');
+    expect(byTestId('sidebar-machine-switcher').textContent).not.toContain('Home Linux Box');
+    expect(byTestId('active-machine-card').textContent).toContain('env-override.example.com:40142');
+    expect(byTestId('active-machine-card').textContent).not.toContain('Home Linux Box');
+
+    // Saved machines list does NOT falsely badge Local or previously saved SSH machine as Active
+    expect(byTestId(`saved-machine-row-${LOCAL_MACHINE_ID}`).textContent).not.toContain('Active');
+    expect(byTestId(`saved-machine-row-${SSH_MACHINE.id}`).textContent).not.toContain('Active');
+    expect(byTestId(`machine-connect-${LOCAL_MACHINE_ID}`)).toBeTruthy();
+    expect(byTestId(`machine-connect-${SSH_MACHINE.id}`)).toBeTruthy();
+
+    // Reconnect toast must display the real env remote host, never Local or shadowed SSH machine name
+    await act(async () => {
+      await useAppStore.getState().reconnectMachine();
+    });
+    const toastTitles = useAppStore.getState().toasts.map((toast) => toast.title);
+    expect(toastTitles).toContain('Reconnected to env-override.example.com:40142');
+    expect(toastTitles.some((title) => title.includes('Home Linux Box') || title.includes('Local'))).toBe(false);
+  });
 });

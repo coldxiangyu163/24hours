@@ -81,6 +81,7 @@ import {
   formatMachineErrorGuidance,
   getMachineDisplayName,
   hasDesktopMachinesBridge,
+  resolveEffectiveActiveMachine,
 } from '../utils/machines';
 
 export type ThemeMode = ThemeAppearance;
@@ -2674,7 +2675,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const seq = ++machineSwitchSeq;
     ++daemonConnectionAttempt;
     const prev = get();
-    const switchingDifferentMachine = prev.activeMachineId !== machineId;
+    const switchingDifferentMachine =
+      prev.activeMachineId !== machineId || Boolean(prev.machineRuntime.envOverride);
     pendingMachineSwitchTargetId = machineId;
 
     if (switchingDifferentMachine) {
@@ -3140,6 +3142,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!bridge?.reconnectMachine) return null;
 
     const activeId = get().activeMachineId;
+    const prevEnvOverride = get().machineRuntime.envOverride;
     const seq = ++machineSwitchSeq;
     ++daemonConnectionAttempt;
     pendingMachineSwitchTargetId = activeId;
@@ -3149,6 +3152,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         machineId: activeId,
         status: 'connecting',
         reconnectAttempt: 0,
+        ...(prevEnvOverride ? { envOverride: true } : {}),
       },
     });
 
@@ -3203,7 +3207,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
         if (!options?.silent) {
           const state = get();
-          const target = state.machines.find((m) => m.id === res.activeMachineId);
+          const target = resolveEffectiveActiveMachine({
+            machines: state.machines,
+            activeMachineId: res.activeMachineId,
+            daemonInfo: state.daemonInfo,
+            daemonUrl: state.daemonUrl,
+            isDesktop: true,
+            machineRuntime: res.runtime,
+          });
           const displayName = getMachineDisplayName(
             target,
             (k, p) => translate(state.locale, k, p),

@@ -237,13 +237,19 @@ function DesktopMachinesSection() {
   const baseCopy = useCopyFeedback(2000);
 
   const machineList = machines.length > 0 ? machines : [DEFAULT_LOCAL_MACHINE];
-  const remoteEnvOverride = isRemoteEnvOverrideSession(activeMachineId, daemonInfo, true);
+  const remoteEnvOverride = isRemoteEnvOverrideSession(
+    activeMachineId,
+    daemonInfo,
+    true,
+    machineRuntime,
+  );
   const activeMachine = resolveEffectiveActiveMachine({
     machines: machineList,
     activeMachineId,
     daemonInfo,
     daemonUrl,
     isDesktop: true,
+    machineRuntime,
   });
   const activeDisplayName = getMachineDisplayName(activeMachine, t, true);
 
@@ -261,13 +267,14 @@ function DesktopMachinesSection() {
   const apiEndpointUrl = daemonUrl || machineRuntime.resolvedUrl || '';
   const isLocalLoopback =
     activeMachine.kind === 'local' &&
+    !remoteEnvOverride &&
     daemonInfo?.mode !== 'remote' &&
     Boolean(apiEndpointUrl) &&
     isLoopbackUrl(apiEndpointUrl);
 
   const hasRuntimeError =
     effectiveStatus === 'error' &&
-    machineRuntime.machineId === activeMachine.id &&
+    (machineRuntime.machineId === activeMachineId || Boolean(machineRuntime.envOverride)) &&
     Boolean(machineRuntime.errorCode || machineRuntime.errorMessage);
   const errorGuidance = hasRuntimeError
     ? formatMachineErrorGuidance(t, machineRuntime.errorCode, machineRuntime.errorMessage)
@@ -482,10 +489,8 @@ function DesktopMachinesSection() {
           className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
         >
           {machineList.map((machine) => {
-            const displayMachine =
-              remoteEnvOverride && machine.id === LOCAL_MACHINE_ID ? activeMachine : machine;
-            const isActive = machine.id === activeMachine.id;
-            const name = getMachineDisplayName(displayMachine, t, true);
+            const isActive = !remoteEnvOverride && machine.id === activeMachine.id;
+            const name = getMachineDisplayName(machine, t, true);
             const isLocalSlot = machine.id === LOCAL_MACHINE_ID || machine.kind === 'local';
             return (
               <div
@@ -495,7 +500,7 @@ function DesktopMachinesSection() {
               >
                 <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2.5">
                   <MachineKindIcon
-                    kind={displayMachine.kind}
+                    kind={machine.kind}
                     className={`size-4 shrink-0 ${
                       isActive ? 'text-[var(--accent-fg)]' : 'text-[var(--text-muted)]'
                     }`}
@@ -505,9 +510,9 @@ function DesktopMachinesSection() {
                       <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                         {name}
                       </span>
-                      {displayMachine.kind !== 'local' && (
+                      {machine.kind !== 'local' && (
                         <span className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-                          {t(`machines.kind.${displayMachine.kind}`)}
+                          {t(`machines.kind.${machine.kind}`)}
                         </span>
                       )}
                       {isActive && (
@@ -518,7 +523,7 @@ function DesktopMachinesSection() {
                       )}
                     </div>
                     <div className="font-mono-code mt-0.5 truncate text-[0.6875rem] text-[var(--text-faint)]">
-                      {getMachineTargetSummary(displayMachine, t)}
+                      {getMachineTargetSummary(machine, t)}
                     </div>
                   </div>
                 </div>

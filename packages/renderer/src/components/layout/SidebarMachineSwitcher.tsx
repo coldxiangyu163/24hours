@@ -78,16 +78,22 @@ export function SidebarMachineSwitcher({
       : [DEFAULT_LOCAL_MACHINE]
     : [DEFAULT_LOCAL_MACHINE];
 
-  const remoteEnvOverride = isRemoteEnvOverrideSession(activeMachineId, daemonInfo, isDesktop);
+  const remoteEnvOverride = isRemoteEnvOverrideSession(
+    activeMachineId,
+    daemonInfo,
+    isDesktop,
+    machineRuntime,
+  );
   const activeMachine = resolveEffectiveActiveMachine({
     machines: baseMachines,
     activeMachineId,
     daemonInfo,
     daemonUrl,
     isDesktop,
+    machineRuntime,
   });
   const visibleMachines: MachineProfile[] = remoteEnvOverride
-    ? baseMachines.map((m) => (m.id === LOCAL_MACHINE_ID ? activeMachine : m))
+    ? [activeMachine, ...baseMachines]
     : baseMachines;
 
   const { status: effectiveStatus, reconnectAttempt } = resolveEffectiveMachineStatus({
@@ -200,7 +206,7 @@ export function SidebarMachineSwitcher({
 
   const handleSelectMachine = (machine: MachineProfile) => {
     setOpenFocusTarget(null);
-    if (!isDesktop || machine.id === activeMachineId) {
+    if (!isDesktop || machine.id === activeMachine.id) {
       triggerRef.current?.focus();
       return;
     }

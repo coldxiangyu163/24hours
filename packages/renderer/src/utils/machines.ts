@@ -118,12 +118,17 @@ export function extractHttpOrigin(raw: string): string | null {
   }
 }
 
+export const ENV_REMOTE_MACHINE_ID = '__env_remote__' as const;
+
 export function isRemoteEnvOverrideSession(
   activeMachineId: string,
   daemonInfo: DaemonBridgeInfo | null,
   isDesktop: boolean,
+  machineRuntime?: MachineRuntimeState | null,
 ): boolean {
-  return isDesktop && activeMachineId === LOCAL_MACHINE_ID && daemonInfo?.mode === 'remote';
+  if (!isDesktop) return false;
+  if (machineRuntime?.envOverride === true) return true;
+  return activeMachineId === LOCAL_MACHINE_ID && daemonInfo?.mode === 'remote';
 }
 
 export function resolveEffectiveActiveMachine(params: {
@@ -132,14 +137,21 @@ export function resolveEffectiveActiveMachine(params: {
   daemonInfo: DaemonBridgeInfo | null;
   daemonUrl: string;
   isDesktop: boolean;
+  machineRuntime?: MachineRuntimeState | null;
 }): MachineProfile {
-  const { machines, activeMachineId, daemonInfo, daemonUrl, isDesktop } = params;
-  if (isRemoteEnvOverrideSession(activeMachineId, daemonInfo, isDesktop)) {
-    const remoteUrl = (daemonInfo?.daemonUrl || daemonInfo?.url || daemonUrl || '')
+  const { machines, activeMachineId, daemonInfo, daemonUrl, isDesktop, machineRuntime } = params;
+  if (isRemoteEnvOverrideSession(activeMachineId, daemonInfo, isDesktop, machineRuntime)) {
+    const remoteUrl = (
+      daemonInfo?.daemonUrl ||
+      daemonInfo?.url ||
+      machineRuntime?.resolvedUrl ||
+      daemonUrl ||
+      ''
+    )
       .trim()
       .replace(/\/+$/, '');
     return {
-      id: LOCAL_MACHINE_ID,
+      id: ENV_REMOTE_MACHINE_ID,
       kind: 'http',
       name: remoteUrl ? deriveHttpDisplayName(remoteUrl) : 'Remote',
       url: remoteUrl,
