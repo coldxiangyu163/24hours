@@ -205,7 +205,7 @@ const composingEnter: KeyboardEventInit[] = [
 ];
 
 describe('NewTaskModal', () => {
-  it('keeps the header and footer outside the scrollable form body, removes status select, and collapses secondary overrides in More options', async () => {
+  it('keeps the header and footer outside the scrollable form body, removes status select, and collapses title, priority, and secondary overrides in More options', async () => {
     await openModal();
     expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     const dialog = get('[role="dialog"]');
@@ -217,7 +217,7 @@ describe('NewTaskModal', () => {
     const form = get<HTMLFormElement>('form', dialog);
     const overlay = header.closest<HTMLElement>('.fixed');
     const card = header.closest<HTMLElement>('[class*="max-h-"]');
-    const body = title().closest<HTMLElement>('.overflow-y-auto, .overflow-auto');
+    const body = description().closest<HTMLElement>('.overflow-y-auto, .overflow-auto');
 
     expect(overlay?.matches('.overflow-y-auto, .overflow-auto')).toBe(true);
     expect(card?.className).toMatch(/\bmax-h-(?:\[[^\]]*vh[^\]]*\]|screen|[dls]vh|full)(?:\s|$)/);
@@ -228,17 +228,24 @@ describe('NewTaskModal', () => {
     expect(footer.matches('.shrink-0, .flex-none')).toBe(true);
     expect(form.classList.contains('min-h-0')).toBe(true);
     expect(form.noValidate).toBe(true);
-    expect(title().required).toBe(false);
     expect(form.contains(body)).toBe(true);
     expect(body?.classList.contains('min-h-0')).toBe(true);
     expect(body?.contains(header)).toBe(false);
     expect(body?.contains(footer)).toBe(false);
     expect(body?.contains(description())).toBe(true);
     expect(Number(description().rows)).toBe(5);
-    expect(description().compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // L0 state hides secondary overrides & shows primary dispatch + independent Queue only button
+    // Body order: Description -> Attachments -> default-collapsed More options
+    const attachmentsStrip = byId('new-task-attachments-strip');
+    expect(description().compareDocumentPosition(attachmentsStrip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(attachmentsStrip.compareDocumentPosition(moreOptionsToggle()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // L0 state hides optional title, priority, and secondary overrides completely out of DOM/Tab order
+    expect(moreOptionsToggle().tagName).toBe('BUTTON');
     expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('false');
+    expect(byId('new-task-more-options-summary').textContent).toBe('Title, priority, labels, branch, workspace and routing');
+    expect(container.querySelector('[data-testid="task-title-input"]')).toBeNull();
+    expect(container.querySelector('[data-testid="task-priority-select"]')).toBeNull();
     expect(container.querySelector('[data-testid="new-task-route-advisor"]')).toBeNull();
     expect(container.querySelector(`input[aria-label="${translate('en', 'board.field.labels')}"]`)).toBeNull();
     expect(container.querySelector('[data-testid="new-task-more-options-badge"]')).toBeNull();
@@ -253,9 +260,15 @@ describe('NewTaskModal', () => {
     await frame.promise;
     expect(document.activeElement).toBe(description());
 
-    // Expand More options to reveal labels, branch, and dispatch radios inside the scrollable body
+    // Expand More options: optional title + priority (default medium) appear at head before labels/branch/workspace/routing
     await openMoreOptions();
     expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('true');
+    expect(title().required).toBe(false);
+    expect(priority().value).toBe('medium');
+    expect(description().compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(title().compareDocumentPosition(priority()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const labelsField = namedInput('board.field.labels');
+    expect(priority().compareDocumentPosition(labelsField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const group = route('advisor').closest<HTMLElement>('fieldset, [role="radiogroup"]');
     expect(body?.contains(group)).toBe(true);
     const radios = [...group!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
@@ -269,16 +282,48 @@ describe('NewTaskModal', () => {
     const body = '\n  \n  修复登录 retry  \n\nKeep these details.\n  最后一行  \n';
     await openModal();
     await fill(description(), body);
-    expect(title().value).toBe('');
+    expect(container.querySelector('[data-testid="task-title-input"]')).toBeNull();
     expect(submit().disabled).toBe(false);
     expectAccentAction(submit());
     expect([...get('kbd', submit()).classList]).toEqual(expect.arrayContaining(['bg-white/8', 'text-white']));
     await click(submit());
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
-      title: '修复登录 retry', description: body.trim(), source: 'manual',
+      title: '修复登录 retry', description: body.trim(), priority: 'medium', source: 'manual',
     }));
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('修复登录 retry');
+  });
+
+  it.each(['en', 'zh-CN'] as const)('counts explicit title and non-default priority in overrideParts summary and allows title-only submission in %s', async (locale) => {
+    await act(() => useAppStore.setState({ locale }));
+    await openModal();
+    expect(byId('new-task-more-options-summary').textContent).toBe(
+      translate(locale, 'board.newTaskModal.moreOptionsHint'),
+    );
+    await openMoreOptions();
+    await fill(title(), 'Explicit custom title');
+    await fill(priority(), 'urgent');
+    expect(byId('new-task-more-options-badge').textContent).toBe('2');
+    const summaryText = byId('new-task-more-options-summary').textContent ?? '';
+    expect(summaryText).toContain('Explicit custom title');
+    expect(summaryText).toContain(locale === 'zh-CN' ? '紧急' : 'Urgent');
+
+    // Collapsing preserves override badge & summary while removing inputs from DOM/Tab order
+    await click(moreOptionsToggle());
+    expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="task-title-input"]')).toBeNull();
+    expect(byId('new-task-more-options-badge').textContent).toBe('2');
+    expect(byId('new-task-more-options-summary').textContent).toContain('Explicit custom title');
+
+    // Title-only submission (empty description) succeeds
+    expect(description().value).toBe('');
+    await click(submit());
+    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
+      title: 'Explicit custom title',
+      description: '',
+      priority: 'urgent',
+      source: 'manual',
+    }));
   });
 
   it.each([
@@ -407,16 +452,43 @@ describe('NewTaskModal', () => {
     expect(handoffTask).not.toHaveBeenCalled();
   });
 
+  it('auto-expands More options when an explicitly selected workspace disappears while collapsed, preserving typed text and focus', async () => {
+    const other = makeWorkspace('workspace-other');
+    await act(() => useAppStore.setState({ workspaces: [workspace, other] }));
+    await openModal();
+    await openMoreOptions();
+    await fill(destination(), other.id);
+    await click(moreOptionsToggle());
+    expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('false');
+    await fill(description(), 'Keep typing while target vanishes');
+    await act(() => description().focus());
+    expect(document.activeElement).toBe(description());
+
+    // Selected target workspace disappears while panel is collapsed
+    await act(() => useAppStore.setState({ workspaces: [workspace] }));
+    expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('true');
+    expect(destination().selectedOptions[0]?.textContent).toBe('Workspace no longer available');
+    expect(submit().disabled).toBe(true);
+    expect(description().value).toBe('Keep typing while target vanishes');
+    expect(document.activeElement).toBe(description());
+
+    // Reselecting a valid workspace restores submit without losing the draft
+    await fill(destination(), workspace.id);
+    expect(submit().disabled).toBe(false);
+    expect(description().value).toBe('Keep typing while target vanishes');
+  });
+
   it.each([
-    ['click', 'en', 'Optional — leave blank to automatically use the first line of the description.', 'Prompt first — focus starts here.'],
-    ['Ctrl+Enter', 'zh-CN', '可选 — 留空时自动截取描述首行作为标题。', 'Prompt 优先 — 弹窗默认聚焦此处。'],
+    ['click', 'en', 'Optional — leave blank to automatically use the first line of the description.', 'The first line becomes the title unless you enter one.'],
+    ['Ctrl+Enter', 'zh-CN', '可选 — 留空时自动截取描述首行作为标题。', '只填描述即可，首行会成为任务标题。'],
   ] as const)('reports a whitespace-only draft inline and focuses its prompt on %s in %s', async (method, locale, titleHint, descHint) => {
     await act(() => useAppStore.setState({ locale }));
     await openModal();
-    const titleHintId = title().getAttribute('aria-describedby');
-    expect(titleHintId && document.getElementById(titleHintId)?.textContent).toBe(titleHint);
     const descHintId = description().getAttribute('aria-describedby');
     expect(descHintId && document.getElementById(descHintId)?.textContent).toBe(descHint);
+    await openMoreOptions();
+    const titleHintId = title().getAttribute('aria-describedby');
+    expect(titleHintId && document.getElementById(titleHintId)?.textContent).toBe(titleHint);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     await fill(title(), '   ');
     await fill(description(), '\n \t\n');
@@ -439,14 +511,14 @@ describe('NewTaskModal', () => {
     vi.mocked(apiClient.createTask).mockRejectedValueOnce(new Error('Create failed'));
     handoffTask.mockRejectedValueOnce(new Error('Pane unavailable'));
     await openModal();
-    await fill(title(), '  Investigate  ');
     await fill(description(), '  Details  ');
-    await fill(priority(), 'high');
     await openMoreOptions();
+    await fill(title(), '  Investigate  ');
+    await fill(priority(), 'high');
     await fill(namedInput('board.field.labels'), 'triage, ui');
     await fill(namedInput('board.newTaskModal.branchAria'), 'fix/board');
     await click(route('dev'));
-    expect(byId('new-task-more-options-badge').textContent).toBe('3');
+    expect(byId('new-task-more-options-badge').textContent).toBe('5');
     await click(byId('new-task-attachments-add-button'));
     await click(submit());
     expect(get('[role="alert"]', get('[role="dialog"]')).textContent?.trim()).toBeTruthy();
@@ -510,7 +582,7 @@ describe('NewTaskModal', () => {
     await click(byId('new-task-attachments-add-button'));
     await click(cancel());
     await openModal();
-    await fill(title(), 'Independent task');
+    await fill(description(), 'Independent task');
     await act(() => pending.resolve([attachment]));
     expect(byId('new-task-attachments-strip').textContent).not.toContain(attachment.name);
     await click(queueOnly());
@@ -564,14 +636,16 @@ describe('NewTaskModal', () => {
         await act(() => useAppStore.setState({ workspaces: [workspace, submitWorkspace] }));
         await openMoreOptions();
         await fill(destination(), submitWorkspace.id);
+      } else {
+        await openMoreOptions();
       }
       await fill(title(), 'Original submission');
       await click(submit());
       await show(transition === 'close and reopen' ? workspace : makeWorkspace('workspace-b'), false);
       await show(workspace, true);
       expect(submit().disabled).toBe(false);
-      await fill(title(), 'New draft');
       await openMoreOptions();
+      await fill(title(), 'New draft');
       await click(route('none'));
       await click(submit());
 
@@ -595,6 +669,7 @@ describe('NewTaskModal', () => {
   it('ignores IME Enter including Ctrl/Cmd and legacy 229, then submits the committed text', async () => {
     await openModal();
     await fill(description(), '输入中文');
+    await openMoreOptions();
     for (const field of [title(), description()]) {
       for (const keys of composingEnter) await enter(field, keys);
     }
@@ -786,7 +861,7 @@ describe('BoardView quick create', () => {
       await enter(quick(), { ctrlKey: true });
     } else {
       await openModal();
-      await fill(title(), 'Create and deliver');
+      await fill(description(), 'Create and deliver');
       await click(submit());
     }
     const button = byId<HTMLButtonElement>('task-quick-dispatch-created-1');

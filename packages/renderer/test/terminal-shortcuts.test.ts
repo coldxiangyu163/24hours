@@ -565,14 +565,16 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(sendInput).not.toHaveBeenCalled();
 
-    // 5. Alt+2 switches workspace with 0 PTY bytes
+    // 5. Alt+2 switches workspace and navigates to panes with 0 PTY bytes
     const selectWorkspaceSpy = vi
       .spyOn(useAppStore.getState(), 'selectWorkspace')
       .mockResolvedValue(undefined);
+    useAppStore.setState({ activeView: 'board' });
     terminalInput!.focus();
     await dispatchKey(terminalInput!, 'keydown', '2', { altKey: true, keyCode: 50 });
-    expect(selectWorkspaceSpy).toHaveBeenCalledWith('ws-b');
+    expect(selectWorkspaceSpy).toHaveBeenCalledWith('ws-b', { skipDraftGuard: true });
     expect(sendInput).not.toHaveBeenCalled();
+    useAppStore.setState({ activeView: 'panes' });
 
     // 6. Terminal-local Ctrl+F search & font zoom (Ctrl+= / Ctrl+- / Ctrl+0) keep working with 0 PTY bytes
     const initialFontSize = useAppStore.getState().terminalFontSize;
@@ -746,7 +748,7 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
       expect(devHandler(press)).toBe(false);
     }
 
-    expect(selectWorkspaceSpy).toHaveBeenCalledWith('ws-b');
+    expect(selectWorkspaceSpy).toHaveBeenCalledWith('ws-b', { skipDraftGuard: true });
     expect(useAppStore.getState().activeWorkspaceTabId).toBe(`pane:${paneDev.id}`);
     expect(sendInput).not.toHaveBeenCalled();
 

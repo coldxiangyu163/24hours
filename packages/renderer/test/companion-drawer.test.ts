@@ -217,6 +217,14 @@ describe('terminal companion drawer', () => {
     await renderApp(true);
     const terminal = item(terminalId);
     const stage = item('panes-stage');
+    // TopBar hides companion toggles & squad menu outside the live terminal view
+    expect(host.querySelector(`[data-testid="${changesToggle}"]`)).toBeNull();
+    expect(host.querySelector(`[data-testid="${filesToggle}"]`)).toBeNull();
+    expect(host.querySelector('[data-testid="topbar-squad-menu-trigger"]')).toBeNull();
+
+    await act(async () => {
+      useAppStore.getState().setActiveView('panes');
+    });
     expect(item(changesToggle).nextElementSibling).toBe(item(filesToggle));
     expect(item(filesToggle).getAttribute('aria-label')).toBe('Files');
     expect(item(filesToggle).classList).toContain('max-md:min-h-[44px]');

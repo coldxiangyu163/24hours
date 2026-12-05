@@ -314,8 +314,17 @@ export function TopBar({
   const runningPanes = squadMenuOpen ? panes.filter((pane) => pane.status !== 'exited') : [];
   const changingPane = squadMenuOpen && orderedConfigs.some((pane) => pendingPaneActions[pane.id]);
 
+  const isPrimaryNewTaskView = activeView === 'panes' || activeView === 'board';
+
+  useEffect(() => {
+    if (activeView !== 'panes') {
+      setSquadMenuOpen(false);
+    }
+  }, [activeView]);
+
   useEffect(() => {
     setStopRequest(null);
+    setSquadMenuOpen(false);
   }, [workspaceId]);
 
   const handleStartAll = async () => {
@@ -646,7 +655,8 @@ export function TopBar({
             </button>
           </div>
 
-          {/* Compact Squad & Tab Organization Menu */}
+          {/* Compact Squad & Tab Organization Menu (only in live terminal view) */}
+          {activeView === 'panes' && (
           <div ref={squadMenuRef} className="mac-titlebar-no-drag shrink-0 md:@[32rem]:relative">
             <button
               type="button"
@@ -804,6 +814,7 @@ export function TopBar({
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 
@@ -816,7 +827,7 @@ export function TopBar({
           />
         )}
 
-        {activeWorkspace && COMPANION_TOGGLES.map(({ tab, label, title, icon: Icon, shortcut }) => (
+        {activeWorkspace && activeView === 'panes' && COMPANION_TOGGLES.map(({ tab, label, title, icon: Icon, shortcut }) => (
           <button
             key={tab}
             type="button"
@@ -837,7 +848,7 @@ export function TopBar({
           </button>
         ))}
 
-        {activeWorkspace && (
+        {activeWorkspace && activeView === 'panes' && (
           <span
             aria-hidden="true"
             className="mx-0.5 hidden h-3.5 w-px shrink-0 bg-[var(--border-subtle)] sm:inline-block"
@@ -863,11 +874,21 @@ export function TopBar({
           <button
             type="button"
             data-testid="topbar-new-task"
+            data-emphasis={isPrimaryNewTaskView ? 'primary' : 'secondary'}
             onClick={onQuickNewTask}
             title={t('topbar.newTaskTitle')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md bg-[var(--accent)] px-2 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 max-md:min-h-[36px] max-md:min-w-[36px] sm:pl-2 sm:pr-2.5`}
+            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition max-md:min-h-[36px] max-md:min-w-[36px] sm:pl-2 sm:pr-2.5 ${
+              isPrimaryNewTaskView
+                ? 'bg-[var(--accent)] text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110'
+                : 'bg-[var(--bg-app)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:ring-[var(--border-default)]'
+            }`}
           >
-            <Plus className="h-3.5 w-3.5 text-white/95" />
+            <Plus
+              aria-hidden="true"
+              className={`h-3.5 w-3.5 ${
+                isPrimaryNewTaskView ? 'text-white/95' : 'text-[var(--text-muted)]'
+              }`}
+            />
             <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
           </button>
         ) : (

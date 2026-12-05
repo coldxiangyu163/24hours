@@ -902,20 +902,29 @@ describe('sidebar workspace tree', () => {
   });
 
   it('handles unified whole-row click across views, respects dirty-draft cancellation, supports ArrowLeft/ArrowRight, and traps Tab out of inert collapsed items across platforms', async () => {
-    // 1. Selected workspace in board view toggles expand <-> collapse in place without closing mobile drawer
-    useAppStore.setState({ activeView: 'board' });
+    // 1. Selected workspace in panes toggles expand <-> collapse in place without closing mobile drawer
+    useAppStore.setState({ activeView: 'panes' });
     render(true);
     expect(expanded('alpha')).toBe('true');
     click('workspace-option-alpha');
     expect(expanded('alpha')).toBe('false');
     expect(onCloseMobile).not.toHaveBeenCalled();
 
-    // 2. Selected workspace in patrols view switches back to panes, closes drawer, and ensures expanded even when previously collapsed
-    act(() => useAppStore.setState({ activeView: 'patrols' }));
+    // 1b. Selected workspace in board returns to panes, closes mobile drawer, and ensures expanded
+    act(() => useAppStore.setState({ activeView: 'board' }));
     click('workspace-option-alpha');
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(expanded('alpha')).toBe('true');
     expect(onCloseMobile).toHaveBeenCalledTimes(1);
+
+    // 2. Selected workspace in patrols view switches back to panes, closes drawer, and ensures expanded even when previously collapsed
+    click('workspace-option-alpha'); // collapse alpha in panes
+    expect(expanded('alpha')).toBe('false');
+    act(() => useAppStore.setState({ activeView: 'patrols' }));
+    click('workspace-option-alpha');
+    expect(useAppStore.getState().activeView).toBe('panes');
+    expect(expanded('alpha')).toBe('true');
+    expect(onCloseMobile).toHaveBeenCalledTimes(2);
 
     // 3. Selected workspace in dirty settings: cancelling dirty-draft guard keeps settings & collapsed; confirming switches to panes & expands
     click('workspace-option-alpha'); // collapse alpha
@@ -981,6 +990,7 @@ describe('sidebar workspace tree', () => {
       await Promise.resolve();
     });
     expect(useAppStore.getState().activeWorkspace?.id).toBe(beta.id);
+    expect(useAppStore.getState().activeView).toBe('panes');
     expect(expanded('beta')).toBe('true');
 
     // 5. Keyboard ArrowLeft/ArrowRight ignore modified shortcuts

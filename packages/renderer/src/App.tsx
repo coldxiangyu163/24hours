@@ -299,8 +299,8 @@ export function App() {
       if (typeof action === 'object' && action.type === 'select-workspace') {
         const st = useAppStore.getState();
         const targetWs = st.workspaces[action.index];
-        if (targetWs && targetWs.id !== st.activeWorkspaceId) {
-          void st.selectWorkspace(targetWs.id);
+        if (targetWs && (targetWs.id !== st.activeWorkspaceId || st.activeView !== 'panes')) {
+          void st.navigateToWorkspace(targetWs.id, () => st.setActiveView('panes'));
         }
         return;
       }

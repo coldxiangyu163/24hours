@@ -622,10 +622,33 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('1 项待合并');
     expect(html).toContain('空闲');
     expect(html).toContain('终端已停止');
-    expect(html).toContain('动态');
-    expect(html).toContain('data-testid="toggle-handoff-timeline"');
+    // Activity button is hidden when there are 0 handoffs and the timeline is closed
+    expect(html).not.toContain('data-testid="toggle-handoff-timeline"');
     expect(html).toContain('data-testid="pane-card-p-dev"');
     expect(html).not.toMatch(/data-testid="(?:expand-handoff-dock|quick-handoff-composer|nudge-advisor-button|pane-quicksend-[^"]+)"/);
+
+    // When handoffs exist, the localized activity button appears
+    useAppStore.setState({
+      handoffs: [
+        {
+          id: 'ho-1',
+          workspaceId: 'ws-zh',
+          taskId: 't-ready',
+          fromRole: 'dev',
+          toPaneId: 'p-rev',
+          toRole: 'review',
+          kind: 'review_request',
+          message: '请复核',
+          escalatedToAdvisor: false,
+          deliveryStatus: 'delivered',
+          respectDraftShield: true,
+          createdAt: '2026-06-01T11:55:00.000Z',
+        },
+      ],
+    });
+    const htmlWithHandoffs = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
+    expect(htmlWithHandoffs).toContain('动态');
+    expect(htmlWithHandoffs).toContain('data-testid="toggle-handoff-timeline"');
 
     // No secondary layout toolbar clutter and no leftover English chrome
     expect(html).not.toContain('>Autopilot<');
