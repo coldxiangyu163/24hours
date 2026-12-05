@@ -1,12 +1,18 @@
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
+import { HOOK_ENV_VARS } from '@24hours/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { exposedBridges, ipcInvokeMock, ipcOnListeners } = vi.hoisted(() => ({
+const { exposedBridges, ipcInvokeMock, ipcOnListeners, startDaemonServerMock } = vi.hoisted(() => ({
   exposedBridges: new Map<string, unknown>(),
   ipcInvokeMock: vi.fn(),
   ipcOnListeners: new Map<string, Set<(...args: unknown[]) => void>>(),
+  startDaemonServerMock: vi.fn(),
+}));
+
+vi.mock('@24hours/daemon', () => ({
+  startDaemonServer: startDaemonServerMock,
 }));
 
 vi.mock('electron', () => ({
@@ -147,6 +153,12 @@ describe('SshTunnelManager lifecycle, error classification, backoff, resume, and
       'ServerAliveCountMax=3',
       '-o',
       'StrictHostKeyChecking=accept-new',
+      '-o',
+      'ControlMaster=no',
+      '-o',
+      'ControlPath=none',
+      '-o',
+      'ControlPersist=no',
       '-p',
       '2222',
       '-L',
@@ -411,6 +423,90 @@ describe('SshTunnelManager lifecycle, error classification, backoff, resume, and
     // Unresponsive child receives SIGTERM then SIGKILL on dispose
     await manager.dispose();
     expect(spawned[0]!.child.killSignals).toEqual(['SIGTERM', 'SIGKILL']);
+  });
+
+  it('cancels concurrent reconnect timers and bumps generation when a session exits during handleSystemResume probe (prevents dual tunnels and leaked ssh processes)', async () => {
+    vi.useFakeTimers();
+
+    // Case A: session crashes mid-probe (scheduling 2s reconnect timer), then probe returns unreachable -> only ONE fresh child is spawned, never a second timer-triggered child
+    const probeDeferredA = Promise.withResolvers<{ status: 'unreachable' }>();
+    const childrenA: MockSshChild[] = [];
+    let probeCallA = 0;
+    let portA = 53100;
+
+    const mgrA = new SshTunnelManager({
+      detectSsh: () => ({ available: true, path: '/usr/bin/ssh' }),
+      allocatePort: async () => {
+        portA += 1;
+        return portA;
+      },
+      spawnProcess: () => {
+        const child = new MockSshChild();
+        childrenA.push(child);
+        return child;
+      },
+      probeHealth: async () => {
+        probeCallA += 1;
+        if (probeCallA === 1) return { status: 'ok', httpStatus: 200 };
+        if (probeCallA === 2) return probeDeferredA.promise;
+        return { status: 'ok', httpStatus: 200 };
+      },
+    });
+
+    await mgrA.connect(SAMPLE_SSH_MACHINE);
+    expect(childrenA).toHaveLength(1);
+
+    const resumePromiseA = mgrA.handleSystemResume();
+    // Old tunnel dies while resume probe is still awaiting -> schedules 2s reconnect timer on old epoch
+    childrenA[0]!.crashWith('client_loop: send disconnect\n', 255);
+    probeDeferredA.resolve({ status: 'unreachable' });
+    const resumedA = await resumePromiseA;
+    expect(resumedA).toMatchObject({
+      status: 'connected',
+      resolvedUrl: 'http://127.0.0.1:53102',
+    });
+    expect(childrenA).toHaveLength(2);
+
+    // Advancing past all backoff windows must NEVER spawn a 3rd tunnel or orphan child #2
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(childrenA).toHaveLength(2);
+    expect(childrenA[1]!.killed).toBe(false);
+    await mgrA.dispose();
+    expect(childrenA[1]!.killed).toBe(true);
+
+    // Case B: session crashes mid-probe, then probe returns auth_failed -> cancels timer and stays terminal error with zero retries
+    const probeDeferredB = Promise.withResolvers<{ status: 'auth_failed'; httpStatus: number }>();
+    const childrenB: MockSshChild[] = [];
+    let probeCallB = 0;
+
+    const mgrB = new SshTunnelManager({
+      detectSsh: () => ({ available: true, path: '/usr/bin/ssh' }),
+      allocatePort: async () => 53201,
+      spawnProcess: () => {
+        const child = new MockSshChild();
+        childrenB.push(child);
+        return child;
+      },
+      probeHealth: async () => {
+        probeCallB += 1;
+        if (probeCallB === 1) return { status: 'ok', httpStatus: 200 };
+        return probeDeferredB.promise;
+      },
+    });
+
+    await mgrB.connect(SAMPLE_SSH_MACHINE);
+    const resumePromiseB = mgrB.handleSystemResume();
+    childrenB[0]!.crashWith('Connection reset by peer\n', 255);
+    probeDeferredB.resolve({ status: 'auth_failed', httpStatus: 401 });
+    const resumedB = await resumePromiseB;
+    expect(resumedB).toMatchObject({
+      status: 'error',
+      errorCode: 'auth_failed',
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(childrenB).toHaveLength(1);
+    await mgrB.dispose();
   });
 });
 
@@ -810,5 +906,196 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
     expect(latestChild.killed).toBe(true);
     expect(quitFn).toHaveBeenCalledTimes(1);
     expect(emitted.length).toBeGreaterThan(0);
+  });
+
+  it('guards DaemonBridge against async race overwrites, stops stale newly-started embedded handles, clears all daemon env vars on empty URL, and isolates TWENTYFOUR_REMOTE_URL token', async () => {
+    const prevRemoteUrl = process.env.TWENTYFOUR_REMOTE_URL;
+    const prevApiUrl = process.env.TWENTYFOUR_API_URL;
+    const prevDaemonUrl = process.env[HOOK_ENV_VARS.DAEMON_URL];
+
+    try {
+      const bridge = new DaemonBridge(tmpdir());
+
+      // 1. setRemoteState with empty URL unconditionally clears all 3 env vars even when authToken is set,
+      //    and getActivePaneCount short-circuits to 0 without invoking fetch.
+      process.env[HOOK_ENV_VARS.DAEMON_URL] = 'http://127.0.0.1:24042';
+      process.env.TWENTYFOUR_API_URL = 'http://127.0.0.1:24042';
+      process.env.TWENTYFOUR_AUTH_TOKEN = 'stale-prev-token';
+      bridge.setRemoteState({ url: '', authToken: 'ssh-only-token', connected: false });
+      expect(process.env[HOOK_ENV_VARS.DAEMON_URL]).toBeUndefined();
+      expect(process.env.TWENTYFOUR_API_URL).toBeUndefined();
+      expect(process.env.TWENTYFOUR_AUTH_TOKEN).toBeUndefined();
+
+      const emptyFetchSpy = vi.spyOn(globalThis, 'fetch');
+      await expect(bridge.getActivePaneCount()).resolves.toBe(0);
+      expect(emptyFetchSpy).not.toHaveBeenCalled();
+      emptyFetchSpy.mockRestore();
+
+      // 2. TWENTYFOUR_REMOTE_URL override with unset TWENTYFOUR_AUTH_TOKEN must NEVER fall back to local config.authToken
+      process.env.TWENTYFOUR_REMOTE_URL = 'http://10.99.0.10:24042';
+      delete process.env.TWENTYFOUR_AUTH_TOKEN;
+      const sentHeaders: Array<string | null> = [];
+      const remoteFetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        sentHeaders.push(headers.Authorization ?? null);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+      const envRemoteInfo = await bridge.startOrConnect(
+        { mode: 'local', host: '127.0.0.1', port: 24042, authToken: 'local-only-secret' },
+        { respectEnvOverrides: true },
+      );
+      expect(envRemoteInfo).toMatchObject({
+        url: 'http://10.99.0.10:24042',
+        mode: 'remote',
+        connected: true,
+        authToken: undefined,
+      });
+      expect(sentHeaders).toEqual([null]);
+      delete process.env.TWENTYFOUR_REMOTE_URL;
+      remoteFetchSpy.mockRestore();
+
+      // 3. Stale refreshInfo() superseded by setRemoteState() must NOT overwrite newer info
+      bridge.setRemoteState({ url: 'http://10.0.0.1:24042', connected: true });
+      const slowRefreshDeferred = Promise.withResolvers<Response>();
+      const refreshFetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementationOnce(() => slowRefreshDeferred.promise);
+      const staleRefresh = bridge.refreshInfo();
+      bridge.setRemoteState({ url: 'http://10.0.0.2:24042', connected: true });
+      slowRefreshDeferred.resolve(new Response('fail', { status: 503 }));
+      await staleRefresh;
+      expect(bridge.getInfo()).toMatchObject({
+        url: 'http://10.0.0.2:24042',
+        connected: true,
+      });
+      refreshFetchSpy.mockRestore();
+
+      // 4. Embedded daemon start superseded by stop() mid-boot immediately stops the leaked handle and leaves state intact
+      const daemonBootStarted = Promise.withResolvers<void>();
+      const daemonBootDeferred = Promise.withResolvers<{
+        url: string;
+        host: string;
+        port: number;
+        stop: () => Promise<void>;
+      }>();
+      const staleHandleStop = vi.fn(async () => {});
+      startDaemonServerMock.mockReset();
+      startDaemonServerMock.mockImplementationOnce(() => {
+        daemonBootStarted.resolve();
+        return daemonBootDeferred.promise;
+      });
+      const rejectHealthSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('ECONNREFUSED'));
+
+      const startLocalPromise = bridge.startOrConnect(
+        { mode: 'local', host: '127.0.0.1', port: 24999 },
+        { respectEnvOverrides: false },
+      );
+      await daemonBootStarted.promise;
+      await bridge.stop();
+      bridge.setRemoteState({ url: 'http://10.0.0.9:24042', connected: true });
+
+      daemonBootDeferred.resolve({
+        url: 'http://127.0.0.1:24999',
+        host: '127.0.0.1',
+        port: 24999,
+        stop: staleHandleStop,
+      });
+      await startLocalPromise;
+
+      expect(staleHandleStop).toHaveBeenCalledTimes(1);
+      expect(bridge.getInfo()).toMatchObject({
+        url: 'http://10.0.0.9:24042',
+        mode: 'remote',
+        embedded: false,
+        connected: true,
+      });
+      expect(process.env.TWENTYFOUR_API_URL).toBe('http://10.0.0.9:24042');
+      rejectHealthSpy.mockRestore();
+    } finally {
+      if (prevRemoteUrl === undefined) delete process.env.TWENTYFOUR_REMOTE_URL;
+      else process.env.TWENTYFOUR_REMOTE_URL = prevRemoteUrl;
+      if (prevApiUrl === undefined) delete process.env.TWENTYFOUR_API_URL;
+      else process.env.TWENTYFOUR_API_URL = prevApiUrl;
+      if (prevDaemonUrl === undefined) delete process.env[HOOK_ENV_VARS.DAEMON_URL];
+      else process.env[HOOK_ENV_VARS.DAEMON_URL] = prevDaemonUrl;
+    }
+  });
+
+  it('preserves concurrent saveMachine mutations during applyLegacyDaemonTarget tunnel teardown and guards background initialize rejections', async () => {
+    let config: DesktopConfig = {
+      ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+      machines: [
+        ...structuredClone(DEFAULT_DESKTOP_CONFIG.machines),
+        {
+          id: 'ssh_active',
+          name: 'Active SSH',
+          kind: 'ssh',
+          sshTarget: 'active-box',
+          remotePort: 24042,
+        },
+      ],
+      activeMachineId: 'ssh_active',
+    };
+
+    const stopStarted = Promise.withResolvers<void>();
+    const stopRelease = Promise.withResolvers<void>();
+    const fakeTunnel = {
+      onStateChange: () => () => {},
+      connect: vi.fn(async () => {
+        throw new Error('simulated background ssh boot failure');
+      }),
+      stop: vi.fn(async () => {
+        stopStarted.resolve();
+        await stopRelease.promise;
+      }),
+      dispose: vi.fn(async () => {}),
+    };
+
+    const daemonBridge = new DaemonBridge(tmpdir());
+    vi.spyOn(daemonBridge, 'stop').mockResolvedValue(undefined);
+
+    const controller = new MachineController({
+      getConfig: () => config,
+      setConfig: (next) => {
+        config = next;
+      },
+      saveConfig: () => {},
+      daemonBridge,
+      sshTunnelManager: fakeTunnel as unknown as SshTunnelManager,
+      probeHealth: async () => ({ status: 'ok', httpStatus: 200 }),
+    });
+
+    // Background initialize failure must not produce an unhandled rejection
+    const initInfo = await controller.initialize({ awaitSsh: false });
+    expect(initInfo.mode).toBe('remote');
+    await Promise.resolve();
+
+    // Start legacy target switch while SSH stop() is pending, and concurrently save a new machine
+    const legacySwitch = controller.applyLegacyDaemonTarget({
+      mode: 'remote',
+      url: 'http://10.0.0.55:24042',
+    });
+    await stopStarted.promise;
+
+    const concurrentlyAdded = await controller.saveMachine({
+      name: 'Added During Teardown',
+      kind: 'http',
+      url: 'http://10.0.0.123:24042',
+    });
+
+    stopRelease.resolve();
+    const legacyInfo = await legacySwitch;
+    expect(legacyInfo.url).toBe('http://10.0.0.55:24042');
+    expect(config.machines.some((m) => m.id === concurrentlyAdded.machine.id)).toBe(true);
+    expect(config.machines.some((m) => m.kind === 'http' && m.url === 'http://10.0.0.55:24042')).toBe(
+      true,
+    );
+
+    await controller.dispose();
   });
 });

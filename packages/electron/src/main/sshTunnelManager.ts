@@ -140,6 +140,12 @@ export function buildSshTunnelArgs(options: {
     'ServerAliveCountMax=3',
     '-o',
     'StrictHostKeyChecking=accept-new',
+    '-o',
+    'ControlMaster=no',
+    '-o',
+    'ControlPath=none',
+    '-o',
+    'ControlPersist=no',
   ];
   if (sshPort !== undefined) {
     args.push('-p', String(sshPort));
@@ -407,7 +413,8 @@ export class SshTunnelManager {
     try {
       if (this.reconnectTimer !== null) {
         this.clearReconnectTimer();
-        return await this.runReconnectAttempt(machine, epoch);
+        const nextEpoch = ++this.generation;
+        return await this.runReconnectAttempt(machine, nextEpoch);
       }
 
       const session = this.activeSession;
@@ -420,12 +427,14 @@ export class SshTunnelManager {
         if (epoch !== this.generation || this.disposed) {
           return null;
         }
-        if (probe.status === 'ok') {
+        if (probe.status === 'ok' && !session.exited && this.activeSession === session) {
           return this.getState();
         }
         if (probe.status === 'auth_failed') {
+          this.clearReconnectTimer();
+          const nextEpoch = ++this.generation;
           await this.terminateSession(session);
-          if (epoch !== this.generation || this.disposed) return null;
+          if (nextEpoch !== this.generation || this.disposed) return null;
           return this.emitState({
             machineId: machine.id,
             status: 'error',
@@ -436,9 +445,12 @@ export class SshTunnelManager {
           });
         }
 
-        // Stale tunnel after OS suspend: tear down and reconnect immediately
+        // Stale or exited tunnel after OS suspend: cancel any concurrent reconnect timer,
+        // bump generation so old exit handlers cannot spawn a second tunnel, tear down, and reconnect.
+        this.clearReconnectTimer();
+        const nextEpoch = ++this.generation;
         await this.terminateSession(session);
-        if (epoch !== this.generation || this.disposed) return null;
+        if (nextEpoch !== this.generation || this.disposed) return null;
         this.reconnectAttempt = 0;
         this.emitState({
           machineId: machine.id,
@@ -447,7 +459,7 @@ export class SshTunnelManager {
           errorMessage: 'Connection became stale after system resume; reconnecting...',
           reconnectAttempt: 1,
         });
-        return await this.runReconnectAttempt(machine, epoch);
+        return await this.runReconnectAttempt(machine, nextEpoch);
       }
 
       if (
@@ -615,6 +627,15 @@ export class SshTunnelManager {
       });
     }
 
+    if (this.activeSession) {
+      const residual = this.activeSession;
+      this.activeSession = null;
+      await this.terminateSession(residual);
+      if (epoch !== this.generation || this.disposed) {
+        return this.getState();
+      }
+    }
+
     const resolvedUrl = `http://127.0.0.1:${localPort}`;
     let child: ManagedSshProcess;
     try {
@@ -731,6 +752,20 @@ export class SshTunnelManager {
         finalizeExit(code, signal);
       });
     });
+
+    if (epoch !== this.generation || this.disposed) {
+      await this.terminateSession(session);
+      return this.getState();
+    }
+    if (this.activeSession && this.activeSession !== session) {
+      const residual = this.activeSession;
+      this.activeSession = null;
+      await this.terminateSession(residual);
+      if (epoch !== this.generation || this.disposed) {
+        await this.terminateSession(session);
+        return this.getState();
+      }
+    }
 
     this.activeSession = session;
 

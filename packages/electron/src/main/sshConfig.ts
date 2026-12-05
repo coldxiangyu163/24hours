@@ -141,9 +141,30 @@ function tokenizeSshArgs(raw: string): string[] {
   return tokens;
 }
 
+function stripUnquotedInlineComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
 function parseSshConfigLine(line: string): { keyword: string; argsRaw: string } | null {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('#')) {
+  const trimmed = stripUnquotedInlineComment(line).trim();
+  if (!trimmed) {
     return null;
   }
   // OpenSSH accepts both `Keyword value` and `Keyword=value` (with optional whitespace around `=`).
@@ -350,7 +371,7 @@ function parseFileRecursive(
 
   let content: string;
   try {
-    content = readFileSync(realFile, 'utf8');
+    content = readFileSync(realFile, 'utf8').replace(/^\uFEFF/, '');
   } catch {
     return;
   }

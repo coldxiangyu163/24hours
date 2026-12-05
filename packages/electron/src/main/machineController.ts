@@ -267,7 +267,7 @@ export class MachineController {
       const result = await connectPromise;
       return result.daemonInfo;
     }
-    void connectPromise;
+    void connectPromise.catch(() => {});
     return initialInfo;
   }
 
@@ -395,12 +395,8 @@ export class MachineController {
    * enforces strict per-target token isolation, and notifies renderer subscribers.
    */
   async applyLegacyDaemonTarget(target: DaemonTargetConfig): Promise<DaemonInfo> {
-    const current = this.getConfig();
-    const nextTarget = normalizeDaemonTargetConfig(target, current.daemon);
-    const { config: nextConfig, activeMachineId } = syncConfigWithLegacyDaemonTarget(
-      current,
-      nextTarget,
-    );
+    // Validate incoming target synchronously before mutating tunnel or config state
+    normalizeDaemonTargetConfig(target, this.getConfig().daemon);
     const epoch = ++this.selectionEpoch;
 
     this.activeSshMachine = null;
@@ -410,6 +406,14 @@ export class MachineController {
     if (epoch !== this.selectionEpoch || this.disposed) {
       return this.safeGetDaemonInfo();
     }
+
+    // Re-read the latest config after awaiting tunnel stop so concurrent saveMachine edits are preserved
+    const latest = this.getConfig();
+    const nextTarget = normalizeDaemonTargetConfig(target, latest.daemon);
+    const { config: nextConfig, activeMachineId } = syncConfigWithLegacyDaemonTarget(
+      latest,
+      nextTarget,
+    );
 
     this.saveConfig(nextConfig);
     this.setConfig(nextConfig);

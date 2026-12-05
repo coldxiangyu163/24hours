@@ -383,6 +383,34 @@ describe('Cross-platform ~/.ssh/config discovery and OpenSSH binary detection', 
     expect(aliases).not.toContain('depth-6');
   });
 
+  it('strips UTF-8 BOM and unquoted inline # comments while preserving # inside quoted paths', () => {
+    const confDir = join(sshDir, 'config.d');
+    mkdirSync(confDir, { recursive: true });
+    writeFileSync(
+      join(confDir, 'team #1.conf'),
+      '\uFEFFHost team-node # inline comment after alias\r\n  HostName 10.20.0.8 # internal address\r\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(sshDir, 'config'),
+      [
+        '\uFEFFHost prod-bom # production linux server',
+        '  HostName 10.20.0.5 # ipv4 target',
+        '  User deploy # service user',
+        '  Port 2202 # non-standard ssh port',
+        '',
+        'Include "config.d/team #1.conf" # quoted hash path with trailing comment',
+      ].join('\r\n'),
+      'utf8',
+    );
+
+    const candidates = discoverSshConfigHosts({ homeDir: tempHome, sshDir });
+    expect(candidates).toEqual([
+      { alias: 'prod-bom', hostName: '10.20.0.5', user: 'deploy', port: 2202 },
+      { alias: 'team-node', hostName: '10.20.0.8' },
+    ]);
+  });
+
   it('detects OpenSSH client binary across win32, darwin, and linux PATH and system fallback locations', () => {
     // 1. Windows: prefers PATH ssh.exe, falls back to System32\OpenSSH\ssh.exe
     const winFromPath = detectOpenSshBinary({
