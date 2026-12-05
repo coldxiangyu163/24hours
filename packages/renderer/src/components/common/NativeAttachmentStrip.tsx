@@ -1,5 +1,14 @@
-import { useEffect, useState, type DragEvent } from 'react';
-import { AlertTriangle, FileText, FolderOpen, Image as ImageIcon, Paperclip, X } from 'lucide-react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
+import {
+  AlertTriangle,
+  Copy,
+  FileText,
+  FolderOpen,
+  Image as ImageIcon,
+  Loader2,
+  Paperclip,
+  X,
+} from 'lucide-react';
 import type { TaskAttachment } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -9,13 +18,22 @@ import {
   inspectDroppedNativeAttachments,
   isFileDragEvent,
   mergeAttachments,
-  openNativeAttachment,
+  openOrDownloadAttachment,
   pickNativeAttachments,
+  type ResolvedAttachmentThumbnail,
 } from '../../utils/nativeAttachments';
 
 export interface NativeAttachmentStripProps {
   attachments: readonly TaskAttachment[];
   onChange?: (next: TaskAttachment[]) => void;
+  /** Optional additive callback receiving newly picked/dropped attachments (avoids stale-closure merges). */
+  onAdd?: (incoming: TaskAttachment[]) => void;
+  /** Optional item-level remove callback (allows callers to serialize deletes with concurrent appends). */
+  onRemove?: (removed: TaskAttachment) => void;
+  /** Optional parent-owned upload runner so in-flight uploads survive view transitions (e.g. single -> batch). */
+  onRunUpload?: (op: () => Promise<TaskAttachment[]>) => Promise<void>;
+  /** Optional callback notified when in-strip pick/drop upload state transitions between idle and uploading. */
+  onUploadingChange?: (uploading: boolean) => void;
   defaultPath?: string;
   compact?: boolean;
   readOnly?: boolean;
@@ -27,28 +45,31 @@ interface AttachmentChipProps {
   attachment: TaskAttachment;
   compact: boolean;
   onRemove?: () => void;
-  onOpen: (revealInFolder?: boolean) => void;
+  onOpen: (revealInFolder?: boolean, isRemote?: boolean) => void;
 }
 
 function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChipProps) {
   const { t } = useI18n();
-  const [thumb, setThumb] = useState<{ exists: boolean; dataUrl: string | null }>({
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const authToken = useAppStore((s) => s.authToken);
+  const [thumb, setThumb] = useState<ResolvedAttachmentThumbnail>({
     exists: true,
     dataUrl: null,
   });
 
   useEffect(() => {
     let active = true;
-    void getCachedAttachmentThumbnail(attachment.path).then((res) => {
+    void getCachedAttachmentThumbnail(attachment.path, attachment.kind).then((res) => {
       if (active) setThumb(res);
     });
     return () => {
       active = false;
     };
-  }, [attachment.path]);
+  }, [attachment.path, attachment.kind, daemonUrl, authToken]);
 
   const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
   const missing = !thumb.exists;
+  const isRemote = Boolean(thumb.remote);
 
   return (
     <div
@@ -63,11 +84,13 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
     >
       <button
         type="button"
-        onClick={() => onOpen(false)}
+        onClick={() => onOpen(false, isRemote)}
         title={
           missing
             ? t('board.attachments.missingTitle', { path: attachment.path })
-            : t('board.attachments.openTitle', { path: attachment.path })
+            : isRemote
+              ? t('board.attachments.openRemoteTitle', { path: attachment.path })
+              : t('board.attachments.openTitle', { path: attachment.path })
         }
         className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left focus-visible:outline-none"
       >
@@ -110,6 +133,7 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
                 : [
                     sizeLabel,
                     attachment.source === 'clipboard' ? t('board.attachments.clipboardTag') : '',
+                    isRemote ? t('board.attachments.remoteTag') : '',
                   ]
                     .filter(Boolean)
                     .join(' · ') || attachment.path}
@@ -124,13 +148,21 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onOpen(true);
+              onOpen(true, isRemote);
             }}
-            title={t('board.attachments.revealInFolder')}
-            aria-label={t('board.attachments.revealInFolder')}
+            title={
+              isRemote
+                ? t('board.attachments.copyRemotePath')
+                : t('board.attachments.revealInFolder')
+            }
+            aria-label={
+              isRemote
+                ? t('board.attachments.copyRemotePath')
+                : t('board.attachments.revealInFolder')
+            }
             className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus-visible:opacity-100"
           >
-            <FolderOpen className="h-3 w-3" />
+            {isRemote ? <Copy className="h-3 w-3" /> : <FolderOpen className="h-3 w-3" />}
           </button>
         )}
 
@@ -157,6 +189,10 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
 export function NativeAttachmentStrip({
   attachments,
   onChange,
+  onAdd,
+  onRemove,
+  onRunUpload,
+  onUploadingChange,
   defaultPath,
   compact = false,
   readOnly = false,
@@ -166,41 +202,125 @@ export function NativeAttachmentStrip({
   const { t } = useI18n();
   const pushToast = useAppStore((s) => s.pushToast);
   const [dragOver, setDragOver] = useState(false);
+  const [uploadingCount, setUploadingCount] = useState(0);
 
-  const canEdit = !readOnly && Boolean(onChange);
+  const mountedRef = useRef(true);
+  const uploadingCountRef = useRef(0);
+  const latestAttachmentsRef = useRef(attachments);
+  latestAttachmentsRef.current = attachments;
+  const latestOnChangeRef = useRef(onChange);
+  latestOnChangeRef.current = onChange;
+  const latestOnAddRef = useRef(onAdd);
+  latestOnAddRef.current = onAdd;
+  const latestOnRemoveRef = useRef(onRemove);
+  latestOnRemoveRef.current = onRemove;
+  const latestOnRunUploadRef = useRef(onRunUpload);
+  latestOnRunUploadRef.current = onRunUpload;
+  const latestOnUploadingChangeRef = useRef(onUploadingChange);
+  latestOnUploadingChangeRef.current = onUploadingChange;
 
-  const handlePick = async () => {
-    if (!canEdit || !onChange) return;
-    const picked = await pickNativeAttachments(defaultPath);
-    if (picked.length > 0) {
-      onChange(mergeAttachments(attachments, picked));
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (uploadingCountRef.current > 0) {
+        uploadingCountRef.current = 0;
+        latestOnUploadingChangeRef.current?.(false);
+      }
+    };
+  }, []);
+
+  const canEdit = !readOnly && Boolean(onChange || onAdd || onRemove || onRunUpload);
+  const isUploading = uploadingCount > 0;
+
+  const commitAddedAttachments = (incoming: TaskAttachment[]) => {
+    if (!mountedRef.current || incoming.length === 0) return;
+    if (latestOnAddRef.current) {
+      latestOnAddRef.current(incoming);
+      return;
+    }
+    if (latestOnChangeRef.current) {
+      latestOnChangeRef.current(mergeAttachments(latestAttachmentsRef.current, incoming));
     }
   };
 
+  const runTrackedAttachmentOp = async (op: () => Promise<TaskAttachment[]>) => {
+    const prevCount = uploadingCountRef.current;
+    uploadingCountRef.current = prevCount + 1;
+    if (mountedRef.current) {
+      setUploadingCount(uploadingCountRef.current);
+    }
+    if (prevCount === 0) {
+      latestOnUploadingChangeRef.current?.(true);
+    }
+    try {
+      if (latestOnRunUploadRef.current) {
+        await latestOnRunUploadRef.current(op);
+      } else {
+        const incoming = await op();
+        commitAddedAttachments(incoming);
+      }
+    } finally {
+      if (mountedRef.current) {
+        uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1);
+        setUploadingCount(uploadingCountRef.current);
+        if (uploadingCountRef.current === 0) {
+          latestOnUploadingChangeRef.current?.(false);
+        }
+      }
+    }
+  };
+
+  const handlePick = async () => {
+    if (!canEdit) return;
+    await runTrackedAttachmentOp(() => pickNativeAttachments(defaultPath));
+  };
+
   const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
-    if (!canEdit || !onChange) return;
+    if (!canEdit) return;
     if (!isFileDragEvent(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     setDragOver(false);
-    const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
-    if (dropped.length > 0) {
-      onChange(mergeAttachments(attachments, dropped));
-    }
+    await runTrackedAttachmentOp(() => inspectDroppedNativeAttachments(e.dataTransfer));
   };
 
-  const handleOpen = async (att: TaskAttachment, revealInFolder = false) => {
-    const res = await openNativeAttachment(att.path, { revealInFolder });
-    if (!res.ok) {
-      pushToast({
-        title: t('board.attachments.openFailed'),
-        description: res.error || att.path,
-        tone: 'warning',
-      });
+  const handleOpen = async (att: TaskAttachment, revealInFolder = false, isRemote = false) => {
+    const res = await openOrDownloadAttachment(att, { revealInFolder, isRemote });
+    if (res.ok) {
+      if (res.mode === 'downloaded') {
+        pushToast({
+          title: t('board.attachments.downloadedRemote'),
+          description: att.name,
+          tone: 'success',
+        });
+      } else if (res.mode === 'copied_path') {
+        pushToast({
+          title: t('board.attachments.copiedRemotePath'),
+          description: att.path,
+          tone: 'info',
+        });
+      } else if (res.mode === 'remote_host_path_copied') {
+        pushToast({
+          title: t('board.attachments.copiedRemotePath'),
+          description: t('board.attachments.remoteHostOnlyHint', { path: att.path }),
+          tone: 'info',
+        });
+      }
+      return;
     }
+
+    pushToast({
+      title: t('board.attachments.openFailed'),
+      description:
+        res.mode === 'unavailable_copied_path'
+          ? t('board.attachments.remoteUnavailableHint', { path: att.path })
+          : res.error || att.path,
+      tone: 'warning',
+    });
   };
 
-  if (attachments.length === 0 && !showEmptyPicker) {
+  if (attachments.length === 0 && !showEmptyPicker && !isUploading) {
     return null;
   }
 
@@ -235,30 +355,45 @@ export function NativeAttachmentStrip({
           key={att.id || att.path}
           attachment={att}
           compact={compact}
-          onOpen={(reveal) => void handleOpen(att, reveal)}
+          onOpen={(reveal, isRemote) => void handleOpen(att, reveal, isRemote)}
           onRemove={
-            canEdit && onChange
-              ? () => onChange(attachments.filter((item) => item.path !== att.path))
+            canEdit && (onRemove || onChange)
+              ? () => {
+                  if (latestOnRemoveRef.current) {
+                    latestOnRemoveRef.current(att);
+                  } else if (latestOnChangeRef.current) {
+                    latestOnChangeRef.current(
+                      latestAttachmentsRef.current.filter((item) => item.path !== att.path),
+                    );
+                  }
+                }
               : undefined
           }
         />
       ))}
 
-      {canEdit && (showEmptyPicker || attachments.length > 0) && (
+      {canEdit && (showEmptyPicker || attachments.length > 0 || isUploading) && (
         <button
           type="button"
           data-testid={`${testIdPrefix}-add-button`}
+          aria-busy={isUploading || undefined}
           onClick={() => void handlePick()}
           title={t('board.attachments.addTooltip')}
           className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-[var(--border-default)] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
             compact ? 'h-8 px-2 text-[0.6875rem]' : 'h-8 px-2.5 text-xs'
           }`}
         >
-          <Paperclip className="h-3.5 w-3.5 shrink-0" />
+          {isUploading ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
+          ) : (
+            <Paperclip className="h-3.5 w-3.5 shrink-0" />
+          )}
           <span>
-            {attachments.length === 0
-              ? t('board.attachments.addPrompt')
-              : t('board.attachments.addMore')}
+            {isUploading
+              ? t('board.attachments.uploading')
+              : attachments.length === 0
+                ? t('board.attachments.addPrompt')
+                : t('board.attachments.addMore')}
           </span>
         </button>
       )}

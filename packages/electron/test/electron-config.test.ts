@@ -124,6 +124,7 @@ import {
   openLocalAttachmentPath,
   parseClipboardFilePaths,
   readClipboardAttachments,
+  readLocalAttachmentBytes,
   saveClipboardImageBuffer,
 } from '../src/main/attachments.js';
 import {
@@ -1199,6 +1200,22 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
 
     const openOk = await openLocalAttachmentPath(pngPath);
     expect(openOk).toEqual({ ok: true });
+
+    // readLocalAttachmentBytes returns raw Uint8Array bytes and enforces maxBytes & file validation
+    const bytesOk = readLocalAttachmentBytes(pngPath);
+    expect(bytesOk.ok).toBe(true);
+    expect(bytesOk.name).toBe('shot.png');
+    expect(bytesOk.mimeType).toBe('image/png');
+    expect(bytesOk.sizeBytes).toBe(4);
+    expect(Array.from(bytesOk.bytes ?? [])).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    const bytesTooLarge = readLocalAttachmentBytes(pngPath, 2);
+    expect(bytesTooLarge.ok).toBe(false);
+    expect(bytesTooLarge.code).toBe('TOO_LARGE');
+
+    expect(readLocalAttachmentBytes('').code).toBe('EMPTY_PATH');
+    expect(readLocalAttachmentBytes(join(tempDir, 'missing.png')).code).toBe('NOT_FOUND');
+    expect(readLocalAttachmentBytes(tempDir).code).toBe('NOT_FILE');
     expect(openPathMock).toHaveBeenCalledWith(pngPath);
 
     const revealOk = await openLocalAttachmentPath(pngPath, { revealInFolder: true });

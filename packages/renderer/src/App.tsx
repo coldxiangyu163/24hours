@@ -155,6 +155,7 @@ export function App() {
         .getDaemonInfo()
         .then((info) => {
           if (disposed) return;
+          useAppStore.getState().setDaemonInfo(info ?? null);
           const url = (info?.daemonUrl || info?.url)?.trim().replace(/\/+$/, '');
           const token = (info?.authToken ?? '').trim();
           const current = useAppStore.getState();

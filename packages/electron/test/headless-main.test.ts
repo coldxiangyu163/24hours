@@ -108,6 +108,10 @@ it('returns canceled picker results and skips native notifications through headl
 
     await expect(ipcHandlers.get(IPC_CHANNELS.DIALOG_PICK_DIRECTORY)!(null)).resolves.toBeNull();
     await expect(ipcHandlers.get(IPC_CHANNELS.ATTACHMENTS_PICK_FILES)!(null)).resolves.toEqual([]);
+    await expect(ipcHandlers.get(IPC_CHANNELS.ATTACHMENTS_READ_BYTES)!(null, '')).resolves.toMatchObject({
+      ok: false,
+      code: 'EMPTY_PATH',
+    });
     await ipcHandlers.get(IPC_CHANNELS.NOTIFY_SHOW)!(null, 'Alert', 'Agent pane is waiting');
     expect(showOpenDialog).not.toHaveBeenCalled();
     expect(notificationSupported).not.toHaveBeenCalled();

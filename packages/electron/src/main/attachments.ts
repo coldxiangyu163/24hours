@@ -3,8 +3,13 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { basename, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clipboard, nativeImage, shell } from 'electron';
-import type { TaskAttachment, TaskAttachmentKind, TaskAttachmentSource } from '@24hours/shared';
-import type { AttachmentThumbnailResult } from '../shared/ipc.js';
+import {
+  MAX_ATTACHMENT_UPLOAD_BYTES,
+  type TaskAttachment,
+  type TaskAttachmentKind,
+  type TaskAttachmentSource,
+} from '@24hours/shared';
+import type { AttachmentThumbnailResult, ReadAttachmentBytesResult } from '../shared/ipc.js';
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -380,4 +385,61 @@ export async function openLocalAttachmentPath(
 
   const errMsg = await shell.openPath(absPath);
   return errMsg ? { ok: false, error: errMsg } : { ok: true };
+}
+
+/**
+ * Reads raw bytes of a user-selected/pasted/dropped local file with an explicit upper size bound
+ * (default 25 MiB) so Electron can upload it to a remote daemon without base64 inflation.
+ */
+export function readLocalAttachmentBytes(
+  filePath: string,
+  maxBytes: number = MAX_ATTACHMENT_UPLOAD_BYTES,
+): ReadAttachmentBytesResult {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    return { ok: false, code: 'EMPTY_PATH', error: 'Attachment path is empty.' };
+  }
+
+  const absPath = resolve(filePath.trim());
+  try {
+    if (!existsSync(absPath)) {
+      return { ok: false, code: 'NOT_FOUND', error: 'File no longer exists on disk.' };
+    }
+    const stats = statSync(absPath);
+    if (!stats.isFile()) {
+      return { ok: false, code: 'NOT_FILE', error: 'Attachment path is not a regular file.' };
+    }
+    if (stats.size > maxBytes) {
+      return {
+        ok: false,
+        code: 'TOO_LARGE',
+        sizeBytes: stats.size,
+        error: `Attachment exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.`,
+      };
+    }
+
+    const buf = readFileSync(absPath);
+    if (buf.length > maxBytes) {
+      return {
+        ok: false,
+        code: 'TOO_LARGE',
+        sizeBytes: buf.length,
+        error: `Attachment exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.`,
+      };
+    }
+
+    const { mimeType } = classifyAttachmentFile(absPath);
+    return {
+      ok: true,
+      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      name: basename(absPath) || absPath,
+      ...(mimeType ? { mimeType } : {}),
+      sizeBytes: buf.length,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'READ_ERROR',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

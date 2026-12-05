@@ -50,6 +50,7 @@ import {
   shortSha,
 } from '../../utils/format';
 import {
+  hasClipboardFileOrImage,
   inspectDroppedNativeAttachments,
   isFileDragEvent,
   mergeAttachments,
@@ -260,6 +261,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [taskActionDialog, setTaskActionDialog] = useState<TaskActionDialog | null>(null);
   const [quickTitle, setQuickTitle] = useState('');
   const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
+  const [quickLocalUploadCount, setQuickLocalUploadCount] = useState(0);
+  const [quickStripUploading, setQuickStripUploading] = useState(false);
   const [quickDragOver, setQuickDragOver] = useState(false);
   const [quickCreateMode, setQuickCreateMode] = useState<'queue' | 'dispatch' | null>(null);
   const [batchSeedLines, setBatchSeedLines] = useState<string[] | null>(null);
@@ -269,7 +272,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     : null;
   // Each visit owns its callbacks, including a return to the same workspace.
   const quickDraft = useMemo(
-    () => ({ workspaceId: quickWorkspaceId, active: false, creating: false }),
+    () => ({
+      workspaceId: quickWorkspaceId,
+      active: false,
+      creating: false,
+      uploadingCount: 0,
+      stripUploading: false,
+    }),
     [quickWorkspaceId],
   );
 
@@ -277,6 +286,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     quickDraft.active = true;
     setQuickTitle('');
     setQuickAttachments([]);
+    setQuickLocalUploadCount(0);
+    setQuickStripUploading(false);
     setQuickDragOver(false);
     setQuickCreateMode(null);
     setBatchSeedLines(null);
@@ -537,9 +548,20 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     ),
   );
 
+  const quickUploading = quickLocalUploadCount > 0 || quickStripUploading;
+  const isQuickUploadingSync = () => quickDraft.uploadingCount > 0 || quickDraft.stripUploading;
+
   const handleQuickCreate = async (dispatchImmediately: boolean) => {
     const trimmed = quickTitle.trim();
-    if (!trimmed || quickDraft.creating || !quickDraft.workspaceId || !ownsQuickDraft()) return;
+    if (
+      !trimmed ||
+      quickDraft.creating ||
+      isQuickUploadingSync() ||
+      !quickDraft.workspaceId ||
+      !ownsQuickDraft()
+    ) {
+      return;
+    }
     quickDraft.creating = true;
     const targetPane = dispatchImmediately ? intakePane : undefined;
     setQuickCreateMode(targetPane ? 'dispatch' : 'queue');
@@ -581,27 +603,39 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     }
   };
 
+  const runTrackedQuickUpload = async (op: () => Promise<TaskAttachment[]>) => {
+    const draft = quickDraft;
+    draft.uploadingCount += 1;
+    setQuickLocalUploadCount(draft.uploadingCount);
+    try {
+      const incoming = await op();
+      if (incoming.length > 0 && draft.active && ownsQuickDraft()) {
+        setQuickAttachments((prev) => mergeAttachments(prev, incoming));
+      }
+    } finally {
+      draft.uploadingCount = Math.max(0, draft.uploadingCount - 1);
+      if (draft.active) {
+        setQuickLocalUploadCount(draft.uploadingCount);
+      }
+    }
+  };
+
   const handleQuickPaste = async (e: ClipboardEvent<HTMLInputElement>) => {
     if (quickCreateDisabled) return;
-    const hasFiles = Boolean(e.clipboardData?.files?.length);
+    const hasFileOrImage = hasClipboardFileOrImage(e.clipboardData);
     const pastedText = e.clipboardData?.getData('text/plain') ?? '';
-    const pastedLines = !hasFiles ? parseBatchTaskLines(pastedText) : [];
+    const pastedLines = !hasFileOrImage ? parseBatchTaskLines(pastedText) : [];
     if (pastedLines.length >= 2) {
       e.preventDefault();
       setBatchSeedLines(pastedLines);
       return;
     }
-    const pasted = await readNativeAttachmentsOnPaste(e);
-    if (pasted.length > 0 && ownsQuickDraft()) {
-      setQuickAttachments((prev) => mergeAttachments(prev, pasted));
-    }
+    if (!hasFileOrImage && pastedText.length > 0) return;
+    await runTrackedQuickUpload(() => readNativeAttachmentsOnPaste(e));
   };
 
   const handleQuickAttachClick = async () => {
-    const picked = await pickNativeAttachments(activeWorkspace.repoPath);
-    if (picked.length > 0 && ownsQuickDraft()) {
-      setQuickAttachments((prev) => mergeAttachments(prev, picked));
-    }
+    await runTrackedQuickUpload(() => pickNativeAttachments(activeWorkspace.repoPath));
   };
 
   const handleQuickDrop = async (e: DragEvent<HTMLDivElement>) => {
@@ -610,10 +644,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     e.stopPropagation();
     setQuickDragOver(false);
     if (quickCreateDisabled) return;
-    const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
-    if (dropped.length > 0 && ownsQuickDraft()) {
-      setQuickAttachments((prev) => mergeAttachments(prev, dropped));
-    }
+    await runTrackedQuickUpload(() => inspectDroppedNativeAttachments(e.dataTransfer));
   };
 
   const handleQuickInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -626,6 +657,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      if (quickUploading || isQuickUploadingSync()) return;
       const shouldDispatch = (e.metaKey || e.ctrlKey) && Boolean(intakePane);
       void handleQuickCreate(shouldDispatch);
     }
@@ -816,18 +848,36 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 type="button"
                 data-testid="board-quick-create-attach"
                 disabled={quickCreateDisabled}
+                aria-busy={quickUploading || undefined}
                 onClick={() => void handleQuickAttachClick()}
-                title={t('board.attachments.toolbarButtonTitle')}
+                title={
+                  quickUploading
+                    ? t('board.attachments.uploadingWaitHint')
+                    : t('board.attachments.toolbarButtonTitle')
+                }
                 aria-label={t('board.attachments.toolbarButtonTitle')}
                 className={`focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded transition ${
-                  quickAttachments.length > 0
+                  quickAttachments.length > 0 || quickUploading
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                     : 'text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Paperclip className="h-3 w-3" />
+                {quickUploading ? (
+                  <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+                ) : (
+                  <Paperclip className="h-3 w-3" />
+                )}
               </button>
             </div>
+            {quickUploading && (
+              <p
+                role="status"
+                data-testid="board-quick-uploading-hint"
+                className="pl-0.5 text-[0.625rem] leading-tight text-[var(--accent-fg)]"
+              >
+                {t('board.attachments.uploadingWaitHint')}
+              </p>
+            )}
             <p
               data-testid="board-quick-create-hint-narrow"
               aria-hidden="true"
@@ -842,12 +892,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               <button
                 type="button"
                 data-testid="board-quick-create-submit"
-                disabled={quickCreateDisabled}
+                disabled={quickCreateDisabled || quickUploading}
                 aria-busy={quickQueueing}
-                title={quickCreateDisabled ? undefined : t('board.quickCreate.submitTitle')}
+                title={
+                  quickUploading
+                    ? t('board.attachments.uploadingWaitHint')
+                    : quickCreateDisabled
+                      ? undefined
+                      : t('board.quickCreate.submitTitle')
+                }
                 onClick={() => void handleQuickCreate(false)}
                 className={`inline-grid h-7 shrink-0 place-items-center whitespace-nowrap rounded-md border px-2 text-[0.6875rem] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
-                  quickCreateDisabled && !quickQueueing
+                  (quickCreateDisabled || quickUploading) && !quickQueueing
                     ? QUICK_CREATE_DISABLED_CLASSES
                     : `border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${quickQueueing ? 'cursor-wait' : 'cursor-pointer'}`
                 }`}
@@ -867,15 +923,21 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 <button
                   type="button"
                   data-testid="board-quick-create-dispatch"
-                  disabled={quickCreateDisabled}
+                  disabled={quickCreateDisabled || quickUploading}
                   aria-busy={quickDispatching}
-                  title={quickCreateDisabled ? undefined : t('board.quickCreate.dispatchTitle', {
-                    shortcut: modKey,
-                    name: intakePane.name,
-                  })}
+                  title={
+                    quickUploading
+                      ? t('board.attachments.uploadingWaitHint')
+                      : quickCreateDisabled
+                        ? undefined
+                        : t('board.quickCreate.dispatchTitle', {
+                            shortcut: modKey,
+                            name: intakePane.name,
+                          })
+                  }
                   onClick={() => void handleQuickCreate(true)}
                   className={`inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md border px-2.5 text-[0.6875rem] font-medium enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
-                    quickCreateDisabled && !quickDispatching
+                    (quickCreateDisabled || quickUploading) && !quickDispatching
                       ? QUICK_CREATE_DISABLED_CLASSES
                       : `border-transparent bg-[var(--accent)] text-white shadow-2xs forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${quickDispatching ? 'cursor-wait' : 'cursor-pointer'}`
                   }`}
@@ -1310,15 +1372,25 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           </div>
         )}
 
-        {quickAttachments.length > 0 && (
+        {(quickAttachments.length > 0 || quickStripUploading) && (
           <div
             data-testid="board-quick-create-attachments-row"
             className="order-4 min-w-0 basis-full border-t border-[var(--border-subtle)] pt-1.5"
           >
             <NativeAttachmentStrip
+              key={quickWorkspaceId ?? 'none'}
               attachments={quickAttachments}
               onChange={(next) => {
                 if (ownsQuickDraft()) setQuickAttachments(next);
+              }}
+              onAdd={(incoming) => {
+                if (ownsQuickDraft()) {
+                  setQuickAttachments((prev) => mergeAttachments(prev, incoming));
+                }
+              }}
+              onUploadingChange={(uploading) => {
+                quickDraft.stripUploading = uploading;
+                if (quickDraft.active) setQuickStripUploading(uploading);
               }}
               readOnly={quickCreateDisabled}
               defaultPath={activeWorkspace.repoPath}
@@ -1813,6 +1885,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       open={batchSeedLines !== null}
       initialLines={batchSeedLines ?? []}
       initialAttachments={quickAttachments}
+      uploadingAttachments={quickUploading}
       onClose={() => {
         setBatchSeedLines(null);
         quickInputRef.current?.focus();

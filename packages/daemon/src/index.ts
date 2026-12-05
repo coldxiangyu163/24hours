@@ -11,6 +11,17 @@ export {
   type DaemonDatabase,
   type SchemaMigrationRecord,
 } from './db.js';
+export {
+  buildAttachmentContentDisposition,
+  classifyAttachmentByPathAndMime,
+  isSafeInlineAttachmentMime,
+  normalizeAttachmentMime,
+  resolveAllowedAttachmentFile,
+  sanitizeAttachmentFileName,
+  saveUploadedAttachment,
+  type ResolvedAllowedAttachmentFile,
+  type SaveUploadedAttachmentOptions,
+} from './attachments.js';
 export { DaemonHttpError } from './errors.js';
 export {
   DaemonStore,

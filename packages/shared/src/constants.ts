@@ -182,6 +182,9 @@ export const DEFAULT_MERGE_AUTHORITY = 'human' as const;
 export const DEFAULT_DIFF_MAX_BYTES = 200 * 1024;
 export const DEFAULT_DIFF_MAX_LINES = 3000 as const;
 
+/** Maximum binary size accepted for remote/Web attachment uploads (25 MiB). */
+export const MAX_ATTACHMENT_UPLOAD_BYTES = 25 * 1024 * 1024;
+
 /** Default & maximum page size for workspace Git commits history queries. */
 export const DEFAULT_GIT_COMMITS_LIMIT = 30 as const;
 export const MAX_GIT_COMMITS_LIMIT = 100 as const;

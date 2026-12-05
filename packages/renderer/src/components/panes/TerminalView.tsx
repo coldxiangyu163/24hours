@@ -29,6 +29,7 @@ import {
   isFileDragEvent,
   readNativeAttachmentsOnPaste,
   readNativeClipboardAttachmentsDirect,
+  resolveTerminalShellPlatform,
 } from '../../utils/nativeAttachments';
 import {
   DEFAULT_TERMINAL_FONT_FAMILY,
@@ -577,7 +578,8 @@ export function TerminalView({
   const injectAttachmentPaths = useCallback(
     (paths: readonly string[], targetPaneId: string = paneId) => {
       if (mountedPaneIdRef.current !== targetPaneId) return;
-      const payload = formatTerminalPathPayload(paths);
+      const targetPlatform = resolveTerminalShellPlatform(useAppStore.getState().health?.platform);
+      const payload = formatTerminalPathPayload(paths, targetPlatform);
       if (!payload) return;
       if (!isFocused) onFocus();
       wsClient.sendInput(targetPaneId, payload, true);
@@ -1928,7 +1930,7 @@ export function TerminalView({
     if (!container) return;
 
     const handleNativePasteCapture = (e: ClipboardEvent) => {
-      if (typeof window === 'undefined' || !window.twentyFourHours?.readClipboardAttachments) {
+      if (typeof window === 'undefined') {
         return;
       }
       const hasFileOrImage = hasClipboardFileOrImage(e.clipboardData);
@@ -1937,8 +1939,12 @@ export function TerminalView({
         // Plain-text paste: pass straight through to xterm untouched.
         return;
       }
+      if (!hasFileOrImage && !window.twentyFourHours?.readClipboardAttachments) {
+        // Web mode with no file/image clipboard payload: let xterm handle paste natively.
+        return;
+      }
       if (hasFileOrImage) {
-        // Prevent xterm's native helper-textarea paste listener from running before IPC completes.
+        // Prevent xterm's native helper-textarea paste listener from running before IPC/upload completes.
         e.preventDefault();
         e.stopPropagation();
       }

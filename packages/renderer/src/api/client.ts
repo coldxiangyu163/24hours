@@ -1,5 +1,6 @@
 import {
   API_ROUTES,
+  MAX_ATTACHMENT_UPLOAD_BYTES,
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
@@ -35,6 +36,8 @@ import {
   type SendPaneMessageRequest,
   type SendPaneMessageResponse,
   type SquadTemplate,
+  type TaskAttachment,
+  type TaskAttachmentSource,
   type TaskDetailResponse,
   type TaskDiffResponse,
   type TaskResponse,
@@ -45,6 +48,7 @@ import {
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
   type UpdateWorkspaceRequest,
+  type UploadAttachmentResponse,
   type VerifyTaskResponse,
   type WorkspaceConfig,
   type WorkspaceFileContentQuery,
@@ -85,6 +89,7 @@ export interface AdaptersCatalogResult {
 export class DaemonApiClient {
   private baseUrl: string;
   private authToken: string;
+  private configListeners = new Set<() => void>();
 
   constructor(baseUrl: string, authToken = '') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -92,12 +97,35 @@ export class DaemonApiClient {
   }
 
   setConfig(baseUrl: string, authToken = ''): void {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
-    this.authToken = authToken;
+    const nextUrl = baseUrl.replace(/\/+$/, '');
+    const nextToken = authToken;
+    const changed = this.baseUrl !== nextUrl || this.authToken !== nextToken;
+    this.baseUrl = nextUrl;
+    this.authToken = nextToken;
+    if (changed) {
+      for (const listener of this.configListeners) {
+        try {
+          listener();
+        } catch {
+          // ignore listener errors
+        }
+      }
+    }
   }
 
   getBaseUrl(): string {
     return this.baseUrl;
+  }
+
+  getAuthToken(): string {
+    return this.authToken;
+  }
+
+  onConfigChange(listener: () => void): () => void {
+    this.configListeners.add(listener);
+    return () => {
+      this.configListeners.delete(listener);
+    };
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -592,6 +620,94 @@ export class DaemonApiClient {
     return this.request<AlertResponse>(API_ROUTES.alertAck(workspaceId, alertId), {
       method: 'POST',
     });
+  }
+
+  // --- Remote / Web Attachments ---
+
+  async uploadAttachment(input: {
+    data: Blob | Uint8Array | ArrayBuffer;
+    name: string;
+    mimeType?: string;
+    source?: TaskAttachmentSource;
+  }): Promise<TaskAttachment> {
+    const byteLength = input.data instanceof Blob ? input.data.size : input.data.byteLength;
+    if (byteLength === 0) {
+      throw new ApiClientError(400, 'EMPTY_ATTACHMENT', 'Attachment upload body is empty.');
+    }
+    if (byteLength > MAX_ATTACHMENT_UPLOAD_BYTES) {
+      throw new ApiClientError(
+        413,
+        'PAYLOAD_TOO_LARGE',
+        `Attachment exceeds the ${Math.round(MAX_ATTACHMENT_UPLOAD_BYTES / (1024 * 1024))} MB upload limit.`,
+      );
+    }
+
+    const mimeType = input.mimeType?.trim() || '';
+    const headers: Record<string, string> = {
+      'Content-Type': mimeType || 'application/octet-stream',
+      'X-Attachment-Name': encodeURIComponent(input.name || 'attachment'),
+      'X-Attachment-Source': input.source === 'clipboard' ? 'clipboard' : 'local',
+    };
+    if (mimeType) {
+      headers['X-Attachment-Mime'] = encodeURIComponent(mimeType);
+    }
+
+    const body: BodyInit =
+      input.data instanceof Blob
+        ? input.data
+        : input.data instanceof ArrayBuffer
+          ? new Uint8Array(input.data)
+          : new Uint8Array(input.data);
+
+    const res = await this.request<UploadAttachmentResponse>(API_ROUTES.ATTACHMENTS_UPLOAD, {
+      method: 'POST',
+      headers,
+      body,
+    });
+    return res.attachment;
+  }
+
+  async fetchAttachmentContent(filePath: string): Promise<{
+    blob: Blob;
+    contentType: string;
+    contentDisposition: string | null;
+  }> {
+    const headers = new Headers();
+    if (this.authToken.trim().length > 0) {
+      headers.set('Authorization', `Bearer ${this.authToken.trim()}`);
+    }
+    const res = await fetch(
+      `${this.baseUrl}${API_ROUTES.ATTACHMENTS_CONTENT}?path=${encodeURIComponent(filePath)}`,
+      { method: 'GET', headers },
+    );
+    if (!res.ok) {
+      const contentType = res.headers.get('content-type') ?? '';
+      const isJson = contentType.includes('application/json');
+      const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '');
+      const errBody = data as ApiErrorResponse | null;
+      const code = errBody?.error?.code ?? `HTTP_${res.status}`;
+      const message =
+        errBody?.error?.message ??
+        (typeof data === 'string' && data.trim() ? data.trim() : res.statusText || 'Request failed');
+      throw new ApiClientError(res.status, code, message, errBody?.error?.details);
+    }
+    return {
+      blob: await res.blob(),
+      contentType: res.headers.get('content-type') || 'application/octet-stream',
+      contentDisposition: res.headers.get('content-disposition'),
+    };
+  }
+
+  async headAttachmentContent(filePath: string): Promise<{ ok: boolean; status: number }> {
+    const headers = new Headers();
+    if (this.authToken.trim().length > 0) {
+      headers.set('Authorization', `Bearer ${this.authToken.trim()}`);
+    }
+    const res = await fetch(
+      `${this.baseUrl}${API_ROUTES.ATTACHMENTS_CONTENT}?path=${encodeURIComponent(filePath)}`,
+      { method: 'HEAD', headers },
+    );
+    return { ok: res.ok, status: res.status };
   }
 }
 

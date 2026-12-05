@@ -62,7 +62,7 @@ import {
   type Locale,
 } from '../i18n/types';
 import { getThemePreset, isThemePresetId, type ThemeAppearance, type ThemePresetId } from '../theme/presets';
-import type { DaemonTargetConfig, NavViewId, NotificationTarget } from '../vite-env';
+import type { DaemonBridgeInfo, DaemonTargetConfig, NavViewId, NotificationTarget } from '../vite-env';
 
 export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
@@ -458,6 +458,7 @@ export interface AppState {
   // Connection & Catalog
   daemonUrl: string;
   authToken: string;
+  daemonInfo: DaemonBridgeInfo | null;
   health: DaemonHealth | null;
   wsStatus: WsConnectionStatus;
   /** Internal flag tracking whether WS disconnected/reconnected and needs a workspace resync on connect. */
@@ -539,6 +540,7 @@ export interface AppState {
   handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
 
   // Actions: Connection & Sync
+  setDaemonInfo: (info: DaemonBridgeInfo | null) => void;
   setDaemonTarget: (
     daemonUrl: string,
     authToken?: string,
@@ -1704,6 +1706,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   daemonUrl: initialDaemonUrl,
   authToken: initialAuthToken,
+  daemonInfo: null,
   health: null,
   wsStatus: 'disconnected',
   _wsNeedsResync: false,
@@ -2353,6 +2356,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }),
 
+  setDaemonInfo: (daemonInfo) => set({ daemonInfo }),
+
   setDaemonTarget: async (rawUrl, rawToken = '', options) => {
     const daemonUrl = rawUrl.trim().replace(/\/+$/, '');
     const authToken = rawToken.trim();
@@ -2362,10 +2367,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     const listVersion = workspaceListRequestSeq;
     const probeStart = ++workspaceEventSeq;
     let verifiedList: ListWorkspacesResponse | undefined;
+    let switchedDaemonInfo: DaemonBridgeInfo | null | undefined;
     if (options?.persistToDesktop !== false) {
       const target = resolveDesktopDaemonTarget(daemonUrl, authToken);
       const nativeSwitch = typeof window !== 'undefined' ? window.twentyFourHours?.setDaemonTarget : undefined;
       const client = new DaemonApiClient(daemonUrl, authToken);
+      const normalizeBridgeInfo = (res: DaemonBridgeInfo | { ok: boolean } | undefined): DaemonBridgeInfo | null =>
+        res && typeof res === 'object' && ('mode' in res || 'embedded' in res || 'url' in res || 'daemonUrl' in res)
+          ? (res as DaemonBridgeInfo)
+          : null;
       try {
         let startedLocally = false;
         try {
@@ -2374,14 +2384,16 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (attempt !== daemonConnectionAttempt) return;
           // Only Electron can start an unavailable default local server. An auth error needs a corrected token.
           if (!(err instanceof TypeError) || target.mode !== 'local' || !nativeSwitch) throw err;
-          await nativeSwitch(target);
+          switchedDaemonInfo = normalizeBridgeInfo(await nativeSwitch(target));
           if (attempt !== daemonConnectionAttempt) return;
           startedLocally = true;
           verifiedList = await client.listWorkspaces();
         }
         if (attempt !== daemonConnectionAttempt) return;
         const sameLocalSession = target.mode === 'local' && isDefaultLocalDaemonUrl(get().daemonUrl) && get().authToken === authToken;
-        if (changed && nativeSwitch && !startedLocally && !sameLocalSession) await nativeSwitch(target);
+        if (changed && nativeSwitch && !startedLocally && !sameLocalSession) {
+          switchedDaemonInfo = normalizeBridgeInfo(await nativeSwitch(target));
+        }
       } catch (err) {
         if (attempt !== daemonConnectionAttempt) return;
         throw new Error(translate(get().locale, workspaceConnectionError(err)));
@@ -2400,6 +2412,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...clearWorkspaceDisplay(state),
         daemonUrl,
         authToken,
+        ...(switchedDaemonInfo !== undefined ? { daemonInfo: switchedDaemonInfo } : {}),
         health: null,
         adapters: [],
         adaptersError: null,
@@ -2413,6 +2426,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         workspaceSummaries: {},
         paneStatusSince: {},
       }));
+    } else if (switchedDaemonInfo !== undefined) {
+      set({ daemonInfo: switchedDaemonInfo });
     }
     wsClient.connect(daemonUrl, authToken);
     const workspaces = verifiedList && (changed || listVersion === workspaceListRequestSeq)

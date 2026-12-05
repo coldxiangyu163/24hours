@@ -31,6 +31,7 @@ import {
   inspectLocalPaths,
   openLocalAttachmentPath,
   readClipboardAttachments,
+  readLocalAttachmentBytes,
 } from './attachments.js';
 import { BackgroundAlertWatcher } from './backgroundAlerts.js';
 import { applyLaunchAtLoginSetting, hasHiddenLaunchArg, shouldStartHidden } from './autoLaunch.js';
@@ -613,6 +614,13 @@ function registerIpcHandlers(): void {
     async (_event, paths: string[]) => {
       if (!Array.isArray(paths)) return [];
       return inspectLocalPaths(paths, 'local');
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ATTACHMENTS_READ_BYTES,
+    async (_event, filePath: string) => {
+      return readLocalAttachmentBytes(filePath);
     },
   );
 

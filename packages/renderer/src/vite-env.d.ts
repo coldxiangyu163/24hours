@@ -41,6 +41,23 @@ export interface AttachmentThumbnailResult {
   dataUrl: string | null;
 }
 
+export type ReadAttachmentBytesErrorCode =
+  | 'EMPTY_PATH'
+  | 'NOT_FOUND'
+  | 'NOT_FILE'
+  | 'TOO_LARGE'
+  | 'READ_ERROR';
+
+export interface ReadAttachmentBytesResult {
+  ok: boolean;
+  bytes?: Uint8Array;
+  name?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  error?: string;
+  code?: ReadAttachmentBytesErrorCode;
+}
+
 export type WindowThemeMode = 'dark' | 'light';
 
 export interface WindowThemePayload {
@@ -67,6 +84,7 @@ export interface TwentyFourHoursBridge {
   }) => Promise<TaskAttachment[]>;
   readClipboardAttachments?: () => Promise<TaskAttachment[]>;
   inspectAttachmentPaths?: (paths: string[]) => Promise<TaskAttachment[]>;
+  readAttachmentBytes?: (filePath: string) => Promise<ReadAttachmentBytesResult>;
   getAttachmentThumbnail?: (filePath: string) => Promise<AttachmentThumbnailResult>;
   openAttachmentPath?: (
     filePath: string,
