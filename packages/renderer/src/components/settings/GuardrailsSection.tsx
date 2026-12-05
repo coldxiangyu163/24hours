@@ -414,7 +414,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
   };
 
   return (
-    <section id="settings-guardrails" data-testid="guardrails-section" className="@container max-w-5xl space-y-5">
+    <section id="settings-guardrails" data-testid="guardrails-section" className="@container space-y-5">
       <div className="min-w-0">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h3 className="shrink-0 text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">

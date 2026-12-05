@@ -281,7 +281,7 @@ export function GeneralSection() {
     : t('settings.general.summaryRenderer', { mode: rendererLabel });
 
   return (
-    <section id="settings-general" data-testid="general-section" className="max-w-5xl space-y-5">
+    <section id="settings-general" data-testid="general-section" className="space-y-5">
       <div>
         <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
           {t('settings.tab.general')}
