@@ -11,6 +11,8 @@ const {
   setTemplateImageMock,
   dockSetIconMock,
   commandLineSwitches,
+  nativeThemeState,
+  createdTrays,
 } = vi.hoisted(() => ({
   createFromPathMock: vi.fn(),
   createFromBufferMock: vi.fn(),
@@ -18,6 +20,19 @@ const {
   setTemplateImageMock: vi.fn(),
   dockSetIconMock: vi.fn(),
   commandLineSwitches: new Map<string, string>(),
+  nativeThemeState: {
+    shouldUseDarkColors: true,
+    shouldUseDarkColorsForSystemIntegratedUI: true as boolean | undefined,
+    listeners: new Set<() => void>(),
+  },
+  createdTrays: [] as Array<{
+    setImage: ReturnType<typeof vi.fn>;
+    setToolTip: ReturnType<typeof vi.fn>;
+    setContextMenu: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    isDestroyed: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  }>,
 }));
 
 vi.mock('electron', () => ({
@@ -35,22 +50,57 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: vi.fn(),
   Menu: {
-    buildFromTemplate: vi.fn(),
+    buildFromTemplate: vi.fn((template) => ({ template })),
   },
   nativeImage: {
     createFromPath: createFromPathMock,
     createFromBuffer: createFromBufferMock,
   },
-  Tray: vi.fn(),
+  nativeTheme: {
+    get shouldUseDarkColors() {
+      return nativeThemeState.shouldUseDarkColors;
+    },
+    get shouldUseDarkColorsForSystemIntegratedUI() {
+      return nativeThemeState.shouldUseDarkColorsForSystemIntegratedUI;
+    },
+    on: vi.fn((event: string, listener: () => void) => {
+      if (event === 'updated') nativeThemeState.listeners.add(listener);
+    }),
+    off: vi.fn((event: string, listener: () => void) => {
+      if (event === 'updated') nativeThemeState.listeners.delete(listener);
+    }),
+    removeListener: vi.fn((event: string, listener: () => void) => {
+      if (event === 'updated') nativeThemeState.listeners.delete(listener);
+    }),
+  },
+  Tray: vi.fn(function MockTray() {
+    let destroyed = false;
+    const instance = {
+      setImage: vi.fn(),
+      setToolTip: vi.fn(),
+      setContextMenu: vi.fn(),
+      on: vi.fn(),
+      isDestroyed: vi.fn(() => destroyed),
+      destroy: vi.fn(() => {
+        destroyed = true;
+      }),
+    };
+    createdTrays.push(instance);
+    return instance;
+  }),
 }));
 
 import {
   applyMacDockIcon,
+  createAppTray,
   createFallbackTrayIconImage,
   createFallbackTrayIconPngBuffer,
   createTrayIconImage,
   loadAppIconImage,
   resolveAppIconPath,
+  resolveTrayIconPath,
+  resolveTrayIconTone,
+  type TrayIconTone,
 } from '../src/main/tray.js';
 
 interface DecodedPng {
@@ -146,22 +196,28 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     resizeMock.mockReset();
     setTemplateImageMock.mockReset();
     dockSetIconMock.mockReset();
+    createdTrays.length = 0;
+    nativeThemeState.shouldUseDarkColors = true;
+    nativeThemeState.shouldUseDarkColorsForSystemIntegratedUI = true;
+    nativeThemeState.listeners.clear();
 
     const resizedMock = {
       isEmpty: () => false,
       setTemplateImage: setTemplateImageMock,
     };
     resizeMock.mockReturnValue(resizedMock);
-    createFromPathMock.mockReturnValue({
+    createFromPathMock.mockImplementation((filePath: string) => ({
+      filePath,
       isEmpty: () => false,
       resize: resizeMock,
       setTemplateImage: setTemplateImageMock,
-    });
-    createFromBufferMock.mockReturnValue({
+    }));
+    createFromBufferMock.mockImplementation((buf: Buffer) => ({
+      buf,
       isEmpty: () => false,
       resize: resizeMock,
       setTemplateImage: setTemplateImageMock,
-    });
+    }));
   });
 
   it('ships build/icon.png as a 512x512 RGBA macOS-padded Night Watch PNG with soft pearl-gray squircle and dark silhouette', () => {
@@ -271,102 +327,318 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(buildSvg).not.toMatch(/\/Users\/|\/home\/|C:\\/i);
   });
 
-  it('keeps electron-builder.yml aligned on build/icon.png and extraResources icon assets', () => {
+  it('keeps electron-builder.yml aligned on build/icon.png and extraResources app + borderless tray icon assets', () => {
     const builderYaml = readFileSync(join(repoRoot, 'electron-builder.yml'), 'utf8');
     expect(builderYaml).toContain("      - 'icon.png'");
     expect(builderYaml).toContain("      - 'icon.svg'");
+    expect(builderYaml).toContain("      - 'tray-icon-Template.png'");
+    expect(builderYaml).toContain("      - 'tray-icon-Template@2x.png'");
+    expect(builderYaml).toContain("      - 'tray-icon-light.png'");
+    expect(builderYaml).toContain("      - 'tray-icon-dark.png'");
     expect(builderYaml.match(/^\s*icon:\s*build\/icon\.png$/gm)).toHaveLength(3);
   });
 
-  it('builds a 16x16 Night Watch fallback tray PNG with transparent corners, light squircle, and dark silhouette', () => {
-    const pngBuf = createFallbackTrayIconPngBuffer();
-    const decoded = decodeRgbaPng(pngBuf);
+  it('ships borderless monochrome Night Watch tray PNGs for macOS template and Linux/Windows light & dark bars', () => {
+    const cases: ReadonlyArray<{
+      filename: string;
+      size: number;
+      rgb: readonly [number, number, number];
+    }> = [
+      { filename: 'tray-icon-Template.png', size: 18, rgb: [0, 0, 0] },
+      { filename: 'tray-icon-Template@2x.png', size: 36, rgb: [0, 0, 0] },
+      { filename: 'tray-icon-light.png', size: 32, rgb: [243, 243, 244] },
+      { filename: 'tray-icon-dark.png', size: 32, rgb: [15, 15, 15] },
+    ];
 
-    expect(decoded.width).toBe(16);
-    expect(decoded.height).toBe(16);
+    for (const { filename, size, rgb } of cases) {
+      const decoded = decodeRgbaPng(readFileSync(join(repoRoot, 'build', filename)));
+      expect(decoded.width).toBe(size);
+      expect(decoded.height).toBe(size);
 
-    // Transparent rounded corners
-    for (const [cx, cy] of [
-      [0, 0],
-      [15, 0],
-      [0, 15],
-      [15, 15],
-      [1, 0],
-      [0, 1],
-      [14, 0],
-      [15, 1],
-      [0, 14],
-      [1, 15],
-      [15, 14],
-      [14, 15],
-    ] as const) {
-      expect(pixelAt(decoded, cx, cy)).toEqual([0, 0, 0, 0]);
+      // Entire 1px outer perimeter is transparent (zero outer box or squircle plate)
+      for (let i = 0; i < size; i += 1) {
+        expect(pixelAt(decoded, i, 0)[3]).toBe(0);
+        expect(pixelAt(decoded, i, size - 1)[3]).toBe(0);
+        expect(pixelAt(decoded, 0, i)[3]).toBe(0);
+        expect(pixelAt(decoded, size - 1, i)[3]).toBe(0);
+      }
+
+      // Single-color purity + smooth anti-aliased alpha edges, zero foreign/squircle colors
+      let opaqueCount = 0;
+      let antiAliasedCount = 0;
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          const [r, g, b, a] = pixelAt(decoded, x, y);
+          if (a === 0) {
+            expect([r, g, b]).toEqual([0, 0, 0]);
+          } else {
+            expect([r, g, b]).toEqual(rgb);
+            if (a === 255) opaqueCount += 1;
+            else antiAliasedCount += 1;
+          }
+        }
+      }
+      expect(opaqueCount).toBeGreaterThan(20);
+      expect(antiAliasedCount).toBeGreaterThan(20);
+
+      // Silhouette points mapped from night-watch.svg (viewBox 0 0 64 64)
+      const mapCoord = (v: number) => Math.round((v / 64) * size - 0.5);
+      // Solid crown, chin, and left-eye pupil
+      expect(pixelAt(decoded, mapCoord(32), mapCoord(26))[3]).toBeGreaterThanOrEqual(240);
+      expect(pixelAt(decoded, mapCoord(32), mapCoord(52))[3]).toBeGreaterThanOrEqual(240);
+      expect(pixelAt(decoded, mapCoord(24.3), mapCoord(35.1))[3]).toBeGreaterThanOrEqual(200);
+      // Transparent cutouts: left-eye sclera, right horizontal wink bar, and beak
+      expect(pixelAt(decoded, mapCoord(18.2), mapCoord(35.5))[3]).toBeLessThanOrEqual(16);
+      expect(pixelAt(decoded, mapCoord(42), mapCoord(38))[3]).toBeLessThanOrEqual(40);
+      expect(pixelAt(decoded, mapCoord(32.3), mapCoord(44.8))[3]).toBeLessThanOrEqual(110);
     }
+  });
 
-    // Soft pearl-gray squircle perimeter, open left eye sclera, right horizontal wink bar, and beak
-    for (const [lx, ly] of [
-      [8, 0],
-      [4, 7],
-      [6, 8],
-      [9, 9],
-      [10, 9],
-      [11, 9],
-      [7, 11],
-      [8, 11],
-    ] as const) {
-      expect(pixelAt(decoded, lx, ly)).toEqual([243, 243, 244, 255]);
-    }
+  it('builds a borderless 16x16 Night Watch fallback tray PNG for template, light, and dark tones', () => {
+    const toneRgb: Readonly<Record<TrayIconTone, readonly [number, number, number]>> = {
+      template: [0, 0, 0],
+      light: [243, 243, 244],
+      dark: [15, 15, 15],
+    };
 
-    // Near-black ear tufts, head/crown, left pupil, and chin
-    for (const [bx, by] of [
-      [2, 3],
-      [13, 3],
-      [8, 5],
-      [5, 8],
-      [8, 13],
-    ] as const) {
-      expect(pixelAt(decoded, bx, by)).toEqual([15, 15, 15, 255]);
-    }
+    for (const tone of ['template', 'light', 'dark'] as const) {
+      const pngBuf = createFallbackTrayIconPngBuffer(tone);
+      const decoded = decodeRgbaPng(pngBuf);
+      expect(decoded.width).toBe(16);
+      expect(decoded.height).toBe(16);
 
-    // Every pixel is strictly transparent, soft pearl-gray (#f3f3f4), or near-black (#0f0f0f)
-    for (let y = 0; y < 16; y += 1) {
-      for (let x = 0; x < 16; x += 1) {
-        const [r, g, b, a] = pixelAt(decoded, x, y);
-        const isTransparent = a === 0 && r === 0 && g === 0 && b === 0;
-        const isPearlGray = a === 255 && r === 243 && g === 243 && b === 244;
-        const isNearBlack = a === 255 && r === 15 && g === 15 && b === 15;
-        expect(isTransparent || isPearlGray || isNearBlack).toBe(true);
+      // Outer perimeter and top/bottom margins are completely transparent (zero squircle background)
+      for (let i = 0; i < 16; i += 1) {
+        expect(pixelAt(decoded, i, 0)).toEqual([0, 0, 0, 0]);
+        expect(pixelAt(decoded, i, 1)).toEqual([0, 0, 0, 0]);
+        expect(pixelAt(decoded, i, 15)).toEqual([0, 0, 0, 0]);
+        expect(pixelAt(decoded, 0, i)).toEqual([0, 0, 0, 0]);
+        expect(pixelAt(decoded, 15, i)).toEqual([0, 0, 0, 0]);
+      }
+
+      // Transparent cutouts for left-eye sclera, right wink bar, and beak
+      for (const [tx, ty] of [
+        [4, 7],
+        [6, 8],
+        [9, 9],
+        [10, 9],
+        [11, 9],
+        [7, 11],
+        [8, 11],
+      ] as const) {
+        expect(pixelAt(decoded, tx, ty)).toEqual([0, 0, 0, 0]);
+      }
+
+      // Solid silhouette ear tufts, crown, left pupil, and chin in exact tone RGB
+      const [tr, tg, tb] = toneRgb[tone];
+      for (const [sx, sy] of [
+        [2, 3],
+        [13, 3],
+        [8, 5],
+        [5, 8],
+        [8, 13],
+      ] as const) {
+        expect(pixelAt(decoded, sx, sy)).toEqual([tr, tg, tb, 255]);
+      }
+
+      // Every pixel is strictly transparent or the single silhouette tone (never pearl-gray plate on dark/template)
+      for (let y = 0; y < 16; y += 1) {
+        for (let x = 0; x < 16; x += 1) {
+          const [r, g, b, a] = pixelAt(decoded, x, y);
+          const isTransparent = a === 0 && r === 0 && g === 0 && b === 0;
+          const isTone = a === 255 && r === tr && g === tg && b === tb;
+          expect(isTransparent || isTone).toBe(true);
+        }
       }
     }
 
-    // createFallbackTrayIconImage passes this buffer to nativeImage.createFromBuffer
-    const fallbackImg = createFallbackTrayIconImage();
-    expect(fallbackImg.isEmpty()).toBe(false);
-    expect(createFromBufferMock).toHaveBeenCalledWith(pngBuf);
+    // macOS fallback sets template image true and encodes template tone
+    const darwinFallback = createFallbackTrayIconImage(undefined, 'darwin');
+    expect(darwinFallback.isEmpty()).toBe(false);
+    expect(createFromBufferMock).toHaveBeenLastCalledWith(createFallbackTrayIconPngBuffer('template'));
+    expect(setTemplateImageMock).toHaveBeenCalledWith(true);
   });
 
-  it('loads build/icon.png, resizes tray icon to 16x16, and falls back when disk image is empty', () => {
-    const resolved = resolveAppIconPath(electronMainDir);
-    expect(resolved).toBe(join(repoRoot, 'build', 'icon.png'));
+  it('selects platform-native borderless tray icons without 16x16 downsampling and isolates Windows taskbar tone from App theme', () => {
+    // App icon still resolves build/icon.png untouched
+    const appIconPath = resolveAppIconPath(electronMainDir);
+    expect(appIconPath).toBe(join(repoRoot, 'build', 'icon.png'));
+    expect(loadAppIconImage(electronMainDir).isEmpty()).toBe(false);
+    expect(createFromPathMock).toHaveBeenLastCalledWith(appIconPath);
 
-    const loaded = loadAppIconImage(electronMainDir);
-    expect(loaded.isEmpty()).toBe(false);
-    expect(createFromPathMock).toHaveBeenCalledWith(resolved);
+    // 1. macOS (darwin): loads tray-icon-Template.png (auto @2x) and marks template image true
+    createFromPathMock.mockClear();
+    setTemplateImageMock.mockClear();
+    resizeMock.mockClear();
+    expect(resolveTrayIconTone({ platform: 'darwin' })).toBe('template');
+    expect(resolveTrayIconPath('template', electronMainDir)).toBe(
+      join(repoRoot, 'build', 'tray-icon-Template.png'),
+    );
+    const macTray = createTrayIconImage(electronMainDir, { platform: 'darwin' });
+    expect(macTray.isEmpty()).toBe(false);
+    expect(createFromPathMock).toHaveBeenCalledWith(join(repoRoot, 'build', 'tray-icon-Template.png'));
+    expect(setTemplateImageMock).toHaveBeenCalledWith(true);
+    expect(resizeMock).not.toHaveBeenCalled();
 
-    const trayImg = createTrayIconImage(electronMainDir);
-    expect(trayImg.isEmpty()).toBe(false);
-    expect(resizeMock).toHaveBeenCalledWith({ width: 16, height: 16, quality: 'best' });
+    // 2. Windows (win32): prioritizes shouldUseDarkColorsForSystemIntegratedUI even when App theme differs
+    createFromPathMock.mockClear();
+    setTemplateImageMock.mockClear();
+    expect(
+      resolveTrayIconTone({
+        platform: 'win32',
+        theme: { shouldUseDarkColors: false, shouldUseDarkColorsForSystemIntegratedUI: true },
+      }),
+    ).toBe('light');
+    createTrayIconImage(electronMainDir, {
+      platform: 'win32',
+      theme: { shouldUseDarkColors: false, shouldUseDarkColorsForSystemIntegratedUI: true },
+    });
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
 
-    // If nativeImage.createFromPath returns empty, loadAppIconImage falls back to embedded PNG
+    createTrayIconImage(electronMainDir, {
+      platform: 'win32',
+      theme: { shouldUseDarkColors: true, shouldUseDarkColorsForSystemIntegratedUI: false },
+    });
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+
+    // Windows falls back to shouldUseDarkColors when shouldUseDarkColorsForSystemIntegratedUI is absent
+    expect(
+      resolveTrayIconTone({
+        platform: 'win32',
+        theme: { shouldUseDarkColors: false },
+      }),
+    ).toBe('dark');
+    expect(setTemplateImageMock).not.toHaveBeenCalled();
+    expect(resizeMock).not.toHaveBeenCalled();
+
+    // 3. Linux: selects light silhouette on dark panel and dark silhouette on light panel at native 32x32
+    createTrayIconImage(electronMainDir, {
+      platform: 'linux',
+      theme: { shouldUseDarkColors: true },
+    });
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+    createTrayIconImage(electronMainDir, {
+      platform: 'linux',
+      theme: { shouldUseDarkColors: false },
+    });
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+    expect(resizeMock).not.toHaveBeenCalled();
+
+    // 4. Empty disk image falls back gracefully to embedded borderless PNG
     createFromPathMock.mockReturnValueOnce({
       isEmpty: () => true,
       resize: resizeMock,
       setTemplateImage: setTemplateImageMock,
     });
     createFromBufferMock.mockClear();
-    const fallbackLoaded = loadAppIconImage(electronMainDir);
-    expect(fallbackLoaded.isEmpty()).toBe(false);
+    setTemplateImageMock.mockClear();
+    const darwinFallbackTray = createTrayIconImage(electronMainDir, { platform: 'darwin' });
+    expect(darwinFallbackTray.isEmpty()).toBe(false);
     expect(createFromBufferMock).toHaveBeenCalledTimes(1);
+    expect(setTemplateImageMock).toHaveBeenCalledWith(true);
+
+    // loadAppIconImage also falls back when build/icon.png returns empty
+    createFromPathMock.mockReturnValueOnce({
+      isEmpty: () => true,
+      resize: resizeMock,
+      setTemplateImage: setTemplateImageMock,
+    });
+    createFromBufferMock.mockClear();
+    expect(loadAppIconImage(electronMainDir).isEmpty()).toBe(false);
+    expect(createFromBufferMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes tray icon dynamically on nativeTheme updated for Linux/Windows and removes listener on destroy', () => {
+    const prevDisplay = process.env.DISPLAY;
+    process.env.DISPLAY = prevDisplay || ':99';
+    try {
+      const dummyWin = {
+        isDestroyed: () => false,
+        isVisible: () => true,
+        isMinimized: () => false,
+        show: vi.fn(),
+        hide: vi.fn(),
+        restore: vi.fn(),
+        focus: vi.fn(),
+      };
+      const baseCallbacks = {
+        mainDir: electronMainDir,
+        getMainWindow: () => dummyWin as never,
+        ensureMainWindow: () => dummyWin as never,
+        onNavigate: vi.fn(),
+        onQuit: vi.fn(),
+      };
+
+      // Windows: reacts to shouldUseDarkColorsForSystemIntegratedUI changes, ignores App-only flips, cleans up on destroy
+      const winListeners = new Set<() => void>();
+      const winTheme = {
+        shouldUseDarkColors: true,
+        shouldUseDarkColorsForSystemIntegratedUI: true,
+        on: vi.fn((ev: 'updated', fn: () => void) => {
+          if (ev === 'updated') winListeners.add(fn);
+        }),
+        off: vi.fn((ev: 'updated', fn: () => void) => {
+          if (ev === 'updated') winListeners.delete(fn);
+        }),
+      };
+      const winHandle = createAppTray({ ...baseCallbacks, platform: 'win32', theme: winTheme });
+      expect(winHandle).not.toBeNull();
+      expect(winListeners.size).toBe(1);
+      const winTray = createdTrays[0]!;
+
+      // App theme changes alone (system taskbar stays dark) -> no redundant tray.setImage
+      winTheme.shouldUseDarkColors = false;
+      for (const fn of winListeners) fn();
+      expect(winTray.setImage).not.toHaveBeenCalled();
+
+      // OS taskbar switches to light -> tray refreshes to tray-icon-dark.png
+      winTheme.shouldUseDarkColorsForSystemIntegratedUI = false;
+      for (const fn of winListeners) fn();
+      expect(winTray.setImage).toHaveBeenCalledTimes(1);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+
+      winHandle!.destroy();
+      expect(winListeners.size).toBe(0);
+      expect(winTheme.off).toHaveBeenCalledTimes(1);
+
+      // Linux: reacts to shouldUseDarkColors flips and cleans up on destroy
+      const linuxListeners = new Set<() => void>();
+      const linuxTheme = {
+        shouldUseDarkColors: true,
+        on: vi.fn((ev: 'updated', fn: () => void) => {
+          if (ev === 'updated') linuxListeners.add(fn);
+        }),
+        off: vi.fn((ev: 'updated', fn: () => void) => {
+          if (ev === 'updated') linuxListeners.delete(fn);
+        }),
+      };
+      const linuxHandle = createAppTray({ ...baseCallbacks, platform: 'linux', theme: linuxTheme });
+      expect(linuxHandle).not.toBeNull();
+      expect(linuxListeners.size).toBe(1);
+      const linuxTray = createdTrays[1]!;
+
+      linuxTheme.shouldUseDarkColors = false;
+      for (const fn of linuxListeners) fn();
+      expect(linuxTray.setImage).toHaveBeenCalledTimes(1);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+
+      linuxHandle!.destroy();
+      expect(linuxListeners.size).toBe(0);
+
+      // macOS: native template image auto-inverts, so no nativeTheme listener is registered
+      const macTheme = {
+        shouldUseDarkColors: true,
+        on: vi.fn(),
+        off: vi.fn(),
+      };
+      const macHandle = createAppTray({ ...baseCallbacks, platform: 'darwin', theme: macTheme });
+      expect(macHandle).not.toBeNull();
+      expect(macTheme.on).not.toHaveBeenCalled();
+      macHandle!.destroy();
+    } finally {
+      if (prevDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = prevDisplay;
+    }
   });
 
   it('sets macOS app.dock icon only on darwin non-headless runs with a valid icon', () => {

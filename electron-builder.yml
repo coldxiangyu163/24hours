@@ -105,6 +105,10 @@ extraResources:
     filter:
       - 'icon.png'
       - 'icon.svg'
+      - 'tray-icon-Template.png'
+      - 'tray-icon-Template@2x.png'
+      - 'tray-icon-light.png'
+      - 'tray-icon-dark.png'
 
 extraMetadata:
   main: packages/electron/out/main/index.js

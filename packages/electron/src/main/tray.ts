@@ -1,7 +1,15 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { app, BrowserWindow, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  Tray,
+  type MenuItemConstructorOptions,
+} from 'electron';
 import { APP_NAME } from '@24hours/shared';
 import type { DesktopLocale, NavigateView } from '../shared/ipc.js';
 import { isHeadlessSession } from './headless.js';
@@ -135,35 +143,90 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
+export type TrayIconTone = 'template' | 'light' | 'dark';
+
+export interface TrayNativeThemeLike {
+  shouldUseDarkColors?: boolean;
+  shouldUseDarkColorsForSystemIntegratedUI?: boolean;
+  on?: (event: 'updated', listener: () => void) => unknown;
+  off?: (event: 'updated', listener: () => void) => unknown;
+  removeListener?: (event: 'updated', listener: () => void) => unknown;
+}
+
+export interface TrayIconOptions {
+  platform?: NodeJS.Platform;
+  theme?: TrayNativeThemeLike;
+}
+
+const TRAY_ICON_FILENAMES: Readonly<Record<TrayIconTone, string>> = {
+  template: 'tray-icon-Template.png',
+  light: 'tray-icon-light.png',
+  dark: 'tray-icon-dark.png',
+};
+
+const TRAY_ICON_TONE_RGB: Readonly<Record<TrayIconTone, readonly [number, number, number]>> = {
+  template: [0, 0, 0],
+  light: [243, 243, 244],
+  dark: [15, 15, 15],
+};
+
 /**
- * 16x16 Night Watch fallback bitmap on a soft pearl-gray rounded squircle:
- * '.' = transparent rounded corner, 'L' = soft pearl-gray (#f3f3f4), '#' = near-black (#0f0f0f).
+ * Resolves the appropriate borderless tray silhouette tone for the host OS status bar:
+ * - macOS (`darwin`): `'template'` (monochrome template image auto-inverted by AppKit)
+ * - Windows (`win32`): inspects `shouldUseDarkColorsForSystemIntegratedUI` first (falling back
+ *   to `shouldUseDarkColors`) so syncing `nativeTheme.themeSource` to the App theme never
+ *   pollutes the OS taskbar icon contrast
+ * - Linux (`linux`) & others: inspects `shouldUseDarkColors`
+ */
+export function resolveTrayIconTone(options?: TrayIconOptions): TrayIconTone {
+  const platform = options?.platform ?? process.platform;
+  if (platform === 'darwin') {
+    return 'template';
+  }
+
+  const theme = options?.theme ?? nativeTheme;
+  const isDarkSystemBar =
+    platform === 'win32' && typeof theme?.shouldUseDarkColorsForSystemIntegratedUI === 'boolean'
+      ? theme.shouldUseDarkColorsForSystemIntegratedUI
+      : typeof theme?.shouldUseDarkColors === 'boolean'
+        ? theme.shouldUseDarkColors
+        : true;
+
+  return isDarkSystemBar ? 'light' : 'dark';
+}
+
+/**
+ * 16x16 borderless Night Watch fallback bitmap on a fully transparent canvas:
+ * '.' = transparent (outer margins, left eye sclera, right wink bar, beak),
+ * '#' = monochrome owl silhouette & solid left pupil.
  */
 const FALLBACK_TRAY_ICON_BITMAP = [
-  '..LLLLLLLLLLLL..',
-  '.LLLLLLLLLLLLLL.',
-  'LLLLLLLLLLLLLLLL',
-  'LL#LLLLLLLLLL#LL',
-  'LL###LLLLLL###LL',
-  'LL############LL',
-  'LLL##########LLL',
-  'LL##LLL#######LL',
-  'LL##L#L#######LL',
-  'LL##LLL##LLL##LL',
-  'LLL#LLL#######LL',
-  'LLL####LL####LLL',
-  'LLLL########LLLL',
-  'LLLLLL####LLLLLL',
-  '.LLLLLLLLLLLLLL.',
-  '..LLLLLLLLLLLL..',
+  '................',
+  '................',
+  '................',
+  '..#..........#..',
+  '..###......###..',
+  '..############..',
+  '...##########...',
+  '..##...#######..',
+  '..##.#.#######..',
+  '..##...##...##..',
+  '...#...#######..',
+  '...####..####...',
+  '....########....',
+  '......####......',
+  '................',
+  '................',
 ] as const;
 
 /**
- * Encodes the self-contained 16x16 RGBA PNG fallback icon in Night Watch
- * silhouette branding with transparent rounded corners.
+ * Encodes the self-contained 16x16 RGBA PNG fallback icon as a borderless
+ * Night Watch silhouette colored for `'template'` (`#000000`), `'light'` (`#f3f3f4`),
+ * or `'dark'` (`#0f0f0f`) on a transparent background.
  */
-export function createFallbackTrayIconPngBuffer(): Buffer {
+export function createFallbackTrayIconPngBuffer(tone: TrayIconTone = 'dark'): Buffer {
   const size = 16;
+  const [r, g, b] = TRAY_ICON_TONE_RGB[tone];
   const raw = Buffer.alloc((size * 4 + 1) * size);
   for (let y = 0; y < size; y += 1) {
     const row = FALLBACK_TRAY_ICON_BITMAP[y]!;
@@ -177,15 +240,10 @@ export function createFallbackTrayIconPngBuffer(): Buffer {
         raw[px + 1] = 0;
         raw[px + 2] = 0;
         raw[px + 3] = 0;
-      } else if (cell === 'L') {
-        raw[px] = 243;
-        raw[px + 1] = 243;
-        raw[px + 2] = 244;
-        raw[px + 3] = 255;
       } else {
-        raw[px] = 15;
-        raw[px + 1] = 15;
-        raw[px + 2] = 15;
+        raw[px] = r;
+        raw[px + 1] = g;
+        raw[px + 2] = b;
         raw[px + 3] = 255;
       }
     }
@@ -209,39 +267,40 @@ export function createFallbackTrayIconPngBuffer(): Buffer {
 }
 
 /**
- * Builds a crisp, self-contained 16x16 RGBA PNG fallback icon so system tray / window
+ * Builds a crisp, self-contained 16x16 borderless RGBA PNG fallback icon so system tray / window
  * icons never fail due to missing external asset paths across Linux, macOS, and Windows.
  */
-export function createFallbackTrayIconImage(): Electron.NativeImage {
-  const img = nativeImage.createFromBuffer(createFallbackTrayIconPngBuffer());
-  if (process.platform === 'darwin') {
-    img.setTemplateImage(false);
+export function createFallbackTrayIconImage(
+  tone?: TrayIconTone,
+  platform: NodeJS.Platform = process.platform,
+): Electron.NativeImage {
+  const resolvedTone = tone ?? resolveTrayIconTone({ platform });
+  const img = nativeImage.createFromBuffer(createFallbackTrayIconPngBuffer(resolvedTone));
+  if (platform === 'darwin') {
+    img.setTemplateImage(true);
   }
   return img;
 }
 
-/**
- * Resolves the repository/packaged `build/icon.png` asset if present on disk.
- */
-export function resolveAppIconPath(mainDir?: string): string | undefined {
+function resolveBuildAssetPath(filename: string, mainDir?: string): string | undefined {
   const candidates: string[] = [];
   if (app?.isPackaged) {
     if (process.resourcesPath) {
-      candidates.push(join(process.resourcesPath, 'build', 'icon.png'));
-      candidates.push(join(process.resourcesPath, 'icon.png'));
+      candidates.push(join(process.resourcesPath, 'build', filename));
+      candidates.push(join(process.resourcesPath, filename));
     }
     if (typeof app.getAppPath === 'function') {
-      candidates.push(join(app.getAppPath(), 'build', 'icon.png'));
+      candidates.push(join(app.getAppPath(), 'build', filename));
     }
   }
   if (mainDir) {
-    candidates.push(resolve(mainDir, '../../../../build/icon.png'));
-    candidates.push(resolve(mainDir, '../../../build/icon.png'));
+    candidates.push(resolve(mainDir, '../../../../build', filename));
+    candidates.push(resolve(mainDir, '../../../build', filename));
   }
   if (typeof app?.getAppPath === 'function') {
-    candidates.push(resolve(app.getAppPath(), 'build', 'icon.png'));
+    candidates.push(resolve(app.getAppPath(), 'build', filename));
   }
-  candidates.push(resolve(process.cwd(), 'build', 'icon.png'));
+  candidates.push(resolve(process.cwd(), 'build', filename));
 
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {
@@ -249,6 +308,20 @@ export function resolveAppIconPath(mainDir?: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Resolves the repository/packaged `build/icon.png` asset if present on disk.
+ */
+export function resolveAppIconPath(mainDir?: string): string | undefined {
+  return resolveBuildAssetPath('icon.png', mainDir);
+}
+
+/**
+ * Resolves the repository/packaged borderless tray icon PNG for the given tone.
+ */
+export function resolveTrayIconPath(tone: TrayIconTone, mainDir?: string): string | undefined {
+  return resolveBuildAssetPath(TRAY_ICON_FILENAMES[tone], mainDir);
 }
 
 /**
@@ -266,29 +339,35 @@ export function loadAppIconImage(mainDir?: string): Electron.NativeImage {
       // Fall back to embedded PNG below
     }
   }
-  return createFallbackTrayIconImage();
+  return createFallbackTrayIconImage('dark');
 }
 
-export function createTrayIconImage(mainDir?: string): Electron.NativeImage {
-  const appIcon = loadAppIconImage(mainDir);
-  if (!appIcon.isEmpty()) {
+/**
+ * Loads the borderless system status bar / tray silhouette PNG tailored to the host OS:
+ * - macOS (`darwin`): 18x18 / @2x 36x36 monochrome template image (`setTemplateImage(true)`)
+ * - Windows / Linux: native 32x32 light (`#f3f3f4`) or dark (`#0f0f0f`) silhouette without downsampling
+ */
+export function createTrayIconImage(
+  mainDir?: string,
+  options?: TrayIconOptions,
+): Electron.NativeImage {
+  const platform = options?.platform ?? process.platform;
+  const tone = resolveTrayIconTone({ platform, theme: options?.theme });
+  const iconPath = resolveTrayIconPath(tone, mainDir);
+  if (iconPath) {
     try {
-      const resized = appIcon.resize({ width: 16, height: 16, quality: 'best' });
-      if (!resized.isEmpty()) {
-        if (process.platform === 'darwin') {
-          resized.setTemplateImage(false);
+      const img = nativeImage.createFromPath(iconPath);
+      if (!img.isEmpty()) {
+        if (platform === 'darwin') {
+          img.setTemplateImage(true);
         }
-        return resized;
+        return img;
       }
     } catch {
-      // Fall back to full image or embedded PNG
+      // Fall back to borderless embedded PNG below
     }
-    if (process.platform === 'darwin') {
-      appIcon.setTemplateImage(false);
-    }
-    return appIcon;
   }
-  return createFallbackTrayIconImage();
+  return createFallbackTrayIconImage(tone, platform);
 }
 
 export interface ApplyMacDockIconOptions {
@@ -327,6 +406,8 @@ export function applyMacDockIcon(
 export interface TrayCallbacks {
   mainDir?: string;
   locale?: DesktopLocale;
+  platform?: NodeJS.Platform;
+  theme?: TrayNativeThemeLike;
   getMainWindow: () => BrowserWindow | null;
   ensureMainWindow: () => BrowserWindow;
   onNavigate: (view: NavigateView) => void;
@@ -408,7 +489,10 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
   if (isHeadlessSession({ commandLine: app.commandLine })) return null;
 
   try {
-    const icon = createTrayIconImage(callbacks.mainDir);
+    const platform = callbacks.platform ?? process.platform;
+    const theme = callbacks.theme ?? nativeTheme;
+    let currentTone = resolveTrayIconTone({ platform, theme });
+    const icon = createTrayIconImage(callbacks.mainDir, { platform, theme });
     if (icon.isEmpty()) return null;
 
     const tray = new Tray(icon);
@@ -438,6 +522,33 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
     refreshTrayMenu(tray, callbacks, currentLocale);
     tray.on('click', toggleWindow);
 
+    const handleThemeUpdated = () => {
+      if (tray.isDestroyed()) return;
+      const nextTone = resolveTrayIconTone({ platform, theme });
+      if (nextTone === currentTone) return;
+      currentTone = nextTone;
+      const nextIcon = createTrayIconImage(callbacks.mainDir, { platform, theme });
+      if (!nextIcon.isEmpty() && typeof tray.setImage === 'function') {
+        tray.setImage(nextIcon);
+      }
+    };
+
+    const subscribedToTheme = platform !== 'darwin' && typeof theme?.on === 'function';
+    if (subscribedToTheme) {
+      theme.on!('updated', handleThemeUpdated);
+    }
+
+    let unsubscribed = false;
+    const unsubscribeTheme = () => {
+      if (!subscribedToTheme || unsubscribed) return;
+      unsubscribed = true;
+      if (typeof theme?.off === 'function') {
+        theme.off('updated', handleThemeUpdated);
+      } else if (typeof theme?.removeListener === 'function') {
+        theme.removeListener('updated', handleThemeUpdated);
+      }
+    };
+
     return {
       tray,
       getLocale: () => currentLocale,
@@ -447,6 +558,7 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
       },
       isDestroyed: () => tray.isDestroyed(),
       destroy: () => {
+        unsubscribeTheme();
         if (!tray.isDestroyed()) {
           tray.destroy();
         }
