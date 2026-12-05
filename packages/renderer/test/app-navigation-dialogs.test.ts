@@ -127,6 +127,29 @@ describe('app navigation dialogs on mobile', () => {
 
   it('keeps the workspace dialog in place when Ctrl+K is pressed inside it', () => {
     act(() => item('mobile-nav-toggle').click());
+    // When there are zero workspaces, SidebarRail hides new-workspace-button so WorkspaceLanding owns onboarding
+    expect(host.querySelector('[data-testid="new-workspace-button"]')).toBeNull();
+    act(() => {
+      useAppStore.setState({
+        loadingWorkspaces: false,
+        workspaces: [{
+          id: 'ws-1',
+          name: 'Alpha',
+          repoPath: '/tmp/alpha',
+          defaultBranch: 'main',
+          worktreeEnabled: true,
+          maxReviewRounds: 2,
+          draftWaitMs: 15_000,
+          stallTimeoutMs: 600_000,
+          verifyCommands: [],
+          autoStartPanes: false,
+          panes: [],
+          patrols: [],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }],
+      });
+    });
     act(() => item('new-workspace-button').click());
     const workspaceDialog = item('new-workspace-modal');
     const repoInput = item('workspace-repo-input');

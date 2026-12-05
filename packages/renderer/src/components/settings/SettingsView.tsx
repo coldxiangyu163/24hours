@@ -1,5 +1,16 @@
-import { useEffect, useId, useMemo, useRef } from 'react';
-import { Cpu, FolderGit2, Globe, Shield, SlidersHorizontal, Users } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpRight,
+  ChevronRight,
+  Cpu,
+  FolderGit2,
+  Globe,
+  Radar,
+  Shield,
+  SlidersHorizontal,
+  Users,
+  Wrench,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore, type SettingsTabId } from '../../store/appStore';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -40,6 +51,8 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const wsStatus = useAppStore((s) => s.wsStatus);
   const storeSettingsTab = useAppStore((s) => s.settingsTab);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
   const confirmPendingSettingsNavigation = useAppStore((s) => s.confirmPendingSettingsNavigation);
   const cancelPendingSettingsNavigation = useAppStore((s) => s.cancelPendingSettingsNavigation);
@@ -47,6 +60,8 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const mobileNavRef = useRef<HTMLElement>(null);
   const mobileGroupId = useId();
+  const desktopToolsPanelId = useId();
+  const mobileToolsPanelId = useId();
   const initialHash = useRef(typeof window === 'undefined' ? '' : window.location?.hash?.slice(1) ?? '');
 
   const requestedTab = activeTabOverride ?? storeSettingsTab;
@@ -54,6 +69,16 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
     !activeWorkspace && (requestedTab === 'squad' || requestedTab === 'policy')
       ? 'general'
       : requestedTab;
+
+  const isToolsSubTab = activeTab === 'adapters' || activeTab === 'daemon';
+  const [toolsExpanded, setToolsExpanded] = useState(() => isToolsSubTab);
+
+  // Auto-expand Tools & connections whenever navigation lands directly on adapters or daemon
+  useEffect(() => {
+    if (isToolsSubTab) {
+      setToolsExpanded(true);
+    }
+  }, [activeTab, isToolsSubTab]);
 
   // Fall back smoothly to 'general' in store if activeWorkspace becomes null while on a workspace tab
   useEffect(() => {
@@ -71,7 +96,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
     if (mapped !== activeTab) setSettingsTab(mapped);
   }, [activeTab, activeTabOverride, activeWorkspace, setSettingsTab]);
 
-  const appNavItems = useMemo<NavItem[]>(
+  const primaryAppNavItems = useMemo<NavItem[]>(
     () => [
       {
         id: 'general',
@@ -85,6 +110,12 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         group: 'app',
         icon: FolderGit2,
       },
+    ],
+    [t],
+  );
+
+  const toolsNavItems = useMemo<NavItem[]>(
+    () => [
       {
         id: 'adapters',
         label: t('settings.tab.adapters'),
@@ -120,9 +151,10 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   }, [activeWorkspace, t]);
 
   const allNavItems = useMemo(
-    () => [...appNavItems, ...workspaceNavItems],
-    [appNavItems, workspaceNavItems],
+    () => [...primaryAppNavItems, ...toolsNavItems, ...workspaceNavItems],
+    [primaryAppNavItems, toolsNavItems, workspaceNavItems],
   );
+  const activeToolsItem = toolsNavItems.find((item) => item.id === activeTab) ?? null;
 
   const detectedCount = adapters.filter((a) => a.detected).length;
   const paneCount = activeWorkspace?.panes.length ?? 0;
@@ -154,6 +186,12 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
     const selected = mobileNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
     if (selected?.getClientRects().length) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeTab]);
+
+  const handleOpenPatrols = () => {
+    requestSettingsNavigation(() => {
+      setActiveView('patrols');
+    });
+  };
 
   const renderBadge = (id: SettingsTabId) => {
     if (id === 'workspaces') {
@@ -292,9 +330,47 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
           >
             {t('settings.group.app')}
           </div>
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-            {appNavItems.map(renderMobilePill)}
+          <div className="flex flex-wrap items-center gap-1 pb-0.5">
+            {primaryAppNavItems.map(renderMobilePill)}
+            <button
+              type="button"
+              data-testid="settings-mobile-tools-toggle"
+              aria-expanded={toolsExpanded}
+              aria-controls={mobileToolsPanelId}
+              onClick={() => setToolsExpanded((prev) => !prev)}
+              className={`focus-ring inline-flex max-w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border px-2.5 py-1 text-left text-xs transition ${
+                !toolsExpanded && activeToolsItem
+                  ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
+                  : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+              <span>{t('settings.group.toolsAndConnections')}</span>
+              {!toolsExpanded && activeToolsItem && (
+                <span
+                  data-testid="settings-mobile-tools-active-label"
+                  className="text-[0.6875rem] font-normal text-[var(--text-muted)]"
+                >
+                  · {activeToolsItem.label}
+                </span>
+              )}
+              <ChevronRight
+                aria-hidden="true"
+                className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform ${
+                  toolsExpanded ? 'rotate-90' : ''
+                }`}
+              />
+            </button>
           </div>
+          {toolsExpanded && (
+            <div
+              id={mobileToolsPanelId}
+              data-testid="settings-mobile-tools-panel"
+              className="flex flex-wrap items-center gap-1 pl-2 pb-0.5"
+            >
+              {toolsNavItems.map(renderMobilePill)}
+            </div>
+          )}
         </div>
 
         {activeWorkspace && workspaceNavItems.length > 0 && (
@@ -320,8 +396,18 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
                 {activeWorkspace.name}
               </span>
             </div>
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+            <div className="flex flex-wrap items-center gap-1 pb-0.5">
               {workspaceNavItems.map(renderMobilePill)}
+              <button
+                type="button"
+                data-testid="settings-mobile-workspace-patrols"
+                onClick={handleOpenPatrols}
+                className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2.5 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              >
+                <Radar className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{t('nav.patrols')}</span>
+                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
+              </button>
             </div>
           </div>
         )}
@@ -344,7 +430,62 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
             <div className="px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
               {t('settings.group.app')}
             </div>
-            {appNavItems.map(renderRailButton)}
+            {primaryAppNavItems.map(renderRailButton)}
+            <button
+              type="button"
+              data-testid="settings-tools-toggle"
+              aria-expanded={toolsExpanded}
+              aria-controls={desktopToolsPanelId}
+              onClick={() => setToolsExpanded((prev) => !prev)}
+              className={`focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                !toolsExpanded && activeToolsItem
+                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {!toolsExpanded && activeToolsItem && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
+                />
+              )}
+              <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 items-center gap-2">
+                  <Wrench
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      !toolsExpanded && activeToolsItem
+                        ? 'text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{t('settings.group.toolsAndConnections')}</span>
+                </span>
+                {!toolsExpanded && activeToolsItem && (
+                  <span
+                    data-testid="settings-tools-active-label"
+                    className="mt-0.5 truncate pl-[1.375rem] text-[0.65625rem] font-normal text-[var(--text-muted)]"
+                  >
+                    {activeToolsItem.label}
+                  </span>
+                )}
+              </span>
+              <ChevronRight
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                  toolsExpanded ? 'rotate-90' : ''
+                }`}
+              />
+            </button>
+            {toolsExpanded && (
+              <div
+                id={desktopToolsPanelId}
+                data-testid="settings-tools-panel"
+                className="space-y-0.5 pl-2.5 pt-0.5"
+              >
+                {toolsNavItems.map(renderRailButton)}
+              </div>
+            )}
           </div>
 
           {/* Group 2: Active Workspace */}
@@ -357,6 +498,24 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
                 {activeWorkspace.name}
               </div>
               {workspaceNavItems.map(renderRailButton)}
+              <button
+                type="button"
+                data-testid="settings-workspace-patrols"
+                onClick={handleOpenPatrols}
+                className="focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Radar
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{t('nav.patrols')}</span>
+                </span>
+                <ArrowUpRight
+                  className="h-3 w-3 shrink-0 text-[var(--text-faint)] group-hover:text-[var(--text-muted)]"
+                  aria-hidden="true"
+                />
+              </button>
             </div>
           )}
         </nav>

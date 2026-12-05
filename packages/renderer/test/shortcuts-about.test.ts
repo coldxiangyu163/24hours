@@ -531,8 +531,14 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(sidebarHtml).toContain('aria-controls="workspace-agents-ws-1"');
     expect(sidebarHtml).toContain('暂无已配置 Agent');
     expect(sidebarHtml).not.toContain('data-testid="sidebar-live-agents"');
-    expect(sidebarHtml).toContain('24h 巡检');
+    // Unconfigured patrols stay hidden in SidebarRail until configured or viewing Patrols
+    expect(sidebarHtml).not.toContain('data-testid="nav-patrols"');
     expect(sidebarHtml).toContain('设置与环境');
+
+    useAppStore.setState({ activeView: 'patrols' });
+    const patrolsSidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
+    expect(patrolsSidebarHtml).toContain('24h 巡检');
+    useAppStore.setState({ activeView: 'panes' });
 
     const topbarHtml = renderToStaticMarkup(
       createElement(TopBar, {
@@ -558,7 +564,9 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     const newWsHtml = renderToStaticMarkup(createElement(NewWorkspaceModal));
     expect(newWsHtml).toContain('创建工作区');
-    expect(newWsHtml).toContain('Worktree 隔离');
+    expect(newWsHtml).toContain('更换团队');
+    expect(newWsHtml).toContain('自定义角色与策略');
+    expect(newWsHtml).not.toContain('Worktree 隔离');
 
     const insecureHtml = renderToStaticMarkup(createElement(InsecureNetworkBanner));
     expect(insecureHtml).toContain('高安全风险');

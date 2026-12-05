@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronRight, Copy, Info } from 'lucide-react';
 import { DEFAULT_DAEMON_URL } from '@24hours/shared';
 import { useI18n } from '../../i18n';
@@ -65,6 +65,8 @@ export function DaemonConnectionSection() {
   const changed = (target?.href ?? urlInput.trim()).replace(/\/+$/, '') !== (current?.href ?? daemonUrl).replace(/\/+$/, '') || tokenInput.trim() !== authToken;
   const [switching, setSwitching] = useState(false);
   const [loopbackHelpOpen, setLoopbackHelpOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const diagnosticsPanelId = useId();
 
   const baseCopy = useCopyFeedback(2000);
 
@@ -314,50 +316,82 @@ export function DaemonConnectionSection() {
         </form>
       </div>
 
-      {/* Card 3: Compact 4-cell Daemon Diagnostics Strip */}
+      {/* Card 3: Default-Collapsed Daemon Runtime Diagnostics */}
       {health && (
-        <div className="space-y-2">
-          <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
-            {t('settings.daemon.diagnosticsCardTitle')}
-          </h4>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 text-xs @[31rem]:grid-cols-4">
-            <div className="min-w-0">
-              <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.daemon.diagPlatform')}
-              </div>
-              <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
-                {health.platform} · {health.nodeVersion}
-              </div>
-            </div>
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <button
+            type="button"
+            data-testid="daemon-diagnostics-toggle"
+            aria-expanded={diagnosticsOpen}
+            aria-controls={diagnosticsPanelId}
+            onClick={() => setDiagnosticsOpen((prev) => !prev)}
+            className={`focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
+              diagnosticsOpen ? 'rounded-t-xl' : 'rounded-xl'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <ChevronRight
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
+                  diagnosticsOpen ? 'rotate-90' : ''
+                }`}
+              />
+              <span>{t('settings.daemon.diagnosticsCardTitle')}</span>
+            </span>
+            {health.ptyReady === false && (
+              <span
+                data-testid="daemon-diagnostics-pty-status"
+                className="font-mono-code shrink-0 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 dark:text-rose-400"
+              >
+                PTY {t('settings.daemon.ptyOff')}
+              </span>
+            )}
+          </button>
 
-            <div className="min-w-0">
-              <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.daemon.diagStoragePty')}
+          {diagnosticsOpen && (
+            <div
+              id={diagnosticsPanelId}
+              data-testid="daemon-diagnostics-panel"
+              className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--border-subtle)] px-4 py-3.5 text-xs @[31rem]:grid-cols-4"
+            >
+              <div className="min-w-0">
+                <div className="text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('settings.daemon.diagPlatform')}
+                </div>
+                <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                  {health.platform} · {health.nodeVersion}
+                </div>
               </div>
-              <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
-                {health.sqliteDriver} · PTY{' '}
-                {health.ptyReady ? t('settings.daemon.ptyReady') : t('settings.daemon.ptyOff')}
-              </div>
-            </div>
 
-            <div className="min-w-0">
-              <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.daemon.diagPidUptime')}
+              <div className="min-w-0">
+                <div className="text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('settings.daemon.diagStoragePty')}
+                </div>
+                <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                  {health.sqliteDriver} · PTY{' '}
+                  {health.ptyReady ? t('settings.daemon.ptyReady') : t('settings.daemon.ptyOff')}
+                </div>
               </div>
-              <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
-                #{health.pid} · {formatUptime(health.uptimeSeconds)}
-              </div>
-            </div>
 
-            <div className="min-w-0">
-              <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.daemon.diagClient')}
+              <div className="min-w-0">
+                <div className="text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('settings.daemon.diagPidUptime')}
+                </div>
+                <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                  #{health.pid} · {formatUptime(health.uptimeSeconds)}
+                </div>
               </div>
-              <div className="font-mono-code mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
-                {t(typeof window !== 'undefined' && window.twentyFourHours?.isElectron ? 'settings.daemon.clientElectron' : 'settings.daemon.clientBrowser')}
+
+              <div className="min-w-0">
+                <div className="text-[0.6875rem] text-[var(--text-muted)]">
+                  {t('settings.daemon.diagClient')}
+                </div>
+                <div className="font-mono-code mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                  {t(typeof window !== 'undefined' && window.twentyFourHours?.isElectron ? 'settings.daemon.clientElectron' : 'settings.daemon.clientBrowser')}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </section>

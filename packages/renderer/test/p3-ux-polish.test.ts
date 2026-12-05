@@ -156,13 +156,11 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(pageText).not.toContain('0-Token');
     expect(pageText).not.toContain('SHA');
 
-    // Customize disclosure stays collapsed by default
+    // Customize disclosure & team picker stay collapsed by default while showing current team & launching terminals
     expect(byId('workspace-customize-toggle').getAttribute('aria-expanded')).toBe('false');
-
-    // Plain "who develops / who reviews" distinction between Solo Dev and Independent Review templates
-    expect(byId('squad-template-squad-solo').textContent).toContain('单人开发（无独立复核）');
-    expect(byId('squad-template-squad-2pane').textContent).toContain('开发 + 独立复核');
-    expect(byId('squad-template-squad-3pane').textContent).toContain('Dev 负责开发，Review 独立复核');
+    expect(byId('workspace-change-team-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(byId('workspace-selected-team-name').textContent).toBe('开发 + 独立复核 + 顾问');
+    expect(q('[data-testid="squad-template-squad-solo"]')).toBeNull();
 
     // Default collapsed state clearly shows which terminals will launch
     const preview = byId('workspace-launch-preview');
@@ -173,8 +171,17 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(preview.textContent).toContain('Claude Code');
     expect(preview.textContent).toContain('Codex CLI');
 
-    // Switching to Solo Dev updates launch preview immediately without expanding customize panel
+    // Expanding Change team reveals templates with plain "who develops / who reviews" copy
+    await clickId('workspace-change-team-toggle');
+    expect(byId('squad-template-squad-solo').textContent).toContain('单人开发（无独立复核）');
+    expect(byId('squad-template-squad-2pane').textContent).toContain('开发 + 独立复核');
+    expect(byId('squad-template-squad-3pane').textContent).toContain('Dev 负责开发，Review 独立复核');
+
+    // Switching to Solo Dev updates launch preview, collapses picker, and returns focus to Change team
     await clickId('squad-template-squad-solo');
+    expect(byId('workspace-change-team-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(byId('workspace-change-team-toggle'));
+    expect(byId('workspace-selected-team-name').textContent).toBe('单人开发（无独立复核）');
     expect(byId('workspace-customize-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(byId('workspace-launch-preview').textContent).toContain('创建后将启动 1 个终端');
     expect(byId('workspace-launch-preview').textContent).toContain('Dev');

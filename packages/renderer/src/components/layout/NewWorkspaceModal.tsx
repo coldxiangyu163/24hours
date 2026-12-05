@@ -165,6 +165,8 @@ export function WorkspaceCreatorForm({
   const [worktreeEnabled, setWorktreeEnabled] = useState(true);
   const [maxReviewRounds, setMaxReviewRounds] = useState<number>(DEFAULT_MAX_REVIEW_ROUNDS);
   const [autoStartPanes, setAutoStartPanes] = useState(true);
+  const [teamPickerOpen, setTeamPickerOpen] = useState(false);
+  const changeTeamButtonRef = useRef<HTMLButtonElement>(null);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [trustRepoConfig, setTrustRepoConfig] = useState(false);
   const [adoptRecommendedVerify, setAdoptRecommendedVerify] = useState(false);
@@ -476,17 +478,31 @@ export function WorkspaceCreatorForm({
     [adapterNameById, t],
   );
 
-  const worktreeSummary = worktreeEnabled
-    ? t('newWorkspace.summaryWorktreeOn')
-    : t('newWorkspace.summaryWorktreeOff');
-  const paneSummary = useTrustedRepoPanes
+  const selectedTemplateCopyKeys = selectedTemplate
+    ? TEMPLATE_COPY_KEYS[selectedTemplate.id]
+    : undefined;
+  const currentTeamLabel = useTrustedRepoPanes
     ? t('newWorkspace.summaryRepoPanes')
-    : Array.from(new Set(paneDrafts.map((pane) => pane.adapterId))).join(', ');
+    : selectedTemplateCopyKeys
+      ? t(selectedTemplateCopyKeys.nameKey)
+      : (selectedTemplate?.name ?? '');
+
+  const detectedOrManualBranch = branchManuallyEdited
+    ? defaultBranch.trim()
+    : currentInspection?.valid && currentInspection.defaultBranch
+      ? currentInspection.defaultBranch.trim()
+      : '';
+  const parsedMaxReviewRounds = Number(maxReviewRounds);
+  const reviewRoundsChanged =
+    Number.isFinite(parsedMaxReviewRounds) &&
+    parsedMaxReviewRounds !== DEFAULT_MAX_REVIEW_ROUNDS;
   const customizeSummaryParts = [
     name.trim() || undefined,
-    defaultBranch.trim() || 'main',
-    paneSummary || undefined,
-    worktreeSummary,
+    detectedOrManualBranch || undefined,
+    !worktreeEnabled ? t('newWorkspace.summaryWorktreeOff') : undefined,
+    reviewRoundsChanged
+      ? `${t('newWorkspace.maxReviewRounds')} ${parsedMaxReviewRounds}`
+      : undefined,
   ].filter((part): part is string => Boolean(part));
   const customizeSummary = customizeSummaryParts.join(' · ');
 
@@ -697,78 +713,117 @@ export function WorkspaceCreatorForm({
         )}
       </div>
 
-      {/* Squad Template cards (compact 2x2) */}
+      {/* Squad summary + default-collapsed template picker */}
       <div>
-        <div className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">
-          {t('newWorkspace.squadTemplate')}
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-medium text-[var(--text-secondary)]">
+              {t('newWorkspace.squadTemplate')}
+            </span>
+            <span aria-hidden="true" className="text-[var(--text-faint)]">
+              ·
+            </span>
+            <span
+              data-testid="workspace-selected-team-name"
+              className="min-w-0 truncate font-semibold text-[var(--text-primary)]"
+            >
+              {currentTeamLabel}
+            </span>
+          </div>
+          <button
+            ref={changeTeamButtonRef}
+            type="button"
+            data-testid="workspace-change-team-toggle"
+            aria-expanded={teamPickerOpen}
+            aria-controls={`${formId}-team-picker`}
+            onClick={() => setTeamPickerOpen((prev) => !prev)}
+            className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ChevronRight
+              aria-hidden="true"
+              className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform ${
+                teamPickerOpen ? 'rotate-90' : ''
+              }`}
+            />
+            <span>{t('newWorkspace.changeTeam')}</span>
+          </button>
         </div>
-        <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
-          {availableTemplates.map((tmpl) => {
-            const selected = tmpl === selectedTemplate;
-            const copyKeys = TEMPLATE_COPY_KEYS[tmpl.id];
-            const tmplName = copyKeys ? t(copyKeys.nameKey) : tmpl.name;
-            const tmplDesc = copyKeys ? t(copyKeys.descriptionKey) : tmpl.description;
-            const reviewModeKey = tmpl.defaultReviewMode
-              ? REVIEW_MODE_KEYS[tmpl.defaultReviewMode]
-              : undefined;
-            const reviewModeLabel = tmpl.defaultReviewMode
-              ? reviewModeKey
-                ? t(reviewModeKey)
-                : tmpl.defaultReviewMode.replace(/_/g, ' ')
-              : null;
 
-            return (
-              <button
-                key={tmpl.id}
-                type="button"
-                data-testid={`squad-template-${tmpl.id}`}
-                aria-pressed={selected}
-                onClick={() => {
-                  setPanesManuallyEdited(true);
-                  if (!selected) setPaneOverrides(new Map());
-                  setTemplateId(tmpl.id);
-                }}
-                className={`flex flex-col rounded-lg border px-3 py-2 text-left transition ${
-                  selected
-                    ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/50 hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]/60'
-                }`}
-              >
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <span className="min-w-0 text-xs font-semibold text-[var(--text-primary)]">
-                    {tmplName}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="font-mono-code tabular-nums text-[0.625rem] text-[var(--text-muted)]">
-                      {t('shell.paneCountShort', { count: tmpl.panes.length })}
+        {teamPickerOpen && (
+          <div
+            id={`${formId}-team-picker`}
+            data-testid="workspace-team-picker"
+            className="mb-2.5 grid grid-cols-1 gap-2 @[28rem]:grid-cols-2"
+          >
+            {availableTemplates.map((tmpl) => {
+              const selected = tmpl === selectedTemplate;
+              const copyKeys = TEMPLATE_COPY_KEYS[tmpl.id];
+              const tmplName = copyKeys ? t(copyKeys.nameKey) : tmpl.name;
+              const tmplDesc = copyKeys ? t(copyKeys.descriptionKey) : tmpl.description;
+              const reviewModeKey = tmpl.defaultReviewMode
+                ? REVIEW_MODE_KEYS[tmpl.defaultReviewMode]
+                : undefined;
+              const reviewModeLabel = tmpl.defaultReviewMode
+                ? reviewModeKey
+                  ? t(reviewModeKey)
+                  : tmpl.defaultReviewMode.replace(/_/g, ' ')
+                : null;
+
+              return (
+                <button
+                  key={tmpl.id}
+                  type="button"
+                  data-testid={`squad-template-${tmpl.id}`}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setPanesManuallyEdited(true);
+                    if (!selected) setPaneOverrides(new Map());
+                    setTemplateId(tmpl.id);
+                    setTeamPickerOpen(false);
+                    changeTeamButtonRef.current?.focus();
+                  }}
+                  className={`focus-ring flex cursor-pointer flex-col rounded-lg border px-3 py-2 text-left transition ${
+                    selected
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/50 hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]/60'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <span className="min-w-0 text-xs font-semibold text-[var(--text-primary)]">
+                      {tmplName}
                     </span>
-                    {selected && (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="font-mono-code tabular-nums text-[0.625rem] text-[var(--text-muted)]">
+                        {t('shell.paneCountShort', { count: tmpl.panes.length })}
+                      </span>
+                      {selected && (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
+                    {tmplDesc}
+                    {tmpl.defaultReviewMode && tmpl.defaultReviewMode !== 'single' && reviewModeLabel && (
+                      <span className="text-[0.625rem] text-[var(--text-faint)]">
+                        {' · '}{reviewModeLabel}
+                      </span>
                     )}
                   </div>
-                </div>
-                <div className="mt-0.5 text-[0.6875rem] wrap-anywhere text-[var(--text-muted)]">
-                  {tmplDesc}
-                  {tmpl.defaultReviewMode && tmpl.defaultReviewMode !== 'single' && reviewModeLabel && (
-                    <span className="text-[0.625rem] text-[var(--text-faint)]">
-                      {' · '}{reviewModeLabel}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1.5 text-[0.65625rem] font-medium text-[var(--text-secondary)]">
-                  {t('newWorkspace.templateTerminals', {
-                    panes: tmpl.panes.map((pane) => pane.name).join(' · '),
-                  })}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                  <div className="mt-1.5 text-[0.65625rem] font-medium text-[var(--text-secondary)]">
+                    {t('newWorkspace.templateTerminals', {
+                      panes: tmpl.panes.map((pane) => pane.name).join(' · '),
+                    })}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Always-visible terminal launch preview in default collapsed state */}
         <div
           data-testid="workspace-launch-preview"
-          className="mt-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2 text-[0.6875rem] text-[var(--text-secondary)]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2 text-[0.6875rem] text-[var(--text-secondary)]"
         >
           {useTrustedRepoPanes ? (
             <span>

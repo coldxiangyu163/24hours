@@ -256,6 +256,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
     '已选择自定义模板或角色——已信任的仓库终端 command/args/env/systemPrompt/cwd 仍会合并到对应终端。',
   'newWorkspace.useRepoPanes': '恢复使用仓库终端配置',
   'newWorkspace.squadTemplate': '团队模板',
+  'newWorkspace.changeTeam': '更换团队',
   'newWorkspace.template.squad-3pane.name': '开发 + 独立复核 + 顾问',
   'newWorkspace.template.squad-3pane.description':
     'Dev 负责开发，Review 独立复核，Advisor 统筹派发任务并裁决分歧。',

@@ -5,6 +5,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.title': '设置',
   'settings.navAriaLabel': '设置分区导航',
   'settings.group.app': '应用',
+  'settings.group.toolsAndConnections': '工具与连接',
   'settings.group.workspace': '工作区',
   'settings.tab.general': '通用',
   'settings.tab.workspaces': '工作区管理',
