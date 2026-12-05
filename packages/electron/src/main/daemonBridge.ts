@@ -11,6 +11,13 @@ import {
   type DaemonHealth,
 } from '@24hours/shared';
 import type { DaemonInfo, DaemonTargetConfig } from '../shared/ipc.js';
+import {
+  probeDaemonHealthDetailed,
+  type DaemonHealthProbeResult,
+  type DaemonHealthProbeStatus,
+} from './daemonHealth.js';
+
+export { probeDaemonHealthDetailed, type DaemonHealthProbeResult, type DaemonHealthProbeStatus };
 
 interface EmbeddedDaemonStartOptions {
   host?: string;
@@ -68,24 +75,8 @@ export async function probeDaemonHealth(
   authToken?: string,
   timeoutMs: number = 1500,
 ): Promise<boolean> {
-  const cleanUrl = baseUrl.replace(/\/+$/, '');
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
-  }
-
-  try {
-    const res = await fetch(`${cleanUrl}${API_ROUTES.HEALTH}`, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) return false;
-    const data = (await res.json()) as Partial<DaemonHealth>;
-    return data.ok === true;
-  } catch {
-    return false;
-  }
+  const result = await probeDaemonHealthDetailed(baseUrl, authToken, timeoutMs);
+  return result.status === 'ok';
 }
 
 function parseEnvPort(raw: string | undefined): number | undefined {
@@ -107,10 +98,18 @@ function syncDaemonEnv(url: string, authToken?: string): void {
   }
 }
 
+function clearDaemonEnv(): void {
+  delete process.env[HOOK_ENV_VARS.DAEMON_URL];
+  delete process.env.TWENTYFOUR_API_URL;
+  delete process.env.TWENTYFOUR_AUTH_TOKEN;
+}
+
 export class DaemonBridge {
   private readonly paths: ResolvedDaemonPaths;
   private handle: EmbeddedDaemonHandle | null = null;
   private stoppingPromise: Promise<void> | null = null;
+  private operationEpoch = 0;
+  private infoVersion = 0;
   private info: DaemonInfo;
 
   constructor(mainDir: string) {
@@ -131,18 +130,95 @@ export class DaemonBridge {
     return { ...this.info };
   }
 
+  private commitInfo(next: DaemonInfo): void {
+    this.infoVersion += 1;
+    this.info = next;
+  }
+
+  private applyRemoteState(options: {
+    url?: string;
+    authToken?: string;
+    connected: boolean;
+    error?: string;
+  }): DaemonInfo {
+    const cleanUrl = options.url?.trim().replace(/\/+$/, '') ?? '';
+    const isolatedAuthToken = options.authToken?.trim() || undefined;
+    this.commitInfo({
+      url: cleanUrl,
+      mode: 'remote',
+      embedded: false,
+      connected: options.connected,
+      authToken: isolatedAuthToken,
+      dataDir: this.paths.dataDir,
+      dbPath: this.paths.dbPath,
+      cliEntryPath: this.paths.cliEntryPath,
+      ...(options.error ? { error: options.error } : {}),
+    });
+    if (cleanUrl) {
+      syncDaemonEnv(cleanUrl, isolatedAuthToken);
+    } else {
+      clearDaemonEnv();
+    }
+    return this.getInfo();
+  }
+
+  /**
+   * Synchronizes `DaemonBridge` state and process environment for an externally managed
+   * remote endpoint (such as a managed SSH tunnel or validated HTTP machine profile)
+   * with strict per-machine `authToken` isolation.
+   */
+  setRemoteState(options: {
+    url?: string;
+    authToken?: string;
+    connected: boolean;
+    error?: string;
+  }): DaemonInfo {
+    this.operationEpoch += 1;
+    return this.applyRemoteState(options);
+  }
+
   async refreshInfo(): Promise<DaemonInfo> {
-    const healthy = await probeDaemonHealth(this.info.url, this.info.authToken, 1200);
-    this.info = {
+    const epoch = this.operationEpoch;
+    const version = this.infoVersion;
+    const targetUrl = this.info.url;
+    const targetAuthToken = this.info.authToken;
+    if (!targetUrl) {
+      if (
+        epoch === this.operationEpoch &&
+        version === this.infoVersion &&
+        this.info.url === targetUrl &&
+        this.info.authToken === targetAuthToken
+      ) {
+        this.commitInfo({
+          ...this.info,
+          connected: false,
+        });
+      }
+      return this.getInfo();
+    }
+    const probe = await probeDaemonHealthDetailed(targetUrl, targetAuthToken, 1200);
+    if (
+      epoch !== this.operationEpoch ||
+      version !== this.infoVersion ||
+      this.info.url !== targetUrl ||
+      this.info.authToken !== targetAuthToken
+    ) {
+      return this.getInfo();
+    }
+    const healthy = probe.status === 'ok';
+    this.commitInfo({
       ...this.info,
       connected: healthy,
-      error: healthy ? undefined : this.info.error,
-    };
+      error: healthy ? undefined : probe.errorMessage ?? this.info.error,
+    });
     return this.getInfo();
   }
 
   async getActivePaneCount(timeoutMs: number = 1200): Promise<number> {
-    const cleanUrl = this.info.url.replace(/\/+$/, '');
+    const cleanUrl = this.info.url.trim().replace(/\/+$/, '');
+    if (!cleanUrl) {
+      return 0;
+    }
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (this.info.authToken) {
       headers.Authorization = `Bearer ${this.info.authToken}`;
@@ -169,29 +245,39 @@ export class DaemonBridge {
     config: DaemonTargetConfig,
     options: { respectEnvOverrides?: boolean } = {},
   ): Promise<DaemonInfo> {
+    const epoch = ++this.operationEpoch;
     const respectEnv = options.respectEnvOverrides !== false;
     const envRemoteUrl = respectEnv ? process.env.TWENTYFOUR_REMOTE_URL?.trim() : undefined;
     const envAuthToken = respectEnv ? process.env.TWENTYFOUR_AUTH_TOKEN?.trim() : undefined;
-    const effectiveAuthToken = envAuthToken || config.authToken?.trim() || undefined;
 
-    // 1. Remote daemon target (e.g., MacBook desktop connecting to a 24/7 Linux host)
+    // 1. Remote daemon target (e.g., desktop connecting to a remote Linux/macOS/Windows host).
+    // Strictly isolate per-machine authToken:
+    // - When `TWENTYFOUR_REMOTE_URL` env override is active, use ONLY `envAuthToken || undefined`
+    //   and NEVER fall back to local `config.authToken`.
+    // - Otherwise, use ONLY `config.authToken` and NEVER inherit `process.env.TWENTYFOUR_AUTH_TOKEN`.
     if (envRemoteUrl || (config.mode === 'remote' && config.url?.trim())) {
       const targetUrl = (envRemoteUrl || config.url!).trim().replace(/\/+$/, '');
-      const healthy = await probeDaemonHealth(targetUrl, effectiveAuthToken, 2500);
-      this.info = {
+      const remoteAuthToken = envRemoteUrl
+        ? envAuthToken || undefined
+        : config.authToken?.trim() || undefined;
+      const probe = await probeDaemonHealthDetailed(targetUrl, remoteAuthToken, 2500);
+      if (epoch !== this.operationEpoch) {
+        return this.getInfo();
+      }
+      const healthy = probe.status === 'ok';
+      return this.applyRemoteState({
         url: targetUrl,
-        mode: 'remote',
-        embedded: false,
+        authToken: remoteAuthToken,
         connected: healthy,
-        authToken: effectiveAuthToken,
-        dataDir: this.paths.dataDir,
-        dbPath: this.paths.dbPath,
-        cliEntryPath: this.paths.cliEntryPath,
-        error: healthy ? undefined : `Remote daemon at ${targetUrl} is not reachable yet.`,
-      };
-      syncDaemonEnv(targetUrl, effectiveAuthToken);
-      return this.getInfo();
+        error: healthy
+          ? undefined
+          : probe.status === 'auth_failed'
+            ? probe.errorMessage ?? `Authentication failed for ${targetUrl}.`
+            : `Remote daemon at ${targetUrl} is not reachable yet.`,
+      });
     }
+
+    const effectiveAuthToken = envAuthToken || config.authToken?.trim() || undefined;
 
     // 2. Local daemon target: env vars (TWENTYFOUR_API_URL/DAEMON_URL/HOST/PORT) override default config
     const envLocalUrl = respectEnv
@@ -220,8 +306,11 @@ export class DaemonBridge {
     // 2a. Auto-attach if an existing local daemon is already healthy on the target port
     const alreadyHealthy =
       port > 0 ? await probeDaemonHealth(targetUrl, effectiveAuthToken, 1200) : false;
+    if (epoch !== this.operationEpoch) {
+      return this.getInfo();
+    }
     if (alreadyHealthy) {
-      this.info = {
+      this.commitInfo({
         url: targetUrl,
         mode: 'attached',
         embedded: false,
@@ -230,7 +319,7 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-      };
+      });
       syncDaemonEnv(targetUrl, effectiveAuthToken);
       return this.getInfo();
     }
@@ -239,6 +328,9 @@ export class DaemonBridge {
     try {
       mkdirSync(this.paths.dataDir, { recursive: true });
       const daemonMod = await import('@24hours/daemon');
+      if (epoch !== this.operationEpoch) {
+        return this.getInfo();
+      }
       const startDaemon = daemonMod.startDaemonServer as (
         opts?: EmbeddedDaemonStartOptions,
       ) => Promise<EmbeddedDaemonHandle>;
@@ -253,8 +345,17 @@ export class DaemonBridge {
       };
 
       const handle = await startDaemon(startOptions);
+      if (epoch !== this.operationEpoch) {
+        // A newer switch/stop superseded this start while the embedded daemon was booting:
+        // stop the newly created handle immediately so it never leaks in the background.
+        await Promise.race([
+          handle.stop().catch(() => {}),
+          new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 4000)),
+        ]);
+        return this.getInfo();
+      }
       this.handle = handle;
-      this.info = {
+      this.commitInfo({
         url: handle.url,
         mode: 'embedded',
         embedded: true,
@@ -263,16 +364,22 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-      };
+      });
       syncDaemonEnv(handle.url, effectiveAuthToken);
       return this.getInfo();
     } catch (err) {
+      if (epoch !== this.operationEpoch) {
+        return this.getInfo();
+      }
       // Handle race where another local daemon bound the port while we were starting
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'EADDRINUSE') {
         const retryHealthy = await probeDaemonHealth(targetUrl, effectiveAuthToken, 2000);
+        if (epoch !== this.operationEpoch) {
+          return this.getInfo();
+        }
         if (retryHealthy) {
-          this.info = {
+          this.commitInfo({
             url: targetUrl,
             mode: 'attached',
             embedded: false,
@@ -281,14 +388,14 @@ export class DaemonBridge {
             dataDir: this.paths.dataDir,
             dbPath: this.paths.dbPath,
             cliEntryPath: this.paths.cliEntryPath,
-          };
+          });
           syncDaemonEnv(targetUrl, effectiveAuthToken);
           return this.getInfo();
         }
       }
 
       const message = err instanceof Error ? err.message : String(err);
-      this.info = {
+      this.commitInfo({
         url: targetUrl,
         mode: 'embedded',
         embedded: false,
@@ -298,7 +405,7 @@ export class DaemonBridge {
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
         error: `Failed to start embedded daemon: ${message}`,
-      };
+      });
       syncDaemonEnv(targetUrl, effectiveAuthToken);
       return this.getInfo();
     }
@@ -310,6 +417,7 @@ export class DaemonBridge {
   }
 
   async stop(): Promise<void> {
+    const epoch = ++this.operationEpoch;
     if (this.stoppingPromise) {
       return this.stoppingPromise;
     }
@@ -328,11 +436,13 @@ export class DaemonBridge {
       } catch {
         // Ignore shutdown errors during app quit
       } finally {
-        this.info = {
-          ...this.info,
-          embedded: false,
-          connected: false,
-        };
+        if (epoch === this.operationEpoch) {
+          this.commitInfo({
+            ...this.info,
+            embedded: false,
+            connected: false,
+          });
+        }
         this.stoppingPromise = null;
       }
     })();

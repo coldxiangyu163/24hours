@@ -8,6 +8,7 @@ import {
   Menu,
   nativeTheme,
   Notification,
+  powerMonitor,
   shell,
 } from 'electron';
 import { APP_NAME, APP_VERSION } from '@24hours/shared';
@@ -18,12 +19,14 @@ import {
   type DaemonTargetConfig,
   type DesktopLocale,
   type DesktopPreferences,
+  type MachineStateChangeEvent,
   type NavigateView,
   type NotificationTarget,
   type OpenAttachmentOptions,
   type OpenAttachmentResult,
   type PickAttachmentsOptions,
   type PickDirectoryOptions,
+  type SaveMachineInput,
   type WindowThemeMode,
 } from '../shared/ipc.js';
 import {
@@ -40,7 +43,6 @@ import {
   applyDesktopPreferencesPatch,
   getDesktopConfigPath,
   loadDesktopConfig,
-  normalizeDaemonTargetConfig,
   resolveVisibleWindowBounds,
   saveDesktopConfig,
   type DesktopConfig,
@@ -48,6 +50,7 @@ import {
 import { RendererCrashRecovery } from './crashRecovery.js';
 import { DaemonBridge } from './daemonBridge.js';
 import { isHeadlessSession, shouldSkipQuitConfirmation } from './headless.js';
+import { MachineController } from './machineController.js';
 import {
   buildApplicationMenu,
   getQuitDialogStrings,
@@ -91,6 +94,8 @@ let mainWindow: BrowserWindow | null = null;
 let appTray: AppTrayHandle | null = null;
 let desktopConfig: DesktopConfig = structuredClone(DEFAULT_DESKTOP_CONFIG);
 let daemonBridge: DaemonBridge | null = null;
+let machineController: MachineController | null = null;
+let powerResumeBound = false;
 let isAppInitialized = false;
 let pendingSecondInstanceFocus = false;
 let flushMainWindowState: (() => void) | null = null;
@@ -190,6 +195,42 @@ function cancelTrayWindowSuspend(): void {
 function stopBackgroundAlertWatcher(): void {
   backgroundAlertWatcher?.stop();
 }
+
+function broadcastMachineStateChange(event: MachineStateChangeEvent): void {
+  if (isWindowSuspendedInTray) {
+    if (event.daemonInfo.connected && event.daemonInfo.url) {
+      startBackgroundAlertWatcher();
+    } else if (!event.daemonInfo.url) {
+      stopBackgroundAlertWatcher();
+    }
+  }
+  const windows =
+    typeof BrowserWindow.getAllWindows === 'function'
+      ? BrowserWindow.getAllWindows()
+      : mainWindow
+        ? [mainWindow]
+        : [];
+  for (const win of windows) {
+    if (!win || win.isDestroyed()) continue;
+    try {
+      win.webContents.send(IPC_CHANNELS.MACHINES_STATE_CHANGE_EVENT, event);
+    } catch {
+      // Ignore transient renderer teardown errors
+    }
+  }
+}
+
+function getElectronPowerMonitor(): typeof powerMonitor | null {
+  try {
+    return powerMonitor ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const handlePowerResume = (): void => {
+  void machineController?.handleSystemResume();
+};
 
 function startBackgroundAlertWatcher(): void {
   if (!daemonBridge) return;
@@ -652,20 +693,54 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.DAEMON_SET_TARGET,
     async (_event, target: DaemonTargetConfig) => {
-      if (!daemonBridge) {
-        throw new Error('Daemon bridge not initialized.');
+      if (!machineController) {
+        throw new Error('Machine controller not initialized.');
       }
-      const nextTarget = normalizeDaemonTargetConfig(target, desktopConfig.daemon);
-
-      desktopConfig = {
-        ...desktopConfig,
-        daemon: nextTarget,
-      };
-      saveDesktopConfig(desktopConfig);
-
-      return daemonBridge.switchTarget(nextTarget);
+      return machineController.applyLegacyDaemonTarget(target);
     },
   );
+
+  ipcMain.handle(IPC_CHANNELS.MACHINES_LIST, async () => {
+    if (!machineController) {
+      throw new Error('Machine controller not initialized.');
+    }
+    return machineController.listMachines();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MACHINES_DISCOVER_SSH, async () => {
+    if (!machineController) {
+      throw new Error('Machine controller not initialized.');
+    }
+    return machineController.discoverSshHosts();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MACHINES_SAVE, async (_event, input: SaveMachineInput) => {
+    if (!machineController) {
+      throw new Error('Machine controller not initialized.');
+    }
+    return machineController.saveMachine(input);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MACHINES_REMOVE, async (_event, machineId: string) => {
+    if (!machineController) {
+      throw new Error('Machine controller not initialized.');
+    }
+    return machineController.removeMachine(machineId);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MACHINES_SELECT, async (_event, machineId: string) => {
+    if (!machineController) {
+      throw new Error('Machine controller not initialized.');
+    }
+    return machineController.selectMachine(machineId);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MACHINES_RECONNECT, async () => {
+    if (!machineController) {
+      throw new Error('Machine controller not initialized.');
+    }
+    return machineController.reconnectMachine();
+  });
 
   ipcMain.handle(
     IPC_CHANNELS.SHELL_OPEN_EXTERNAL,
@@ -786,8 +861,21 @@ async function performShutdown(): Promise<void> {
   cancelTrayWindowSuspend();
   isWindowSuspendedInTray = false;
   stopBackgroundAlertWatcher();
+  if (powerResumeBound) {
+    powerResumeBound = false;
+    try {
+      const monitor = getElectronPowerMonitor();
+      if (typeof monitor?.removeListener === 'function') {
+        monitor.removeListener('resume', handlePowerResume);
+      } else if (typeof monitor?.off === 'function') {
+        monitor.off('resume', handlePowerResume);
+      }
+    } catch {
+      // Ignore powerMonitor teardown errors
+    }
+  }
   // Destroy all renderer windows first so WebSocket clients disconnect cleanly
-  // before the embedded daemon shuts down (avoiding ERR_CONNECTION_REFUSED logs).
+  // before the embedded daemon and managed SSH tunnels shut down.
   flushMainWindowState?.();
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.destroy();
@@ -798,8 +886,14 @@ async function performShutdown(): Promise<void> {
     appTray.destroy();
     appTray = null;
   }
-  if (daemonBridge) {
-    await daemonBridge.stop();
+  try {
+    if (machineController) {
+      await machineController.dispose();
+    }
+  } finally {
+    if (daemonBridge) {
+      await daemonBridge.stop();
+    }
   }
 }
 
@@ -871,7 +965,24 @@ if (gotSingleInstanceLock) {
   app.whenReady().then(async () => {
     desktopConfig = loadDesktopConfig();
     daemonBridge = new DaemonBridge(mainDir);
-    await daemonBridge.startOrConnect(desktopConfig.daemon);
+    machineController = new MachineController({
+      getConfig: () => desktopConfig,
+      setConfig: (next) => {
+        desktopConfig = next;
+      },
+      saveConfig: (next) => {
+        saveDesktopConfig(next, undefined, { throwOnError: true });
+      },
+      daemonBridge,
+      onStateChange: broadcastMachineStateChange,
+    });
+    await machineController.initialize();
+
+    const monitor = getElectronPowerMonitor();
+    if (typeof monitor?.on === 'function') {
+      monitor.on('resume', handlePowerResume);
+      powerResumeBound = true;
+    }
 
     registerIpcHandlers();
 

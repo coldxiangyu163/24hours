@@ -7,6 +7,8 @@ import {
   type DaemonInfo,
   type DaemonTargetConfig,
   type DesktopPreferences,
+  type MachineStateChangeEvent,
+  type MachinesListResult,
   type NavigateView,
   type NotificationTarget,
   type OpenAttachmentOptions,
@@ -14,6 +16,11 @@ import {
   type PickAttachmentsOptions,
   type PickDirectoryOptions,
   type ReadAttachmentBytesResult,
+  type RemoveMachineResult,
+  type SaveMachineInput,
+  type SaveMachineResult,
+  type SelectMachineResult,
+  type SshDiscoveryResult,
   type TwentyFourHoursBridge,
   type WindowThemePayload,
 } from '../shared/ipc.js';
@@ -25,6 +32,21 @@ let currentDaemonUrl = (
 ).replace(/\/+$/, '');
 
 const initialAuthToken = process.env.TWENTYFOUR_AUTH_TOKEN?.trim() || undefined;
+
+function syncCurrentDaemonUrl(url: string | undefined): void {
+  const trimmed = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
+  if (trimmed) {
+    currentDaemonUrl = trimmed;
+  }
+}
+
+// Keep preload's cached daemon URL synced whenever main pushes a machine switch or SSH tunnel port change.
+ipcRenderer.on(
+  IPC_CHANNELS.MACHINES_STATE_CHANGE_EVENT,
+  (_event: IpcRendererEvent, payload: MachineStateChangeEvent) => {
+    syncCurrentDaemonUrl(payload?.daemonInfo?.url ?? payload?.runtime?.resolvedUrl);
+  },
+);
 
 const bridge: TwentyFourHoursBridge = {
   daemonUrl: currentDaemonUrl,
@@ -83,18 +105,70 @@ const bridge: TwentyFourHoursBridge = {
 
   async getDaemonInfo(): Promise<DaemonInfo> {
     const info = (await ipcRenderer.invoke(IPC_CHANNELS.DAEMON_GET_INFO)) as DaemonInfo;
-    if (info?.url) {
-      currentDaemonUrl = info.url;
-    }
+    syncCurrentDaemonUrl(info?.url);
     return info;
   },
 
   async setDaemonTarget(config: DaemonTargetConfig): Promise<DaemonInfo> {
     const info = (await ipcRenderer.invoke(IPC_CHANNELS.DAEMON_SET_TARGET, config)) as DaemonInfo;
-    if (info?.url) {
-      currentDaemonUrl = info.url;
-    }
+    syncCurrentDaemonUrl(info?.url);
     return info;
+  },
+
+  async listMachines(): Promise<MachinesListResult> {
+    const result = (await ipcRenderer.invoke(IPC_CHANNELS.MACHINES_LIST)) as MachinesListResult;
+    syncCurrentDaemonUrl(result?.runtime?.resolvedUrl);
+    return result;
+  },
+
+  discoverSshHosts(): Promise<SshDiscoveryResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.MACHINES_DISCOVER_SSH);
+  },
+
+  async saveMachine(input: SaveMachineInput): Promise<SaveMachineResult> {
+    const result = (await ipcRenderer.invoke(
+      IPC_CHANNELS.MACHINES_SAVE,
+      input,
+    )) as SaveMachineResult;
+    syncCurrentDaemonUrl(result?.daemonInfo?.url ?? result?.runtime?.resolvedUrl);
+    return result;
+  },
+
+  async removeMachine(machineId: string): Promise<RemoveMachineResult> {
+    const result = (await ipcRenderer.invoke(
+      IPC_CHANNELS.MACHINES_REMOVE,
+      machineId,
+    )) as RemoveMachineResult;
+    syncCurrentDaemonUrl(result?.daemonInfo?.url ?? result?.runtime?.resolvedUrl);
+    return result;
+  },
+
+  async selectMachine(machineId: string): Promise<SelectMachineResult> {
+    const result = (await ipcRenderer.invoke(
+      IPC_CHANNELS.MACHINES_SELECT,
+      machineId,
+    )) as SelectMachineResult;
+    syncCurrentDaemonUrl(result?.daemonInfo?.url ?? result?.runtime?.resolvedUrl);
+    return result;
+  },
+
+  async reconnectMachine(): Promise<SelectMachineResult> {
+    const result = (await ipcRenderer.invoke(
+      IPC_CHANNELS.MACHINES_RECONNECT,
+    )) as SelectMachineResult;
+    syncCurrentDaemonUrl(result?.daemonInfo?.url ?? result?.runtime?.resolvedUrl);
+    return result;
+  },
+
+  onMachineStateChange(callback: (event: MachineStateChangeEvent) => void): () => void {
+    const listener = (_event: IpcRendererEvent, payload: MachineStateChangeEvent) => {
+      syncCurrentDaemonUrl(payload?.daemonInfo?.url ?? payload?.runtime?.resolvedUrl);
+      callback(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.MACHINES_STATE_CHANGE_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.MACHINES_STATE_CHANGE_EVENT, listener);
+    };
   },
 
   openExternal(url: string): Promise<boolean> {
