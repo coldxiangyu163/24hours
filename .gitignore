@@ -8,8 +8,10 @@ out/
 release/
 build/*
 !build/icon.png
+!build/icon-win.ico
 !build/icon.svg
 !build/tray-icon-*.png
+!build/tray-icon-*.ico
 *.tsbuildinfo
 
 # Local runtime & database artifacts

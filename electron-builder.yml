@@ -104,11 +104,14 @@ extraResources:
     to: build
     filter:
       - 'icon.png'
+      - 'icon-win.ico'
       - 'icon.svg'
       - 'tray-icon-Template.png'
       - 'tray-icon-Template@2x.png'
       - 'tray-icon-light.png'
       - 'tray-icon-dark.png'
+      - 'tray-icon-light.ico'
+      - 'tray-icon-dark.ico'
 
 extraMetadata:
   main: packages/electron/out/main/index.js
@@ -151,7 +154,7 @@ mac:
   hardenedRuntime: false
 
 win:
-  icon: build/icon.png
+  icon: build/icon-win.ico
   artifactName: '${productName}-${version}-win-${arch}.${ext}'
   target:
     - target: nsis

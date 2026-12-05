@@ -165,6 +165,11 @@ const TRAY_ICON_FILENAMES: Readonly<Record<TrayIconTone, string>> = {
   dark: 'tray-icon-dark.png',
 };
 
+const WIN32_TRAY_ICON_FILENAMES: Partial<Readonly<Record<TrayIconTone, string>>> = {
+  light: 'tray-icon-light.ico',
+  dark: 'tray-icon-dark.ico',
+};
+
 const TRAY_ICON_TONE_RGB: Readonly<Record<TrayIconTone, readonly [number, number, number]>> = {
   template: [0, 0, 0],
   light: [243, 243, 244],
@@ -383,53 +388,81 @@ export function createFallbackTrayIconImage(
   return img;
 }
 
-function resolveBuildAssetPath(filename: string, mainDir?: string): string | undefined {
-  const candidates: string[] = [];
+function resolveBuildAssetPath(
+  filenames: string | readonly string[],
+  mainDir?: string,
+): string | undefined {
+  const names = typeof filenames === 'string' ? [filenames] : filenames;
+  const candidateDirs: string[] = [];
   if (app?.isPackaged) {
     if (process.resourcesPath) {
-      candidates.push(join(process.resourcesPath, 'build', filename));
-      candidates.push(join(process.resourcesPath, filename));
+      candidateDirs.push(join(process.resourcesPath, 'build'));
+      candidateDirs.push(process.resourcesPath);
     }
     if (typeof app.getAppPath === 'function') {
-      candidates.push(join(app.getAppPath(), 'build', filename));
+      candidateDirs.push(join(app.getAppPath(), 'build'));
     }
   }
   if (mainDir) {
-    candidates.push(resolve(mainDir, '../../../../build', filename));
-    candidates.push(resolve(mainDir, '../../../build', filename));
+    candidateDirs.push(resolve(mainDir, '../../../../build'));
+    candidateDirs.push(resolve(mainDir, '../../../build'));
   }
   if (typeof app?.getAppPath === 'function') {
-    candidates.push(resolve(app.getAppPath(), 'build', filename));
+    candidateDirs.push(resolve(app.getAppPath(), 'build'));
   }
-  candidates.push(resolve(process.cwd(), 'build', filename));
+  candidateDirs.push(resolve(process.cwd(), 'build'));
 
-  for (const candidate of candidates) {
-    if (candidate && existsSync(candidate)) {
-      return candidate;
+  for (const dir of candidateDirs) {
+    if (!dir) continue;
+    for (const filename of names) {
+      const candidate = join(dir, filename);
+      if (existsSync(candidate)) {
+        return candidate;
+      }
     }
   }
   return undefined;
 }
 
 /**
- * Resolves the repository/packaged `build/icon.png` asset if present on disk.
+ * Resolves the repository/packaged app icon asset if present on disk:
+ * - Windows (`win32`): prefers full-bleed multi-resolution `build/icon-win.ico` (falling back to `build/icon.png`)
+ * - macOS / Linux: resolves `build/icon.png`
  */
-export function resolveAppIconPath(mainDir?: string): string | undefined {
-  return resolveBuildAssetPath('icon.png', mainDir);
+export function resolveAppIconPath(
+  mainDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  return resolveBuildAssetPath(
+    platform === 'win32' ? ['icon-win.ico', 'icon.png'] : 'icon.png',
+    mainDir,
+  );
 }
 
 /**
- * Resolves the repository/packaged borderless tray icon PNG for the given tone.
+ * Resolves the repository/packaged borderless tray icon for the given tone and platform:
+ * - Windows (`win32`): prefers multi-DPI `tray-icon-light.ico` / `tray-icon-dark.ico` (falling back to `.png`)
+ * - macOS (`darwin`): `tray-icon-Template.png` (auto-loads `@2x`)
+ * - Linux: `tray-icon-light.png` / `tray-icon-dark.png`
  */
-export function resolveTrayIconPath(tone: TrayIconTone, mainDir?: string): string | undefined {
-  return resolveBuildAssetPath(TRAY_ICON_FILENAMES[tone], mainDir);
+export function resolveTrayIconPath(
+  tone: TrayIconTone,
+  mainDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const pngFilename = TRAY_ICON_FILENAMES[tone];
+  const winFilename = platform === 'win32' ? WIN32_TRAY_ICON_FILENAMES[tone] : undefined;
+  return resolveBuildAssetPath(winFilename ? [winFilename, pngFilename] : pngFilename, mainDir);
 }
 
 /**
- * Loads `build/icon.png` when available, falling back gracefully to the embedded PNG.
+ * Loads the platform-appropriate app icon when available, falling back gracefully to the embedded PNG.
  */
-export function loadAppIconImage(mainDir?: string): Electron.NativeImage {
-  const iconPath = resolveAppIconPath(mainDir);
+export function loadAppIconImage(
+  mainDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): Electron.NativeImage {
+  const iconPath = resolveAppIconPath(mainDir, platform);
   if (iconPath) {
     try {
       const img = nativeImage.createFromPath(iconPath);
@@ -448,7 +481,7 @@ export function createTrayIconImageForTone(
   mainDir?: string,
   platform: NodeJS.Platform = process.platform,
 ): Electron.NativeImage {
-  const iconPath = resolveTrayIconPath(tone, mainDir);
+  const iconPath = resolveTrayIconPath(tone, mainDir, platform);
   if (iconPath) {
     try {
       const img = nativeImage.createFromPath(iconPath);
@@ -466,9 +499,10 @@ export function createTrayIconImageForTone(
 }
 
 /**
- * Loads the borderless system status bar / tray silhouette PNG tailored to the host OS:
- * - macOS (`darwin`): 18x18 / @2x 36x36 monochrome template image (`setTemplateImage(true)`)
- * - Windows / Linux: native 32x32 light (`#f3f3f4`) or dark (`#0f0f0f`) silhouette without downsampling
+ * Loads the borderless system status bar / tray silhouette tailored to the host OS:
+ * - macOS (`darwin`): 18x18 / @2x 36x36 monochrome template PNG (`setTemplateImage(true)`)
+ * - Windows (`win32`): multi-DPI 16/20/24/32/48px `.ico` light (`#f3f3f4`) or dark (`#0f0f0f`) silhouette (fallback `.png`)
+ * - Linux: native 32x32 light (`#f3f3f4`) or dark (`#0f0f0f`) PNG silhouette without downsampling
  */
 export function createTrayIconImage(
   mainDir?: string,
@@ -503,7 +537,7 @@ export function applyMacDockIcon(
   if (!dock || typeof dock.setIcon !== 'function') return false;
 
   try {
-    const icon = loadAppIconImage(mainDir);
+    const icon = loadAppIconImage(mainDir, platform);
     if (icon.isEmpty()) return false;
     dock.setIcon(icon);
     return true;

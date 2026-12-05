@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
@@ -215,6 +216,67 @@ function pixelAt(png: DecodedPng, x: number, y: number): [number, number, number
   ];
 }
 
+interface ParsedIcoFrame {
+  width: number;
+  height: number;
+  planes: number;
+  bitCount: number;
+  png: DecodedPng;
+}
+
+function parsePngIco(buf: Buffer): ParsedIcoFrame[] {
+  expect(buf.length).toBeGreaterThanOrEqual(6);
+  expect(buf.readUInt16LE(0)).toBe(0);
+  expect(buf.readUInt16LE(2)).toBe(1);
+  const count = buf.readUInt16LE(4);
+  expect(count).toBeGreaterThan(0);
+
+  const frames: ParsedIcoFrame[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const off = 6 + i * 16;
+    const width = buf[off]! === 0 ? 256 : buf[off]!;
+    const height = buf[off + 1]! === 0 ? 256 : buf[off + 1]!;
+    const planes = buf.readUInt16LE(off + 4);
+    const bitCount = buf.readUInt16LE(off + 6);
+    const bytesInRes = buf.readUInt32LE(off + 8);
+    const imageOffset = buf.readUInt32LE(off + 12);
+    const payload = buf.subarray(imageOffset, imageOffset + bytesInRes);
+    const png = decodeRgbaPng(payload);
+    expect(png.width).toBe(width);
+    expect(png.height).toBe(height);
+    frames.push({ width, height, planes, bitCount, png });
+  }
+  return frames;
+}
+
+function measureAlphaBbox(
+  png: DecodedPng,
+  minAlpha = 1,
+): { minX: number; maxX: number; minY: number; maxY: number; width: number; height: number } {
+  let minX = png.width;
+  let minY = png.height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < png.height; y += 1) {
+    for (let x = 0; x < png.width; x += 1) {
+      if (pixelAt(png, x, y)[3] >= minAlpha) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    width: maxX >= minX ? maxX - minX + 1 : 0,
+    height: maxY >= minY ? maxY - minY + 1 : 0,
+  };
+}
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const electronMainDir = join(repoRoot, 'packages', 'electron', 'out', 'main');
 
@@ -358,30 +420,35 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(buildSvg).not.toMatch(/\/Users\/|\/home\/|C:\\/i);
   });
 
-  it('keeps electron-builder.yml aligned on build/icon.png and extraResources app + borderless tray icon assets', () => {
+  it('keeps electron-builder.yml aligned on platform app icons (icon.png / icon-win.ico) and extraResources tray PNG + ICO assets', () => {
     const builderYaml = readFileSync(join(repoRoot, 'electron-builder.yml'), 'utf8');
     expect(builderYaml).toContain("      - 'icon.png'");
+    expect(builderYaml).toContain("      - 'icon-win.ico'");
     expect(builderYaml).toContain("      - 'icon.svg'");
     expect(builderYaml).toContain("      - 'tray-icon-Template.png'");
     expect(builderYaml).toContain("      - 'tray-icon-Template@2x.png'");
     expect(builderYaml).toContain("      - 'tray-icon-light.png'");
     expect(builderYaml).toContain("      - 'tray-icon-dark.png'");
-    expect(builderYaml.match(/^\s*icon:\s*build\/icon\.png$/gm)).toHaveLength(3);
+    expect(builderYaml).toContain("      - 'tray-icon-light.ico'");
+    expect(builderYaml).toContain("      - 'tray-icon-dark.ico'");
+    expect(builderYaml.match(/^\s*icon:\s*build\/icon\.png$/gm)).toHaveLength(2);
+    expect(builderYaml.match(/^\s*icon:\s*build\/icon-win\.ico$/gm)).toHaveLength(1);
   });
 
-  it('ships borderless monochrome Night Watch tray PNGs for macOS template and Linux/Windows light & dark bars', () => {
+  it('ships borderless monochrome Night Watch tray PNGs for macOS template and tightened Linux/Windows light & dark bars', () => {
     const cases: ReadonlyArray<{
       filename: string;
       size: number;
       rgb: readonly [number, number, number];
+      tightened: boolean;
     }> = [
-      { filename: 'tray-icon-Template.png', size: 18, rgb: [0, 0, 0] },
-      { filename: 'tray-icon-Template@2x.png', size: 36, rgb: [0, 0, 0] },
-      { filename: 'tray-icon-light.png', size: 32, rgb: [243, 243, 244] },
-      { filename: 'tray-icon-dark.png', size: 32, rgb: [15, 15, 15] },
+      { filename: 'tray-icon-Template.png', size: 18, rgb: [0, 0, 0], tightened: false },
+      { filename: 'tray-icon-Template@2x.png', size: 36, rgb: [0, 0, 0], tightened: false },
+      { filename: 'tray-icon-light.png', size: 32, rgb: [243, 243, 244], tightened: true },
+      { filename: 'tray-icon-dark.png', size: 32, rgb: [15, 15, 15], tightened: true },
     ];
 
-    for (const { filename, size, rgb } of cases) {
+    for (const { filename, size, rgb, tightened } of cases) {
       const decoded = decodeRgbaPng(readFileSync(join(repoRoot, 'build', filename)));
       expect(decoded.width).toBe(size);
       expect(decoded.height).toBe(size);
@@ -412,16 +479,79 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(opaqueCount).toBeGreaterThan(20);
       expect(antiAliasedCount).toBeGreaterThan(20);
 
-      // Silhouette points mapped from night-watch.svg (viewBox 0 0 64 64)
-      const mapCoord = (v: number) => Math.round((v / 64) * size - 0.5);
+      if (tightened) {
+        // Tightened 32x32 PNG fills ~93.8% width (30px) with 1px transparent outer border
+        const bbox = measureAlphaBbox(decoded, 1);
+        expect(bbox.width / size).toBeGreaterThanOrEqual(0.9);
+      }
+
+      // Silhouette points mapped from night-watch.svg (full 64x64 for macOS Template, tightened viewBox for 32px light/dark)
+      const vbSize = tightened ? 50.28 / 0.925 : 64;
+      const vbX = tightened ? 32 - vbSize / 2 : 0;
+      const vbY = tightened ? 33.25 - vbSize / 2 : 0;
+      const mapX = (v: number) => Math.round(((v - vbX) / vbSize) * size - 0.5);
+      const mapY = (v: number) => Math.round(((v - vbY) / vbSize) * size - 0.5);
       // Solid crown, chin, and left-eye pupil
-      expect(pixelAt(decoded, mapCoord(32), mapCoord(26))[3]).toBeGreaterThanOrEqual(240);
-      expect(pixelAt(decoded, mapCoord(32), mapCoord(52))[3]).toBeGreaterThanOrEqual(240);
-      expect(pixelAt(decoded, mapCoord(24.3), mapCoord(35.1))[3]).toBeGreaterThanOrEqual(200);
+      expect(pixelAt(decoded, mapX(32), mapY(26))[3]).toBeGreaterThanOrEqual(240);
+      expect(pixelAt(decoded, mapX(32), mapY(52))[3]).toBeGreaterThanOrEqual(240);
+      expect(pixelAt(decoded, mapX(24.3), mapY(35.1))[3]).toBeGreaterThanOrEqual(200);
       // Transparent cutouts: left-eye sclera, right horizontal wink bar, and beak
-      expect(pixelAt(decoded, mapCoord(18.2), mapCoord(35.5))[3]).toBeLessThanOrEqual(16);
-      expect(pixelAt(decoded, mapCoord(42), mapCoord(38))[3]).toBeLessThanOrEqual(40);
-      expect(pixelAt(decoded, mapCoord(32.3), mapCoord(44.8))[3]).toBeLessThanOrEqual(110);
+      expect(pixelAt(decoded, mapX(18.2), mapY(35.5))[3]).toBeLessThanOrEqual(16);
+      expect(pixelAt(decoded, mapX(42), mapY(38))[3]).toBeLessThanOrEqual(40);
+      expect(pixelAt(decoded, mapX(32.3), mapY(44.8))[3]).toBeLessThanOrEqual(110);
+    }
+  });
+
+  it('ships multi-DPI borderless tray .ico files (16/20/24/32/48px, >=90% width) and full-bleed Windows app icon-win.ico', () => {
+    const trayIcoCases: ReadonlyArray<{ filename: string; rgb: readonly [number, number, number] }> = [
+      { filename: 'tray-icon-light.ico', rgb: [243, 243, 244] },
+      { filename: 'tray-icon-dark.ico', rgb: [15, 15, 15] },
+    ];
+
+    for (const { filename, rgb } of trayIcoCases) {
+      const frames = parsePngIco(readFileSync(join(repoRoot, 'build', filename)));
+      expect(frames.map((f) => f.width)).toEqual([16, 20, 24, 32, 48]);
+
+      for (const frame of frames) {
+        expect(frame.planes).toBe(1);
+        expect(frame.bitCount).toBe(32);
+
+        // Pure single-color borderless silhouette (zero box frame or foreign RGB)
+        for (let y = 0; y < frame.height; y += 1) {
+          for (let x = 0; x < frame.width; x += 1) {
+            const [r, g, b, a] = pixelAt(frame.png, x, y);
+            if (a === 0) {
+              expect([r, g, b]).toEqual([0, 0, 0]);
+            } else {
+              expect([r, g, b]).toEqual(rgb);
+            }
+          }
+        }
+
+        // Full-bleed horizontal coverage >= 90% across every Windows DPI frame
+        const bbox = measureAlphaBbox(frame.png, 1);
+        expect(bbox.width / frame.width).toBeGreaterThanOrEqual(0.9);
+        // Bottom corners remain transparent (borderless owl silhouette, never a rounded box)
+        expect(pixelAt(frame.png, 0, frame.height - 1)[3]).toBe(0);
+        expect(pixelAt(frame.png, frame.width - 1, frame.height - 1)[3]).toBe(0);
+      }
+    }
+
+    // Windows taskbar app icon-win.ico removes macOS 10% outer padding (~94-96% full-bleed squircle)
+    const appFrames = parsePngIco(readFileSync(join(repoRoot, 'build', 'icon-win.ico')));
+    expect(appFrames.map((f) => f.width)).toEqual([16, 24, 32, 48, 64, 128, 256]);
+    for (const frame of appFrames) {
+      expect(frame.planes).toBe(1);
+      expect(frame.bitCount).toBe(32);
+      // Rounded-square corners stay transparent
+      expect(pixelAt(frame.png, 0, 0)[3]).toBe(0);
+      expect(pixelAt(frame.png, frame.width - 1, 0)[3]).toBe(0);
+      expect(pixelAt(frame.png, 0, frame.height - 1)[3]).toBe(0);
+      expect(pixelAt(frame.png, frame.width - 1, frame.height - 1)[3]).toBe(0);
+      // Opaque squircle fills >= 90% width/height (Windows full-bleed proportion vs macOS 80%)
+      const opaqueBbox = measureAlphaBbox(frame.png, 128);
+      expect(opaqueBbox.width / frame.width).toBeGreaterThanOrEqual(0.9);
+      expect(opaqueBbox.height / frame.height).toBeGreaterThanOrEqual(0.9);
     }
   });
 
@@ -497,19 +627,22 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(setTemplateImageMock).not.toHaveBeenCalled();
   });
 
-  it('selects platform-native borderless tray icons without 16x16 downsampling and isolates Windows taskbar tone from App theme', () => {
-    // App icon still resolves build/icon.png untouched
-    const appIconPath = resolveAppIconPath(electronMainDir);
-    expect(appIconPath).toBe(join(repoRoot, 'build', 'icon.png'));
-    expect(loadAppIconImage(electronMainDir).isEmpty()).toBe(false);
-    expect(createFromPathMock).toHaveBeenLastCalledWith(appIconPath);
+  it('selects platform-native borderless tray and app icons (win32 .ico with .png fallback, darwin Template, linux .png) and isolates Windows taskbar tone from App theme', () => {
+    // App icon resolves build/icon.png on darwin/linux and build/icon-win.ico on win32
+    expect(resolveAppIconPath(electronMainDir, 'darwin')).toBe(join(repoRoot, 'build', 'icon.png'));
+    expect(resolveAppIconPath(electronMainDir, 'linux')).toBe(join(repoRoot, 'build', 'icon.png'));
+    expect(resolveAppIconPath(electronMainDir, 'win32')).toBe(join(repoRoot, 'build', 'icon-win.ico'));
+    expect(loadAppIconImage(electronMainDir, 'darwin').isEmpty()).toBe(false);
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'icon.png'));
+    expect(loadAppIconImage(electronMainDir, 'win32').isEmpty()).toBe(false);
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'icon-win.ico'));
 
     // 1. macOS (darwin): loads tray-icon-Template.png (auto @2x) and marks template image true
     createFromPathMock.mockClear();
     setTemplateImageMock.mockClear();
     resizeMock.mockClear();
     expect(resolveTrayIconTone({ platform: 'darwin' })).toBe('template');
-    expect(resolveTrayIconPath('template', electronMainDir)).toBe(
+    expect(resolveTrayIconPath('template', electronMainDir, 'darwin')).toBe(
       join(repoRoot, 'build', 'tray-icon-Template.png'),
     );
     const macTray = createTrayIconImage(electronMainDir, { platform: 'darwin' });
@@ -518,7 +651,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(setTemplateImageMock).toHaveBeenCalledWith(true);
     expect(resizeMock).not.toHaveBeenCalled();
 
-    // 2. Windows (win32): prioritizes shouldUseDarkColorsForSystemIntegratedUI even when App theme differs
+    // 2. Windows (win32): resolves multi-DPI .ico and prioritizes shouldUseDarkColorsForSystemIntegratedUI even when App theme differs
     createFromPathMock.mockClear();
     setTemplateImageMock.mockClear();
     expect(
@@ -531,13 +664,13 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       platform: 'win32',
       theme: { shouldUseDarkColors: false, shouldUseDarkColorsForSystemIntegratedUI: true },
     });
-    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.ico'));
 
     createTrayIconImage(electronMainDir, {
       platform: 'win32',
       theme: { shouldUseDarkColors: true, shouldUseDarkColorsForSystemIntegratedUI: false },
     });
-    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+    expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.ico'));
 
     // Windows falls back to shouldUseDarkColors when shouldUseDarkColorsForSystemIntegratedUI is absent
     expect(
@@ -549,7 +682,28 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(setTemplateImageMock).not.toHaveBeenCalled();
     expect(resizeMock).not.toHaveBeenCalled();
 
-    // 3. Linux: selects light silhouette on dark panel and dark silhouette on light panel at native 32x32
+    // Windows falls back smoothly to .png when .ico is absent on disk
+    const pngOnlyRoot = mkdtempSync(join(tmpdir(), '24hours-icon-fallback-'));
+    try {
+      const pngOnlyMainDir = join(pngOnlyRoot, 'packages', 'electron', 'out', 'main');
+      const pngOnlyBuildDir = join(pngOnlyRoot, 'build');
+      mkdirSync(pngOnlyMainDir, { recursive: true });
+      mkdirSync(pngOnlyBuildDir, { recursive: true });
+      writeFileSync(join(pngOnlyBuildDir, 'icon.png'), Buffer.alloc(1));
+      writeFileSync(join(pngOnlyBuildDir, 'tray-icon-light.png'), Buffer.alloc(1));
+      writeFileSync(join(pngOnlyBuildDir, 'tray-icon-dark.png'), Buffer.alloc(1));
+      expect(resolveAppIconPath(pngOnlyMainDir, 'win32')).toBe(join(pngOnlyBuildDir, 'icon.png'));
+      expect(resolveTrayIconPath('light', pngOnlyMainDir, 'win32')).toBe(
+        join(pngOnlyBuildDir, 'tray-icon-light.png'),
+      );
+      expect(resolveTrayIconPath('dark', pngOnlyMainDir, 'win32')).toBe(
+        join(pngOnlyBuildDir, 'tray-icon-dark.png'),
+      );
+    } finally {
+      rmSync(pngOnlyRoot, { recursive: true, force: true });
+    }
+
+    // 3. Linux: selects light silhouette on dark panel and dark silhouette on light panel at native 32x32 PNG
     createTrayIconImage(electronMainDir, {
       platform: 'linux',
       theme: { shouldUseDarkColors: true },
@@ -575,14 +729,14 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     expect(createFromBufferMock).toHaveBeenCalledTimes(1);
     expect(setTemplateImageMock).toHaveBeenCalledWith(true);
 
-    // loadAppIconImage also falls back when build/icon.png returns empty
+    // loadAppIconImage also falls back when disk asset returns empty
     createFromPathMock.mockReturnValueOnce({
       isEmpty: () => true,
       resize: resizeMock,
       setTemplateImage: setTemplateImageMock,
     });
     createFromBufferMock.mockClear();
-    expect(loadAppIconImage(electronMainDir).isEmpty()).toBe(false);
+    expect(loadAppIconImage(electronMainDir, 'linux').isEmpty()).toBe(false);
     expect(createFromBufferMock).toHaveBeenCalledTimes(1);
   });
 
@@ -704,12 +858,12 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(60);
       expect(winTray.setImage).not.toHaveBeenCalled();
 
-      // OS taskbar switches to light -> tray refreshes to tray-icon-dark.png
+      // OS taskbar switches to light -> tray refreshes to tray-icon-dark.ico
       winTheme.shouldUseDarkColorsForSystemIntegratedUI = false;
       for (const fn of winListeners) fn();
       await vi.advanceTimersByTimeAsync(60);
       expect(winTray.setImage).toHaveBeenCalledTimes(1);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.ico'));
 
       winHandle!.destroy();
       expect(winListeners.size).toBe(0);
@@ -856,11 +1010,11 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(tray.on.mock.calls.some(([ev]) => ev === 'right-click')).toBe(false);
 
       // Initial synchronous creation used nativeTheme fallback ('dark'), then async cold-start sync corrects it to 'light'
-      expect(createFromPathMock).toHaveBeenCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+      expect(createFromPathMock).toHaveBeenCalledWith(join(repoRoot, 'build', 'tray-icon-dark.ico'));
       await vi.advanceTimersByTimeAsync(0);
       expect(querySpy).toHaveBeenCalledTimes(1);
       expect(tray.setImage).toHaveBeenCalledTimes(1);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.ico'));
 
       // 1. Bind live main window -> hooks WM_SETTINGCHANGE, catches up immediately, and pauses no-window fallback polling
       const win1 = makeMockWin();
@@ -879,7 +1033,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(120);
       expect(querySpy).toHaveBeenCalledTimes(1);
       expect(tray.setImage).toHaveBeenCalledTimes(2);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.ico'));
 
       // 3. Bidirectional toggle back light -> dark while App mode still unchanged
       taskbarIsDark = true;
@@ -887,7 +1041,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(120);
       expect(querySpy).toHaveBeenCalledTimes(2);
       expect(tray.setImage).toHaveBeenCalledTimes(3);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.ico'));
 
       // 4. Window closes (suspendWindowInTray) -> resumes lightweight fallback polling without hidden window
       win1.emitClosed();
@@ -896,7 +1050,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(5_050);
       expect(querySpy).toHaveBeenCalledTimes(1);
       expect(tray.setImage).toHaveBeenCalledTimes(4);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.ico'));
 
       // 5. While suspended, taskbar flips BEFORE next poll tick, then user reopens window -> bindWindow immediately syncs!
       querySpy.mockClear();
@@ -908,7 +1062,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(0);
       expect(querySpy).toHaveBeenCalledTimes(1);
       expect(tray.setImage).toHaveBeenCalledTimes(5);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.ico'));
 
       // Close reopened window to return to suspended state and verify contextMenu 'menu-will-show' sync
       winReopened.emitClosed();
@@ -922,7 +1076,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(0);
       expect(querySpy).toHaveBeenCalledTimes(1);
       expect(tray.setImage).toHaveBeenCalledTimes(6);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.ico'));
 
       // Rebuilding menu via setLocale detaches old menu listener and attaches to new menu
       handle!.setLocale('zh-CN');
@@ -940,7 +1094,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(0);
       expect(querySpy).toHaveBeenCalledTimes(1);
       expect(tray.setImage).toHaveBeenCalledTimes(7);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.ico'));
 
       // 7. Single-flight serialization: overlapping trigger while query #1 is in flight queues 1 trailing rerun
       const win2 = makeMockWin();
@@ -969,7 +1123,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       await vi.advanceTimersByTimeAsync(0);
       expect(querySpy).toHaveBeenCalledTimes(2);
       expect(tray.setImage).toHaveBeenCalledTimes(8);
-      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.ico'));
 
       // 8. destroy() unhooks WM_SETTINGCHANGE, detaches menu-will-show, clears listeners & guards in-flight query race
       let resolveDeferred!: (val: boolean | null) => void;
