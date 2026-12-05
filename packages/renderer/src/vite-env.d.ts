@@ -18,6 +18,134 @@ export interface DaemonBridgeInfo {
   mode?: 'embedded' | 'attached' | 'remote';
   embedded?: boolean;
   connected?: boolean;
+  dataDir?: string;
+  dbPath?: string;
+  cliEntryPath?: string;
+  error?: string;
+}
+
+export type MachineKind = 'local' | 'ssh' | 'http';
+
+export interface LocalMachineProfile {
+  id: 'local';
+  name: string;
+  kind: 'local';
+  host?: string;
+  port?: number;
+  authToken?: string;
+}
+
+export interface SshMachineProfile {
+  id: string;
+  name: string;
+  kind: 'ssh';
+  sshTarget: string;
+  sshPort?: number;
+  remotePort: number;
+  authToken?: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface HttpMachineProfile {
+  id: string;
+  name: string;
+  kind: 'http';
+  url: string;
+  authToken?: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export type MachineProfile = LocalMachineProfile | SshMachineProfile | HttpMachineProfile;
+
+export type SaveMachineInput =
+  | {
+      id?: string;
+      name: string;
+      kind: 'ssh';
+      sshTarget: string;
+      sshPort?: number;
+      remotePort?: number;
+      authToken?: string;
+    }
+  | {
+      id?: string;
+      name: string;
+      kind: 'http';
+      url: string;
+      authToken?: string;
+    };
+
+export type MachineConnectionStatus =
+  | 'connected'
+  | 'connecting'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'error';
+
+export type MachineErrorCode =
+  | 'ssh_failed'
+  | 'remote_daemon_unreachable'
+  | 'auth_failed'
+  | 'ssh_missing'
+  | 'unknown';
+
+export interface MachineRuntimeState {
+  machineId: string;
+  status: MachineConnectionStatus;
+  resolvedUrl?: string;
+  errorCode?: MachineErrorCode;
+  errorMessage?: string;
+  reconnectAttempt: number;
+}
+
+export interface SshConfigHostCandidate {
+  alias: string;
+  hostName?: string;
+  user?: string;
+  port?: number;
+}
+
+export interface MachinesListResult {
+  activeMachineId: string;
+  machines: MachineProfile[];
+  runtime: MachineRuntimeState;
+}
+
+export interface SshDiscoveryResult {
+  sshAvailable: boolean;
+  sshPath?: string;
+  configPath: string;
+  candidates: SshConfigHostCandidate[];
+}
+
+export interface SaveMachineResult {
+  machine: MachineProfile;
+  machines: MachineProfile[];
+  activeMachineId: string;
+  runtime: MachineRuntimeState;
+  daemonInfo?: DaemonBridgeInfo;
+}
+
+export interface RemoveMachineResult {
+  removedId: string;
+  machines: MachineProfile[];
+  activeMachineId: string;
+  runtime: MachineRuntimeState;
+  daemonInfo: DaemonBridgeInfo;
+}
+
+export interface SelectMachineResult {
+  activeMachineId: string;
+  runtime: MachineRuntimeState;
+  daemonInfo: DaemonBridgeInfo;
+}
+
+export interface MachineStateChangeEvent {
+  activeMachineId: string;
+  runtime: MachineRuntimeState;
+  daemonInfo: DaemonBridgeInfo;
 }
 
 export interface NotificationTarget {
@@ -93,6 +221,13 @@ export interface TwentyFourHoursBridge {
   getPathForFile?: (file: File) => string;
   getDaemonInfo?: () => Promise<DaemonBridgeInfo>;
   setDaemonTarget?: (config: DaemonTargetConfig) => Promise<DaemonBridgeInfo | { ok: boolean }>;
+  listMachines?: () => Promise<MachinesListResult>;
+  discoverSshHosts?: () => Promise<SshDiscoveryResult>;
+  saveMachine?: (input: SaveMachineInput) => Promise<SaveMachineResult>;
+  removeMachine?: (machineId: string) => Promise<RemoveMachineResult>;
+  selectMachine?: (machineId: string) => Promise<SelectMachineResult>;
+  reconnectMachine?: () => Promise<SelectMachineResult>;
+  onMachineStateChange?: (cb: (event: MachineStateChangeEvent) => void) => () => void;
   openExternal?: (url: string) => Promise<void> | void;
   showNotification?: (
     title: string,

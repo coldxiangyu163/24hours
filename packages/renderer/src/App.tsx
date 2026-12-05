@@ -20,6 +20,7 @@ import {
   InsecureNetworkBanner,
   UntrustedRepoConfigBanner,
 } from './components/layout/SecurityBanners';
+import { AddMachineModal } from './components/layout/AddMachineModal';
 import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
 import { WorkspaceLanding } from './components/layout/OnboardingEmptyState';
 import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
@@ -37,6 +38,7 @@ import { PatrolModal } from './components/patrols/PatrolModal';
 import { PatrolsView } from './components/patrols/PatrolsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { applyRendererPlatformAttribute } from './utils/platform';
+import { hasDesktopMachinesBridge } from './utils/machines';
 import {
   isEditableInputTarget,
   isImeComposingEvent,
@@ -95,6 +97,8 @@ export function App() {
   const setWsStatus = useAppStore((s) => s.setWsStatus);
   const handleWsEvent = useAppStore((s) => s.handleWsEvent);
   const setDaemonTarget = useAppStore((s) => s.setDaemonTarget);
+  const syncMachines = useAppStore((s) => s.syncMachines);
+  const handleMachineStateChange = useAppStore((s) => s.handleMachineStateChange);
   const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
   const setLocale = useAppStore((s) => s.setLocale);
   const setWindowFullScreen = useAppStore((s) => s.setWindowFullScreen);
@@ -150,7 +154,15 @@ export function App() {
         });
     }
 
-    if (bridge.getDaemonInfo) {
+    const unsubMachines = bridge.onMachineStateChange?.((event) => {
+      if (!disposed) {
+        handleMachineStateChange(event);
+      }
+    });
+
+    if (hasDesktopMachinesBridge(bridge)) {
+      void syncMachines();
+    } else if (bridge.getDaemonInfo) {
       void bridge
         .getDaemonInfo()
         .then((info) => {
@@ -217,6 +229,7 @@ export function App() {
 
     return () => {
       disposed = true;
+      unsubMachines?.();
       unsubFullScreen?.();
       unsubNav?.();
       unsubNotif?.();
@@ -224,6 +237,8 @@ export function App() {
   }, [
     setActiveView,
     setDaemonTarget,
+    syncMachines,
+    handleMachineStateChange,
     handleNotificationTarget,
     setLocale,
     setWindowFullScreen,
@@ -365,8 +380,10 @@ export function App() {
     const unsubEvents = wsClient.onEvent(handleWsEvent);
 
     const { daemonUrl, authToken } = useAppStore.getState();
-    wsClient.connect(daemonUrl, authToken);
-    void Promise.all([fetchHealth(), fetchAdapters(), fetchWorkspaces()]);
+    if (!hasDesktopMachinesBridge() && daemonUrl.trim()) {
+      wsClient.connect(daemonUrl, authToken);
+      void Promise.all([fetchHealth(), fetchAdapters(), fetchWorkspaces()]);
+    }
 
     const healthInterval = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -495,6 +512,7 @@ export function App() {
         />
       </div>
       <NewWorkspaceModal />
+      <AddMachineModal />
       <ShortcutsAboutModal />
       {hasTaskWorkspace && (
         <NewTaskModal

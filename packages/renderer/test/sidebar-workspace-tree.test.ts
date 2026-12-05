@@ -459,8 +459,9 @@ describe('sidebar workspace tree', () => {
           });
           render();
           expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
-          // With zero patrols on panes view, minimal healthy footer has 2 rows (Alerts + Settings)
-          expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(2);
+          // With zero patrols on panes view, minimal healthy footer has 3 rows (Alerts + Machine Switcher + Settings)
+          expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
+          expect(item('sidebar-machine-switcher')).toBeTruthy();
           expect(item('theme-toggle')).toBeTruthy();
 
           act(() => useAppStore.setState({ railCollapsed: true }));
@@ -479,7 +480,7 @@ describe('sidebar workspace tree', () => {
       railCollapsed: false,
       wsStatus: 'reconnecting',
     }));
-    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
+    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(4);
     expect(item('daemon-status').textContent).toContain('WS reconnecting');
     click('daemon-status');
     expect(openSettingsTab).toHaveBeenCalledWith('daemon');
@@ -491,13 +492,13 @@ describe('sidebar workspace tree', () => {
     }));
     expect(item('daemon-status').textContent).toContain('Daemon offline');
 
-    // Recovering to healthy hides daemon-status back to the 2-row minimal footer even on remote URL
+    // Recovering to healthy hides daemon-status back to the 3-row minimal footer even on remote URL
     act(() => useAppStore.setState({
       health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
       wsStatus: 'connected',
     }));
     expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
-    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(2);
+    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
   });
 
   it('provides fixed-slot 0px-shift workspace quick menu with inline rename, policy navigation, and ConfirmDialog delete', async () => {
@@ -1144,15 +1145,16 @@ describe('sidebar workspace tree', () => {
     expect(footer.classList.contains('border-t')).toBe(true);
     expect(footer.className).toContain('border-[var(--border-subtle)]');
     expect(footer.className).toContain('px-2 py-1.5');
-    // No floating inset hairline element — first child is the 3-row stack itself
+    // No floating inset hairline element — first child is the footer stack itself (Patrols + Alerts + Machine Switcher + Settings)
     const stack = footer.firstElementChild as HTMLElement;
     expect(stack.getAttribute('aria-hidden')).toBeNull();
     expect(stack.className).not.toContain('h-px');
-    expect(stack.children).toHaveLength(3);
+    expect(stack.children).toHaveLength(4);
 
     // Unified 15px icon scale & strokeWidth=1.6 + frameless active/inactive surfaces + physical 44px/30px cadence
     const patrolsBtn = item('nav-patrols');
     const alertsBtn = item('alerts-button');
+    const machineSwitcherBtn = item('sidebar-machine-switcher');
     const settingsRow = item('sidebar-settings-row');
     const settingsBtn = item('nav-settings');
     expect(settingsRow.contains(settingsBtn)).toBe(true);
@@ -1170,7 +1172,7 @@ describe('sidebar workspace tree', () => {
     expect(patrolsBtn.querySelector('.w-0\\.5')).toBeNull();
     expect(settingsBtn.getAttribute('aria-current')).toBeNull();
     expect(settingsBtn.className).toContain('text-[var(--text-primary)]/85');
-    for (const btn of [patrolsBtn, alertsBtn, settingsBtn]) {
+    for (const btn of [patrolsBtn, alertsBtn, machineSwitcherBtn, settingsBtn]) {
       expect(btn.classList.contains('min-h-[44px]')).toBe(true);
       expect(btn.classList.contains('md:min-h-[30px]')).toBe(true);
       expect(btn.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
@@ -1227,9 +1229,9 @@ describe('sidebar workspace tree', () => {
     expect(themeToggle.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
     expect(themeToggle.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
 
-    // Unhealthy/reconnecting daemon reveals optional Row 4 concentric beacon below Row 3
+    // Unhealthy/reconnecting daemon reveals optional concentric beacon below Settings row
     act(() => useAppStore.setState({ wsStatus: 'reconnecting', activeView: 'settings' }));
-    expect(stack.children).toHaveLength(4);
+    expect(stack.children).toHaveLength(5);
     expect(item('nav-settings').getAttribute('aria-current')).toBe('page');
     expect(item('nav-settings').className).toContain('bg-[var(--bg-elevated)]');
     expect(item('nav-settings').className).not.toContain('shadow-[inset_');
@@ -1258,6 +1260,7 @@ describe('sidebar workspace tree', () => {
     for (const collapsedBtn of [
       item('nav-patrols'),
       item('alerts-button'),
+      item('sidebar-machine-switcher'),
       item('nav-settings'),
       item('theme-toggle'),
       item('daemon-status'),
