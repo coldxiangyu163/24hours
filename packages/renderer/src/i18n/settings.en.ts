@@ -106,7 +106,7 @@ export const SETTINGS_EN = {
   'settings.general.resetFontSize': 'Reset',
   'settings.general.terminalRenderer': 'Terminal Renderer',
   'settings.general.terminalRendererHint':
-    'Choose how terminal text is drawn. Auto uses WebGL on macOS/Linux and prefers sharp ClearType DOM rendering on Windows low-DPI or fractional scaling.',
+    'Choose how terminal text is drawn. Auto uses WebGL on macOS, Linux, and Windows HiDPI displays (125% and above), and falls back to ClearType DOM rendering on low-DPI (100%) Windows screens.',
   'settings.general.terminalRendererAuto': 'Auto',
   'settings.general.terminalRendererWebgl': 'WebGL',
   'settings.general.terminalRendererDom': 'DOM',

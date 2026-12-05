@@ -35,7 +35,9 @@ import {
   WINDOWS_TERMINAL_FONT_FAMILY,
   detectRendererPlatform,
   resolveTerminalFontFamily,
+  resolveTerminalFontWeights,
   type RendererPlatform,
+  type TerminalFontWeights,
 } from '../../utils/platform';
 import {
   isImeComposingEvent,
@@ -102,7 +104,13 @@ export function decideTerminalKeyEvent(
   return 'passthrough';
 }
 
-export { DEFAULT_TERMINAL_FONT_FAMILY, WINDOWS_TERMINAL_FONT_FAMILY, resolveTerminalFontFamily };
+export {
+  DEFAULT_TERMINAL_FONT_FAMILY,
+  WINDOWS_TERMINAL_FONT_FAMILY,
+  resolveTerminalFontFamily,
+  resolveTerminalFontWeights,
+  type TerminalFontWeights,
+};
 
 const FIRST_FIT_STABLE_MS = 150;
 const FIRST_FIT_LIMIT_MS = 600;
@@ -376,13 +384,14 @@ export function shouldAttachWebgl(ctx: ShouldAttachWebglContext): boolean {
     return true;
   }
 
-  // 'auto': keep WebGL on macOS/Linux; on Windows prefer DOM ClearType sharpness at
-  // low DPI (< 2) or non-integer scaling (e.g. 1.25 / 1.5 / 1.75 / 2.25).
+  // 'auto': keep WebGL on macOS/Linux; on Windows enable WebGL on HiDPI displays
+  // (dpr >= 1.25, covering 125%/150%/175%/200%+) for crisp customGlyphs vector lines
+  // and fringe-free text, while keeping DOM ClearType sharpness at low-DPI 100% (< 1.25).
   const platform = ctx.platform ?? detectRendererPlatform();
   if (platform === 'win32') {
     const rawDpr = ctx.devicePixelRatio ?? readDevicePixelRatio();
     const dpr = typeof rawDpr === 'number' && Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
-    return dpr >= 2 && Math.abs(dpr - Math.round(dpr)) < 1e-6;
+    return dpr >= 1.25;
   }
   return true;
 }
@@ -696,15 +705,23 @@ export function TerminalView({
     const initialState = useAppStore.getState();
     const rendererPlatform = detectRendererPlatform();
     const terminalFontFamily = resolveTerminalFontFamily(rendererPlatform);
+    const initialThemePreset = getThemePreset(initialState.themePreset);
+    const initialFontWeights = resolveTerminalFontWeights(
+      rendererPlatform,
+      initialThemePreset.appearance,
+    );
     const term = new Terminal({
       fontFamily: terminalFontFamily,
       fontSize: initialState.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
+      fontWeight: initialFontWeights.fontWeight,
+      fontWeightBold: initialFontWeights.fontWeightBold,
       lineHeight: 1.24,
+      customGlyphs: true,
       cursorBlink: effectivelyVisibleRef.current,
       cursorStyle: 'bar',
       scrollback: DEFAULT_TERMINAL_SCROLLBACK,
       allowProposedApi: true,
-      theme: getThemePreset(initialState.themePreset).xtermTheme,
+      theme: initialThemePreset.xtermTheme,
     });
 
     const fitAddon = new FitAddon();
@@ -1770,7 +1787,17 @@ export function TerminalView({
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    term.options.theme = getThemePreset(themePreset).xtermTheme;
+    const preset = getThemePreset(themePreset);
+    term.options.theme = preset.xtermTheme;
+    const { fontWeight, fontWeightBold } = resolveTerminalFontWeights(
+      detectRendererPlatform(),
+      preset.appearance,
+    );
+    if (term.options.fontWeight !== fontWeight || term.options.fontWeightBold !== fontWeightBold) {
+      term.options.fontWeight = fontWeight;
+      term.options.fontWeightBold = fontWeightBold;
+      term.clearTextureAtlas?.();
+    }
   }, [themePreset]);
 
   useEffect(() => {
