@@ -1,0 +1,591 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  HandoffEvent,
+  PaneRole,
+  PaneRuntimeState,
+  Task,
+  WorkspaceConfig,
+} from '@24hours/shared';
+import { apiClient } from '../src/api/client';
+import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
+import { CommandPalette } from '../src/components/layout/CommandPalette';
+import { TopBar } from '../src/components/layout/TopBar';
+import { QuickHandoffBar } from '../src/components/panes/QuickHandoffBar';
+import { translate } from '../src/i18n';
+import { useAppStore } from '../src/store/appStore';
+
+const timestamp = '2026-12-05T10:00:00.000Z';
+const initialState = useAppStore.getState();
+
+let container: HTMLDivElement;
+let root: Root;
+
+function makeWorkspace(id: string, roles: PaneRole[] = ['dev', 'review', 'advisor']): WorkspaceConfig {
+  return {
+    id,
+    name: id === 'ws-a' ? 'Alpha' : 'Beta',
+    repoPath: `/tmp/${id}`,
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15000,
+    stallTimeoutMs: 600000,
+    verifyCommands: [],
+    autoStartPanes: false,
+    patrols: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    panes: roles.map((role, order) => ({
+      id: `${id}-${role}`,
+      workspaceId: id,
+      role,
+      name: role === 'dev' ? 'Dev' : role === 'review' ? 'Review' : 'Advisor',
+      order,
+      adapterId: 'claude',
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: true,
+    })),
+  };
+}
+
+function makeTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: 'task-1',
+    workspaceId: 'ws-a',
+    seq: 83,
+    title: 'Progressive disclosure task',
+    description: 'Body text',
+    status: 'inbox',
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...overrides,
+  };
+}
+
+function makeRuntime(workspace: WorkspaceConfig, role: PaneRole, status: PaneRuntimeState['status']): PaneRuntimeState {
+  const pane = workspace.panes.find((p) => p.role === role)!;
+  return {
+    paneId: pane.id,
+    workspaceId: workspace.id,
+    name: pane.name,
+    role: pane.role,
+    adapterId: pane.adapterId,
+    status,
+    ptyRunning: status !== 'exited',
+    lastActivityAt: timestamp,
+    restartCount: 0,
+  };
+}
+
+function makeHandoff(id: string, workspaceId = 'ws-a'): HandoffEvent {
+  return {
+    id,
+    workspaceId,
+    taskId: 'task-1',
+    fromRole: 'dev',
+    toPaneId: `${workspaceId}-review`,
+    toRole: 'review',
+    kind: 'review_request',
+    message: 'Ready for review',
+    escalatedToAdvisor: false,
+    deliveryStatus: 'delivered',
+    respectDraftShield: true,
+    createdAt: timestamp,
+  };
+}
+
+function byId<T extends HTMLElement = HTMLElement>(testId: string): T {
+  const el = container.querySelector<T>(`[data-testid="${testId}"]`);
+  if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
+  return el;
+}
+
+function query<T extends HTMLElement = HTMLElement>(testId: string): T | null {
+  return container.querySelector<T>(`[data-testid="${testId}"]`);
+}
+
+function queryAll<T extends HTMLElement = HTMLElement>(testId: string): T[] {
+  return Array.from(container.querySelectorAll<T>(`[data-testid="${testId}"]`));
+}
+
+function click(el: HTMLElement) {
+  return act(() => el.click());
+}
+
+function fill(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  return act(() => {
+    Reflect.set(Object.getPrototypeOf(control), 'value', value, control);
+    control.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+function isBefore(a: HTMLElement, b: HTMLElement): boolean {
+  return Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
+  vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async (_wsId, taskId) => ({
+    task: makeTask({ id: taskId }),
+    events: [],
+    handoffs: [],
+  }));
+  vi.spyOn(apiClient, 'getTaskDiff').mockResolvedValue({
+    workspaceId: 'ws-a',
+    taskId: 'task-1',
+    baseBranch: 'main',
+    headBranch: 'task/1',
+    headSha: 'abc1234',
+    files: [],
+    rawDiff: '',
+    truncated: false,
+    diffStat: '',
+  });
+  vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({
+    preview: {
+      taskId: 'task-1',
+      baseBranch: 'main',
+      branchName: 'task/1',
+      headSha: 'abc1234',
+      filesChanged: [],
+      diffStat: '',
+      commits: [],
+      conflicts: [],
+      canMerge: true,
+      reasons: [],
+      requiredReviews: 1,
+      approvedReviews: 1,
+      hasPendingChangesRequested: false,
+      verifyRequired: false,
+      verifyPassed: true,
+      worktreeDirty: false,
+      untrackedFiles: [],
+    },
+  } as unknown as Awaited<ReturnType<typeof apiClient.getMergePreview>>);
+
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(() => root.unmount());
+  container.remove();
+  useAppStore.setState(initialState, true);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
+  const renderDrawer = async (
+    task: Task,
+    opts: {
+      workspace?: WorkspaceConfig;
+      locale?: 'en' | 'zh-CN';
+      initialAction?: 'verdict' | 'advisor' | null;
+    } = {},
+  ) => {
+    const workspace = opts.workspace ?? makeWorkspace('ws-a');
+    await act(async () => {
+      useAppStore.setState({
+        locale: opts.locale ?? 'en',
+        activeWorkspaceId: workspace.id,
+        activeWorkspace: workspace,
+        workspaces: [workspace],
+        tasks: [task],
+        handoffTask: vi.fn().mockResolvedValue(true),
+        updateTask: vi.fn().mockResolvedValue(task),
+        pushToast: vi.fn(),
+      });
+      root.render(
+        createElement(TaskDetailDrawer, {
+          task,
+          initialAction: opts.initialAction ?? null,
+          onClose: () => {},
+        }),
+      );
+    });
+  };
+
+  it.each(['en', 'zh-CN'] as const)(
+    'places workflow actions between conclusion and attachments and collapses secondary actions out of Tab order in %s',
+    async (locale) => {
+      const task = makeTask({ status: 'inbox', conclusion: 'Needs Dev implementation' });
+      await renderDrawer(task, { locale });
+
+      const conclusion = byId('task-conclusion-card');
+      const workflow = byId('drawer-workflow-actions');
+      const attachments = byId('drawer-attachments-section');
+      expect(isBefore(conclusion, workflow)).toBe(true);
+      expect(isBefore(workflow, attachments)).toBe(true);
+
+      // Single stage-primary action for inbox: Dispatch to Dev
+      expect(byId('task-dispatch-dev').classList.contains('bg-[var(--accent)]')).toBe(true);
+      expect(query('task-handoff-review')).toBeNull();
+      expect(query('task-record-review-toggle')).toBeNull();
+      expect(query('task-ask-advisor')).toBeNull();
+      expect(query('task-run-verify')).toBeNull();
+
+      // Native disclosure button collapsed by default
+      const toggle = byId<HTMLButtonElement>('drawer-other-workflow-toggle');
+      expect(toggle.tagName).toBe('BUTTON');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.textContent).toContain(translate(locale, 'board.drawer.action.otherWorkflow'));
+      expect(query('drawer-other-workflow-panel')).toBeNull();
+
+      // Expanding reveals remaining actions strictly once (never duplicating primary Dispatch)
+      await click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      const panel = byId('drawer-other-workflow-panel');
+      expect(queryAll('task-dispatch-dev')).toHaveLength(1);
+      expect(panel.querySelector('[data-testid="task-dispatch-dev"]')).toBeNull();
+      expect(queryAll('task-handoff-review')).toHaveLength(1);
+      expect(queryAll('task-record-review-toggle')).toHaveLength(1);
+      expect(queryAll('task-ask-advisor')).toHaveLength(1);
+      expect(queryAll('task-run-verify')).toHaveLength(1);
+    },
+  );
+
+  it('shows inline missing-pane reasons for disabled primary actions on inbox and active stages', async () => {
+    const noDevWorkspace = makeWorkspace('ws-a', ['review', 'advisor']);
+    await renderDrawer(makeTask({ status: 'inbox' }), { workspace: noDevWorkspace, locale: 'zh-CN' });
+    const dispatchBtn = byId<HTMLButtonElement>('task-dispatch-dev');
+    expect(dispatchBtn.disabled).toBe(true);
+    expect(byId('task-dispatch-dev-reason').textContent).toBe(
+      translate('zh-CN', 'board.drawer.action.noDevPane'),
+    );
+
+    const noReviewWorkspace = makeWorkspace('ws-a', ['dev', 'advisor']);
+    await renderDrawer(makeTask({ id: 'task-2', status: 'active' }), { workspace: noReviewWorkspace, locale: 'en' });
+    const reviewBtn = byId<HTMLButtonElement>('task-handoff-review');
+    expect(reviewBtn.disabled).toBe(true);
+    expect(byId('task-handoff-review-reason').textContent).toBe(
+      translate('en', 'board.drawer.action.noReviewPane'),
+    );
+  });
+
+  it('chooses Ask Advisor when review task is escalated with an Advisor pane, else Record Verdict', async () => {
+    // Non-escalated review -> Record Verdict
+    await renderDrawer(makeTask({ id: 'r-1', status: 'review', reviewRound: 1, maxReviewRounds: 2 }));
+    expect(byId('task-record-review-toggle').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(query('task-ask-advisor')).toBeNull();
+
+    // Escalated review with Advisor -> Ask Advisor
+    await renderDrawer(makeTask({ id: 'r-2', status: 'review', reviewRound: 2, maxReviewRounds: 2 }));
+    expect(byId('task-ask-advisor').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(query('task-record-review-toggle')).toBeNull();
+
+    // Escalated review WITHOUT Advisor pane -> falls back to Record Verdict
+    await renderDrawer(
+      makeTask({ id: 'r-3', status: 'review', reviewRound: 2, maxReviewRounds: 2 }),
+      { workspace: makeWorkspace('ws-a', ['dev', 'review']) },
+    );
+    expect(byId('task-record-review-toggle').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(query('task-ask-advisor')).toBeNull();
+  });
+
+  it('opens ready tasks to Changes & Merge, offers Review & Merge on Overview, and checks archived first', async () => {
+    const readyTask = makeTask({ id: 'ready-1', status: 'ready' });
+    await renderDrawer(readyTask);
+    expect(byId('drawer-tab-changes').getAttribute('aria-selected')).toBe('true');
+
+    // Manually switch to Overview -> primary button returns to Changes tab
+    await click(byId('drawer-tab-overview'));
+    const mergeBtn = byId('task-review-and-merge');
+    expect(mergeBtn.classList.contains('bg-[var(--accent)]')).toBe(true);
+    await click(mergeBtn);
+    expect(byId('drawer-tab-changes').getAttribute('aria-selected')).toBe('true');
+
+    // Archived ready task: checked BEFORE stage -> opens Overview with no primary workflow button
+    const archivedReady = makeTask({
+      id: 'archived-ready',
+      status: 'ready',
+      archived: true,
+      conclusion: 'Archived summary',
+      lastVerifyResult: {
+        headSha: 'abc1234',
+        passed: false,
+        startedAt: timestamp,
+        finishedAt: timestamp,
+        steps: [],
+      },
+    });
+    await renderDrawer(archivedReady);
+    expect(byId('drawer-tab-overview').getAttribute('aria-selected')).toBe('true');
+    expect(byId('task-conclusion-card').textContent).toContain('Archived summary');
+    expect(query('task-review-and-merge')).toBeNull();
+    expect(query('task-dispatch-dev')).toBeNull();
+    expect(query('task-run-verify')).toBeNull();
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+
+    // Done task: no primary button, verification result stays visible, workflow buttons collapsed
+    const doneTask = makeTask({
+      id: 'done-1',
+      status: 'done',
+      conclusion: 'Shipped',
+      lastVerifyResult: {
+        headSha: 'abc1234',
+        passed: false,
+        startedAt: timestamp,
+        finishedAt: timestamp,
+        steps: [],
+      },
+    });
+    await renderDrawer(doneTask);
+    expect(query('task-dispatch-dev')).toBeNull();
+    expect(query('task-run-verify')).toBeNull();
+    expect(byId('drawer-verify-result')).toBeTruthy();
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('surfaces Run Verify next to a failed verification result once and never duplicates it in collapsed actions', async () => {
+    const failedVerifyTask = makeTask({
+      id: 'fail-v',
+      status: 'active',
+      lastVerifyResult: {
+        headSha: 'deadbeef',
+        passed: false,
+        startedAt: timestamp,
+        finishedAt: timestamp,
+        steps: [{ commandId: 'test', name: 'pnpm test', command: 'pnpm test', exitCode: 1, passed: false, durationMs: 1200, outputTail: 'FAIL' }],
+      },
+    });
+    await renderDrawer(failedVerifyTask);
+
+    const verifySection = byId('drawer-verify-result');
+    expect(verifySection.querySelector('[data-testid="task-run-verify"]')).not.toBeNull();
+    expect(queryAll('task-run-verify')).toHaveLength(1);
+
+    await click(byId('drawer-other-workflow-toggle'));
+    expect(byId('drawer-other-workflow-panel').querySelector('[data-testid="task-run-verify"]')).toBeNull();
+    expect(queryAll('task-run-verify')).toHaveLength(1);
+  });
+
+  it('keeps inline verdict/advisor drafts intact when collapsing secondary actions, focuses initialAction, and resets disclosure on task switch', async () => {
+    const first = makeTask({ id: 'task-a', status: 'inbox' });
+    await renderDrawer(first);
+    await click(byId('drawer-other-workflow-toggle'));
+    await click(byId('task-record-review-toggle'));
+    const summaryInput = byId<HTMLTextAreaElement>('review-summary-input');
+    expect(document.activeElement).toBe(summaryInput);
+    await fill(summaryInput, 'Draft verdict text');
+
+    // Collapse secondary workflow buttons -> inline verdict form & draft stay mounted and intact
+    await click(byId('drawer-other-workflow-toggle'));
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(byId<HTMLTextAreaElement>('review-summary-input').value).toBe('Draft verdict text');
+
+    // Re-expand then switch task.id -> resets otherWorkflowOpen to collapsed
+    await click(byId('drawer-other-workflow-toggle'));
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('true');
+    const second = makeTask({ id: 'task-b', status: 'review' });
+    await renderDrawer(second, { initialAction: 'advisor' });
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    const advisorField = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Advisor"]');
+    expect(advisorField).not.toBeNull();
+    expect(document.activeElement).toBe(advisorField);
+  });
+});
+
+describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)', () => {
+  it('shows Squad menu & independent Changes/Files buttons only in panes, auto-closes Squad menu, and demotes New Task in settings/patrols', async () => {
+    const wsA = makeWorkspace('ws-a');
+    const wsB = makeWorkspace('ws-b');
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspaceId: wsA.id,
+      activeWorkspace: wsA,
+      workspaces: [wsA, wsB],
+      activeView: 'panes',
+      panes: [makeRuntime(wsA, 'dev', 'working')],
+      tasks: [],
+      handoffs: [],
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(TopBar, {
+          onQuickNewTask: () => {},
+          onOpenCommandPalette: () => {},
+          onOpenMobileNav: () => {},
+        }),
+      );
+    });
+
+    // Panes view: Squad menu + separate Changes & Files buttons + primary accent New Task
+    expect(byId('topbar-changes-toggle').nextElementSibling).toBe(byId('topbar-files-toggle'));
+    expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
+    expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
+    await click(byId('topbar-squad-menu-trigger'));
+    expect(byId('topbar-squad-menu')).toBeTruthy();
+
+    // Leaving panes -> Squad menu closes and companion buttons + Squad menu disappear; Board keeps primary New Task
+    await act(async () => useAppStore.getState().setActiveView('board'));
+    expect(query('topbar-squad-menu')).toBeNull();
+    expect(query('topbar-squad-menu-trigger')).toBeNull();
+    expect(query('topbar-changes-toggle')).toBeNull();
+    expect(query('topbar-files-toggle')).toBeNull();
+    expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
+    expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
+
+    // Settings & Patrols -> New Task demoted to secondary emphasis
+    for (const view of ['settings', 'patrols'] as const) {
+      await act(async () => useAppStore.getState().setActiveView(view));
+      expect(query('topbar-squad-menu-trigger')).toBeNull();
+      expect(query('topbar-changes-toggle')).toBeNull();
+      expect(query('topbar-files-toggle')).toBeNull();
+      expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('secondary');
+      expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(false);
+    }
+
+    // Returning to panes keeps Squad menu closed; opening it then switching workspace auto-closes it
+    await act(async () => useAppStore.getState().setActiveView('panes'));
+    expect(query('topbar-squad-menu')).toBeNull();
+    await click(byId('topbar-squad-menu-trigger'));
+    expect(byId('topbar-squad-menu')).toBeTruthy();
+    await act(async () => {
+      useAppStore.setState({ activeWorkspaceId: wsB.id, activeWorkspace: wsB });
+    });
+    expect(query('topbar-squad-menu')).toBeNull();
+  });
+
+  it('switches workspace via CommandPalette using navigateToWorkspace and enters panes view', async () => {
+    const wsA = makeWorkspace('ws-a');
+    const wsB = makeWorkspace('ws-b');
+    const navigateSpy = vi.fn(async (workspaceId: string | undefined, navigate: () => void) => {
+      useAppStore.setState({
+        activeWorkspaceId: workspaceId ?? wsA.id,
+        activeWorkspace: workspaceId === wsB.id ? wsB : wsA,
+      });
+      navigate();
+    });
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspaceId: wsA.id,
+      activeWorkspace: wsA,
+      workspaces: [wsA, wsB],
+      activeView: 'board',
+      navigateToWorkspace: navigateSpy,
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(CommandPalette, {
+          open: true,
+          onClose: () => {},
+          onNewTask: () => {},
+          onNewPatrol: () => {},
+        }),
+      );
+    });
+
+    const search = container.querySelector<HTMLInputElement>('input[type="text"], input[role="combobox"], input')!;
+    await fill(search, 'Beta');
+    const option = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.includes('Beta'),
+    )!;
+    await click(option);
+    expect(navigateSpy).toHaveBeenCalledTimes(1);
+    expect(navigateSpy.mock.calls[0]?.[0]).toBe(wsB.id);
+    expect(useAppStore.getState().activeWorkspaceId).toBe(wsB.id);
+    expect(useAppStore.getState().activeView).toBe('panes');
+  });
+});
+
+describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)', () => {
+  it('places Blocked -> Waiting -> Ready -> Escalated -> Unseen Done before branch and running ratio, and gates activity toggle on handoffs or open timeline', async () => {
+    const wsA = makeWorkspace('ws-a', ['dev', 'review', 'advisor']);
+    const wsB = makeWorkspace('ws-b', ['dev']);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspaceId: wsA.id,
+      activeWorkspace: wsA,
+      workspaces: [wsA, wsB],
+      activeView: 'panes',
+      panes: [
+        makeRuntime(wsA, 'dev', 'blocked'),
+        makeRuntime(wsA, 'review', 'waiting_input'),
+        makeRuntime(wsA, 'advisor', 'done'),
+      ],
+      unseenCompletedPaneIds: [wsA.panes[2]!.id],
+      tasks: [
+        makeTask({ id: 't-ready', status: 'ready' }),
+        makeTask({ id: 't-esc', status: 'review', reviewRound: 2, maxReviewRounds: 2 }),
+      ],
+      handoffs: [],
+      handoffsTotal: 0,
+    });
+
+    await act(async () => {
+      root.render(createElement(QuickHandoffBar));
+    });
+
+    const orderedIds = [
+      'status-blocked-panes',
+      'status-waiting-panes',
+      'status-ready-merge',
+      'status-escalated-tasks',
+      'status-unseen-done',
+      'status-branch-summary',
+      'status-running-ratio',
+    ] as const;
+    for (let i = 0; i < orderedIds.length - 1; i++) {
+      expect(isBefore(byId(orderedIds[i]!), byId(orderedIds[i + 1]!))).toBe(true);
+    }
+
+    // 0 handoffs & collapsed -> activity toggle hidden
+    expect(query('toggle-handoff-timeline')).toBeNull();
+
+    // Seed handoff -> activity toggle appears and opens timeline
+    await act(async () => {
+      useAppStore.setState({ handoffs: [makeHandoff('ho-1')], handoffsTotal: 1 });
+    });
+    const toggle = byId<HTMLButtonElement>('toggle-handoff-timeline');
+    await click(toggle);
+    expect(byId('handoff-timeline')).toBeTruthy();
+
+    // Count drops to 0 while expanded -> toggle stays visible so user can close it, then hides once closed
+    await act(async () => {
+      useAppStore.setState({ handoffs: [], handoffsTotal: 0 });
+    });
+    expect(byId('toggle-handoff-timeline')).toBeTruthy();
+    await click(byId('toggle-handoff-timeline'));
+    expect(query('handoff-timeline')).toBeNull();
+    expect(query('toggle-handoff-timeline')).toBeNull();
+
+    // Reopen with handoffs then switch workspace -> timeline automatically collapses
+    await act(async () => {
+      useAppStore.setState({ handoffs: [makeHandoff('ho-2')], handoffsTotal: 1 });
+    });
+    await click(byId('toggle-handoff-timeline'));
+    expect(byId('handoff-timeline')).toBeTruthy();
+    await act(async () => {
+      useAppStore.setState({
+        activeWorkspaceId: wsB.id,
+        activeWorkspace: wsB,
+        panes: [makeRuntime(wsB, 'dev', 'idle')],
+        unseenCompletedPaneIds: [],
+        tasks: [],
+        handoffs: [],
+        handoffsTotal: 0,
+      });
+    });
+    expect(query('handoff-timeline')).toBeNull();
+    expect(query('toggle-handoff-timeline')).toBeNull();
+    // Quiet bar preserves locked min-h-7 & branch/running summary
+    expect(byId('panes-status-bar').classList.contains('min-h-7')).toBe(true);
+    expect(byId('status-branch-summary')).toBeTruthy();
+    expect(byId('status-running-ratio')).toBeTruthy();
+  });
+});

@@ -57,6 +57,7 @@ export function QuickHandoffBar() {
   const workspaceId = activeWorkspace?.id ?? null;
 
   useEffect(() => {
+    setTimelineExpanded(false);
     setVisibleCount(HANDOFF_PAGE_SIZE);
     setExpandedErrorIds(new Set());
     setExpandedItemIds(new Set());
@@ -459,54 +460,8 @@ export function QuickHandoffBar() {
             : 'text-[0.6875rem] text-[var(--text-muted)]'
         }`}
       >
-        {/* Left: Branch + Worktree + Live Running Ratio */}
+        {/* Left: Attention Exceptions first (Blocked → Waiting → Ready → Escalated → Unseen Done), then quiet Branch + Running Ratio */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
-          <span
-            className="inline-flex min-w-0 items-center gap-1"
-            title={
-              activeWorkspace.worktreeEnabled
-                ? t('topbar.branchWorktreeTooltip', { branch: activeWorkspace.defaultBranch })
-                : t('topbar.branchTooltip', { branch: activeWorkspace.defaultBranch })
-            }
-          >
-            <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
-            <span className="font-mono-code max-w-[7.5rem] truncate text-[var(--text-secondary)]">
-              {activeWorkspace.defaultBranch}
-            </span>
-            {activeWorkspace.worktreeEnabled && (
-              <span className="hidden text-[0.65625rem] text-[var(--text-muted)] sm:inline">
-                · {t('topbar.worktreeTag')}
-              </span>
-            )}
-          </span>
-
-          <span aria-hidden="true" className="hidden h-3 w-px bg-[var(--border-subtle)] sm:inline" />
-
-          <span className="font-mono-code tabular-nums hidden shrink-0 text-[0.65625rem] text-[var(--text-muted)] sm:inline">
-            {t('settings.workspaces.runningRatio', {
-              running: runningCount,
-              total: panes.length,
-            })}
-          </span>
-
-          {/* Exception-only Attention Badges (folded from MorningBriefingBar) */}
-          {readyTasks.length > 0 && (
-            <button
-              type="button"
-              data-testid="status-ready-merge"
-              onClick={() => {
-                setSelectedTaskId(readyTasks[0]!.id);
-                setActiveView('board');
-              }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
-            >
-              <CheckCircle2 className="h-3 w-3 shrink-0" />
-              <span className="tabular-nums">
-                {t('briefing.readyToMerge', { count: readyTasks.length })}
-              </span>
-            </button>
-          )}
-
           {blockedPanes.length > 0 && nextBlockedPane && (
             <button
               type="button"
@@ -543,6 +498,23 @@ export function QuickHandoffBar() {
             </button>
           )}
 
+          {readyTasks.length > 0 && (
+            <button
+              type="button"
+              data-testid="status-ready-merge"
+              onClick={() => {
+                setSelectedTaskId(readyTasks[0]!.id);
+                setActiveView('board');
+              }}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+            >
+              <CheckCircle2 className="h-3 w-3 shrink-0" />
+              <span className="tabular-nums">
+                {t('briefing.readyToMerge', { count: readyTasks.length })}
+              </span>
+            </button>
+          )}
+
           {escalatedTasks.length > 0 && (
             <button
               type="button"
@@ -574,29 +546,67 @@ export function QuickHandoffBar() {
               </span>
             </button>
           )}
+
+          {hasAttentionAlerts && (
+            <span aria-hidden="true" className="hidden h-3 w-px bg-[var(--border-subtle)] sm:inline" />
+          )}
+
+          <span
+            data-testid="status-branch-summary"
+            className="inline-flex min-w-0 items-center gap-1"
+            title={
+              activeWorkspace.worktreeEnabled
+                ? t('topbar.branchWorktreeTooltip', { branch: activeWorkspace.defaultBranch })
+                : t('topbar.branchTooltip', { branch: activeWorkspace.defaultBranch })
+            }
+          >
+            <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
+            <span className="font-mono-code max-w-[7.5rem] truncate text-[var(--text-secondary)]">
+              {activeWorkspace.defaultBranch}
+            </span>
+            {activeWorkspace.worktreeEnabled && (
+              <span className="hidden text-[0.65625rem] text-[var(--text-muted)] sm:inline">
+                · {t('topbar.worktreeTag')}
+              </span>
+            )}
+          </span>
+
+          <span aria-hidden="true" className="hidden h-3 w-px bg-[var(--border-subtle)] sm:inline" />
+
+          <span
+            data-testid="status-running-ratio"
+            className="font-mono-code tabular-nums hidden shrink-0 text-[0.65625rem] text-[var(--text-muted)] sm:inline"
+          >
+            {t('settings.workspaces.runningRatio', {
+              running: runningCount,
+              total: panes.length,
+            })}
+          </span>
         </div>
 
-        <button
-          ref={toggleRef}
-          type="button"
-          data-testid="toggle-handoff-timeline"
-          aria-expanded={timelineExpanded}
-          onClick={() => setTimelineExpanded((expanded) => !expanded)}
-          title={t('panes.handoff.activityToggleTitle')}
-          className={`focus-ring inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.6875rem] font-medium transition-colors ${
-            timelineExpanded
-              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
-              : isSlimQuietBar
-                ? 'text-[var(--text-faint)] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-secondary)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <Activity className="h-3 w-3 text-[var(--text-muted)]" />
-          <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
-          <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
-            ({totalHandoffCount})
-          </span>
-        </button>
+        {(totalHandoffCount > 0 || timelineExpanded) && (
+          <button
+            ref={toggleRef}
+            type="button"
+            data-testid="toggle-handoff-timeline"
+            aria-expanded={timelineExpanded}
+            onClick={() => setTimelineExpanded((expanded) => !expanded)}
+            title={t('panes.handoff.activityToggleTitle')}
+            className={`focus-ring inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.6875rem] font-medium transition-colors ${
+              timelineExpanded
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                : isSlimQuietBar
+                  ? 'text-[var(--text-faint)] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-secondary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Activity className="h-3 w-3 text-[var(--text-muted)]" />
+            <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
+            <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
+              ({totalHandoffCount})
+            </span>
+          </button>
+        )}
       </div>
     </div>
   );

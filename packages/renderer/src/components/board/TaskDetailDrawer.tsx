@@ -301,7 +301,7 @@ export function TaskDetailDrawer({
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [activeTab, setActiveTab] = useState<DrawerTabId>(() =>
-    scrollToMergeGate || task.status === 'ready' ? 'changes' : 'overview',
+    scrollToMergeGate || (!task.archived && task.status === 'ready') ? 'changes' : 'overview',
   );
   const tabIdPrefix = useId();
   const tabRefs = useRef<Record<DrawerTabId, HTMLButtonElement | null>>({
@@ -361,6 +361,9 @@ export function TaskDetailDrawer({
   const handoffPending = usePendingTaskHandoffs((pending) => pending.has(task.id));
   const dispatching = sendingFromDrawer || handoffPending;
 
+  // Secondary workflow actions disclosure (default collapsed, reset on task switch)
+  const [otherWorkflowOpen, setOtherWorkflowOpen] = useState(false);
+
   // Expanded verification step outputs (failed steps default expanded)
   const [expandedVerifySteps, setExpandedVerifySteps] = useState<Record<string, boolean>>({});
 
@@ -413,10 +416,13 @@ export function TaskDetailDrawer({
 
   // Context-smart tab selection when switching tasks
   useEffect(() => {
-    setActiveTab(scrollToMergeGate || task.status === 'ready' ? 'changes' : 'overview');
+    setActiveTab(
+      scrollToMergeGate || (!task.archived && task.status === 'ready') ? 'changes' : 'overview',
+    );
     setWideOverride(null);
     setMergeSummary(null);
     setNewLabelInput('');
+    setOtherWorkflowOpen(false);
     setExpandedVerifySteps({});
     setReviewFormOpen(false);
     setAdvisorPromptOpen(false);
@@ -851,24 +857,166 @@ export function TaskDetailDrawer({
     })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-  // Determine primary workflow button styling based on status
+  // Check archived / done first, then surface the single stage-appropriate primary action
+  type SecondaryWorkflowActionKey = 'dispatch' | 'review' | 'verdict' | 'advisor' | 'verify';
+  const isTerminalWorkflowState = Boolean(task.archived || task.status === 'done');
   const primaryActionKey: 'dispatch' | 'review' | 'verdict' | 'advisor' | 'merge' | null =
-    task.status === 'inbox'
-      ? 'dispatch'
-      : task.status === 'active'
-        ? 'review'
-        : task.status === 'review'
-          ? escalated
-            ? 'advisor'
-            : 'verdict'
-          : task.status === 'ready'
-            ? 'merge'
-            : null;
+    isTerminalWorkflowState
+      ? null
+      : task.status === 'inbox'
+        ? 'dispatch'
+        : task.status === 'active'
+          ? 'review'
+          : task.status === 'review'
+            ? escalated && advisorPane
+              ? 'advisor'
+              : 'verdict'
+            : task.status === 'ready'
+              ? 'merge'
+              : null;
+
+  const verifyInlineInFailedResult =
+    !isTerminalWorkflowState && task.lastVerifyResult?.passed === false;
+
+  const otherWorkflowKeys: SecondaryWorkflowActionKey[] = (
+    ['dispatch', 'review', 'verdict', 'advisor', 'verify'] as const
+  ).filter((key) => {
+    if (key === primaryActionKey) return false;
+    if (key === 'verify' && verifyInlineInFailedResult) return false;
+    return true;
+  });
 
   const primaryBtnClass =
     'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45';
   const secondaryBtnClass =
     'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
+
+  const renderWorkflowActionButton = (
+    actionKey: SecondaryWorkflowActionKey | 'merge',
+    isPrimary: boolean,
+  ) => {
+    const btnClass = isPrimary ? primaryBtnClass : secondaryBtnClass;
+    switch (actionKey) {
+      case 'merge':
+        return (
+          <button
+            key="merge"
+            type="button"
+            data-testid="task-review-and-merge"
+            onClick={() => setActiveTab('changes')}
+            className={btnClass}
+          >
+            <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('board.drawer.action.reviewAndMerge')}</span>
+          </button>
+        );
+      case 'dispatch':
+        return (
+          <button
+            key="dispatch"
+            type="button"
+            data-testid="task-dispatch-dev"
+            disabled={dispatching || !devPane}
+            title={
+              devPane
+                ? t('board.drawer.action.dispatchDevTitle', { name: devPane.name })
+                : t('board.drawer.action.noDevPane')
+            }
+            onClick={() => void handleDispatchDev()}
+            className={btnClass}
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('board.drawer.action.dispatchDev')}</span>
+          </button>
+        );
+      case 'review':
+        return (
+          <button
+            key="review"
+            type="button"
+            data-testid="task-handoff-review"
+            disabled={dispatching || !reviewPane}
+            title={
+              reviewPanes.length > 0
+                ? t('board.drawer.action.handoffReviewTitle', {
+                    name: reviewPanes.map((p) => p.name).join(', '),
+                  })
+                : t('board.drawer.action.noReviewPane')
+            }
+            onClick={() => void handleHandoffReview()}
+            className={btnClass}
+          >
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="tabular-nums">
+              {t('board.drawer.action.handoffReview', {
+                round: task.reviewRound,
+                max: task.maxReviewRounds,
+              })}
+            </span>
+          </button>
+        );
+      case 'verdict':
+        return (
+          <button
+            key="verdict"
+            type="button"
+            data-testid="task-record-review-toggle"
+            aria-expanded={reviewFormOpen}
+            onClick={() => {
+              setAdvisorPromptOpen(false);
+              setReviewFormOpen((v) => !v);
+            }}
+            className={btnClass}
+          >
+            <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('board.drawer.action.recordVerdict')}</span>
+          </button>
+        );
+      case 'advisor':
+        return (
+          <button
+            key="advisor"
+            type="button"
+            data-testid="task-ask-advisor"
+            aria-expanded={advisorPromptOpen}
+            disabled={dispatching || !advisorPane}
+            title={
+              advisorPane
+                ? t('board.drawer.action.askAdvisorTitle', { name: advisorPane.name })
+                : t('board.drawer.action.noAdvisorPane')
+            }
+            onClick={() => {
+              if (advisorPane) {
+                setReviewFormOpen(false);
+                setAdvisorPromptOpen((v) => !v);
+              }
+            }}
+            className={btnClass}
+          >
+            <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('board.drawer.action.askAdvisor')}</span>
+          </button>
+        );
+      case 'verify':
+        return (
+          <button
+            key="verify"
+            type="button"
+            data-testid="task-run-verify"
+            disabled={verifying}
+            onClick={() => void handleRunVerify()}
+            className={btnClass}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+            <span>
+              {verifying
+                ? t('board.drawer.action.verifying')
+                : t('board.drawer.action.runVerify')}
+            </span>
+          </button>
+        );
+    }
+  };
 
   const conclusionBarClass = escalated
     ? 'border-l-rose-500 bg-rose-500/[0.06]'
@@ -1351,6 +1499,201 @@ export function TaskDetailDrawer({
               </div>
             </section>
 
+            {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
+            <section data-testid="drawer-workflow-actions" className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {primaryActionKey && renderWorkflowActionButton(primaryActionKey, true)}
+
+                {primaryActionKey === 'dispatch' && !devPane && (
+                  <span
+                    data-testid="task-dispatch-dev-reason"
+                    className="text-xs text-[var(--text-muted)]"
+                  >
+                    {t('board.drawer.action.noDevPane')}
+                  </span>
+                )}
+
+                {primaryActionKey === 'review' && !reviewPane && (
+                  <span
+                    data-testid="task-handoff-review-reason"
+                    className="text-xs text-[var(--text-muted)]"
+                  >
+                    {t('board.drawer.action.noReviewPane')}
+                  </span>
+                )}
+
+                {handoffPending && (
+                  <span role="status" className="text-xs text-[var(--text-secondary)]">
+                    {t('board.card.handoffPending')}
+                  </span>
+                )}
+
+                {otherWorkflowKeys.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="drawer-other-workflow-toggle"
+                    aria-expanded={otherWorkflowOpen}
+                    aria-controls="drawer-other-workflow-panel"
+                    onClick={() => setOtherWorkflowOpen((open) => !open)}
+                    className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <ChevronRight
+                      aria-hidden="true"
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                        otherWorkflowOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                    <span>{t('board.drawer.action.otherWorkflow')}</span>
+                  </button>
+                )}
+              </div>
+
+              {otherWorkflowOpen && otherWorkflowKeys.length > 0 && (
+                <div
+                  id="drawer-other-workflow-panel"
+                  data-testid="drawer-other-workflow-panel"
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  {otherWorkflowKeys.map((actionKey) => renderWorkflowActionButton(actionKey, false))}
+                </div>
+              )}
+
+              {/* Inline Ask Advisor Composer (kept outside collapsible button list so drafts persist) */}
+              {advisorPromptOpen && advisorPane && (
+                <div className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3">
+                  <textarea
+                    ref={advisorInput}
+                    aria-label={t('board.drawer.action.askAdvisor')}
+                    rows={2}
+                    value={advisorPrompt}
+                    onChange={(e) => setAdvisorPrompt(e.target.value)}
+                    placeholder={t('board.drawer.advisor.placeholder', {
+                      name: advisorPane.name,
+                    })}
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setAdvisorPrompt(''); setAdvisorPromptOpen(false); }}
+                      className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="confirm-ask-advisor"
+                      disabled={dispatching}
+                      onClick={() => void handleAskAdvisor()}
+                      className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
+                    >
+                      {t('board.drawer.advisor.send')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Record Review Verdict Form (kept outside collapsible button list so drafts persist) */}
+              {reviewFormOpen && (
+                <div
+                  data-testid="record-review-form"
+                  className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
+                >
+                  <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
+                    <select
+                      aria-label={t('board.drawer.verdict.reviewer')}
+                      value={reviewerPaneId}
+                      onChange={(e) => setReviewerPaneId(e.target.value)}
+                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
+                    >
+                      {panes.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {formatPaneWithRole(p, locale)}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      data-testid="review-decision-select"
+                      aria-label={t('board.drawer.verdict.decision')}
+                      value={reviewDecision}
+                      onChange={(e) =>
+                        setReviewDecision(
+                          e.target.value as 'approved' | 'changes_requested' | 'escalated',
+                        )
+                      }
+                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
+                    >
+                      <option value="approved">{t('board.verdict.decision.approved')}</option>
+                      <option value="changes_requested">
+                        {t('board.verdict.decision.changes_requested')}
+                      </option>
+                      <option value="escalated">{t('board.verdict.option.escalated')}</option>
+                    </select>
+                  </div>
+                  {panes.length === 0 && (
+                    <p className="text-xs text-[var(--text-secondary)]">{t('board.drawer.verdict.noPanes')}</p>
+                  )}
+                  <textarea
+                    ref={reviewInput}
+                    aria-label={t('board.drawer.verdict.summary')}
+                    rows={3}
+                    data-testid="review-summary-input"
+                    value={reviewSummary}
+                    onChange={(e) => setReviewSummary(e.target.value)}
+                    placeholder={t('board.drawer.verdict.placeholder')}
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
+                  />
+                  {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
+                    <p
+                      data-testid="review-routing-hint"
+                      className={`text-[0.6875rem] leading-snug ${
+                        reviewRouting.willHitReviewCap
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {reviewRouting.hintText}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      data-testid="pull-review-from-pane"
+                      disabled={!reviewerPaneId || pullingFromPane}
+                      onClick={() => void handlePullReviewFromPane()}
+                      title={t('board.drawer.verdict.pullTitle')}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Terminal className="h-3 w-3 text-[var(--text-muted)]" />
+                      <span>
+                        {pullingFromPane
+                          ? t('board.drawer.verdict.pulling')
+                          : t('board.drawer.verdict.pullFromPane')}
+                      </span>
+                    </button>
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => { setReviewSummary(''); setReviewFormOpen(false); }}
+                        className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="submit-review-verdict"
+                        disabled={!reviewerPaneId || !reviewSummary.trim() || dispatching}
+                        onClick={() => void handleSubmitReview()}
+                        className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
+                      >
+                        {t('board.drawer.action.recordVerdict')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+
             {/* Native Local Attachments */}
             <section
               data-testid="drawer-attachments-section"
@@ -1518,258 +1861,6 @@ export function TaskDetailDrawer({
               </dd>
             </dl>
 
-            {/* Streamlined Context-Aware Action Bar (Primary stage action first, secondary actions grouped) */}
-            <section className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {primaryActionKey === 'merge' && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('changes')}
-                    className={primaryBtnClass}
-                  >
-                    <GitMerge className="h-3.5 w-3.5" />
-                    <span>{t('board.drawer.action.reviewAndMerge')}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  data-testid="task-dispatch-dev"
-                  disabled={dispatching || !devPane}
-                  title={
-                    devPane
-                      ? t('board.drawer.action.dispatchDevTitle', { name: devPane.name })
-                      : t('board.drawer.action.noDevPane')
-                  }
-                  onClick={() => void handleDispatchDev()}
-                  className={`${
-                    primaryActionKey === 'dispatch' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
-                  }`}
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>{t('board.drawer.action.dispatchDev')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="task-handoff-review"
-                  disabled={dispatching || !reviewPane}
-                  title={
-                    reviewPanes.length > 0
-                      ? t('board.drawer.action.handoffReviewTitle', {
-                          name: reviewPanes.map((p) => p.name).join(', '),
-                        })
-                      : t('board.drawer.action.noReviewPane')
-                  }
-                  onClick={() => void handleHandoffReview()}
-                  className={`${
-                    primaryActionKey === 'review' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
-                  }`}
-                >
-                  <ArrowRight className="h-3.5 w-3.5" />
-                  <span className="tabular-nums">
-                    {t('board.drawer.action.handoffReview', {
-                      round: task.reviewRound,
-                      max: task.maxReviewRounds,
-                    })}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="task-record-review-toggle"
-                  aria-expanded={reviewFormOpen}
-                  onClick={() => {
-                    setAdvisorPromptOpen(false);
-                    setReviewFormOpen((v) => !v);
-                  }}
-                  className={`${
-                    primaryActionKey === 'verdict' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
-                  }`}
-                >
-                  <ClipboardCheck className="h-3.5 w-3.5" />
-                  <span>{t('board.drawer.action.recordVerdict')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="task-ask-advisor"
-                  aria-expanded={advisorPromptOpen}
-                  disabled={dispatching || !advisorPane}
-                  title={
-                    advisorPane
-                      ? t('board.drawer.action.askAdvisorTitle', { name: advisorPane.name })
-                      : t('board.drawer.action.noAdvisorPane')
-                  }
-                  onClick={() => {
-                    if (advisorPane) {
-                      setReviewFormOpen(false);
-                      setAdvisorPromptOpen((v) => !v);
-                    }
-                  }}
-                  className={`${
-                    primaryActionKey === 'advisor' ? `order-first ${primaryBtnClass}` : secondaryBtnClass
-                  }`}
-                >
-                  <Compass className="h-3.5 w-3.5" />
-                  <span>{t('board.drawer.action.askAdvisor')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="task-run-verify"
-                  disabled={verifying}
-                  onClick={() => void handleRunVerify()}
-                  className={secondaryBtnClass}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                  <span>
-                    {verifying
-                      ? t('board.drawer.action.verifying')
-                      : t('board.drawer.action.runVerify')}
-                  </span>
-                </button>
-                {handoffPending && (
-                  <span role="status" className="text-xs text-[var(--text-secondary)]">{t('board.card.handoffPending')}</span>
-                )}
-              </div>
-
-              {/* Inline Ask Advisor Composer */}
-              {advisorPromptOpen && advisorPane && (
-                <div className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3">
-                  <textarea
-                    ref={advisorInput}
-                    aria-label={t('board.drawer.action.askAdvisor')}
-                    rows={2}
-                    value={advisorPrompt}
-                    onChange={(e) => setAdvisorPrompt(e.target.value)}
-                    placeholder={t('board.drawer.advisor.placeholder', {
-                      name: advisorPane.name,
-                    })}
-                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => { setAdvisorPrompt(''); setAdvisorPromptOpen(false); }}
-                      className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      {t('common.cancel')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="confirm-ask-advisor"
-                      disabled={dispatching}
-                      onClick={() => void handleAskAdvisor()}
-                      className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
-                    >
-                      {t('board.drawer.advisor.send')}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Inline Record Review Verdict Form */}
-              {reviewFormOpen && (
-                <div
-                  data-testid="record-review-form"
-                  className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
-                >
-                  <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
-                    <select
-                      aria-label={t('board.drawer.verdict.reviewer')}
-                      value={reviewerPaneId}
-                      onChange={(e) => setReviewerPaneId(e.target.value)}
-                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
-                    >
-                      {panes.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {formatPaneWithRole(p, locale)}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      data-testid="review-decision-select"
-                      aria-label={t('board.drawer.verdict.decision')}
-                      value={reviewDecision}
-                      onChange={(e) =>
-                        setReviewDecision(
-                          e.target.value as 'approved' | 'changes_requested' | 'escalated',
-                        )
-                      }
-                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
-                    >
-                      <option value="approved">{t('board.verdict.decision.approved')}</option>
-                      <option value="changes_requested">
-                        {t('board.verdict.decision.changes_requested')}
-                      </option>
-                      <option value="escalated">{t('board.verdict.option.escalated')}</option>
-                    </select>
-                  </div>
-                  {panes.length === 0 && (
-                    <p className="text-xs text-[var(--text-secondary)]">{t('board.drawer.verdict.noPanes')}</p>
-                  )}
-                  <textarea
-                    ref={reviewInput}
-                    aria-label={t('board.drawer.verdict.summary')}
-                    rows={3}
-                    data-testid="review-summary-input"
-                    value={reviewSummary}
-                    onChange={(e) => setReviewSummary(e.target.value)}
-                    placeholder={t('board.drawer.verdict.placeholder')}
-                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
-                  />
-                  {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
-                    <p
-                      data-testid="review-routing-hint"
-                      className={`text-[0.6875rem] leading-snug ${
-                        reviewRouting.willHitReviewCap
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {reviewRouting.hintText}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      data-testid="pull-review-from-pane"
-                      disabled={!reviewerPaneId || pullingFromPane}
-                      onClick={() => void handlePullReviewFromPane()}
-                      title={t('board.drawer.verdict.pullTitle')}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      <Terminal className="h-3 w-3 text-[var(--text-muted)]" />
-                      <span>
-                        {pullingFromPane
-                          ? t('board.drawer.verdict.pulling')
-                          : t('board.drawer.verdict.pullFromPane')}
-                      </span>
-                    </button>
-                    <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => { setReviewSummary(''); setReviewFormOpen(false); }}
-                        className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        {t('common.cancel')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="submit-review-verdict"
-                        disabled={!reviewerPaneId || !reviewSummary.trim() || dispatching}
-                        onClick={() => void handleSubmitReview()}
-                        className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
-                      >
-                        {t('board.drawer.action.recordVerdict')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </section>
-
             {/* Reviewer Verdicts — Flat Hairline Section */}
             {task.reviewVerdicts && task.reviewVerdicts.length > 0 && (
               <section
@@ -1838,8 +1929,11 @@ export function TaskDetailDrawer({
 
             {/* Latest Verification Results — Flat Hairline Section with Collapsible Steps */}
             {task.lastVerifyResult && (
-              <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
-                <div className="flex items-center justify-between gap-2">
+              <section
+                data-testid="drawer-verify-result"
+                className="space-y-2 border-t border-[var(--border-subtle)] pt-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
                     {task.lastVerifyResult.passed ? (
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
@@ -1855,9 +1949,12 @@ export function TaskDetailDrawer({
                       @{shortSha(task.lastVerifyResult.headSha)}
                     </code>
                   </div>
-                  <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                    {formatRelativeTime(task.lastVerifyResult.finishedAt, locale)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {verifyInlineInFailedResult && renderWorkflowActionButton('verify', false)}
+                    <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
+                      {formatRelativeTime(task.lastVerifyResult.finishedAt, locale)}
+                    </span>
+                  </div>
                 </div>
 
                 {task.lastVerifyResult.steps.length > 0 && (

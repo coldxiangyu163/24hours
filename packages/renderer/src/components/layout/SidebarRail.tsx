@@ -465,7 +465,6 @@ export function SidebarRail({
   const paneStatusSince = useAppStore((s) => s.paneStatusSince);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
@@ -1282,7 +1281,7 @@ export function SidebarRail({
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/55 hover:text-[var(--text-primary)]';
               const handleSelectWorkspace = () => {
                 if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
-                  if (activeView === 'settings' || activeView === 'patrols') {
+                  if (activeView !== 'panes') {
                     closeDrawer();
                     requestSettingsNavigation(() => {
                       setActiveView('panes');
@@ -1301,7 +1300,7 @@ export function SidebarRail({
                 if (!effectiveCollapsed) {
                   pendingExpandWorkspaceRef.current = ws.id;
                 }
-                void selectWorkspace(ws.id);
+                void navigateToWorkspace(ws.id, () => setActiveView('panes'));
               };
 
               return (

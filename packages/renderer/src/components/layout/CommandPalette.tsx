@@ -315,7 +315,7 @@ export function CommandPalette({
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
-  const selectWorkspace = useAppStore((s) => s.selectWorkspace);
+  const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
@@ -740,7 +740,7 @@ export function CommandPalette({
         shortcut: idx < 9 ? `Alt+${idx + 1}` : undefined,
         icon: FolderGit2,
         statusDotClass: isCurrent ? 'bg-[var(--accent)]' : undefined,
-        run: () => void selectWorkspace(ws.id),
+        run: () => void navigateToWorkspace(ws.id, () => setActiveView('panes')),
       });
     });
 
@@ -791,7 +791,7 @@ export function CommandPalette({
     setSelectedTaskId,
     openSettingsTab,
     requestSettingsNavigation,
-    selectWorkspace,
+    navigateToWorkspace,
     refreshActiveWorkspace,
     jumpToPane,
     jumpToWorkspacePane,

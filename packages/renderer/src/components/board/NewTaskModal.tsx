@@ -104,11 +104,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     setBatchRows(null);
   }, [openingWorkspaceId]);
 
+  const targetWorkspaceUnavailable = Boolean(
+    open && !batchRows && selectedWorkspaceId && !selectedWorkspace,
+  );
+
   useEffect(() => {
     if (!open || !openingWorkspaceId) return;
     setError(null);
     setDragOver(false);
   }, [open, openingWorkspaceId]);
+
+  useLayoutEffect(() => {
+    if (targetWorkspaceUnavailable) {
+      setMoreOptionsOpen(true);
+    }
+  }, [targetWorkspaceUnavailable]);
 
   if (!open || !activeWorkspace) return null;
 
@@ -175,6 +185,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       : t('board.newTaskModal.saveToInbox');
 
   const overrideParts = [
+    title.trim() || undefined,
+    priority !== 'medium' ? getPriorityLabel(priority, locale) : undefined,
     labelsInput.trim() || undefined,
     branchName.trim() || undefined,
     selectedWorkspaceId && selectedWorkspaceId !== openingWorkspaceId
@@ -465,28 +477,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               )}
             </div>
 
-            <div className="border-b border-[var(--border-subtle)] pb-3">
-              <label htmlFor="new-task-title" className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                <span>{t('board.newTaskModal.titleAria')}</span>
-                <span className="font-normal text-[var(--text-muted)]">({t('board.newTaskModal.titleOptionalTag')})</span>
-              </label>
-              <input
-                ref={titleInput}
-                id="new-task-title"
-                type="text"
-                data-testid="task-title-input"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                onPaste={handleTitlePaste}
-                placeholder={t('board.newTaskModal.titlePlaceholder')}
-                aria-describedby="new-task-title-hint"
-                className="focus-ring mt-1 block h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition placeholder:font-normal placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
-              />
-              <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
-                {t('board.newTaskModal.titleHint')}
-              </p>
-            </div>
-
             {/* Native Local File / Clipboard Image Attachments */}
             <NativeAttachmentStrip
               attachments={attachments}
@@ -498,22 +488,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               showEmptyPicker
               testIdPrefix="new-task-attachments"
             />
-
-            {/* Priority selector */}
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                data-testid="task-priority-select"
-                aria-label={t('board.field.priority')}
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="focus-ring h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)]"
-              >
-                <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
-                <option value="high">{getPriorityLabel('high', locale)}</option>
-                <option value="medium">{getPriorityLabel('medium', locale)}</option>
-                <option value="low">{getPriorityLabel('low', locale)}</option>
-              </select>
-            </div>
 
             {/* Secondary overrides & routing (default-collapsed L1 disclosure) */}
             <div className="border-t border-[var(--border-subtle)] pt-3">
@@ -542,7 +516,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                     </span>
                   )}
                 </span>
-                <span className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]">
+                <span
+                  data-testid="new-task-more-options-summary"
+                  className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]"
+                >
                   {overrideCount > 0
                     ? overrideParts.join(' · ')
                     : t('board.newTaskModal.moreOptionsHint')}
@@ -551,7 +528,42 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
 
               {moreOptionsOpen && (
                 <div id="new-task-more-options-panel" className="mt-3 space-y-3">
+                  <div>
+                    <label htmlFor="new-task-title" className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                      <span>{t('board.newTaskModal.titleAria')}</span>
+                      <span className="font-normal text-[var(--text-muted)]">({t('board.newTaskModal.titleOptionalTag')})</span>
+                    </label>
+                    <input
+                      ref={titleInput}
+                      id="new-task-title"
+                      type="text"
+                      data-testid="task-title-input"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      onPaste={handleTitlePaste}
+                      placeholder={t('board.newTaskModal.titlePlaceholder')}
+                      aria-describedby="new-task-title-hint"
+                      className="focus-ring mt-1 block h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition placeholder:font-normal placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
+                    />
+                    <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
+                      {t('board.newTaskModal.titleHint')}
+                    </p>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      data-testid="task-priority-select"
+                      aria-label={t('board.field.priority')}
+                      value={priority}
+                      onChange={(e) => setPriority(e.target.value as TaskPriority)}
+                      className="focus-ring h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)]"
+                    >
+                      <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
+                      <option value="high">{getPriorityLabel('high', locale)}</option>
+                      <option value="medium">{getPriorityLabel('medium', locale)}</option>
+                      <option value="low">{getPriorityLabel('low', locale)}</option>
+                    </select>
+
                     <div className="relative flex items-center">
                       <Tag
                         aria-hidden="true"

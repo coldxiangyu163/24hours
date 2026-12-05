@@ -396,7 +396,7 @@ describe('task actions', () => {
     if (origin === 'drawer') await press(trigger, 'Escape');
     await click('topbar-new-task');
     expect(query('new-task-modal')).not.toBeNull();
-    await press(byId('task-title-input'), 'Escape');
+    await press(byId('task-desc-input'), 'Escape');
 
     await openActions(origin);
     await click('task-delete-button');

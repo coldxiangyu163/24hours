@@ -125,7 +125,7 @@ export const BOARD_EN = {
   'board.newTaskModal.titleAria': 'Task title',
   'board.newTaskModal.descPlaceholder':
     'Write the task prompt, context, reproduction steps, or acceptance criteria...',
-  'board.newTaskModal.descHint': 'Prompt first — focus starts here.',
+  'board.newTaskModal.descHint': 'The first line becomes the title unless you enter one.',
   'board.newTaskModal.descAria': 'Prompt / Description',
   'board.newTaskModal.targetWorkspace': 'Target workspace',
   'board.newTaskModal.targetUnavailable': 'Workspace no longer available',
@@ -139,7 +139,7 @@ export const BOARD_EN = {
   'board.newTaskModal.branchPlaceholder': 'Branch (auto)',
   'board.newTaskModal.branchAria': 'Branch name',
   'board.newTaskModal.moreOptions': 'More options',
-  'board.newTaskModal.moreOptionsHint': 'Labels, branch, workspace, routing',
+  'board.newTaskModal.moreOptionsHint': 'Title, priority, labels, branch, workspace and routing',
   'board.newTaskModal.dispatchTo': 'Dispatch to {name}',
   'board.newTaskModal.dispatchLabel': 'Dispatch Routing',
   'board.newTaskModal.dispatchNone': 'Queue only',
@@ -294,6 +294,7 @@ export const BOARD_EN = {
   'board.drawer.action.noAdvisorPane': 'No Advisor pane in this squad',
   'board.drawer.action.runVerify': 'Run Verify',
   'board.drawer.action.verifying': 'Verifying...',
+  'board.drawer.action.otherWorkflow': 'Other workflow actions',
   'board.drawer.advisor.placeholder':
     'Question for {name} (leave blank for automatic check-in)...',
   'board.drawer.advisor.send': 'Send to Advisor',
