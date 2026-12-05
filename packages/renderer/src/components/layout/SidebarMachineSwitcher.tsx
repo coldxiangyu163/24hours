@@ -20,6 +20,8 @@ import {
   getMachineStatusDotClass,
   getMachineStatusLabel,
   hasDesktopMachinesBridge,
+  isRemoteEnvOverrideSession,
+  resolveEffectiveActiveMachine,
   resolveEffectiveMachineStatus,
 } from '../../utils/machines';
 import type { MachineKind, MachineProfile } from '../../vite-env';
@@ -56,6 +58,7 @@ export function SidebarMachineSwitcher({
   const health = useAppStore((s) => s.health);
   const wsStatus = useAppStore((s) => s.wsStatus);
   const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const daemonInfo = useAppStore((s) => s.daemonInfo);
   const selectMachine = useAppStore((s) => s.selectMachine);
   const reconnectMachine = useAppStore((s) => s.reconnectMachine);
   const openAddMachineModal = useAppStore((s) => s.openAddMachineModal);
@@ -69,14 +72,23 @@ export function SidebarMachineSwitcher({
   const menuId = useId();
 
   const isDesktop = hasDesktopMachinesBridge();
-  const visibleMachines: MachineProfile[] = isDesktop
+  const baseMachines: MachineProfile[] = isDesktop
     ? machines.length > 0
       ? machines
       : [DEFAULT_LOCAL_MACHINE]
     : [DEFAULT_LOCAL_MACHINE];
 
-  const activeMachine =
-    visibleMachines.find((m) => m.id === activeMachineId) ?? visibleMachines[0]!;
+  const remoteEnvOverride = isRemoteEnvOverrideSession(activeMachineId, daemonInfo, isDesktop);
+  const activeMachine = resolveEffectiveActiveMachine({
+    machines: baseMachines,
+    activeMachineId,
+    daemonInfo,
+    daemonUrl,
+    isDesktop,
+  });
+  const visibleMachines: MachineProfile[] = remoteEnvOverride
+    ? baseMachines.map((m) => (m.id === LOCAL_MACHINE_ID ? activeMachine : m))
+    : baseMachines;
 
   const { status: effectiveStatus, reconnectAttempt } = resolveEffectiveMachineStatus({
     isDesktop,
@@ -268,7 +280,7 @@ export function SidebarMachineSwitcher({
               data-testid="sidebar-machine-status-dot"
               data-status={effectiveStatus}
               aria-hidden="true"
-              className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-[var(--bg-sidebar)] ${dotClass}`}
+              className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-[var(--bg-rail)] ${dotClass}`}
             />
           </>
         ) : (
@@ -343,18 +355,20 @@ export function SidebarMachineSwitcher({
                   <RefreshCw className="size-3 shrink-0" aria-hidden="true" />
                   <span className="truncate">{t('machines.retryConnection')}</span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  data-testid="machine-switcher-fallback-local"
-                  disabled={machineSwitching}
-                  onClick={handleSwitchLocal}
-                  className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-7 md:text-[0.6875rem]"
-                >
-                  <Monitor className="size-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{t('machines.switchToLocal')}</span>
-                </button>
+                {!remoteEnvOverride && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    data-testid="machine-switcher-fallback-local"
+                    disabled={machineSwitching}
+                    onClick={handleSwitchLocal}
+                    className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-7 md:text-[0.6875rem]"
+                  >
+                    <Monitor className="size-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t('machines.switchToLocal')}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

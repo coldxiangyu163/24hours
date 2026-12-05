@@ -2,6 +2,7 @@ import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, type DaemonHealth } from '@24
 import type { WsConnectionStatus } from '../api/ws';
 import type { TranslationKey, TranslationParams } from '../i18n';
 import type {
+  DaemonBridgeInfo,
   MachineConnectionStatus,
   MachineErrorCode,
   MachineProfile,
@@ -102,6 +103,50 @@ export function deriveHttpDisplayName(url: string): string {
   } catch {
     return url;
   }
+}
+
+export function extractHttpOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function isRemoteEnvOverrideSession(
+  activeMachineId: string,
+  daemonInfo: DaemonBridgeInfo | null,
+  isDesktop: boolean,
+): boolean {
+  return isDesktop && activeMachineId === LOCAL_MACHINE_ID && daemonInfo?.mode === 'remote';
+}
+
+export function resolveEffectiveActiveMachine(params: {
+  machines: readonly MachineProfile[];
+  activeMachineId: string;
+  daemonInfo: DaemonBridgeInfo | null;
+  daemonUrl: string;
+  isDesktop: boolean;
+}): MachineProfile {
+  const { machines, activeMachineId, daemonInfo, daemonUrl, isDesktop } = params;
+  if (isRemoteEnvOverrideSession(activeMachineId, daemonInfo, isDesktop)) {
+    const remoteUrl = (daemonInfo?.daemonUrl || daemonInfo?.url || daemonUrl || '')
+      .trim()
+      .replace(/\/+$/, '');
+    return {
+      id: LOCAL_MACHINE_ID,
+      kind: 'http',
+      name: remoteUrl ? deriveHttpDisplayName(remoteUrl) : 'Remote',
+      url: remoteUrl,
+      ...(daemonInfo?.authToken ? { authToken: daemonInfo.authToken } : {}),
+    };
+  }
+  return machines.find((m) => m.id === activeMachineId) ?? machines[0] ?? DEFAULT_LOCAL_MACHINE;
 }
 
 export function formatSshCandidateSubtitle(candidate: SshConfigHostCandidate): string {

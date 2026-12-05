@@ -26,6 +26,8 @@ import {
   getMachineStatusLabel,
   getMachineTargetSummary,
   hasDesktopMachinesBridge,
+  isRemoteEnvOverrideSession,
+  resolveEffectiveActiveMachine,
   resolveEffectiveMachineStatus,
 } from '../../utils/machines';
 import type { MachineKind, MachineProfile } from '../../vite-env';
@@ -217,6 +219,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
 function DesktopMachinesSection() {
   const { t } = useI18n();
   const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const daemonInfo = useAppStore((s) => s.daemonInfo);
   const health = useAppStore((s) => s.health);
   const wsStatus = useAppStore((s) => s.wsStatus);
   const machines = useAppStore((s) => s.machines);
@@ -234,8 +237,14 @@ function DesktopMachinesSection() {
   const baseCopy = useCopyFeedback(2000);
 
   const machineList = machines.length > 0 ? machines : [DEFAULT_LOCAL_MACHINE];
-  const activeMachine =
-    machineList.find((m) => m.id === activeMachineId) ?? machineList[0]!;
+  const remoteEnvOverride = isRemoteEnvOverrideSession(activeMachineId, daemonInfo, true);
+  const activeMachine = resolveEffectiveActiveMachine({
+    machines: machineList,
+    activeMachineId,
+    daemonInfo,
+    daemonUrl,
+    isDesktop: true,
+  });
   const activeDisplayName = getMachineDisplayName(activeMachine, t, true);
 
   const { status: effectiveStatus, reconnectAttempt } = resolveEffectiveMachineStatus({
@@ -250,7 +259,11 @@ function DesktopMachinesSection() {
   const statusLabel = getMachineStatusLabel(effectiveStatus, reconnectAttempt, t);
   const dotClass = getMachineStatusDotClass(effectiveStatus);
   const apiEndpointUrl = daemonUrl || machineRuntime.resolvedUrl || '';
-  const isLocalLoopback = activeMachine.kind === 'local' && Boolean(apiEndpointUrl) && isLoopbackUrl(apiEndpointUrl);
+  const isLocalLoopback =
+    activeMachine.kind === 'local' &&
+    daemonInfo?.mode !== 'remote' &&
+    Boolean(apiEndpointUrl) &&
+    isLoopbackUrl(apiEndpointUrl);
 
   const hasRuntimeError =
     effectiveStatus === 'error' &&
@@ -382,7 +395,7 @@ function DesktopMachinesSection() {
                   )}
                   <span>{t('machines.reconnectNow')}</span>
                 </button>
-                {activeMachine.kind !== 'local' && (
+                {activeMachine.kind !== 'local' && !remoteEnvOverride && (
                   <button
                     type="button"
                     data-testid="machine-switch-local-button"
@@ -469,9 +482,11 @@ function DesktopMachinesSection() {
           className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
         >
           {machineList.map((machine) => {
+            const displayMachine =
+              remoteEnvOverride && machine.id === LOCAL_MACHINE_ID ? activeMachine : machine;
             const isActive = machine.id === activeMachine.id;
-            const name = getMachineDisplayName(machine, t, true);
-            const isLocal = machine.kind === 'local';
+            const name = getMachineDisplayName(displayMachine, t, true);
+            const isLocalSlot = machine.id === LOCAL_MACHINE_ID || machine.kind === 'local';
             return (
               <div
                 key={machine.id}
@@ -480,7 +495,7 @@ function DesktopMachinesSection() {
               >
                 <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2.5">
                   <MachineKindIcon
-                    kind={machine.kind}
+                    kind={displayMachine.kind}
                     className={`size-4 shrink-0 ${
                       isActive ? 'text-[var(--accent-fg)]' : 'text-[var(--text-muted)]'
                     }`}
@@ -490,9 +505,9 @@ function DesktopMachinesSection() {
                       <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                         {name}
                       </span>
-                      {!isLocal && (
+                      {displayMachine.kind !== 'local' && (
                         <span className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-                          {t(`machines.kind.${machine.kind}`)}
+                          {t(`machines.kind.${displayMachine.kind}`)}
                         </span>
                       )}
                       {isActive && (
@@ -503,7 +518,7 @@ function DesktopMachinesSection() {
                       )}
                     </div>
                     <div className="font-mono-code mt-0.5 truncate text-[0.6875rem] text-[var(--text-faint)]">
-                      {getMachineTargetSummary(machine, t)}
+                      {getMachineTargetSummary(displayMachine, t)}
                     </div>
                   </div>
                 </div>
@@ -521,7 +536,7 @@ function DesktopMachinesSection() {
                     </button>
                   )}
 
-                  {!isLocal && (
+                  {!isLocalSlot && (
                     <>
                       <button
                         type="button"

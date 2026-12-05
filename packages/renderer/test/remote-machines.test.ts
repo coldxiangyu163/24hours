@@ -8,7 +8,12 @@ import { wsClient } from '../src/api/ws';
 import { AddMachineModal } from '../src/components/layout/AddMachineModal';
 import { SidebarRail } from '../src/components/layout/SidebarRail';
 import { DaemonConnectionSection } from '../src/components/settings/DaemonConnectionSection';
-import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
+import {
+  resetWorkspaceSync,
+  resolveInitialAuthToken,
+  resolveInitialDaemonUrl,
+  useAppStore,
+} from '../src/store/appStore';
 import { DEFAULT_LOCAL_MACHINE, LOCAL_MACHINE_ID } from '../src/utils/machines';
 import type {
   MachineProfile,
@@ -870,5 +875,448 @@ describe('DaemonConnectionSection: Desktop machine management vs Web browser fal
     expect(host.querySelector('[data-testid="add-machine-button"]')).toBeNull();
     expect(byTestId('daemon-url-input')).toBeTruthy();
     expect(byTestId('daemon-connect-button')).toBeTruthy();
+  });
+});
+
+describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races, non-connected gating, retry edges, and remote env session', () => {
+  it('clears prefilled authToken when editing an HTTP machine to a different origin unless explicitly entered', async () => {
+    const { bridge } = createMockDesktopBridge();
+    window.twentyFourHours = bridge;
+
+    const existingHttp: MachineProfile = {
+      id: 'mach-http-auth',
+      name: 'Alpha HTTP',
+      kind: 'http',
+      url: 'https://alpha.example.com:24042',
+      authToken: 'secret-alpha-token',
+    };
+
+    await act(async () => {
+      useAppStore.setState({
+        machines: [DEFAULT_LOCAL_MACHINE, existingHttp],
+        addMachineModalOpen: true,
+        editingMachine: existingHttp,
+      });
+      root.render(createElement(AddMachineModal));
+    });
+
+    const tokenInput = byTestId<HTMLInputElement>('machine-token-input');
+    expect(tokenInput.value).toBe('secret-alpha-token');
+
+    // Switching URL to a different origin clears the prefilled token immediately
+    await setInputValue(byTestId<HTMLInputElement>('http-url-input'), 'https://beta.example.com:24042');
+    expect(byTestId<HTMLInputElement>('machine-token-input').value).toBe('');
+
+    await act(async () => byTestId('save-machine-submit').click());
+    expect(bridge.saveMachine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'mach-http-auth',
+        kind: 'http',
+        url: 'https://beta.example.com:24042',
+      }),
+    );
+    const savedCall = vi.mocked(bridge.saveMachine!).mock.calls[0]?.[0];
+    expect(savedCall).not.toHaveProperty('authToken');
+
+    // Reopen and enter a new explicit token for the new origin -> sends ONLY the new token
+    await act(async () => {
+      useAppStore.setState({ addMachineModalOpen: true, editingMachine: existingHttp });
+      root.render(createElement(AddMachineModal));
+    });
+    await setInputValue(byTestId<HTMLInputElement>('http-url-input'), 'https://gamma.example.com:24042');
+    await setInputValue(byTestId<HTMLInputElement>('machine-token-input'), 'secret-gamma-token');
+    await act(async () => byTestId('save-machine-submit').click());
+    expect(bridge.saveMachine).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'mach-http-auth',
+        url: 'https://gamma.example.com:24042',
+        authToken: 'secret-gamma-token',
+      }),
+    );
+  });
+
+  it('recovers when SSH port changes mid-initial-fetch, discards stale old-port adapter responses, blocks slow syncMachines clobber, and preserves concurrent switch during inactive removeMachine', async () => {
+    let resolveInitialWorkspaces!: (res: { workspaces: WorkspaceConfig[]; summaries: Record<string, never> }) => void;
+    let resolveOldAdapters!: (res: { adapters: Array<{ id: 'shell'; name: string; command: string; detected: boolean }>; templates: [] }) => void;
+
+    vi.mocked(apiClient.listWorkspaces)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInitialWorkspaces = resolve;
+          }),
+      )
+      .mockResolvedValue({ workspaces: [REMOTE_WS], summaries: {} });
+
+    vi.mocked(apiClient.getAdapters)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOldAdapters = resolve;
+          }),
+      )
+      .mockResolvedValue({
+        adapters: [{ id: 'codex', name: 'Codex (New Port)', command: 'codex', detected: true }],
+        templates: [],
+      });
+
+    const { bridge } = createMockDesktopBridge();
+    window.twentyFourHours = bridge;
+
+    // 1. Start selectMachine -> IPC completes on port 54321, initial workspaces/adapters still in flight
+    const switchPromise = useAppStore.getState().selectMachine(SSH_MACHINE.id);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:54321');
+
+    // 2. While initial fetches are STILL awaiting, SSH reconnects onto new ephemeral port 63333
+    useAppStore.getState().handleMachineStateChange({
+      activeMachineId: SSH_MACHINE.id,
+      runtime: {
+        machineId: SSH_MACHINE.id,
+        status: 'connected',
+        resolvedUrl: 'http://127.0.0.1:63333',
+        reconnectAttempt: 0,
+      },
+      daemonInfo: {
+        mode: 'remote',
+        embedded: false,
+        url: 'http://127.0.0.1:63333',
+        daemonUrl: 'http://127.0.0.1:63333',
+        authToken: 'tok-ssh-isolated',
+        connected: true,
+      },
+    });
+
+    // Must immediately rebind to new port instead of being blocked by pendingMachineSwitchTargetId
+    expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:63333');
+    expect(apiClient.setConfig).toHaveBeenLastCalledWith('http://127.0.0.1:63333', 'tok-ssh-isolated');
+    expect(wsClient.connect).toHaveBeenLastCalledWith('http://127.0.0.1:63333', 'tok-ssh-isolated');
+
+    // Wait for new-port fetches to complete, then resolve STALE old-port responses
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveInitialWorkspaces({ workspaces: [LOCAL_WS], summaries: {} });
+    resolveOldAdapters({
+      adapters: [{ id: 'shell', name: 'Stale Old Port', command: 'sh', detected: true }],
+      templates: [],
+    });
+    await switchPromise;
+    await Promise.resolve();
+
+    // Old-port adapter & workspace responses must be discarded via incremented workspaceTargetSeq
+    expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:63333');
+    expect(useAppStore.getState().workspaces.map((w) => w.id)).toEqual([REMOTE_WS.id]);
+    expect(useAppStore.getState().adapters.map((a) => a.name)).toEqual(['Codex (New Port)']);
+
+    // 3. Slow cold-start syncMachines resolving after an SSH push must NOT clobber ready state
+    let resolveSlowList!: (res: {
+      activeMachineId: string;
+      machines: MachineProfile[];
+      runtime: MachineRuntimeState;
+    }) => void;
+    bridge.listMachines = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowList = resolve;
+        }),
+    );
+    const slowSync = useAppStore.getState().syncMachines();
+    useAppStore.getState().handleMachineStateChange({
+      activeMachineId: SSH_MACHINE.id,
+      runtime: {
+        machineId: SSH_MACHINE.id,
+        status: 'connected',
+        resolvedUrl: 'http://127.0.0.1:64444',
+        reconnectAttempt: 0,
+      },
+      daemonInfo: {
+        mode: 'remote',
+        embedded: false,
+        url: 'http://127.0.0.1:64444',
+        daemonUrl: 'http://127.0.0.1:64444',
+        authToken: 'tok-ssh-isolated',
+        connected: true,
+      },
+    });
+    resolveSlowList({
+      activeMachineId: SSH_MACHINE.id,
+      machines: [DEFAULT_LOCAL_MACHINE, SSH_MACHINE],
+      runtime: { machineId: SSH_MACHINE.id, status: 'connecting', reconnectAttempt: 0 },
+    });
+    await slowSync;
+    expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:64444');
+    expect(useAppStore.getState().machineRuntime.status).toBe('connected');
+
+    // 4. Removing an inactive machine concurrently with selectMachine must NOT clobber the active switch
+    let resolveRemove!: (res: Awaited<ReturnType<NonNullable<TwentyFourHoursBridge['removeMachine']>>>) => void;
+    bridge.removeMachine = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveRemove = resolve;
+        }),
+    );
+    const removePromise = useAppStore.getState().removeMachine(HTTP_MACHINE.id);
+    await useAppStore.getState().selectMachine(LOCAL_MACHINE_ID);
+    expect(useAppStore.getState().activeMachineId).toBe(LOCAL_MACHINE_ID);
+
+    resolveRemove({
+      removedId: HTTP_MACHINE.id,
+      machines: [DEFAULT_LOCAL_MACHINE, SSH_MACHINE],
+      activeMachineId: SSH_MACHINE.id,
+      runtime: { machineId: SSH_MACHINE.id, status: 'connected', resolvedUrl: 'http://127.0.0.1:64444', reconnectAttempt: 0 },
+      daemonInfo: { mode: 'remote', embedded: false, url: 'http://127.0.0.1:64444', daemonUrl: 'http://127.0.0.1:64444', connected: true },
+    });
+    await removePromise;
+    expect(useAppStore.getState().activeMachineId).toBe(LOCAL_MACHINE_ID);
+    expect(useAppStore.getState().machines.map((m) => m.id)).toEqual([LOCAL_MACHINE_ID, SSH_MACHINE.id]);
+  });
+
+  it('gates WS connect and HTTP fetches on status=connected even when error runtime has non-empty resolvedUrl, and surfaces error toast', async () => {
+    const { bridge } = createMockDesktopBridge({
+      selectMachine: vi.fn(async (machineId: string): Promise<SelectMachineResult> => ({
+        activeMachineId: machineId,
+        runtime: {
+          machineId,
+          status: 'error',
+          resolvedUrl: 'http://127.0.0.1:54321',
+          errorCode: 'auth_failed',
+          errorMessage: 'HTTP 401 Unauthorized',
+          reconnectAttempt: 0,
+        },
+        daemonInfo: {
+          mode: 'remote',
+          embedded: false,
+          url: 'http://127.0.0.1:54321',
+          daemonUrl: 'http://127.0.0.1:54321',
+          connected: false,
+        },
+      })),
+    });
+    window.twentyFourHours = bridge;
+
+    vi.mocked(wsClient.connect).mockClear();
+    vi.mocked(wsClient.disconnect).mockClear();
+    vi.mocked(apiClient.listWorkspaces).mockClear();
+    vi.mocked(apiClient.getHealth).mockClear();
+    vi.mocked(apiClient.getAdapters).mockClear();
+
+    await useAppStore.getState().selectMachine(SSH_MACHINE.id);
+
+    expect(wsClient.connect).not.toHaveBeenCalled();
+    expect(wsClient.disconnect).toHaveBeenCalled();
+    expect(apiClient.listWorkspaces).not.toHaveBeenCalled();
+    expect(apiClient.getHealth).not.toHaveBeenCalled();
+    expect(apiClient.getAdapters).not.toHaveBeenCalled();
+    expect(useAppStore.getState().loadingWorkspaces).toBe(false);
+    expect(useAppStore.getState().toasts.some((toast) => toast.tone === 'error')).toBe(true);
+
+    // Periodic fetchHealth must also skip while desktop machine is in error state
+    await useAppStore.getState().fetchHealth();
+    expect(apiClient.getHealth).not.toHaveBeenCalled();
+  });
+
+  it('retries unchanged saved machine on create-mode failure, closes modal when renaming offline active machine, and resets persistedMachineId on tab switch', async () => {
+    let activeId: string = LOCAL_MACHINE_ID;
+    let runtime: MachineRuntimeState = {
+      machineId: LOCAL_MACHINE_ID,
+      status: 'connected',
+      resolvedUrl: 'http://127.0.0.1:24042',
+      reconnectAttempt: 0,
+    };
+    const savedList: MachineProfile[] = [DEFAULT_LOCAL_MACHINE];
+
+    const selectMock = vi.fn(async (machineId: string): Promise<SelectMachineResult> => {
+      activeId = machineId;
+      runtime = {
+        machineId,
+        status: 'error',
+        resolvedUrl: 'http://127.0.0.1:54321',
+        errorCode: 'remote_daemon_unreachable',
+        errorMessage: 'Connection refused',
+        reconnectAttempt: 0,
+      };
+      return {
+        activeMachineId: activeId,
+        runtime: { ...runtime },
+        daemonInfo: {
+          mode: 'remote',
+          embedded: false,
+          url: 'http://127.0.0.1:54321',
+          daemonUrl: 'http://127.0.0.1:54321',
+          connected: false,
+        },
+      };
+    });
+
+    const saveMock = vi.fn(async (input: SaveMachineInput) => {
+      const id = input.id ?? `mach-${savedList.length + 1}`;
+      const saved: MachineProfile =
+        input.kind === 'ssh'
+          ? { id, kind: 'ssh', name: input.name || input.sshTarget, sshTarget: input.sshTarget, remotePort: input.remotePort ?? 24042 }
+          : { id, kind: 'http', name: input.name || input.url, url: input.url };
+      const idx = savedList.findIndex((m) => m.id === id);
+      if (idx >= 0) savedList[idx] = saved;
+      else savedList.push(saved);
+      // Mimics real main process when connectionChanged === false (omits daemonInfo)
+      return {
+        machine: { ...saved },
+        machines: savedList.map((m) => ({ ...m })),
+        activeMachineId: activeId,
+        runtime: { ...runtime },
+      };
+    });
+
+    const { bridge } = createMockDesktopBridge({
+      saveMachine: saveMock,
+      selectMachine: selectMock,
+    });
+    window.twentyFourHours = bridge;
+
+    await act(async () => {
+      useAppStore.setState({
+        machines: savedList,
+        addMachineModalOpen: true,
+        editingMachine: null,
+      });
+      root.render(createElement(AddMachineModal));
+    });
+
+    // 1. First create + connect fails -> persistedMachineId recorded, modal stays open
+    await setInputValue(byTestId<HTMLInputElement>('ssh-target-input'), 'dev@10.0.0.12');
+    await act(async () => byTestId('save-machine-submit').click());
+    expect(selectMock).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().addMachineModalOpen).toBe(true);
+
+    // 2. Click submit AGAIN without changing any field -> MUST retry selectMachine instead of deadlocking
+    await act(async () => byTestId('save-machine-submit').click());
+    expect(selectMock).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().addMachineModalOpen).toBe(true);
+
+    // 3. Switch tab from SSH to HTTP -> resets persistedMachineId so new HTTP machine does NOT reuse SSH id
+    await act(async () => byTestId('machine-tab-http').click());
+    await setInputValue(byTestId<HTMLInputElement>('http-url-input'), 'https://fresh.example.com:24042');
+    selectMock.mockResolvedValueOnce({
+      activeMachineId: 'mach-3',
+      runtime: {
+        machineId: 'mach-3',
+        status: 'connected',
+        resolvedUrl: 'https://fresh.example.com:24042',
+        reconnectAttempt: 0,
+      },
+      daemonInfo: {
+        mode: 'remote',
+        embedded: false,
+        url: 'https://fresh.example.com:24042',
+        daemonUrl: 'https://fresh.example.com:24042',
+        connected: true,
+      },
+    });
+    await act(async () => byTestId('save-machine-submit').click());
+    const httpSaveArg = saveMock.mock.calls.at(-1)?.[0];
+    expect(httpSaveArg).toEqual(
+      expect.objectContaining({ kind: 'http', url: 'https://fresh.example.com:24042' }),
+    );
+    expect(httpSaveArg?.id).toBeUndefined();
+    expect(useAppStore.getState().addMachineModalOpen).toBe(false);
+
+    // 4. Editing an offline active machine and renaming ONLY closes modal cleanly
+    const offlineActive: MachineProfile = savedList.find((m) => m.id === 'mach-2')!;
+    activeId = offlineActive.id;
+    runtime = {
+      machineId: offlineActive.id,
+      status: 'error',
+      errorCode: 'ssh_failed',
+      errorMessage: 'Connection refused',
+      reconnectAttempt: 0,
+    };
+    await act(async () => {
+      useAppStore.setState({
+        activeMachineId: offlineActive.id,
+        machineRuntime: runtime,
+        addMachineModalOpen: true,
+        editingMachine: offlineActive,
+      });
+      root.render(createElement(AddMachineModal));
+    });
+    await act(async () => byTestId('ssh-advanced-toggle').click());
+    await setInputValue(byTestId<HTMLInputElement>('machine-name-input'), 'Renamed Offline Box');
+    await act(async () => byTestId('save-machine-submit').click());
+    expect(useAppStore.getState().addMachineModalOpen).toBe(false);
+  });
+
+  it('displays TWENTYFOUR_REMOTE_URL env session as remote HTTP without loopback disclosure, uses --bg-rail, isolates desktop initializers from localStorage, and clears daemonInfo on omit', async () => {
+    const { bridge } = createMockDesktopBridge({
+      daemonUrl: '',
+      getDaemonUrl: () => '',
+      authToken: undefined,
+    });
+    window.twentyFourHours = bridge;
+    window.localStorage.setItem('24hours:daemonUrl', 'http://stale-browser.example.com:24042');
+    window.localStorage.setItem('24hours:authToken', 'stale-browser-token');
+
+    // Desktop bridge present: initializers must NOT fall back to browser localStorage
+    expect(resolveInitialDaemonUrl()).toBe('');
+    expect(resolveInitialAuthToken()).toBe('');
+
+    // TWENTYFOUR_REMOTE_URL env override: activeMachineId='local' but daemonInfo.mode='remote'
+    await act(async () => {
+      useAppStore.setState({
+        machines: [DEFAULT_LOCAL_MACHINE],
+        activeMachineId: LOCAL_MACHINE_ID,
+        daemonUrl: 'http://127.0.0.1:19999',
+        daemonInfo: {
+          mode: 'remote',
+          embedded: false,
+          url: 'http://127.0.0.1:19999',
+          daemonUrl: 'http://127.0.0.1:19999',
+          connected: true,
+        },
+        machineRuntime: {
+          machineId: LOCAL_MACHINE_ID,
+          status: 'connected',
+          resolvedUrl: 'http://127.0.0.1:19999',
+          reconnectAttempt: 0,
+        },
+        railCollapsed: true,
+      });
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement(SidebarRail, { mobileOpen: false, onCloseMobile: vi.fn() }),
+          createElement(DaemonConnectionSection),
+        ),
+      );
+    });
+
+    const switcher = byTestId('sidebar-machine-switcher');
+    expect(switcher.dataset.machineKind).toBe('http');
+    expect(switcher.getAttribute('title')).toContain('127.0.0.1:19999');
+    expect(switcher.getAttribute('title')).not.toContain('Local ·');
+    // Collapsed dot uses --bg-rail instead of non-existent --bg-sidebar
+    const dotClass = byTestId('sidebar-machine-status-dot').className;
+    expect(dotClass).toContain('ring-[var(--bg-rail)]');
+    expect(dotClass).not.toContain('--bg-sidebar');
+
+    // Settings page shows remote HTTP target and hides local-only loopback disclosure
+    expect(byTestId('active-machine-card').textContent).toContain('127.0.0.1:19999');
+    expect(byTestId('active-machine-card').textContent).toContain('HTTP');
+    expect(host.querySelector('[data-testid="localhost-remote-callout"]')).toBeNull();
+
+    // handleMachineStateChange switching machines without daemonInfo must fall back to null (never inherit old daemonInfo)
+    await act(async () => {
+      useAppStore.getState().handleMachineStateChange({
+        activeMachineId: SSH_MACHINE.id,
+        runtime: {
+          machineId: SSH_MACHINE.id,
+          status: 'connecting',
+          reconnectAttempt: 0,
+        },
+        daemonInfo: undefined as unknown as NonNullable<MachineStateChangeEvent['daemonInfo']>,
+      });
+    });
+    expect(useAppStore.getState().activeMachineId).toBe(SSH_MACHINE.id);
+    expect(useAppStore.getState().daemonInfo).toBeNull();
   });
 });

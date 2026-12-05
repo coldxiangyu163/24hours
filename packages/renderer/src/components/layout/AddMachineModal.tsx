@@ -15,6 +15,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
   deriveHttpDisplayName,
+  extractHttpOrigin,
   formatMachineErrorGuidance,
   formatSshCandidateSubtitle,
   hasDesktopMachinesBridge,
@@ -61,7 +62,8 @@ export function AddMachineModal() {
   const [sshPort, setSshPort] = useState('');
   const [remotePort, setRemotePort] = useState(String(DEFAULT_DAEMON_PORT));
   const [httpUrl, setHttpUrl] = useState('');
-  const [authToken, setAuthToken] = useState('');
+  const [sshAuthToken, setSshAuthToken] = useState('');
+  const [httpTokenDraft, setHttpTokenDraft] = useState<{ origin: string | null; value: string } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [connectNow, setConnectNow] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -82,6 +84,24 @@ export function AddMachineModal() {
     return set;
   }, [machines]);
 
+  const savedHttpOrigin =
+    editingMachine && editingMachine.kind === 'http'
+      ? extractHttpOrigin(editingMachine.url)
+      : null;
+  const savedHttpToken =
+    editingMachine && editingMachine.kind === 'http'
+      ? (editingMachine.authToken ?? '')
+      : '';
+  const currentHttpOrigin = extractHttpOrigin(httpUrl);
+  const isSameSavedHttpOrigin =
+    savedHttpOrigin !== null && currentHttpOrigin === savedHttpOrigin;
+  const effectiveHttpToken =
+    httpTokenDraft && httpTokenDraft.origin === currentHttpOrigin
+      ? httpTokenDraft.value
+      : isSameSavedHttpOrigin
+        ? savedHttpToken
+        : '';
+
   useEffect(() => {
     if (!open) return;
 
@@ -97,7 +117,8 @@ export function AddMachineModal() {
       setSshPort(editingMachine.sshPort ? String(editingMachine.sshPort) : '');
       setRemotePort(String(editingMachine.remotePort ?? DEFAULT_DAEMON_PORT));
       setHttpUrl('');
-      setAuthToken(editingMachine.authToken ?? '');
+      setSshAuthToken(editingMachine.authToken ?? '');
+      setHttpTokenDraft(null);
       setAdvancedOpen(
         Boolean(
           editingMachine.name !== editingMachine.sshTarget ||
@@ -115,7 +136,8 @@ export function AddMachineModal() {
       setPersistedMachineId(editingMachine.id);
       setHttpUrl(editingMachine.url);
       setDisplayName(editingMachine.name);
-      setAuthToken(editingMachine.authToken ?? '');
+      setSshAuthToken('');
+      setHttpTokenDraft(null);
       setSshTarget('');
       setSshPort('');
       setRemotePort(String(DEFAULT_DAEMON_PORT));
@@ -133,7 +155,8 @@ export function AddMachineModal() {
     setSshPort('');
     setRemotePort(String(DEFAULT_DAEMON_PORT));
     setHttpUrl('');
-    setAuthToken('');
+    setSshAuthToken('');
+    setHttpTokenDraft(null);
     setAdvancedOpen(false);
     setConnectNow(true);
 
@@ -237,7 +260,7 @@ export function AddMachineModal() {
         sshTarget: targetCheck.value,
         ...(parsedSshPort !== undefined ? { sshPort: parsedSshPort } : {}),
         remotePort: parsedRemotePort,
-        ...(authToken.trim() ? { authToken: authToken.trim() } : {}),
+        ...(sshAuthToken.trim() ? { authToken: sshAuthToken.trim() } : {}),
       };
 
       setSubmitting(true);
@@ -261,7 +284,12 @@ export function AddMachineModal() {
           return;
         }
 
-        if (isEditingExisting && result.runtime.machineId === result.machine.id && result.runtime.status === 'error') {
+        if (
+          isEditingExisting &&
+          result.connectionAttempted &&
+          result.runtime.machineId === result.machine.id &&
+          result.runtime.status === 'error'
+        ) {
           const guidance = formatMachineErrorGuidance(
             t,
             result.runtime.errorCode,
@@ -295,10 +323,11 @@ export function AddMachineModal() {
       return;
     }
 
+    const submittedHttpToken = effectiveHttpToken.trim();
     setSubmitting(true);
     try {
       if (!isDesktop) {
-        await setDaemonTarget(normalizedUrl, authToken.trim());
+        await setDaemonTarget(normalizedUrl, submittedHttpToken);
         closeAddMachineModal();
         return;
       }
@@ -308,7 +337,7 @@ export function AddMachineModal() {
         kind: 'http',
         name: displayName.trim() || deriveHttpDisplayName(normalizedUrl),
         url: normalizedUrl,
-        ...(authToken.trim() ? { authToken: authToken.trim() } : {}),
+        ...(submittedHttpToken ? { authToken: submittedHttpToken } : {}),
       };
 
       const shouldConnect = !isEditingExisting && connectNow;
@@ -330,7 +359,12 @@ export function AddMachineModal() {
         return;
       }
 
-      if (isEditingExisting && result.runtime.machineId === result.machine.id && result.runtime.status === 'error') {
+      if (
+        isEditingExisting &&
+        result.connectionAttempted &&
+        result.runtime.machineId === result.machine.id &&
+        result.runtime.status === 'error'
+      ) {
         const guidance = formatMachineErrorGuidance(
           t,
           result.runtime.errorCode,
@@ -416,7 +450,10 @@ export function AddMachineModal() {
                 aria-selected={activeTab === 'ssh'}
                 disabled={isBusy}
                 onClick={() => {
-                  setActiveTab('ssh');
+                  if (activeTab !== 'ssh') {
+                    setActiveTab('ssh');
+                    setPersistedMachineId(null);
+                  }
                   setErrorState(null);
                 }}
                 className={`focus-ring-inset flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition sm:min-h-8 ${
@@ -435,7 +472,10 @@ export function AddMachineModal() {
                 aria-selected={activeTab === 'http'}
                 disabled={isBusy}
                 onClick={() => {
-                  setActiveTab('http');
+                  if (activeTab !== 'http') {
+                    setActiveTab('http');
+                    setPersistedMachineId(null);
+                  }
                   setErrorState(null);
                 }}
                 className={`focus-ring-inset flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition sm:min-h-8 ${
@@ -709,10 +749,10 @@ export function AddMachineModal() {
                           id="machine-auth-token"
                           type="password"
                           data-testid="machine-token-input"
-                          value={authToken}
+                          value={sshAuthToken}
                           disabled={isBusy}
                           onChange={(e) => {
-                            setAuthToken(e.target.value);
+                            setSshAuthToken(e.target.value);
                             setErrorState(null);
                           }}
                           placeholder={t('machines.modal.authTokenPlaceholder')}
@@ -792,16 +832,21 @@ export function AddMachineModal() {
                   id="machine-http-token"
                   type="password"
                   data-testid="machine-token-input"
-                  value={authToken}
+                  value={effectiveHttpToken}
                   disabled={isBusy}
                   onChange={(e) => {
-                    setAuthToken(e.target.value);
+                    setHttpTokenDraft({ origin: currentHttpOrigin, value: e.target.value });
                     setErrorState(null);
                   }}
                   placeholder={t('machines.modal.authTokenPlaceholder')}
                   autoComplete="off"
                   className={INPUT_CLASS}
                 />
+                {!isSameSavedHttpOrigin && savedHttpOrigin && currentHttpOrigin && savedHttpToken && (
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('settings.daemon.newHostToken')}
+                  </p>
+                )}
               </div>
             </div>
           )}
