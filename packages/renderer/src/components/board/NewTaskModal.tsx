@@ -19,6 +19,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPriorityLabel } from '../../utils/format';
 import {
+  hasClipboardFileOrImage,
   inspectDroppedNativeAttachments,
   isFileDragEvent,
   mergeAttachments,
@@ -84,14 +85,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [batchRows, setBatchRows] = useState<BatchTaskRow[] | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [localUploadCount, setLocalUploadCount] = useState(0);
+  const [stripUploading, setStripUploading] = useState(false);
   const [error, setError] = useState<'empty' | 'create' | null>(null);
   const descriptionInput = useRef<HTMLTextAreaElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
-  const session = useMemo(() => ({ active: false, submitting: false }), [open, openingWorkspaceId]);
+  const session = useMemo(
+    () => ({ active: false, submitting: false, uploadingCount: 0, stripUploading: false }),
+    [open, openingWorkspaceId],
+  );
 
   useLayoutEffect(() => {
     session.active = open;
     setSubmitting(false);
+    setLocalUploadCount(0);
+    setStripUploading(false);
     setMoreOptionsOpen(false);
     return () => {
       session.active = false;
@@ -177,12 +185,16 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     }
     onClose();
   };
+  const uploadingAttachments = localUploadCount > 0 || stripUploading;
+  const isUploadingSync = () => session.uploadingCount > 0 || session.stripUploading;
   const missingContent = error === 'empty' && !hasContent;
   const submitLabel = submitting
     ? t('board.newTaskModal.creating')
-    : target
-      ? t('board.newTaskModal.createAndDispatch', { name: target.name })
-      : t('board.newTaskModal.saveToInbox');
+    : uploadingAttachments
+      ? t('board.attachments.uploading')
+      : target
+        ? t('board.newTaskModal.createAndDispatch', { name: target.name })
+        : t('board.newTaskModal.saveToInbox');
 
   const overrideParts = [
     title.trim() || undefined,
@@ -199,7 +211,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const overrideCount = overrideParts.length;
 
   const submitTask = async (overrideRoute?: DispatchTarget) => {
-    if (!selectedWorkspace || session.submitting || !ownsDraft()) return;
+    if (!selectedWorkspace || session.submitting || isUploadingSync() || !ownsDraft()) return;
     const submitWorkspaceId = selectedWorkspace.id;
     if (!hasContent) {
       setError('empty');
@@ -283,15 +295,33 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
+      if (submitting || uploadingAttachments || isUploadingSync()) return;
       e.currentTarget.requestSubmit();
     }
   };
 
-  const handlePaste = async (e: ClipboardEvent<HTMLFormElement>) => {
-    const pasted = await readNativeAttachmentsOnPaste(e);
-    if (pasted.length > 0 && ownsDraft() && !session.submitting) {
-      setAttachments((prev) => mergeAttachments(prev, pasted));
+  const runTrackedModalUpload = async (op: () => Promise<TaskAttachment[]>) => {
+    const currentSession = session;
+    currentSession.uploadingCount += 1;
+    setLocalUploadCount(currentSession.uploadingCount);
+    try {
+      const incoming = await op();
+      if (incoming.length > 0 && currentSession.active && !currentSession.submitting && ownsDraft()) {
+        setAttachments((prev) => mergeAttachments(prev, incoming));
+      }
+    } finally {
+      currentSession.uploadingCount = Math.max(0, currentSession.uploadingCount - 1);
+      if (currentSession.active) {
+        setLocalUploadCount(currentSession.uploadingCount);
+      }
     }
+  };
+
+  const handlePaste = async (e: ClipboardEvent<HTMLFormElement>) => {
+    const hasFileOrImage = hasClipboardFileOrImage(e.clipboardData);
+    const plainText = e.clipboardData?.getData ? e.clipboardData.getData('text/plain') : '';
+    if (!hasFileOrImage && plainText.length > 0) return;
+    await runTrackedModalUpload(() => readNativeAttachmentsOnPaste(e));
   };
 
   const handleModalDrop = async (e: DragEvent<HTMLDivElement>) => {
@@ -299,10 +329,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     e.preventDefault();
     e.stopPropagation();
     setDragOver(false);
-    const dropped = await inspectDroppedNativeAttachments(e.dataTransfer);
-    if (dropped.length > 0 && ownsDraft() && !session.submitting) {
-      setAttachments((prev) => mergeAttachments(prev, dropped));
-    }
+    await runTrackedModalUpload(() => inspectDroppedNativeAttachments(e.dataTransfer));
   };
 
   const handleTitlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
@@ -483,6 +510,15 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               onChange={(next) => {
                 if (ownsDraft() && !session.submitting) setAttachments(next);
               }}
+              onAdd={(incoming) => {
+                if (ownsDraft() && !session.submitting) {
+                  setAttachments((prev) => mergeAttachments(prev, incoming));
+                }
+              }}
+              onUploadingChange={(uploading) => {
+                session.stripUploading = uploading;
+                if (session.active) setStripUploading(uploading);
+              }}
               readOnly={submitting}
               defaultPath={selectedWorkspace?.repoPath}
               showEmptyPicker
@@ -659,10 +695,20 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             </p>
           )}
           <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-4 py-3 @[24rem]:px-5">
-            <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)]">
-              <kbd className="font-mono-code rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[0.625rem]">Esc</kbd>
-              <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
-            </span>
+            {uploadingAttachments ? (
+              <span
+                role="status"
+                data-testid="new-task-uploading-hint"
+                className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--accent-fg)]"
+              >
+                <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
+              </span>
+            ) : (
+              <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                <kbd className="font-mono-code rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[0.625rem]">Esc</kbd>
+                <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
+              </span>
+            )}
             <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
@@ -677,8 +723,12 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 <button
                   type="button"
                   data-testid="create-task-queue-only"
-                  disabled={submitting || !selectedWorkspace}
-                  title={t('board.newTaskModal.queueOnlyTitle')}
+                  disabled={submitting || uploadingAttachments || !selectedWorkspace}
+                  title={
+                    uploadingAttachments
+                      ? t('board.attachments.uploadingWaitHint')
+                      : t('board.newTaskModal.queueOnlyTitle')
+                  }
                   onClick={() => {
                     void submitTask('none');
                   }}
@@ -690,9 +740,11 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               <button
                 type="submit"
                 data-testid="create-task-submit"
-                disabled={submitting || !selectedWorkspace}
-                className={`focus-ring group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 ${
-                  !submitting && !selectedWorkspace
+                disabled={submitting || uploadingAttachments || !selectedWorkspace}
+                aria-busy={submitting || uploadingAttachments || undefined}
+                title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
+                className={`focus-ring group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 disabled:opacity-60 ${
+                  !submitting && (!selectedWorkspace || uploadingAttachments)
                     ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]'
                     : `border-transparent bg-[var(--accent)] text-white forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${submitting ? 'cursor-wait' : 'cursor-pointer'}`
                 }`}
@@ -700,7 +752,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 <span>
                   {submitLabel}
                 </span>
-                {!submitting && selectedWorkspace && (
+                {!submitting && !uploadingAttachments && selectedWorkspace && (
                   <kbd aria-hidden="true" className="font-mono-code hidden rounded border border-white/40 bg-white/8 px-1 py-0.5 text-[0.625rem] font-normal leading-none text-white group-hover/task-submit:bg-transparent @[21rem]:inline forced-colors:border-[ButtonText] forced-colors:text-[ButtonText]">
                     {submitShortcut}
                   </kbd>

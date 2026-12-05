@@ -304,6 +304,15 @@ export function TaskDetailDrawer({
     scrollToMergeGate || (!task.archived && task.status === 'ready') ? 'changes' : 'overview',
   );
   const tabIdPrefix = useId();
+  const activeTaskIdRef = useRef(task.id);
+  activeTaskIdRef.current = task.id;
+  const drawerMountedRef = useRef(true);
+  useEffect(() => {
+    drawerMountedRef.current = true;
+    return () => {
+      drawerMountedRef.current = false;
+    };
+  }, []);
   const tabRefs = useRef<Record<DrawerTabId, HTMLButtonElement | null>>({
     overview: null,
     changes: null,
@@ -1352,14 +1361,19 @@ export function TaskDetailDrawer({
             <div
               className="space-y-1.5"
               onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
+                const originatingTaskId = task.id;
                 void readNativeAttachmentsOnPaste(e).then((pasted) => {
-                  if (pasted.length > 0) {
+                  if (
+                    pasted.length > 0 &&
+                    drawerMountedRef.current &&
+                    activeTaskIdRef.current === originatingTaskId
+                  ) {
                     const latest =
-                      useAppStore.getState().tasks.find((item) => item.id === task.id)?.attachments ??
-                      task.attachments ??
-                      [];
+                      useAppStore
+                        .getState()
+                        .tasks.find((item) => item.id === originatingTaskId)?.attachments ?? [];
                     const next = mergeAttachments(latest, pasted);
-                    void updateTask(task.id, { attachments: next });
+                    void updateTask(originatingTaskId, { attachments: next });
                   }
                 });
               }}
@@ -1713,9 +1727,24 @@ export function TaskDetailDrawer({
                 )}
               </div>
               <NativeAttachmentStrip
+                key={task.id}
                 attachments={task.attachments ?? []}
                 onChange={(next: TaskAttachment[]) => {
+                  if (activeTaskIdRef.current !== task.id) return;
                   void updateTask(task.id, { attachments: next });
+                }}
+                onAdd={(incoming: TaskAttachment[]) => {
+                  const originatingTaskId = task.id;
+                  if (!drawerMountedRef.current || activeTaskIdRef.current !== originatingTaskId) {
+                    return;
+                  }
+                  const latest =
+                    useAppStore
+                      .getState()
+                      .tasks.find((item) => item.id === originatingTaskId)?.attachments ?? [];
+                  void updateTask(originatingTaskId, {
+                    attachments: mergeAttachments(latest, incoming),
+                  });
                 }}
                 defaultPath={task.worktreePath || activeWorkspace.repoPath}
                 showEmptyPicker

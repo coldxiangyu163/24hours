@@ -446,4 +446,6 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.attachments.copiedRemotePath': '已复制远端附件路径',
   'board.attachments.remoteHostOnlyHint': '文件位于远端宿主机，已复制路径：{path}',
   'board.attachments.remoteUnavailableHint': '远端附件暂不可下载，已复制路径：{path}',
+  'board.attachments.uploading': '上传中…',
+  'board.attachments.uploadingWaitHint': '附件上传中，完成后即可提交…',
 };

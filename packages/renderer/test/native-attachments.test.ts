@@ -660,4 +660,235 @@ describe('Desktop-native attachments & desktop-only UI', () => {
     });
     expect(openCopyOutcome).toEqual({ ok: true, mode: 'copied_path' });
   });
+
+  it('deduplicates Chromium Web clipboardData.files + items[].getAsFile() into a single upload (R2 #4)', async () => {
+    Object.defineProperty(globalThis, 'window', {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    apiClient.setConfig('http://100.87.46.121:24042', 'web-tok');
+    useAppStore.setState({
+      locale: 'zh-CN',
+      daemonUrl: 'http://100.87.46.121:24042',
+      authToken: 'web-tok',
+      daemonInfo: null,
+      health: null,
+    });
+
+    const remoteAtt: TaskAttachment = {
+      id: 'att_dedup_1',
+      path: '/home/host/.local/share/24hours/clipboard/clip-dedup.png',
+      name: 'image.png',
+      kind: 'image',
+      mimeType: 'image/png',
+      sizeBytes: 4,
+      source: 'clipboard',
+    };
+    const uploadSpy = vi.spyOn(apiClient, 'uploadAttachment').mockResolvedValue(remoteAtt);
+
+    // Distinct File instances representing the exact same Chromium screenshot paste
+    const fileFromFiles = new File([new Uint8Array([1, 2, 3, 4])], 'image.png', {
+      type: 'image/png',
+      lastModified: 1700000000000,
+    });
+    const fileFromItems = new File([new Uint8Array([1, 2, 3, 4])], 'image.png', {
+      type: 'image/png',
+      lastModified: 1700000000000,
+    });
+    expect(fileFromFiles).not.toBe(fileFromItems);
+
+    const preventDefault = vi.fn();
+    const res = await readNativeAttachmentsOnPaste({
+      clipboardData: {
+        files: [fileFromFiles],
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => fileFromItems }],
+        getData: () => '',
+      },
+      preventDefault,
+    });
+
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(res).toEqual([remoteAtt]);
+
+    // When data.files is empty, falls back to items and still deduplicates by fingerprint
+    uploadSpy.mockClear();
+    const resItemsOnly = await readNativeAttachmentsOnPaste({
+      clipboardData: {
+        files: [],
+        items: [
+          { kind: 'file', type: 'image/png', getAsFile: () => fileFromFiles },
+          { kind: 'file', type: 'image/png', getAsFile: () => fileFromItems },
+        ],
+        getData: () => '',
+      },
+      preventDefault: vi.fn(),
+    });
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(resItemsOnly).toEqual([remoteAtt]);
+  });
+
+  it('aborts remaining items and discards stale batch when daemon switches mid-upload (R2 #2)', async () => {
+    const file1Path = 'C:\\Users\\dev\\shot-1.png';
+    const file2Path = 'C:\\Users\\dev\\shot-2.png';
+
+    const pickAttachments = vi.fn().mockResolvedValue([
+      {
+        id: 'l1',
+        path: file1Path,
+        name: 'shot-1.png',
+        kind: 'image' as const,
+        mimeType: 'image/png',
+        sizeBytes: 4,
+        source: 'local' as const,
+      },
+      {
+        id: 'l2',
+        path: file2Path,
+        name: 'shot-2.png',
+        kind: 'image' as const,
+        mimeType: 'image/png',
+        sizeBytes: 4,
+        source: 'local' as const,
+      },
+    ]);
+    const readAttachmentBytes = vi.fn().mockImplementation(async (p: string) => ({
+      ok: true,
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      name: p.split('\\').at(-1),
+      mimeType: 'image/png',
+      sizeBytes: 4,
+    }));
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        twentyFourHours: {
+          isElectron: true,
+          platform: 'win32',
+          pickAttachments,
+          readAttachmentBytes,
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    apiClient.setConfig('http://100.87.46.101:24042', 'tok-a');
+    useAppStore.setState({
+      daemonUrl: 'http://100.87.46.101:24042',
+      authToken: 'tok-a',
+      daemonInfo: { embedded: false, mode: 'remote' },
+      health: null,
+    });
+
+    const firstUpload = Promise.withResolvers<TaskAttachment>();
+    const uploadSpy = vi.spyOn(apiClient, 'uploadAttachment').mockReturnValueOnce(firstUpload.promise);
+
+    const batchPromise = pickNativeAttachments();
+    // Wait a tick for file1 upload to start
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(readAttachmentBytes).toHaveBeenCalledTimes(1);
+
+    // Switch daemon A -> daemon B while file1 is still in flight
+    apiClient.setConfig('http://100.87.46.202:24042', 'tok-b');
+    useAppStore.setState({
+      daemonUrl: 'http://100.87.46.202:24042',
+      authToken: 'tok-b',
+    });
+
+    // Resolve file1 from daemon A -> batch MUST discard file1 and NEVER upload file2 to daemon B
+    firstUpload.resolve({
+      id: 'remote_a_1',
+      path: '/home/host-a/.local/share/24hours/attachments/shot-1.png',
+      name: 'shot-1.png',
+      kind: 'image',
+      mimeType: 'image/png',
+      sizeBytes: 4,
+      source: 'local',
+    });
+
+    const result = await batchPromise;
+    expect(result).toEqual([]);
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(readAttachmentBytes).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips local thumbnails on remote sessions, avoids caching transient HEAD 401/5xx, and revokes blob URLs immediately on config switch', async () => {
+    const remoteImgPath = '/home/shared/.local/share/24hours/clipboard/same-path.png';
+    const remoteLogPath = '/home/shared/.local/share/24hours/attachments/app.log';
+    const localThumbSpy = vi.fn().mockResolvedValue({
+      exists: true,
+      dataUrl: 'data:image/png;base64,LOCAL_SHADOW',
+    });
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        twentyFourHours: {
+          isElectron: true,
+          platform: 'linux',
+          getAttachmentThumbnail: localThumbSpy,
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    apiClient.setConfig('http://100.87.46.121:24042', 'tok-1');
+    useAppStore.setState({
+      daemonUrl: 'http://100.87.46.121:24042',
+      authToken: 'tok-1',
+      daemonInfo: { embedded: false, mode: 'remote' },
+      health: {
+        ok: true,
+        version: '0.1.0',
+        pid: 1,
+        uptimeSeconds: 10,
+        platform: 'linux',
+        nodeVersion: 'v24.0.0',
+        sqliteDriver: 'node:sqlite',
+        ptyReady: true,
+        workspaceCount: 1,
+        activePaneCount: 1,
+        startedAt: '2026-12-05T00:00:00.000Z',
+        host: '0.0.0.0',
+      },
+    });
+
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:remote-no-shadow');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'HEAD') {
+        return new Response(null, { status: 401 });
+      }
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      });
+    });
+
+    // 1. Same-OS remote session skips local bridge thumbnail (prevents local file shadowing)
+    const remoteThumb = await getCachedAttachmentThumbnail(remoteImgPath, 'image');
+    expect(localThumbSpy).not.toHaveBeenCalled();
+    expect(remoteThumb).toEqual({
+      exists: true,
+      dataUrl: 'blob:remote-no-shadow',
+      remote: true,
+    });
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+
+    // 2. Non-image HEAD 401 is NOT cached -> subsequent retry after auth succeeds
+    const head401 = await getCachedAttachmentThumbnail(remoteLogPath, 'file');
+    expect(head401).toEqual({ exists: false, dataUrl: null, remote: true });
+
+    fetchSpy.mockImplementationOnce(async () => new Response(null, { status: 200 }));
+    const head200 = await getCachedAttachmentThumbnail(remoteLogPath, 'file');
+    expect(head200).toEqual({ exists: true, dataUrl: null, remote: true });
+
+    // 3. Changing authToken or daemonUrl proactively revokes cached ObjectURLs immediately
+    apiClient.setConfig('http://100.87.46.121:24042', 'tok-2');
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:remote-no-shadow');
+  });
 });

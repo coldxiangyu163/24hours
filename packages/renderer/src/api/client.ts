@@ -89,6 +89,7 @@ export interface AdaptersCatalogResult {
 export class DaemonApiClient {
   private baseUrl: string;
   private authToken: string;
+  private configListeners = new Set<() => void>();
 
   constructor(baseUrl: string, authToken = '') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -96,12 +97,35 @@ export class DaemonApiClient {
   }
 
   setConfig(baseUrl: string, authToken = ''): void {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
-    this.authToken = authToken;
+    const nextUrl = baseUrl.replace(/\/+$/, '');
+    const nextToken = authToken;
+    const changed = this.baseUrl !== nextUrl || this.authToken !== nextToken;
+    this.baseUrl = nextUrl;
+    this.authToken = nextToken;
+    if (changed) {
+      for (const listener of this.configListeners) {
+        try {
+          listener();
+        } catch {
+          // ignore listener errors
+        }
+      }
+    }
   }
 
   getBaseUrl(): string {
     return this.baseUrl;
+  }
+
+  getAuthToken(): string {
+    return this.authToken;
+  }
+
+  onConfigChange(listener: () => void): () => void {
+    this.configListeners.add(listener);
+    return () => {
+      this.configListeners.delete(listener);
+    };
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {

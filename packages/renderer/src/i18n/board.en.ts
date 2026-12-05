@@ -458,4 +458,6 @@ export const BOARD_EN = {
   'board.attachments.copiedRemotePath': 'Copied remote attachment path',
   'board.attachments.remoteHostOnlyHint': 'Stored on remote daemon host (path copied): {path}',
   'board.attachments.remoteUnavailableHint': 'Remote attachment unavailable (path copied): {path}',
+  'board.attachments.uploading': 'Uploading…',
+  'board.attachments.uploadingWaitHint': 'Uploading attachments… Submit unlocks once finished.',
 } as const;

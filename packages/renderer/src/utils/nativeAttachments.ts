@@ -128,6 +128,23 @@ function shouldUploadCurrentSessionAttachments(): boolean {
   });
 }
 
+interface DaemonConnectionSnapshot {
+  daemonUrl: string;
+  authToken: string;
+}
+
+function captureDaemonConnectionSnapshot(): DaemonConnectionSnapshot {
+  const state = useAppStore.getState();
+  const daemonUrl = (apiClient.getBaseUrl() || state.daemonUrl || '').trim().replace(/\/+$/, '');
+  const authToken = (apiClient.getAuthToken() || state.authToken || '').trim();
+  return { daemonUrl, authToken };
+}
+
+function isDaemonConnectionSnapshotCurrent(snapshot: DaemonConnectionSnapshot): boolean {
+  const current = captureDaemonConnectionSnapshot();
+  return current.daemonUrl === snapshot.daemonUrl && current.authToken === snapshot.authToken;
+}
+
 function reportAttachmentUploadError(fileName: string, err: unknown): void {
   const state = useAppStore.getState();
   const locale = state.locale;
@@ -181,9 +198,13 @@ function inferBrowserFileName(file: File, source: TaskAttachmentSource): string 
 async function uploadBrowserFilesToDaemon(
   files: readonly File[],
   source: TaskAttachmentSource,
+  snapshot: DaemonConnectionSnapshot = captureDaemonConnectionSnapshot(),
 ): Promise<TaskAttachment[]> {
   const uploaded: TaskAttachment[] = [];
   for (const file of files) {
+    if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+      return [];
+    }
     const name = inferBrowserFileName(file, source);
     if (file.size === 0) {
       reportAttachmentUploadError(
@@ -211,26 +232,39 @@ async function uploadBrowserFilesToDaemon(
         mimeType: file.type || undefined,
         source,
       });
+      if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+        return [];
+      }
       uploaded.push(att);
     } catch (err) {
+      if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+        return [];
+      }
       reportAttachmentUploadError(name, err);
     }
   }
-  return uploaded;
+  return isDaemonConnectionSnapshotCurrent(snapshot) ? uploaded : [];
 }
 
 /**
  * Reads local Electron attachments via `readAttachmentBytes` (or optional dropped `File` fallback)
- * and uploads them to the connected daemon. NEVER falls back to returning unreachable client paths.
+ * and uploads them to the connected daemon. Locks the target daemon snapshot for the entire batch
+ * (aborting remaining items and discarding stale results if the daemon changes mid-upload), and
+ * NEVER falls back to returning unreachable client paths.
  */
 async function uploadLocalAttachmentsToDaemon(
   localAttachments: readonly TaskAttachment[],
   fallbackFilesByPath?: ReadonlyMap<string, File>,
 ): Promise<TaskAttachment[]> {
   const bridge = getDesktopBridge();
+  const snapshot = captureDaemonConnectionSnapshot();
   const uploaded: TaskAttachment[] = [];
 
   for (const att of localAttachments) {
+    if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+      return [];
+    }
+
     const displayName = att.name || att.path;
     const source: TaskAttachmentSource = att.source === 'clipboard' ? 'clipboard' : 'local';
 
@@ -239,8 +273,15 @@ async function uploadLocalAttachmentsToDaemon(
       try {
         readRes = await bridge.readAttachmentBytes(att.path);
       } catch (err) {
+        if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+          return [];
+        }
         reportAttachmentUploadError(displayName, err);
         continue;
+      }
+
+      if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+        return [];
       }
 
       if (!readRes.ok || !readRes.bytes) {
@@ -257,7 +298,11 @@ async function uploadLocalAttachmentsToDaemon(
         }
         const fallbackFile = fallbackFilesByPath?.get(att.path);
         if (fallbackFile) {
-          uploaded.push(...(await uploadBrowserFilesToDaemon([fallbackFile], source)));
+          const fallbackUploaded = await uploadBrowserFilesToDaemon([fallbackFile], source, snapshot);
+          if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+            return [];
+          }
+          uploaded.push(...fallbackUploaded);
           continue;
         }
         reportAttachmentUploadError(
@@ -274,8 +319,14 @@ async function uploadLocalAttachmentsToDaemon(
           mimeType: att.mimeType || readRes.mimeType,
           source,
         });
+        if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+          return [];
+        }
         uploaded.push(remoteAtt);
       } catch (err) {
+        if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+          return [];
+        }
         reportAttachmentUploadError(displayName, err);
       }
       continue;
@@ -283,7 +334,11 @@ async function uploadLocalAttachmentsToDaemon(
 
     const fallbackFile = fallbackFilesByPath?.get(att.path);
     if (fallbackFile) {
-      uploaded.push(...(await uploadBrowserFilesToDaemon([fallbackFile], source)));
+      const fallbackUploaded = await uploadBrowserFilesToDaemon([fallbackFile], source, snapshot);
+      if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+        return [];
+      }
+      uploaded.push(...fallbackUploaded);
       continue;
     }
 
@@ -293,7 +348,7 @@ async function uploadLocalAttachmentsToDaemon(
     );
   }
 
-  return uploaded;
+  return isDaemonConnectionSnapshotCurrent(snapshot) ? uploaded : [];
 }
 
 function pickBrowserFilesViaInput(): Promise<File[]> {
@@ -410,27 +465,32 @@ export function hasClipboardFileOrImage(data: ClipboardEventLike['clipboardData'
 
 function extractClipboardFilesSync(data: ClipboardEventLike['clipboardData']): File[] {
   if (!data) return [];
-  const result: File[] = [];
-  const seen = new Set<File>();
+  const rawFiles: File[] = [];
 
-  if (data.files) {
+  // Chromium exposes the same pasted screenshot in both `clipboardData.files` and
+  // `clipboardData.items[].getAsFile()` as two separate File instances. Prefer `data.files`
+  // when non-empty, falling back to `data.items` only when `data.files` is empty, and
+  // deduplicate by content fingerprint `(name, size, type, lastModified)`.
+  if (data.files && data.files.length > 0) {
     for (const file of Array.from(data.files)) {
-      if (file && !seen.has(file)) {
-        seen.add(file);
-        result.push(file);
+      if (file) rawFiles.push(file);
+    }
+  } else if (data.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind === 'file' && typeof item.getAsFile === 'function') {
+        const file = item.getAsFile();
+        if (file) rawFiles.push(file);
       }
     }
   }
 
-  if (data.items) {
-    for (const item of Array.from(data.items)) {
-      if (item.kind === 'file' && typeof item.getAsFile === 'function') {
-        const file = item.getAsFile();
-        if (file && !seen.has(file)) {
-          seen.add(file);
-          result.push(file);
-        }
-      }
+  const result: File[] = [];
+  const seenKeys = new Set<string>();
+  for (const file of rawFiles) {
+    const key = `${file.name}\0${file.size}\0${file.type}\0${file.lastModified}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      result.push(file);
     }
   }
 
@@ -461,7 +521,12 @@ export async function readNativeClipboardAttachmentsDirect(): Promise<TaskAttach
 const THUMBNAIL_CACHE_LIMIT = 200;
 const thumbnailCache = new Map<string, ResolvedAttachmentThumbnail>();
 const inFlightThumbnails = new Map<string, Promise<ResolvedAttachmentThumbnail>>();
-let thumbnailCacheBaseUrl = '';
+let thumbnailCacheConfigKey = '';
+let thumbnailCacheGeneration = 0;
+
+apiClient.onConfigChange(() => {
+  clearAttachmentThumbnailCache();
+});
 
 function revokeBlobUrlIfNeeded(entry: ResolvedAttachmentThumbnail | undefined): void {
   if (
@@ -663,6 +728,7 @@ export async function inspectDroppedNativeAttachments(
       }
     }
 
+    const snapshot = captureDaemonConnectionSnapshot();
     const results: TaskAttachment[] = [];
     if (paths.length > 0) {
       let inspected: TaskAttachment[] = [];
@@ -671,14 +737,20 @@ export async function inspectDroppedNativeAttachments(
       } catch {
         inspected = [];
       }
+      if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+        return [];
+      }
       if (inspected.length > 0) {
         results.push(...(await uploadLocalAttachmentsToDaemon(inspected, fileByPath)));
       }
     }
-    if (unmappedFiles.length > 0) {
-      results.push(...(await uploadBrowserFilesToDaemon(unmappedFiles, 'local')));
+    if (!isDaemonConnectionSnapshotCurrent(snapshot)) {
+      return [];
     }
-    return results;
+    if (unmappedFiles.length > 0) {
+      results.push(...(await uploadBrowserFilesToDaemon(unmappedFiles, 'local', snapshot)));
+    }
+    return isDaemonConnectionSnapshotCurrent(snapshot) ? results : [];
   }
 
   // Pure Web browser mode: upload dropped File objects directly
@@ -690,13 +762,15 @@ export async function getCachedAttachmentThumbnail(
   kind?: TaskAttachmentKind,
 ): Promise<ResolvedAttachmentThumbnail> {
   const baseUrl = apiClient.getBaseUrl() || useAppStore.getState().daemonUrl || '';
-  if (thumbnailCacheBaseUrl && thumbnailCacheBaseUrl !== baseUrl) {
+  const authToken = apiClient.getAuthToken() || useAppStore.getState().authToken || '';
+  const configKey = `${baseUrl}\0${authToken}`;
+  if (thumbnailCacheConfigKey && thumbnailCacheConfigKey !== configKey) {
     clearAttachmentThumbnailCache();
   }
-  thumbnailCacheBaseUrl = baseUrl;
+  thumbnailCacheConfigKey = configKey;
 
   const isImage = kind === 'image' || (kind === undefined && IMAGE_EXT_RE.test(filePath));
-  const cacheKey = `${baseUrl}\0${isImage ? 'img' : 'file'}\0${filePath}`;
+  const cacheKey = `${configKey}\0${isImage ? 'img' : 'file'}\0${filePath}`;
 
   const cached = thumbnailCache.get(cacheKey);
   if (cached) return cached;
@@ -704,17 +778,21 @@ export async function getCachedAttachmentThumbnail(
   const existingInFlight = inFlightThumbnails.get(cacheKey);
   if (existingInFlight) return existingInFlight;
 
+  const generation = thumbnailCacheGeneration;
   const task = (async (): Promise<ResolvedAttachmentThumbnail> => {
     const bridge = getDesktopBridge();
     const isRemoteSession = shouldUploadCurrentSessionAttachments();
 
-    // 1. Try local disk thumbnail first when Electron bridge is present
-    if (bridge?.getAttachmentThumbnail) {
+    // 1. Try local disk thumbnail ONLY on same-host local sessions (skip on remote sessions
+    //    so a coincidental local file at the same OS path never shadows the remote daemon file).
+    if (!isRemoteSession && bridge?.getAttachmentThumbnail) {
       try {
         const local = await bridge.getAttachmentThumbnail(filePath);
         if (local.exists) {
           const resolved: ResolvedAttachmentThumbnail = { ...local, remote: false };
-          setThumbnailCacheEntry(cacheKey, resolved);
+          if (generation === thumbnailCacheGeneration) {
+            setThumbnailCacheEntry(cacheKey, resolved);
+          }
           return resolved;
         }
       } catch {
@@ -722,7 +800,7 @@ export async function getCachedAttachmentThumbnail(
       }
     }
 
-    // 2. Fall back to authenticated daemon content endpoint when missing locally or in Web mode
+    // 2. Fall back to authenticated daemon content endpoint when missing locally, remote, or in Web mode
     if (baseUrl) {
       if (isImage) {
         try {
@@ -731,6 +809,10 @@ export async function getCachedAttachmentThumbnail(
             typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
               ? URL.createObjectURL(blob)
               : null;
+          if (generation !== thumbnailCacheGeneration || thumbnailCacheConfigKey !== configKey) {
+            revokeBlobUrlIfNeeded({ exists: true, dataUrl });
+            return { exists: false, dataUrl: null, remote: true };
+          }
           const resolved: ResolvedAttachmentThumbnail = {
             exists: true,
             dataUrl,
@@ -747,7 +829,9 @@ export async function getCachedAttachmentThumbnail(
                 dataUrl: null,
                 remote: true,
               };
-              setThumbnailCacheEntry(cacheKey, resolved);
+              if (generation === thumbnailCacheGeneration) {
+                setThumbnailCacheEntry(cacheKey, resolved);
+              }
               return resolved;
             }
             if (err.status === 404 || err.status === 403) {
@@ -756,10 +840,13 @@ export async function getCachedAttachmentThumbnail(
                 dataUrl: null,
                 remote: isRemoteSession,
               };
-              setThumbnailCacheEntry(cacheKey, resolved);
+              if (generation === thumbnailCacheGeneration) {
+                setThumbnailCacheEntry(cacheKey, resolved);
+              }
               return resolved;
             }
           }
+          // Do not cache transient 401/5xx/network failures
           return { exists: false, dataUrl: null, remote: isRemoteSession };
         }
       }
@@ -773,7 +860,9 @@ export async function getCachedAttachmentThumbnail(
               dataUrl: null,
               remote: true,
             };
-            setThumbnailCacheEntry(cacheKey, resolved);
+            if (generation === thumbnailCacheGeneration) {
+              setThumbnailCacheEntry(cacheKey, resolved);
+            }
             return resolved;
           }
           if (head.status === 404) {
@@ -782,9 +871,13 @@ export async function getCachedAttachmentThumbnail(
               dataUrl: null,
               remote: true,
             };
-            setThumbnailCacheEntry(cacheKey, resolved);
+            if (generation === thumbnailCacheGeneration) {
+              setThumbnailCacheEntry(cacheKey, resolved);
+            }
             return resolved;
           }
+          // Do NOT cache transient 401 / 5xx responses
+          return { exists: false, dataUrl: null, remote: true };
         } catch {
           return { exists: false, dataUrl: null, remote: true };
         }
@@ -796,7 +889,9 @@ export async function getCachedAttachmentThumbnail(
       dataUrl: null,
       remote: !bridge?.getAttachmentThumbnail,
     };
-    setThumbnailCacheEntry(cacheKey, fallback);
+    if (generation === thumbnailCacheGeneration) {
+      setThumbnailCacheEntry(cacheKey, fallback);
+    }
     return fallback;
   })();
 
@@ -809,6 +904,7 @@ export async function getCachedAttachmentThumbnail(
 }
 
 export function clearAttachmentThumbnailCache(): void {
+  thumbnailCacheGeneration += 1;
   for (const entry of thumbnailCache.values()) {
     revokeBlobUrlIfNeeded(entry);
   }
