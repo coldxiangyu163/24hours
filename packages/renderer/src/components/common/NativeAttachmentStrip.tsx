@@ -28,6 +28,10 @@ export interface NativeAttachmentStripProps {
   onChange?: (next: TaskAttachment[]) => void;
   /** Optional additive callback receiving newly picked/dropped attachments (avoids stale-closure merges). */
   onAdd?: (incoming: TaskAttachment[]) => void;
+  /** Optional item-level remove callback (allows callers to serialize deletes with concurrent appends). */
+  onRemove?: (removed: TaskAttachment) => void;
+  /** Optional parent-owned upload runner so in-flight uploads survive view transitions (e.g. single -> batch). */
+  onRunUpload?: (op: () => Promise<TaskAttachment[]>) => Promise<void>;
   /** Optional callback notified when in-strip pick/drop upload state transitions between idle and uploading. */
   onUploadingChange?: (uploading: boolean) => void;
   defaultPath?: string;
@@ -186,6 +190,8 @@ export function NativeAttachmentStrip({
   attachments,
   onChange,
   onAdd,
+  onRemove,
+  onRunUpload,
   onUploadingChange,
   defaultPath,
   compact = false,
@@ -206,6 +212,10 @@ export function NativeAttachmentStrip({
   latestOnChangeRef.current = onChange;
   const latestOnAddRef = useRef(onAdd);
   latestOnAddRef.current = onAdd;
+  const latestOnRemoveRef = useRef(onRemove);
+  latestOnRemoveRef.current = onRemove;
+  const latestOnRunUploadRef = useRef(onRunUpload);
+  latestOnRunUploadRef.current = onRunUpload;
   const latestOnUploadingChangeRef = useRef(onUploadingChange);
   latestOnUploadingChangeRef.current = onUploadingChange;
 
@@ -220,7 +230,7 @@ export function NativeAttachmentStrip({
     };
   }, []);
 
-  const canEdit = !readOnly && Boolean(onChange || onAdd);
+  const canEdit = !readOnly && Boolean(onChange || onAdd || onRemove || onRunUpload);
   const isUploading = uploadingCount > 0;
 
   const commitAddedAttachments = (incoming: TaskAttachment[]) => {
@@ -244,8 +254,12 @@ export function NativeAttachmentStrip({
       latestOnUploadingChangeRef.current?.(true);
     }
     try {
-      const incoming = await op();
-      commitAddedAttachments(incoming);
+      if (latestOnRunUploadRef.current) {
+        await latestOnRunUploadRef.current(op);
+      } else {
+        const incoming = await op();
+        commitAddedAttachments(incoming);
+      }
     } finally {
       if (mountedRef.current) {
         uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1);
@@ -343,8 +357,16 @@ export function NativeAttachmentStrip({
           compact={compact}
           onOpen={(reveal, isRemote) => void handleOpen(att, reveal, isRemote)}
           onRemove={
-            canEdit && onChange
-              ? () => onChange(latestAttachmentsRef.current.filter((item) => item.path !== att.path))
+            canEdit && (onRemove || onChange)
+              ? () => {
+                  if (latestOnRemoveRef.current) {
+                    latestOnRemoveRef.current(att);
+                  } else if (latestOnChangeRef.current) {
+                    latestOnChangeRef.current(
+                      latestAttachmentsRef.current.filter((item) => item.path !== att.path),
+                    );
+                  }
+                }
               : undefined
           }
         />

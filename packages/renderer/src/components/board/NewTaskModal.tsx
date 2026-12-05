@@ -423,6 +423,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             priority={priority}
             labels={parsedLabels}
             attachments={attachments}
+            uploadingAttachments={uploadingAttachments}
             submitting={submitting}
             onSubmittingChange={(next) => {
               session.submitting = next;
@@ -515,6 +516,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   setAttachments((prev) => mergeAttachments(prev, incoming));
                 }
               }}
+              onRunUpload={runTrackedModalUpload}
               onUploadingChange={(uploading) => {
                 session.stripUploading = uploading;
                 if (session.active) setStripUploading(uploading);

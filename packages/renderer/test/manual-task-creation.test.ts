@@ -1294,4 +1294,138 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
       drawerHost.remove();
     }
   });
+
+  it('locks BatchTaskChecklist submit, queue-only, and Ctrl+Enter while an upload from NewTaskModal is in flight (R3 #1)', async () => {
+    const pendingUpload = Promise.withResolvers<TaskAttachment[]>();
+    vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(pendingUpload.promise);
+
+    await openModal();
+    await fill(description(), 'First batch task\nSecond batch task');
+
+    // Start an async attachment upload, then switch to batch preview before it finishes
+    await click(byId('new-task-attachments-add-button'));
+    await click(byId('new-task-batch-preview-toggle'));
+
+    expect(byId('batch-task-checklist')).toBeTruthy();
+    expect(byId('batch-task-uploading-hint')).toBeTruthy();
+    expect((byId('batch-task-submit') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId('batch-task-queue-only') as HTMLButtonElement).disabled).toBe(true);
+
+    // Ctrl+Enter while uploading must NOT submit batch tasks
+    await act(async () => {
+      byId('batch-task-checklist').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    expect(handoffTask).not.toHaveBeenCalled();
+
+    // Resolving upload unlocks batch submit and attaches the uploaded file to every created & handed-off task
+    await act(async () => {
+      pendingUpload.resolve([attachment]);
+      await pendingUpload.promise;
+    });
+    expect(container.querySelector('[data-testid="batch-task-uploading-hint"]')).toBeNull();
+    expect((byId('batch-task-submit') as HTMLButtonElement).disabled).toBe(false);
+    expect((byId('batch-task-queue-only') as HTMLButtonElement).disabled).toBe(false);
+
+    await click(byId('batch-task-submit'));
+    expect(apiClient.createTask).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(apiClient.createTask).mock.calls) {
+      expect(call[1]).toMatchObject({ attachments: [attachment] });
+    }
+    expect(handoffTask).toHaveBeenCalledTimes(2);
+    for (const call of handoffTask.mock.calls) {
+      expect(call[1]).toMatchObject({ attachments: [attachment] });
+    }
+  });
+
+  it('serializes in-flight delete PATCH and concurrent upload append in TaskDetailDrawer so only the new attachment remains (R3 #2)', async () => {
+    const attA: TaskAttachment = {
+      id: 'serial-a',
+      path: '/tmp/serial-a.png',
+      name: 'serial-a.png',
+      kind: 'image',
+    };
+    const attB: TaskAttachment = {
+      id: 'serial-b',
+      path: '/tmp/serial-b.png',
+      name: 'serial-b.png',
+      kind: 'image',
+    };
+
+    const task1 = makeTask(workspace.id, { title: 'Concurrent Task', attachments: [attA] }, 'task-serial-1');
+    const deletePatchDeferred = Promise.withResolvers<void>();
+    const appliedPatches: Array<{ taskId: string; attachments?: TaskAttachment[] }> = [];
+
+    const updateTaskSpy = vi.fn().mockImplementation(async (taskId: string, patch: Partial<Task>) => {
+      appliedPatches.push({ taskId, attachments: patch.attachments ? [...patch.attachments] : undefined });
+      if (appliedPatches.length === 1) {
+        // Hold the delete PATCH in flight while the upload resolves
+        await deletePatchDeferred.promise;
+      }
+      useAppStore.setState((state) => ({
+        tasks: state.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
+      }));
+      return useAppStore.getState().tasks.find((t) => t.id === taskId) ?? null;
+    });
+
+    useAppStore.setState({
+      tasks: [task1],
+      selectedTaskId: task1.id,
+      updateTask: updateTaskSpy,
+    });
+
+    const drawerHost = document.createElement('div');
+    document.body.appendChild(drawerHost);
+    const drawerRoot = createRoot(drawerHost);
+
+    function SerialDrawerHarness() {
+      const currentTask = useAppStore((s) => s.tasks.find((item) => item.id === task1.id))!;
+      return createElement(TaskDetailDrawer, {
+        task: currentTask,
+        onClose: () => {},
+      });
+    }
+
+    try {
+      await act(() => drawerRoot.render(createElement(SerialDrawerHarness)));
+
+      // 1. Start uploading attB
+      const pendingUpload = Promise.withResolvers<TaskAttachment[]>();
+      vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(pendingUpload.promise);
+      const addBtn = drawerHost.querySelector<HTMLElement>('[data-testid="drawer-attachments-add-button"]')!;
+      await act(async () => addBtn.click());
+
+      // 2. Click delete on attA -> delete PATCH starts and remains in flight (store STILL has [attA])
+      const removeA = drawerHost.querySelector<HTMLElement>('[data-testid="attachment-remove-serial-a"]')!;
+      await act(async () => removeA.click());
+      expect(appliedPatches).toEqual([{ taskId: task1.id, attachments: [] }]);
+      expect(useAppStore.getState().tasks[0]?.attachments).toEqual([attA]);
+
+      // 3. Upload attB finishes BEFORE delete PATCH resolves -> append PATCH MUST wait in queue
+      await act(async () => {
+        pendingUpload.resolve([attB]);
+        await pendingUpload.promise;
+      });
+      expect(appliedPatches).toHaveLength(1);
+
+      // 4. Resolve delete PATCH -> queued append runs against latest [] and writes ONLY [attB]
+      await act(async () => {
+        deletePatchDeferred.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(appliedPatches).toEqual([
+        { taskId: task1.id, attachments: [] },
+        { taskId: task1.id, attachments: [attB] },
+      ]);
+      expect(useAppStore.getState().tasks[0]?.attachments).toEqual([attB]);
+    } finally {
+      await act(() => drawerRoot.unmount());
+      drawerHost.remove();
+    }
+  });
 });

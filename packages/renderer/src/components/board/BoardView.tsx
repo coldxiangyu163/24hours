@@ -1372,7 +1372,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           </div>
         )}
 
-        {quickAttachments.length > 0 && (
+        {(quickAttachments.length > 0 || quickStripUploading) && (
           <div
             data-testid="board-quick-create-attachments-row"
             className="order-4 min-w-0 basis-full border-t border-[var(--border-subtle)] pt-1.5"
@@ -1885,6 +1885,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       open={batchSeedLines !== null}
       initialLines={batchSeedLines ?? []}
       initialAttachments={quickAttachments}
+      uploadingAttachments={quickUploading}
       onClose={() => {
         setBatchSeedLines(null);
         quickInputRef.current?.focus();

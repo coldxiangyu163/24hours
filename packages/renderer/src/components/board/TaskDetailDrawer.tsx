@@ -283,6 +283,38 @@ export function extractReviewVerdictFromLines(lines: readonly string[]): PulledR
   };
 }
 
+const taskAttachmentMutationQueues = new Map<string, Promise<void>>();
+
+/**
+ * Serializes attachment PATCH mutations per `taskId` so concurrent deletes and async
+ * upload appends always compute against the latest committed `store.tasks` state.
+ */
+export function enqueueTaskAttachmentMutation(
+  taskId: string,
+  computeNext: (latest: readonly TaskAttachment[]) => TaskAttachment[],
+  applyUpdate: (taskId: string, patch: { attachments: TaskAttachment[] }) => Promise<unknown>,
+): Promise<void> {
+  const prev = taskAttachmentMutationQueues.get(taskId) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {
+      // Never let a prior failed PATCH block subsequent queued mutations for this task
+    })
+    .then(async () => {
+      const currentTask = useAppStore.getState().tasks.find((item) => item.id === taskId);
+      if (!currentTask) return;
+      const latest = currentTask.attachments ?? [];
+      const updated = computeNext(latest);
+      await applyUpdate(taskId, { attachments: updated });
+    });
+  const tracked = next.finally(() => {
+    if (taskAttachmentMutationQueues.get(taskId) === tracked) {
+      taskAttachmentMutationQueues.delete(taskId);
+    }
+  });
+  taskAttachmentMutationQueues.set(taskId, tracked);
+  return tracked;
+}
+
 export function TaskDetailDrawer({
   task,
   taskActions,
@@ -1368,12 +1400,11 @@ export function TaskDetailDrawer({
                     drawerMountedRef.current &&
                     activeTaskIdRef.current === originatingTaskId
                   ) {
-                    const latest =
-                      useAppStore
-                        .getState()
-                        .tasks.find((item) => item.id === originatingTaskId)?.attachments ?? [];
-                    const next = mergeAttachments(latest, pasted);
-                    void updateTask(originatingTaskId, { attachments: next });
+                    void enqueueTaskAttachmentMutation(
+                      originatingTaskId,
+                      (latest) => mergeAttachments(latest, pasted),
+                      updateTask,
+                    );
                   }
                 });
               }}
@@ -1729,22 +1760,27 @@ export function TaskDetailDrawer({
               <NativeAttachmentStrip
                 key={task.id}
                 attachments={task.attachments ?? []}
-                onChange={(next: TaskAttachment[]) => {
-                  if (activeTaskIdRef.current !== task.id) return;
-                  void updateTask(task.id, { attachments: next });
+                onRemove={(removed: TaskAttachment) => {
+                  const originatingTaskId = task.id;
+                  if (!drawerMountedRef.current || activeTaskIdRef.current !== originatingTaskId) {
+                    return;
+                  }
+                  void enqueueTaskAttachmentMutation(
+                    originatingTaskId,
+                    (latest) => latest.filter((item) => item.path !== removed.path),
+                    updateTask,
+                  );
                 }}
                 onAdd={(incoming: TaskAttachment[]) => {
                   const originatingTaskId = task.id;
                   if (!drawerMountedRef.current || activeTaskIdRef.current !== originatingTaskId) {
                     return;
                   }
-                  const latest =
-                    useAppStore
-                      .getState()
-                      .tasks.find((item) => item.id === originatingTaskId)?.attachments ?? [];
-                  void updateTask(originatingTaskId, {
-                    attachments: mergeAttachments(latest, incoming),
-                  });
+                  void enqueueTaskAttachmentMutation(
+                    originatingTaskId,
+                    (latest) => mergeAttachments(latest, incoming),
+                    updateTask,
+                  );
                 }}
                 defaultPath={task.worktreePath || activeWorkspace.repoPath}
                 showEmptyPicker

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import { ModalShell } from '../common/ModalShell';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
@@ -74,6 +75,7 @@ export interface BatchTaskChecklistViewProps {
   priority?: TaskPriority;
   labels?: readonly string[];
   attachments?: readonly TaskAttachment[];
+  uploadingAttachments?: boolean;
   submitting: boolean;
   onSubmittingChange: (submitting: boolean) => void;
   onCancel: () => void;
@@ -94,6 +96,7 @@ export function BatchTaskChecklistView({
   priority = 'medium',
   labels = [],
   attachments = [],
+  uploadingAttachments = false,
   submitting,
   onSubmittingChange,
   onCancel,
@@ -107,6 +110,8 @@ export function BatchTaskChecklistView({
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  const uploadingAttachmentsRef = useRef(uploadingAttachments);
+  uploadingAttachmentsRef.current = uploadingAttachments;
   const runningRef = useRef(false);
   const [committedDispatchTarget, setCommittedDispatchTarget] = useState<BatchDispatchTarget | null>(
     null,
@@ -184,7 +189,9 @@ export function BatchTaskChecklistView({
     targetStatuses: ReadonlySet<'pending' | 'failed'>,
     overrideRoute?: BatchDispatchTarget,
   ) => {
-    if (!selectedWorkspace || runningRef.current || !isSessionActive()) return;
+    if (!selectedWorkspace || runningRef.current || uploadingAttachmentsRef.current || !isSessionActive()) {
+      return;
+    }
     const submitWorkspaceId = selectedWorkspace.id;
     const resolvedRoute =
       overrideRoute ?? committedDispatchTargetRef.current ?? effectiveDispatchTarget;
@@ -334,8 +341,27 @@ export function BatchTaskChecklistView({
     }
   };
 
+  const handleChecklistKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingEvent(e.nativeEvent)) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (submitting || uploadingAttachments || uploadingAttachmentsRef.current || !selectedWorkspace) {
+        return;
+      }
+      if (isRetryPhase) {
+        if (retryableFailedCount > 0) void runRows(new Set(['failed']));
+      } else if (pendingValidCount > 0) {
+        void runRows(new Set(['pending']));
+      }
+    }
+  };
+
   return (
-    <div data-testid="batch-task-checklist" className="flex min-h-0 flex-1 flex-col">
+    <div
+      data-testid="batch-task-checklist"
+      onKeyDown={handleChecklistKeyDown}
+      className="flex min-h-0 flex-1 flex-col"
+    >
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5 @[24rem]:px-5">
         {/* Verification bar: task count, target workspace, dispatch mode */}
         <div
@@ -545,7 +571,16 @@ export function BatchTaskChecklistView({
 
       {/* Footer */}
       <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-4 py-3 @[24rem]:px-5">
-        {onSwitchToSingle && !hasCreatedAny && !isRetryPhase && (
+        {uploadingAttachments ? (
+          <span
+            role="status"
+            data-testid="batch-task-uploading-hint"
+            className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--accent-fg)]"
+          >
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
+          </span>
+        ) : onSwitchToSingle && !hasCreatedAny && !isRetryPhase ? (
           <button
             type="button"
             data-testid="batch-task-switch-single"
@@ -555,7 +590,7 @@ export function BatchTaskChecklistView({
           >
             {t('board.batchCreate.backToSingle')}
           </button>
-        )}
+        ) : null}
 
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           <button
@@ -572,11 +607,13 @@ export function BatchTaskChecklistView({
             <button
               type="button"
               data-testid="batch-task-retry-failed"
-              disabled={submitting || !selectedWorkspace || retryableFailedCount === 0}
+              disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
+              aria-busy={submitting || uploadingAttachments || undefined}
+              title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
               onClick={() => void runRows(new Set(['failed']))}
               className="focus-ring inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white transition enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {submitting ? (
+              {submitting || uploadingAttachments ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -584,7 +621,9 @@ export function BatchTaskChecklistView({
               <span>
                 {submitting
                   ? t('board.batchCreate.retrying')
-                  : t('board.batchCreate.retryFailed', { count: retryableFailedCount })}
+                  : uploadingAttachments
+                    ? t('board.attachments.uploading')
+                    : t('board.batchCreate.retryFailed', { count: retryableFailedCount })}
               </span>
             </button>
           ) : hasCreatedAny && pendingValidCount === 0 ? null : (
@@ -593,7 +632,8 @@ export function BatchTaskChecklistView({
                 <button
                   type="button"
                   data-testid="batch-task-queue-only"
-                  disabled={submitting || !selectedWorkspace || pendingValidCount === 0}
+                  disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
+                  title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
                   onClick={() => void runRows(new Set(['pending']), 'none')}
                   className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -603,11 +643,13 @@ export function BatchTaskChecklistView({
               <button
                 type="button"
                 data-testid="batch-task-submit"
-                disabled={submitting || !selectedWorkspace || pendingValidCount === 0}
+                disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
+                aria-busy={submitting || uploadingAttachments || undefined}
+                title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
                 onClick={() => void runRows(new Set(['pending']))}
                 className="focus-ring inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white transition enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {submitting ? (
+                {submitting || uploadingAttachments ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 ) : activeRoute.pane ? (
                   <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -615,12 +657,14 @@ export function BatchTaskChecklistView({
                 <span>
                   {submitting
                     ? t('board.newTaskModal.creating')
-                    : activeRoute.pane
-                      ? t('board.batchCreate.createAndSendCount', {
-                          count: pendingValidCount,
-                          name: activeRoute.pane.name,
-                        })
-                      : t('board.batchCreate.createCount', { count: pendingValidCount })}
+                    : uploadingAttachments
+                      ? t('board.attachments.uploading')
+                      : activeRoute.pane
+                        ? t('board.batchCreate.createAndSendCount', {
+                            count: pendingValidCount,
+                            name: activeRoute.pane.name,
+                          })
+                        : t('board.batchCreate.createCount', { count: pendingValidCount })}
                 </span>
               </button>
             </>
@@ -635,6 +679,7 @@ export interface BatchTaskChecklistModalProps {
   open: boolean;
   initialLines: readonly string[];
   initialAttachments?: readonly TaskAttachment[];
+  uploadingAttachments?: boolean;
   onClose: () => void;
   onCompleted: () => void;
 }
@@ -643,6 +688,7 @@ export function BatchTaskChecklistModal({
   open,
   initialLines,
   initialAttachments = [],
+  uploadingAttachments = false,
   onClose,
   onCompleted,
 }: BatchTaskChecklistModalProps) {
@@ -713,6 +759,7 @@ export function BatchTaskChecklistModal({
           dispatchTarget={dispatchTarget}
           onSelectDispatchTarget={setDispatchTarget}
           attachments={initialAttachments}
+          uploadingAttachments={uploadingAttachments}
           submitting={submitting}
           onSubmittingChange={setSubmitting}
           onCancel={onClose}
