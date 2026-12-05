@@ -11,6 +11,13 @@ import {
   type DaemonHealth,
 } from '@24hours/shared';
 import type { DaemonInfo, DaemonTargetConfig } from '../shared/ipc.js';
+import {
+  probeDaemonHealthDetailed,
+  type DaemonHealthProbeResult,
+  type DaemonHealthProbeStatus,
+} from './daemonHealth.js';
+
+export { probeDaemonHealthDetailed, type DaemonHealthProbeResult, type DaemonHealthProbeStatus };
 
 interface EmbeddedDaemonStartOptions {
   host?: string;
@@ -68,24 +75,8 @@ export async function probeDaemonHealth(
   authToken?: string,
   timeoutMs: number = 1500,
 ): Promise<boolean> {
-  const cleanUrl = baseUrl.replace(/\/+$/, '');
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
-  }
-
-  try {
-    const res = await fetch(`${cleanUrl}${API_ROUTES.HEALTH}`, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) return false;
-    const data = (await res.json()) as Partial<DaemonHealth>;
-    return data.ok === true;
-  } catch {
-    return false;
-  }
+  const result = await probeDaemonHealthDetailed(baseUrl, authToken, timeoutMs);
+  return result.status === 'ok';
 }
 
 function parseEnvPort(raw: string | undefined): number | undefined {
@@ -131,12 +122,52 @@ export class DaemonBridge {
     return { ...this.info };
   }
 
+  /**
+   * Synchronizes `DaemonBridge` state and process environment for an externally managed
+   * remote endpoint (such as a managed SSH tunnel or validated HTTP machine profile)
+   * with strict per-machine `authToken` isolation.
+   */
+  setRemoteState(options: {
+    url?: string;
+    authToken?: string;
+    connected: boolean;
+    error?: string;
+  }): DaemonInfo {
+    const cleanUrl = options.url?.trim().replace(/\/+$/, '') ?? '';
+    const isolatedAuthToken = options.authToken?.trim() || undefined;
+    this.info = {
+      url: cleanUrl,
+      mode: 'remote',
+      embedded: false,
+      connected: options.connected,
+      authToken: isolatedAuthToken,
+      dataDir: this.paths.dataDir,
+      dbPath: this.paths.dbPath,
+      cliEntryPath: this.paths.cliEntryPath,
+      ...(options.error ? { error: options.error } : {}),
+    };
+    if (cleanUrl) {
+      syncDaemonEnv(cleanUrl, isolatedAuthToken);
+    } else if (!isolatedAuthToken) {
+      delete process.env.TWENTYFOUR_AUTH_TOKEN;
+    }
+    return this.getInfo();
+  }
+
   async refreshInfo(): Promise<DaemonInfo> {
-    const healthy = await probeDaemonHealth(this.info.url, this.info.authToken, 1200);
+    if (!this.info.url) {
+      this.info = {
+        ...this.info,
+        connected: false,
+      };
+      return this.getInfo();
+    }
+    const probe = await probeDaemonHealthDetailed(this.info.url, this.info.authToken, 1200);
+    const healthy = probe.status === 'ok';
     this.info = {
       ...this.info,
       connected: healthy,
-      error: healthy ? undefined : this.info.error,
+      error: healthy ? undefined : probe.errorMessage ?? this.info.error,
     };
     return this.getInfo();
   }
@@ -172,26 +203,30 @@ export class DaemonBridge {
     const respectEnv = options.respectEnvOverrides !== false;
     const envRemoteUrl = respectEnv ? process.env.TWENTYFOUR_REMOTE_URL?.trim() : undefined;
     const envAuthToken = respectEnv ? process.env.TWENTYFOUR_AUTH_TOKEN?.trim() : undefined;
-    const effectiveAuthToken = envAuthToken || config.authToken?.trim() || undefined;
 
-    // 1. Remote daemon target (e.g., MacBook desktop connecting to a 24/7 Linux host)
+    // 1. Remote daemon target (e.g., desktop connecting to a remote Linux/macOS/Windows host).
+    // Strictly isolate per-machine authToken: never fall back to local/process.env.TWENTYFOUR_AUTH_TOKEN
+    // unless the target URL itself came from `TWENTYFOUR_REMOTE_URL`.
     if (envRemoteUrl || (config.mode === 'remote' && config.url?.trim())) {
       const targetUrl = (envRemoteUrl || config.url!).trim().replace(/\/+$/, '');
-      const healthy = await probeDaemonHealth(targetUrl, effectiveAuthToken, 2500);
-      this.info = {
+      const remoteAuthToken = envRemoteUrl
+        ? envAuthToken || config.authToken?.trim() || undefined
+        : config.authToken?.trim() || undefined;
+      const probe = await probeDaemonHealthDetailed(targetUrl, remoteAuthToken, 2500);
+      const healthy = probe.status === 'ok';
+      return this.setRemoteState({
         url: targetUrl,
-        mode: 'remote',
-        embedded: false,
+        authToken: remoteAuthToken,
         connected: healthy,
-        authToken: effectiveAuthToken,
-        dataDir: this.paths.dataDir,
-        dbPath: this.paths.dbPath,
-        cliEntryPath: this.paths.cliEntryPath,
-        error: healthy ? undefined : `Remote daemon at ${targetUrl} is not reachable yet.`,
-      };
-      syncDaemonEnv(targetUrl, effectiveAuthToken);
-      return this.getInfo();
+        error: healthy
+          ? undefined
+          : probe.status === 'auth_failed'
+            ? probe.errorMessage ?? `Authentication failed for ${targetUrl}.`
+            : `Remote daemon at ${targetUrl} is not reachable yet.`,
+      });
     }
+
+    const effectiveAuthToken = envAuthToken || config.authToken?.trim() || undefined;
 
     // 2. Local daemon target: env vars (TWENTYFOUR_API_URL/DAEMON_URL/HOST/PORT) override default config
     const envLocalUrl = respectEnv

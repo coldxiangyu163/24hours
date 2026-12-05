@@ -1,8 +1,21 @@
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app, screen, type Rectangle } from 'electron';
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@24hours/shared';
-import type { DaemonTargetConfig, DesktopLocale, DesktopPreferences } from '../shared/ipc.js';
+import {
+  LOCAL_MACHINE_ID,
+  type DaemonTargetConfig,
+  type DesktopLocale,
+  type DesktopPreferences,
+  type HttpMachineProfile,
+  type LocalMachineProfile,
+  type MachineProfile,
+  type SaveMachineInput,
+  type SshMachineProfile,
+} from '../shared/ipc.js';
+
+export const MIGRATED_REMOTE_MACHINE_ID = 'migrated-remote';
 
 export interface WindowBoundsState {
   x?: number;
@@ -14,6 +27,8 @@ export interface WindowBoundsState {
 
 export interface DesktopConfig {
   daemon: DaemonTargetConfig;
+  machines: MachineProfile[];
+  activeMachineId: string;
   window: WindowBoundsState;
   minimizeToTrayOnClose: boolean;
   suspendWindowInTray: boolean;
@@ -27,12 +42,44 @@ export const DEFAULT_WINDOW_STATE: WindowBoundsState = {
   isMaximized: false,
 };
 
+export function createLocalMachineProfile(
+  daemon: Partial<DaemonTargetConfig> = {},
+): LocalMachineProfile {
+  const host =
+    typeof daemon.host === 'string' && daemon.host.trim()
+      ? daemon.host.trim()
+      : DEFAULT_DAEMON_HOST;
+  const port = parseValidPort(daemon.port) ?? DEFAULT_DAEMON_PORT;
+  const authToken =
+    daemon.mode !== 'remote' && typeof daemon.authToken === 'string' && daemon.authToken.trim()
+      ? daemon.authToken.trim()
+      : undefined;
+  return {
+    id: LOCAL_MACHINE_ID,
+    name: 'Local',
+    kind: 'local',
+    host,
+    port,
+    ...(authToken ? { authToken } : {}),
+  };
+}
+
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   daemon: {
     mode: 'local',
     host: DEFAULT_DAEMON_HOST,
     port: DEFAULT_DAEMON_PORT,
   },
+  machines: [
+    {
+      id: LOCAL_MACHINE_ID,
+      name: 'Local',
+      kind: 'local',
+      host: DEFAULT_DAEMON_HOST,
+      port: DEFAULT_DAEMON_PORT,
+    },
+  ],
+  activeMachineId: LOCAL_MACHINE_ID,
   window: { ...DEFAULT_WINDOW_STATE },
   minimizeToTrayOnClose: true,
   suspendWindowInTray: true,
@@ -143,6 +190,479 @@ export function normalizeDaemonTargetConfig(
     host: explicitHost || urlHost || fallbackHost,
     port: explicitPort ?? urlPort ?? fallbackPort,
   };
+}
+
+const MACHINE_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const WHITESPACE_OR_CONTROL_RE = /[\s\x00-\x1f\x7f]/;
+const SHELL_DANGEROUS_RE = /[;&|`$<>\\'"(){}[\]*?!#~/%^=,]/;
+const SAFE_SSH_TARGET_RE = /^[A-Za-z0-9._:@+-]+$/;
+
+/**
+ * Validates an SSH destination (`alias`, `host`, or `user@host`), rejecting empty values,
+ * leading `-` option injection (including in the host part after `@`), whitespace, control
+ * characters, and shell metacharacters.
+ */
+export function validateSshTarget(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new Error('SSH target must be a non-empty string.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('SSH target cannot be empty.');
+  }
+  if (trimmed.length > 255) {
+    throw new Error('SSH target is too long (maximum 255 characters).');
+  }
+  if (trimmed.startsWith('-')) {
+    throw new Error('SSH target cannot start with "-".');
+  }
+  if (WHITESPACE_OR_CONTROL_RE.test(trimmed)) {
+    throw new Error('SSH target cannot contain whitespace, newlines, or control characters.');
+  }
+  if (SHELL_DANGEROUS_RE.test(trimmed) || !SAFE_SSH_TARGET_RE.test(trimmed)) {
+    throw new Error('SSH target contains disallowed characters.');
+  }
+  if (trimmed.includes('@')) {
+    const atIndex = trimmed.lastIndexOf('@');
+    const userPart = trimmed.slice(0, atIndex);
+    const hostPart = trimmed.slice(atIndex + 1);
+    if (!userPart || !hostPart) {
+      throw new Error('SSH target with "@" must include both user and host.');
+    }
+    if (hostPart.startsWith('-')) {
+      throw new Error('SSH target host cannot start with "-".');
+    }
+  }
+  return trimmed;
+}
+
+export function validateMachinePort(raw: unknown, fieldName: string): number {
+  const parsed = parseValidPort(raw);
+  if (parsed === undefined) {
+    throw new Error(`${fieldName} must be an integer between 1 and 65535.`);
+  }
+  return parsed;
+}
+
+export function validateHttpMachineUrl(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new Error('HTTP machine URL must be a valid http:// or https:// URL.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || WHITESPACE_OR_CONTROL_RE.test(trimmed)) {
+    throw new Error('HTTP machine URL must be a valid http:// or https:// URL.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('HTTP machine URL must be a valid http:// or https:// URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('HTTP machine URL must use http:// or https://.');
+  }
+  if (!parsed.hostname) {
+    throw new Error('HTTP machine URL must include a hostname.');
+  }
+  if (parsed.port && parseValidPort(parsed.port) === undefined) {
+    throw new Error('HTTP machine port must be an integer between 1 and 65535.');
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+export function validateMachineName(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new Error('Machine name must be a non-empty string.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('Machine name cannot be empty.');
+  }
+  if (trimmed.length > 120) {
+    throw new Error('Machine name is too long (maximum 120 characters).');
+  }
+  if (CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error('Machine name cannot contain control characters.');
+  }
+  return trimmed;
+}
+
+function deriveHttpMachineName(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.host || parsed.hostname || 'Remote HTTP';
+  } catch {
+    return 'Remote HTTP';
+  }
+}
+
+function generateMachineId(prefix: 'ssh' | 'http', existingIds: ReadonlySet<string>): string {
+  for (let i = 0; i < 8; i += 1) {
+    const candidate = `${prefix}_${randomBytes(6).toString('hex')}`;
+    if (!existingIds.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `${prefix}_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
+}
+
+export function normalizeMachineSaveInput(
+  input: SaveMachineInput,
+  existing?: MachineProfile,
+  existingIds: ReadonlySet<string> = new Set(),
+): SshMachineProfile | HttpMachineProfile {
+  if (!input || typeof input !== 'object') {
+    throw new Error('Invalid machine configuration payload.');
+  }
+  const rawKind = (input as { kind?: unknown }).kind;
+  const rawId = typeof input.id === 'string' ? input.id.trim() : undefined;
+
+  if (rawId === LOCAL_MACHINE_ID || rawKind === 'local') {
+    throw new Error('Cannot modify the built-in local machine.');
+  }
+  if (rawId !== undefined && rawId !== '' && !MACHINE_ID_RE.test(rawId)) {
+    throw new Error('Machine id must match /^[a-zA-Z0-9._-]{1,64}$/.');
+  }
+  if (rawKind !== 'ssh' && rawKind !== 'http') {
+    throw new Error('Machine kind must be "ssh" or "http".');
+  }
+
+  const name = validateMachineName(input.name);
+  const authToken =
+    typeof input.authToken === 'string' && input.authToken.trim()
+      ? input.authToken.trim()
+      : undefined;
+  const now = Date.now();
+  const createdAt =
+    existing && existing.kind !== 'local' && typeof existing.createdAt === 'number'
+      ? existing.createdAt
+      : now;
+  const id = rawId && rawId !== '' ? rawId : generateMachineId(rawKind, existingIds);
+
+  if (rawKind === 'ssh') {
+    const sshInput = input as Extract<SaveMachineInput, { kind: 'ssh' }>;
+    const sshTarget = validateSshTarget(sshInput.sshTarget);
+    const sshPort =
+      sshInput.sshPort !== undefined && sshInput.sshPort !== null && String(sshInput.sshPort).trim() !== ''
+        ? validateMachinePort(sshInput.sshPort, 'SSH port')
+        : undefined;
+    const remotePort =
+      sshInput.remotePort !== undefined &&
+      sshInput.remotePort !== null &&
+      String(sshInput.remotePort).trim() !== ''
+        ? validateMachinePort(sshInput.remotePort, 'Remote daemon port')
+        : DEFAULT_DAEMON_PORT;
+
+    return {
+      id,
+      name,
+      kind: 'ssh',
+      sshTarget,
+      ...(sshPort !== undefined ? { sshPort } : {}),
+      remotePort,
+      ...(authToken ? { authToken } : {}),
+      createdAt,
+      updatedAt: now,
+    };
+  }
+
+  const httpInput = input as Extract<SaveMachineInput, { kind: 'http' }>;
+  const url = validateHttpMachineUrl(httpInput.url);
+  return {
+    id,
+    name,
+    kind: 'http',
+    url,
+    ...(authToken ? { authToken } : {}),
+    createdAt,
+    updatedAt: now,
+  };
+}
+
+function hasMachineConnectionChanged(
+  prev: MachineProfile | undefined,
+  next: SshMachineProfile | HttpMachineProfile,
+): boolean {
+  if (!prev || prev.kind !== next.kind) return true;
+  if ((prev.authToken ?? undefined) !== (next.authToken ?? undefined)) return true;
+  if (prev.kind === 'ssh' && next.kind === 'ssh') {
+    return (
+      prev.sshTarget !== next.sshTarget ||
+      prev.sshPort !== next.sshPort ||
+      prev.remotePort !== next.remotePort
+    );
+  }
+  if (prev.kind === 'http' && next.kind === 'http') {
+    return prev.url !== next.url;
+  }
+  return true;
+}
+
+export interface UpsertMachineConfigResult {
+  config: DesktopConfig;
+  machine: SshMachineProfile | HttpMachineProfile;
+  isNew: boolean;
+  connectionChanged: boolean;
+}
+
+export function upsertMachineInConfig(
+  current: DesktopConfig,
+  input: SaveMachineInput,
+): UpsertMachineConfigResult {
+  const existingIds = new Set(current.machines.map((m) => m.id));
+  const rawId = typeof input?.id === 'string' ? input.id.trim() : undefined;
+  const existing = rawId ? current.machines.find((m) => m.id === rawId) : undefined;
+  const normalized = normalizeMachineSaveInput(input, existing, existingIds);
+
+  const nextMachines = existing
+    ? current.machines.map((m) => (m.id === normalized.id ? normalized : m))
+    : [...current.machines, normalized];
+
+  let nextDaemon = current.daemon;
+  if (current.activeMachineId === normalized.id && normalized.kind === 'http') {
+    nextDaemon = {
+      ...current.daemon,
+      mode: 'remote',
+      url: normalized.url,
+      authToken: normalized.authToken,
+    };
+  }
+
+  return {
+    config: {
+      ...current,
+      daemon: nextDaemon,
+      machines: nextMachines,
+    },
+    machine: normalized,
+    isNew: !existing,
+    connectionChanged: hasMachineConnectionChanged(existing, normalized),
+  };
+}
+
+export interface RemoveMachineConfigResult {
+  config: DesktopConfig;
+  removed: MachineProfile;
+  wasActive: boolean;
+}
+
+export function removeMachineFromConfig(
+  current: DesktopConfig,
+  machineId: string,
+): RemoveMachineConfigResult {
+  const targetId = typeof machineId === 'string' ? machineId.trim() : '';
+  if (!targetId) {
+    throw new Error('Machine id cannot be empty.');
+  }
+  if (targetId === LOCAL_MACHINE_ID) {
+    throw new Error('Cannot remove the built-in local machine.');
+  }
+  const existing = current.machines.find((m) => m.id === targetId);
+  if (!existing) {
+    throw new Error(`Machine not found: ${targetId}`);
+  }
+  const nextMachines = current.machines.filter((m) => m.id !== targetId);
+  const wasActive = current.activeMachineId === targetId;
+  const localMachine = nextMachines.find(
+    (m): m is LocalMachineProfile => m.id === LOCAL_MACHINE_ID && m.kind === 'local',
+  );
+  const nextDaemon: DaemonTargetConfig = wasActive
+    ? {
+        mode: 'local',
+        url: undefined,
+        host: localMachine?.host || current.daemon.host || DEFAULT_DAEMON_HOST,
+        port: localMachine?.port ?? current.daemon.port ?? DEFAULT_DAEMON_PORT,
+        authToken: localMachine?.authToken,
+      }
+    : current.daemon;
+
+  return {
+    config: {
+      ...current,
+      daemon: nextDaemon,
+      machines: nextMachines,
+      activeMachineId: wasActive ? LOCAL_MACHINE_ID : current.activeMachineId,
+    },
+    removed: existing,
+    wasActive,
+  };
+}
+
+/**
+ * Keeps `machines` and `activeMachineId` synchronized when the legacy `daemon:setTarget`
+ * IPC channel switches between local and direct HTTP remote targets.
+ */
+export function syncConfigWithLegacyDaemonTarget(
+  current: DesktopConfig,
+  nextTarget: DaemonTargetConfig,
+): { config: DesktopConfig; activeMachineId: string } {
+  const localMachine = current.machines.find(
+    (m): m is LocalMachineProfile => m.id === LOCAL_MACHINE_ID && m.kind === 'local',
+  );
+
+  if (nextTarget.mode === 'local') {
+    const updatedLocal: LocalMachineProfile = {
+      id: LOCAL_MACHINE_ID,
+      name: 'Local',
+      kind: 'local',
+      host: nextTarget.host || localMachine?.host || DEFAULT_DAEMON_HOST,
+      port: nextTarget.port ?? localMachine?.port ?? DEFAULT_DAEMON_PORT,
+      ...(nextTarget.authToken ? { authToken: nextTarget.authToken } : {}),
+    };
+    const remoteMachines = current.machines.filter((m) => m.id !== LOCAL_MACHINE_ID);
+    return {
+      config: {
+        ...current,
+        daemon: nextTarget,
+        machines: [updatedLocal, ...remoteMachines],
+        activeMachineId: LOCAL_MACHINE_ID,
+      },
+      activeMachineId: LOCAL_MACHINE_ID,
+    };
+  }
+
+  const normalizedUrl = validateHttpMachineUrl(nextTarget.url);
+  const existingHttp = current.machines.find(
+    (m): m is HttpMachineProfile => m.kind === 'http' && m.url === normalizedUrl,
+  );
+  const existingIds = new Set(current.machines.map((m) => m.id));
+  const now = Date.now();
+  const nextHttp: HttpMachineProfile = existingHttp
+    ? {
+        ...existingHttp,
+        url: normalizedUrl,
+        ...(nextTarget.authToken ? { authToken: nextTarget.authToken } : { authToken: undefined }),
+        updatedAt: now,
+      }
+    : {
+        id: generateMachineId('http', existingIds),
+        name: deriveHttpMachineName(normalizedUrl),
+        kind: 'http',
+        url: normalizedUrl,
+        ...(nextTarget.authToken ? { authToken: nextTarget.authToken } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
+  if (!nextHttp.authToken) {
+    delete nextHttp.authToken;
+  }
+
+  const nextMachines = existingHttp
+    ? current.machines.map((m) => (m.id === existingHttp.id ? nextHttp : m))
+    : [...current.machines, nextHttp];
+
+  return {
+    config: {
+      ...current,
+      daemon: {
+        ...nextTarget,
+        url: normalizedUrl,
+      },
+      machines: nextMachines,
+      activeMachineId: nextHttp.id,
+    },
+    activeMachineId: nextHttp.id,
+  };
+}
+
+function parsePersistedMachines(
+  rawMachines: unknown,
+  rawActiveMachineId: unknown,
+  daemon: DaemonTargetConfig,
+): { machines: MachineProfile[]; activeMachineId: string } {
+  const defaultLocal = createLocalMachineProfile(daemon);
+
+  // Legacy desktop-config.json without `machines`: losslessly migrate active remote URL to an HTTP machine.
+  if (!Array.isArray(rawMachines)) {
+    if (daemon.mode === 'remote' && daemon.url) {
+      try {
+        const normalizedUrl = validateHttpMachineUrl(daemon.url);
+        const migrated: HttpMachineProfile = {
+          id: MIGRATED_REMOTE_MACHINE_ID,
+          name: deriveHttpMachineName(normalizedUrl),
+          kind: 'http',
+          url: normalizedUrl,
+          ...(daemon.authToken ? { authToken: daemon.authToken } : {}),
+        };
+        return {
+          machines: [defaultLocal, migrated],
+          activeMachineId: migrated.id,
+        };
+      } catch {
+        // Invalid legacy remote URL falls back safely to local
+      }
+    }
+    return {
+      machines: [defaultLocal],
+      activeMachineId: LOCAL_MACHINE_ID,
+    };
+  }
+
+  let localProfile: LocalMachineProfile = defaultLocal;
+  const remoteMachines: Array<SshMachineProfile | HttpMachineProfile> = [];
+  const seenIds = new Set<string>([LOCAL_MACHINE_ID]);
+
+  for (const entry of rawMachines) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidate = entry as Record<string, unknown>;
+    if (candidate.id === LOCAL_MACHINE_ID || candidate.kind === 'local') {
+      if (daemon.mode !== 'local') {
+        const savedHost =
+          typeof candidate.host === 'string' && candidate.host.trim()
+            ? candidate.host.trim()
+            : defaultLocal.host;
+        const savedPort = parseValidPort(candidate.port) ?? defaultLocal.port;
+        const savedLocalToken =
+          typeof candidate.authToken === 'string' && candidate.authToken.trim()
+            ? candidate.authToken.trim()
+            : undefined;
+        localProfile = {
+          id: LOCAL_MACHINE_ID,
+          name: 'Local',
+          kind: 'local',
+          host: savedHost,
+          port: savedPort,
+          ...(savedLocalToken ? { authToken: savedLocalToken } : {}),
+        };
+      }
+      continue;
+    }
+
+    const rawId = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    if (!rawId || !MACHINE_ID_RE.test(rawId) || seenIds.has(rawId)) {
+      continue;
+    }
+
+    try {
+      const normalized = normalizeMachineSaveInput(
+        candidate as unknown as SaveMachineInput,
+        {
+          id: rawId,
+          name: typeof candidate.name === 'string' ? candidate.name : rawId,
+          kind: candidate.kind === 'ssh' ? 'ssh' : 'http',
+          ...(typeof candidate.createdAt === 'number' ? { createdAt: candidate.createdAt } : {}),
+        } as MachineProfile,
+        seenIds,
+      );
+      if (typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)) {
+        normalized.updatedAt = candidate.updatedAt;
+      }
+      seenIds.add(normalized.id);
+      remoteMachines.push(normalized);
+    } catch {
+      // Skip corrupted individual machine entries without dropping valid config
+    }
+  }
+
+  const machines: MachineProfile[] = [localProfile, ...remoteMachines];
+  const requestedActive =
+    typeof rawActiveMachineId === 'string' ? rawActiveMachineId.trim() : LOCAL_MACHINE_ID;
+  const activeMachineId = machines.some((m) => m.id === requestedActive)
+    ? requestedActive
+    : LOCAL_MACHINE_ID;
+
+  return { machines, activeMachineId };
 }
 
 export interface ApplyDesktopPreferencesResult {
@@ -298,11 +818,19 @@ export function loadDesktopConfig(configPath: string = getDesktopConfigPath()): 
         ? parsed.launchAtLogin
         : DEFAULT_DESKTOP_CONFIG.launchAtLogin;
 
+    const { machines, activeMachineId } = parsePersistedMachines(
+      parsed.machines,
+      parsed.activeMachineId,
+      daemon,
+    );
+
     const locale: DesktopLocale | undefined =
       parsed.locale === 'en' || parsed.locale === 'zh-CN' ? parsed.locale : undefined;
 
     return {
       daemon,
+      machines,
+      activeMachineId,
       window,
       minimizeToTrayOnClose,
       suspendWindowInTray,
