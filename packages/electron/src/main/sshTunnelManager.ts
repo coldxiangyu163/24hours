@@ -480,7 +480,7 @@ export class SshTunnelManager {
    * Stops any active tunnel and pending reconnect timers without disposing the manager instance.
    */
   async stop(): Promise<void> {
-    this.generation += 1;
+    const stopGeneration = ++this.generation;
     this.clearReconnectTimer();
     const prevMachineId = this.activeMachine?.id ?? this.state.machineId;
     this.activeMachine = null;
@@ -490,7 +490,11 @@ export class SshTunnelManager {
     this.activeSession = null;
     await this.terminateSession(session);
 
-    if (!this.disposed && this.state.status !== 'disconnected') {
+    if (
+      stopGeneration === this.generation &&
+      !this.disposed &&
+      this.state.status !== 'disconnected'
+    ) {
       this.emitState({
         machineId: prevMachineId,
         status: 'disconnected',

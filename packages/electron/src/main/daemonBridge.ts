@@ -109,6 +109,7 @@ export class DaemonBridge {
   private handle: EmbeddedDaemonHandle | null = null;
   private stoppingPromise: Promise<void> | null = null;
   private operationEpoch = 0;
+  private infoVersion = 0;
   private info: DaemonInfo;
 
   constructor(mainDir: string) {
@@ -129,6 +130,11 @@ export class DaemonBridge {
     return { ...this.info };
   }
 
+  private commitInfo(next: DaemonInfo): void {
+    this.infoVersion += 1;
+    this.info = next;
+  }
+
   private applyRemoteState(options: {
     url?: string;
     authToken?: string;
@@ -137,7 +143,7 @@ export class DaemonBridge {
   }): DaemonInfo {
     const cleanUrl = options.url?.trim().replace(/\/+$/, '') ?? '';
     const isolatedAuthToken = options.authToken?.trim() || undefined;
-    this.info = {
+    this.commitInfo({
       url: cleanUrl,
       mode: 'remote',
       embedded: false,
@@ -147,7 +153,7 @@ export class DaemonBridge {
       dbPath: this.paths.dbPath,
       cliEntryPath: this.paths.cliEntryPath,
       ...(options.error ? { error: options.error } : {}),
-    };
+    });
     if (cleanUrl) {
       syncDaemonEnv(cleanUrl, isolatedAuthToken);
     } else {
@@ -173,27 +179,38 @@ export class DaemonBridge {
 
   async refreshInfo(): Promise<DaemonInfo> {
     const epoch = this.operationEpoch;
+    const version = this.infoVersion;
     const targetUrl = this.info.url;
     const targetAuthToken = this.info.authToken;
     if (!targetUrl) {
-      if (epoch === this.operationEpoch) {
-        this.info = {
+      if (
+        epoch === this.operationEpoch &&
+        version === this.infoVersion &&
+        this.info.url === targetUrl &&
+        this.info.authToken === targetAuthToken
+      ) {
+        this.commitInfo({
           ...this.info,
           connected: false,
-        };
+        });
       }
       return this.getInfo();
     }
     const probe = await probeDaemonHealthDetailed(targetUrl, targetAuthToken, 1200);
-    if (epoch !== this.operationEpoch) {
+    if (
+      epoch !== this.operationEpoch ||
+      version !== this.infoVersion ||
+      this.info.url !== targetUrl ||
+      this.info.authToken !== targetAuthToken
+    ) {
       return this.getInfo();
     }
     const healthy = probe.status === 'ok';
-    this.info = {
+    this.commitInfo({
       ...this.info,
       connected: healthy,
       error: healthy ? undefined : probe.errorMessage ?? this.info.error,
-    };
+    });
     return this.getInfo();
   }
 
@@ -293,7 +310,7 @@ export class DaemonBridge {
       return this.getInfo();
     }
     if (alreadyHealthy) {
-      this.info = {
+      this.commitInfo({
         url: targetUrl,
         mode: 'attached',
         embedded: false,
@@ -302,7 +319,7 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-      };
+      });
       syncDaemonEnv(targetUrl, effectiveAuthToken);
       return this.getInfo();
     }
@@ -338,7 +355,7 @@ export class DaemonBridge {
         return this.getInfo();
       }
       this.handle = handle;
-      this.info = {
+      this.commitInfo({
         url: handle.url,
         mode: 'embedded',
         embedded: true,
@@ -347,7 +364,7 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-      };
+      });
       syncDaemonEnv(handle.url, effectiveAuthToken);
       return this.getInfo();
     } catch (err) {
@@ -362,7 +379,7 @@ export class DaemonBridge {
           return this.getInfo();
         }
         if (retryHealthy) {
-          this.info = {
+          this.commitInfo({
             url: targetUrl,
             mode: 'attached',
             embedded: false,
@@ -371,14 +388,14 @@ export class DaemonBridge {
             dataDir: this.paths.dataDir,
             dbPath: this.paths.dbPath,
             cliEntryPath: this.paths.cliEntryPath,
-          };
+          });
           syncDaemonEnv(targetUrl, effectiveAuthToken);
           return this.getInfo();
         }
       }
 
       const message = err instanceof Error ? err.message : String(err);
-      this.info = {
+      this.commitInfo({
         url: targetUrl,
         mode: 'embedded',
         embedded: false,
@@ -388,7 +405,7 @@ export class DaemonBridge {
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
         error: `Failed to start embedded daemon: ${message}`,
-      };
+      });
       syncDaemonEnv(targetUrl, effectiveAuthToken);
       return this.getInfo();
     }
@@ -420,11 +437,11 @@ export class DaemonBridge {
         // Ignore shutdown errors during app quit
       } finally {
         if (epoch === this.operationEpoch) {
-          this.info = {
+          this.commitInfo({
             ...this.info,
             embedded: false,
             connected: false,
-          };
+          });
         }
         this.stoppingPromise = null;
       }

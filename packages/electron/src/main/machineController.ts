@@ -576,6 +576,13 @@ export class MachineController {
     this.activeSshMachine = null;
     this.activeSshEpoch = null;
     await this.sshTunnelManager.stop();
+    if (epoch !== this.selectionEpoch || this.disposed) {
+      return {
+        activeMachineId: this.getConfig().activeMachineId,
+        runtime: { ...this.runtime },
+        daemonInfo: this.safeGetDaemonInfo(),
+      };
+    }
     await this.daemonBridge.stop?.();
 
     if (epoch !== this.selectionEpoch || this.disposed) {

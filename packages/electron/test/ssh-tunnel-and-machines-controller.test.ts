@@ -1098,4 +1098,216 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
 
     await controller.dispose();
   });
+
+  it('guards SSH->HTTP->Local, SSH->HTTP->same SSH delayed stop, and in-flight startOrConnect + concurrent refreshInfo races', async () => {
+    const prevApiUrl = process.env.TWENTYFOUR_API_URL;
+    const prevDaemonUrl = process.env[HOOK_ENV_VARS.DAEMON_URL];
+
+    try {
+      // 1 & 2. Controller + SshTunnelManager delayed child teardown races (SSH->HTTP->Local & SSH->HTTP->same SSH)
+      const makeRaceHarness = () => {
+        const children: MockSshChild[] = [];
+        let portCounter = 57000;
+        let config: DesktopConfig = {
+          ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+          machines: [
+            ...structuredClone(DEFAULT_DESKTOP_CONFIG.machines),
+            {
+              id: 'ssh_1',
+              name: 'Race SSH',
+              kind: 'ssh',
+              sshTarget: 'race-box',
+              remotePort: 24042,
+            },
+            {
+              id: 'http_1',
+              name: 'Race HTTP',
+              kind: 'http',
+              url: 'http://10.0.0.70:24042',
+            },
+          ],
+          activeMachineId: LOCAL_MACHINE_ID,
+        };
+        const daemonBridge = new DaemonBridge(tmpdir());
+        const tunnelManager = new SshTunnelManager({
+          detectSsh: () => ({ available: true, path: '/usr/bin/ssh' }),
+          allocatePort: async () => {
+            portCounter += 1;
+            return portCounter;
+          },
+          spawnProcess: () => {
+            // Delay close on first child so stop() stays awaiting terminateSession until manually released
+            const child = new MockSshChild({ autoCloseOnKill: children.length > 0 });
+            children.push(child);
+            return child;
+          },
+          probeHealth: async () => ({ status: 'ok', httpStatus: 200 }),
+          stopKillGraceMs: 5_000,
+        });
+        const controller = new MachineController({
+          getConfig: () => config,
+          setConfig: (next) => {
+            config = next;
+          },
+          saveConfig: () => {},
+          daemonBridge,
+          sshTunnelManager: tunnelManager,
+          probeHealth: async () => ({ status: 'ok', httpStatus: 200 }),
+        });
+        return { children, daemonBridge, controller };
+      };
+
+      // Race 1: SSH -> HTTP -> Local (stale HTTP must NOT invoke daemonBridge.stop() after sshTunnelManager.stop() resolves)
+      {
+        const { children, daemonBridge, controller } = makeRaceHarness();
+        const localHealthDeferred = Promise.withResolvers<Response>();
+        const fetchSpy = vi
+          .spyOn(globalThis, 'fetch')
+          .mockImplementation(() => localHealthDeferred.promise);
+        const stopSpy = vi.spyOn(daemonBridge, 'stop');
+
+        await controller.selectMachine('ssh_1');
+        expect(children).toHaveLength(1);
+        stopSpy.mockClear();
+
+        // Start HTTP switch (pauses inside sshTunnelManager.stop() waiting for child[0] to close)
+        const httpSwitchPromise = controller.selectMachine('http_1');
+        await Promise.resolve();
+        expect(children[0]!.killed).toBe(true);
+
+        // Immediately switch to Local while HTTP is awaiting sshTunnelManager.stop()
+        const localSwitchPromise = controller.selectMachine(LOCAL_MACHINE_ID);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Release child[0] close -> stale HTTP resumes from sshTunnelManager.stop() and MUST bail before daemonBridge.stop()
+        children[0]!.exitCode = 0;
+        children[0]!.emit('close', 0, 'SIGTERM');
+        await httpSwitchPromise;
+
+        // Only Local's switchTarget called daemonBridge.stop() (once); stale HTTP never called it
+        expect(stopSpy).toHaveBeenCalledTimes(1);
+
+        // Resolve local probe -> Local finishes connected cleanly without being invalidated
+        localHealthDeferred.resolve(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+        const localRes = await localSwitchPromise;
+        expect(localRes.activeMachineId).toBe(LOCAL_MACHINE_ID);
+        expect(localRes.runtime.status).toBe('connected');
+        expect(localRes.daemonInfo).toMatchObject({
+          url: 'http://127.0.0.1:24042',
+          mode: 'attached',
+          connected: true,
+        });
+
+        fetchSpy.mockRestore();
+        await controller.dispose();
+      }
+
+      // Race 2: SSH -> HTTP -> same SSH (stale stop() finishing later must NOT emit disconnected or wipe new tunnel URL/env)
+      {
+        const { children, daemonBridge, controller } = makeRaceHarness();
+
+        const firstSsh = await controller.selectMachine('ssh_1');
+        expect(firstSsh.runtime.resolvedUrl).toBe('http://127.0.0.1:57001');
+        expect(children).toHaveLength(1);
+
+        // Start HTTP switch (kills child[0], awaits delayed close)
+        const httpSwitchPromise = controller.selectMachine('http_1');
+        await Promise.resolve();
+        expect(children[0]!.killed).toBe(true);
+
+        // Immediately switch back to the SAME SSH machine before child[0] finishes closing
+        const secondSsh = await controller.selectMachine('ssh_1');
+        expect(secondSsh.runtime).toMatchObject({
+          machineId: 'ssh_1',
+          status: 'connected',
+          resolvedUrl: 'http://127.0.0.1:57002',
+        });
+        expect(children).toHaveLength(2);
+
+        // Now child[0] finally closes, letting the old stop() finish: must NOT emit stale disconnected!
+        children[0]!.exitCode = 0;
+        children[0]!.emit('close', 0, 'SIGTERM');
+        await httpSwitchPromise;
+
+        expect(controller.listMachines().runtime).toMatchObject({
+          machineId: 'ssh_1',
+          status: 'connected',
+          resolvedUrl: 'http://127.0.0.1:57002',
+        });
+        expect(daemonBridge.getInfo()).toMatchObject({
+          url: 'http://127.0.0.1:57002',
+          connected: true,
+        });
+        expect(process.env.TWENTYFOUR_API_URL).toBe('http://127.0.0.1:57002');
+        expect(process.env[HOOK_ENV_VARS.DAEMON_URL]).toBe('http://127.0.0.1:57002');
+
+        await controller.dispose();
+      }
+
+      // Race 3: In-flight startOrConnect + concurrent refreshInfo sharing the same operationEpoch
+      {
+        const bridge = new DaemonBridge(tmpdir());
+        bridge.setRemoteState({ url: 'http://10.0.0.1:24042', connected: true });
+
+        const localAttachDeferred = Promise.withResolvers<Response>();
+        const staleRefreshDeferred = Promise.withResolvers<Response>();
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+          const url = String(input);
+          if (url.startsWith('http://127.0.0.1:24042')) {
+            return localAttachDeferred.promise;
+          }
+          if (url.startsWith('http://10.0.0.1:24042')) {
+            return staleRefreshDeferred.promise;
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        // Start switching to local (increments operationEpoch, still probing local before committing this.info)
+        const startLocalPromise = bridge.startOrConnect(
+          { mode: 'local', host: '127.0.0.1', port: 24042 },
+          { respectEnvOverrides: false },
+        );
+
+        // Concurrently invoke refreshInfo() -> captures the SAME operationEpoch and OLD remote URL
+        const concurrentRefreshPromise = bridge.refreshInfo();
+
+        // Local daemon probe succeeds first and commits connected local info (bumping infoVersion)
+        localAttachDeferred.resolve(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+        const attached = await startLocalPromise;
+        expect(attached).toMatchObject({
+          url: 'http://127.0.0.1:24042',
+          mode: 'attached',
+          connected: true,
+        });
+
+        // Old remote URL refresh returns 503 afterwards -> MUST NOT overwrite connected local info!
+        staleRefreshDeferred.resolve(new Response('Service Unavailable', { status: 503 }));
+        await concurrentRefreshPromise;
+
+        expect(bridge.getInfo()).toMatchObject({
+          url: 'http://127.0.0.1:24042',
+          mode: 'attached',
+          connected: true,
+        });
+        expect(bridge.getInfo().error).toBeUndefined();
+        fetchSpy.mockRestore();
+      }
+    } finally {
+      if (prevApiUrl === undefined) delete process.env.TWENTYFOUR_API_URL;
+      else process.env.TWENTYFOUR_API_URL = prevApiUrl;
+      if (prevDaemonUrl === undefined) delete process.env[HOOK_ENV_VARS.DAEMON_URL];
+      else process.env[HOOK_ENV_VARS.DAEMON_URL] = prevDaemonUrl;
+    }
+  });
 });
