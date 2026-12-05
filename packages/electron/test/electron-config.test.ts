@@ -681,10 +681,16 @@ describe('Electron app icon & application menu template', () => {
     vi.unstubAllEnvs();
   });
 
-  it('resolves root build/icon.png asset on disk', () => {
-    const iconPath = resolveAppIconPath();
-    expect(iconPath).toBeDefined();
-    expect(iconPath!.endsWith(join('build', 'icon.png'))).toBe(true);
+  it('resolves platform-appropriate root app icon assets on disk', () => {
+    const darwinIconPath = resolveAppIconPath(undefined, 'darwin');
+    const linuxIconPath = resolveAppIconPath(undefined, 'linux');
+    const winIconPath = resolveAppIconPath(undefined, 'win32');
+    expect(darwinIconPath).toBeDefined();
+    expect(linuxIconPath).toBeDefined();
+    expect(winIconPath).toBeDefined();
+    expect(darwinIconPath!.endsWith(join('build', 'icon.png'))).toBe(true);
+    expect(linuxIconPath!.endsWith(join('build', 'icon.png'))).toBe(true);
+    expect(winIconPath!.endsWith(join('build', 'icon-win.ico'))).toBe(true);
   });
 
   it('uses native application menu ONLY on macOS and removes it on Linux & Windows', () => {
