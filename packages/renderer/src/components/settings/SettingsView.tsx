@@ -330,7 +330,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
           >
             {t('settings.group.app')}
           </div>
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+          <div className="flex flex-wrap items-center gap-1 pb-0.5">
             {primaryAppNavItems.map(renderMobilePill)}
             <button
               type="button"
@@ -338,7 +338,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
               aria-expanded={toolsExpanded}
               aria-controls={mobileToolsPanelId}
               onClick={() => setToolsExpanded((prev) => !prev)}
-              className={`focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+              className={`focus-ring inline-flex max-w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border px-2.5 py-1 text-left text-xs transition ${
                 !toolsExpanded && activeToolsItem
                   ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
                   : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
@@ -366,7 +366,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
             <div
               id={mobileToolsPanelId}
               data-testid="settings-mobile-tools-panel"
-              className="flex items-center gap-1 overflow-x-auto pl-2 pb-0.5"
+              className="flex flex-wrap items-center gap-1 pl-2 pb-0.5"
             >
               {toolsNavItems.map(renderMobilePill)}
             </div>
@@ -396,7 +396,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
                 {activeWorkspace.name}
               </span>
             </div>
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+            <div className="flex flex-wrap items-center gap-1 pb-0.5">
               {workspaceNavItems.map(renderMobilePill)}
               <button
                 type="button"

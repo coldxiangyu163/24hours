@@ -327,6 +327,12 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       // Active sub-page name is indicated on the collapsed toggle, content & draft stay mounted
       expect(byId('settings-tools-active-label').textContent).toBe('Daemon & Remote');
       expect(byId('settings-mobile-tools-active-label').textContent).toContain('Daemon & Remote');
+      // Mobile app nav row wraps rather than clipping Tools & connections off to the right on narrow viewports
+      const mobileAppRow = mobileToggle.parentElement!;
+      expect(mobileAppRow.classList.contains('flex-wrap')).toBe(true);
+      expect(mobileAppRow.classList.contains('overflow-x-auto')).toBe(false);
+      expect(mobileToggle.classList.contains('max-w-full')).toBe(true);
+      expect(mobileToggle.classList.contains('flex-wrap')).toBe(true);
       expect(byId<HTMLInputElement>('daemon-url-input').value).toBe('http://127.0.0.1:29999');
       expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
 
@@ -368,6 +374,9 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       const toggle = byId<HTMLButtonElement>('daemon-diagnostics-toggle');
       expect(toggle.tagName).toBe('BUTTON');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.classList.contains('focus-ring-inset')).toBe(true);
+      expect(toggle.classList.contains('rounded-xl')).toBe(true);
+      expect(toggle.parentElement?.classList.contains('overflow-hidden')).toBe(false);
       expect(toggle.textContent).toContain(translate(locale, 'settings.daemon.diagnosticsCardTitle'));
       expect(query('daemon-diagnostics-panel')).toBeNull();
       expect(query('daemon-diagnostics-pty-status')).toBeNull();
@@ -383,6 +392,7 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       // Expanding reveals platform, node, sqlite, PTY, PID, uptime, and client
       await click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(toggle.classList.contains('rounded-t-xl')).toBe(true);
       const panelText = byId('daemon-diagnostics-panel').textContent ?? '';
       expect(panelText).toContain('linux');
       expect(panelText).toContain('v22.14.0');

@@ -318,14 +318,16 @@ export function DaemonConnectionSection() {
 
       {/* Card 3: Default-Collapsed Daemon Runtime Diagnostics */}
       {health && (
-        <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <button
             type="button"
             data-testid="daemon-diagnostics-toggle"
             aria-expanded={diagnosticsOpen}
             aria-controls={diagnosticsPanelId}
             onClick={() => setDiagnosticsOpen((prev) => !prev)}
-            className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)]"
+            className={`focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
+              diagnosticsOpen ? 'rounded-t-xl' : 'rounded-xl'
+            }`}
           >
             <span className="flex min-w-0 items-center gap-1.5">
               <ChevronRight
