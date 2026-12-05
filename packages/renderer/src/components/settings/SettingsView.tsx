@@ -522,7 +522,10 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
       </aside>
 
       {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all tabs */}
-      <div ref={contentScrollRef} className="col-start-2 row-start-2 min-w-0 overflow-y-auto lg:@[46rem]/settings:row-span-full">
+      <div
+        ref={contentScrollRef}
+        className="col-start-2 row-start-2 min-w-0 overflow-y-auto [scrollbar-gutter:stable] lg:@[46rem]/settings:row-span-full"
+      >
         <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}
