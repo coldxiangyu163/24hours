@@ -62,7 +62,27 @@ import {
   type Locale,
 } from '../i18n/types';
 import { getThemePreset, isThemePresetId, type ThemeAppearance, type ThemePresetId } from '../theme/presets';
-import type { DaemonBridgeInfo, DaemonTargetConfig, NavViewId, NotificationTarget } from '../vite-env';
+import type {
+  DaemonBridgeInfo,
+  DaemonTargetConfig,
+  MachineProfile,
+  MachineRuntimeState,
+  MachineStateChangeEvent,
+  NavViewId,
+  NotificationTarget,
+  SaveMachineInput,
+  SelectMachineResult,
+  SshConfigHostCandidate,
+  SshDiscoveryResult,
+} from '../vite-env';
+import {
+  DEFAULT_LOCAL_MACHINE,
+  LOCAL_MACHINE_ID,
+  formatMachineErrorGuidance,
+  getMachineDisplayName,
+  hasDesktopMachinesBridge,
+  resolveEffectiveActiveMachine,
+} from '../utils/machines';
 
 export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
@@ -245,17 +265,19 @@ export function resolveDesktopDaemonTarget(
   };
 }
 
-function resolveInitialDaemonUrl(): string {
+export function resolveInitialDaemonUrl(): string {
   if (typeof window === 'undefined') return DEFAULT_DAEMON_URL;
 
-  // 1. Electron preload bridge takes precedence
+  // 1. Electron preload bridge takes precedence; never fall back to browser localStorage when present.
   const bridge = window.twentyFourHours;
   if (bridge) {
     const fromBridge = bridge.daemonUrl || bridge.getDaemonUrl?.();
     if (fromBridge && fromBridge.trim()) return fromBridge.trim().replace(/\/+$/, '');
+    if (hasDesktopMachinesBridge(bridge)) return '';
+    return DEFAULT_DAEMON_URL;
   }
 
-  // 2. Saved user override in localStorage
+  // 2. Saved user override in localStorage (Web browser mode only)
   const saved = readStorage(STORAGE_KEYS.daemonUrl);
   if (saved && saved.trim()) {
     return saved.trim().replace(/\/+$/, '');
@@ -264,10 +286,13 @@ function resolveInitialDaemonUrl(): string {
   return DEFAULT_DAEMON_URL;
 }
 
-function resolveInitialAuthToken(): string {
+export function resolveInitialAuthToken(): string {
   if (typeof window === 'undefined') return '';
 
-  if (window.twentyFourHours?.authToken) return window.twentyFourHours.authToken;
+  const bridge = window.twentyFourHours;
+  if (bridge) {
+    return bridge.authToken?.trim() ?? '';
+  }
   return readStorage(STORAGE_KEYS.authToken) ?? '';
 }
 
@@ -451,6 +476,8 @@ export interface AppState {
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
   newWorkspaceModalOpen: boolean;
+  addMachineModalOpen: boolean;
+  editingMachine: MachineProfile | null;
   alertsPopoverOpen: boolean;
   shortcutsModalOpen: boolean;
   toasts: ToastItem[];
@@ -459,6 +486,14 @@ export interface AppState {
   daemonUrl: string;
   authToken: string;
   daemonInfo: DaemonBridgeInfo | null;
+  machines: MachineProfile[];
+  activeMachineId: string;
+  machineRuntime: MachineRuntimeState;
+  sshCandidates: SshConfigHostCandidate[];
+  sshAvailable: boolean;
+  sshDiscoveryLoading: boolean;
+  sshConfigPath: string;
+  machineSwitching: boolean;
   health: DaemonHealth | null;
   wsStatus: WsConnectionStatus;
   /** Internal flag tracking whether WS disconnected/reconnected and needs a workspace resync on connect. */
@@ -533,6 +568,8 @@ export interface AppState {
   consumeBoardFilterPreset: (seq: number) => void;
   loadMoreHandoffs: (pageSize?: number) => Promise<{ loaded: number; hasMore: boolean }>;
   setNewWorkspaceModalOpen: (open: boolean) => void;
+  openAddMachineModal: (machine?: MachineProfile | null) => void;
+  closeAddMachineModal: () => void;
   setAlertsPopoverOpen: (open: boolean) => void;
   setShortcutsModalOpen: (open: boolean) => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
@@ -546,6 +583,24 @@ export interface AppState {
     authToken?: string,
     options?: { persistToDesktop?: boolean; silent?: boolean },
   ) => Promise<void>;
+  syncMachines: () => Promise<void>;
+  discoverSshHosts: () => Promise<SshDiscoveryResult | null>;
+  selectMachine: (
+    machineId: string,
+    options?: { silent?: boolean },
+  ) => Promise<SelectMachineResult | null>;
+  saveMachine: (
+    input: SaveMachineInput,
+    options?: { connect?: boolean; silent?: boolean },
+  ) => Promise<{
+    machine: MachineProfile;
+    runtime: MachineRuntimeState;
+    connected: boolean;
+    connectionAttempted: boolean;
+  } | null>;
+  removeMachine: (machineId: string) => Promise<boolean>;
+  reconnectMachine: (options?: { silent?: boolean }) => Promise<SelectMachineResult | null>;
+  handleMachineStateChange: (event: MachineStateChangeEvent) => void;
   setWsStatus: (status: WsConnectionStatus) => void;
   fetchHealth: () => Promise<DaemonHealth | null>;
   fetchAdapters: (refresh?: boolean) => Promise<void>;
@@ -697,6 +752,8 @@ function buildHandoffDeliveryToast(
 // List requests supersede one another. Live mutations only supersede affected records.
 let workspaceListRequestSeq = 0;
 let daemonConnectionAttempt = 0;
+let machineSwitchSeq = 0;
+let pendingMachineSwitchTargetId: string | null = null;
 let alertHydrationSeq = 0;
 let workspaceListSync: 'startup' | 'reconnect' | undefined;
 // Request starts and live events share a clock for ordering equal server timestamps.
@@ -1343,11 +1400,24 @@ async function hydrateBackgroundWorkspaceAlerts(): Promise<void> {
   );
 }
 
+function isDesktopMachineDisconnected(state: AppState): boolean {
+  return (
+    hasDesktopMachinesBridge() &&
+    state.machineRuntime.machineId === state.activeMachineId &&
+    state.machineRuntime.status !== 'connected'
+  );
+}
+
 async function loadWorkspaceList(
   sync?: 'startup' | 'reconnect',
   verifiedList?: ListWorkspacesResponse,
   seqBefore = ++workspaceEventSeq,
 ): Promise<void> {
+  const currentState = useAppStore.getState();
+  if (!verifiedList && (!currentState.daemonUrl.trim() || isDesktopMachineDisconnected(currentState))) {
+    useAppStore.setState({ loadingWorkspaces: false });
+    return;
+  }
   const reqListSeq = ++workspaceListRequestSeq;
   // The winning GET also completes any startup or reconnect sync that it superseded.
   if (sync === 'startup' || !workspaceListSync) workspaceListSync = sync;
@@ -1700,6 +1770,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   maximizedPaneId: null,
   selectedTaskId: null,
   newWorkspaceModalOpen: false,
+  addMachineModalOpen: false,
+  editingMachine: null,
   alertsPopoverOpen: false,
   shortcutsModalOpen: false,
   toasts: [],
@@ -1707,6 +1779,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   daemonUrl: initialDaemonUrl,
   authToken: initialAuthToken,
   daemonInfo: null,
+  machines: [DEFAULT_LOCAL_MACHINE],
+  activeMachineId: LOCAL_MACHINE_ID,
+  machineRuntime: {
+    machineId: LOCAL_MACHINE_ID,
+    status: 'disconnected',
+    reconnectAttempt: 0,
+  },
+  sshCandidates: [],
+  sshAvailable: true,
+  sshDiscoveryLoading: false,
+  sshConfigPath: '',
+  machineSwitching: false,
   health: null,
   wsStatus: 'disconnected',
   _wsNeedsResync: false,
@@ -2300,6 +2384,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     return { loaded: newlyAdded, hasMore };
   },
   setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
+  openAddMachineModal: (machine = null) =>
+    set({ addMachineModalOpen: true, editingMachine: machine ?? null }),
+  closeAddMachineModal: () => set({ addMachineModalOpen: false, editingMachine: null }),
   setAlertsPopoverOpen: (alertsPopoverOpen) => set({ alertsPopoverOpen }),
   setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
 
@@ -2447,6 +2534,857 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  syncMachines: async () => {
+    const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+    if (!hasDesktopMachinesBridge(bridge) || !bridge?.listMachines) return;
+
+    const seq = machineSwitchSeq;
+    try {
+      const [listRes, infoRes] = await Promise.all([
+        bridge.listMachines(),
+        bridge.getDaemonInfo ? bridge.getDaemonInfo().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (seq !== machineSwitchSeq) return;
+
+      const machines =
+        listRes.machines && listRes.machines.length > 0
+          ? listRes.machines
+          : [DEFAULT_LOCAL_MACHINE];
+      const activeMachineId = listRes.activeMachineId || LOCAL_MACHINE_ID;
+      const activeMachine = machines.find((m) => m.id === activeMachineId);
+      const runtime = listRes.runtime ?? {
+        machineId: activeMachineId,
+        status: 'disconnected' as const,
+        reconnectAttempt: 0,
+      };
+
+      const nextDaemonInfo: DaemonBridgeInfo | null =
+        infoRes ??
+        (activeMachine
+          ? {
+              mode: activeMachine.kind === 'local' ? 'embedded' : 'remote',
+              embedded: activeMachine.kind === 'local',
+              url: runtime.resolvedUrl ?? '',
+              daemonUrl: runtime.resolvedUrl ?? '',
+              connected: runtime.status === 'connected',
+              ...(runtime.errorMessage ? { error: runtime.errorMessage } : {}),
+            }
+          : null);
+
+      const nextUrl = (
+        nextDaemonInfo?.daemonUrl ||
+        nextDaemonInfo?.url ||
+        runtime.resolvedUrl ||
+        ''
+      )
+        .trim()
+        .replace(/\/+$/, '');
+      const nextToken = (nextDaemonInfo?.authToken ?? '').trim();
+      const canConnect = Boolean(nextUrl) && runtime.status === 'connected';
+
+      const prev = get();
+      const machineChanged = prev.activeMachineId !== activeMachineId;
+      const endpointChanged = nextUrl !== prev.daemonUrl || nextToken !== prev.authToken;
+
+      apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
+      if (machineChanged || endpointChanged) {
+        pendingModelRequests.clear();
+        wsClient.disconnect();
+        resetWorkspaceSync();
+        set((state) => ({
+          ...(machineChanged ? clearWorkspaceDisplay(state) : {}),
+          machines,
+          activeMachineId,
+          machineRuntime: runtime,
+          daemonInfo: nextDaemonInfo,
+          daemonUrl: nextUrl,
+          authToken: nextToken,
+          machineSwitching: false,
+          health: null,
+          adapters: machineChanged ? [] : state.adapters,
+          adaptersError: null,
+          templates: machineChanged ? [...SQUAD_TEMPLATES] : state.templates,
+          adapterModels: new Map(),
+          _wsNeedsResync: false,
+          loadingWorkspaces: canConnect,
+          workspaceListError: null,
+          ...(machineChanged
+            ? {
+                loadingSnapshot: false,
+                workspaces: [],
+                workspaceSummaries: {},
+                paneStatusSince: {},
+                unseenCompletedPaneIds: [],
+                activeWorkspaceId: null,
+              }
+            : {}),
+        }));
+      } else {
+        set({
+          machines,
+          activeMachineId,
+          machineRuntime: runtime,
+          daemonInfo: nextDaemonInfo,
+          machineSwitching: false,
+          ...(canConnect ? {} : { loadingWorkspaces: false, health: null }),
+        });
+      }
+
+      if (canConnect) {
+        wsClient.connect(nextUrl, nextToken);
+        await Promise.all([get().fetchWorkspaces(), get().fetchHealth(), get().fetchAdapters()]);
+      } else {
+        wsClient.disconnect();
+      }
+    } catch {
+      // ignore IPC errors during startup sync
+    }
+  },
+
+  discoverSshHosts: async () => {
+    const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+    if (!bridge?.discoverSshHosts) {
+      set({
+        sshCandidates: [],
+        sshAvailable: false,
+        sshDiscoveryLoading: false,
+        sshConfigPath: '',
+      });
+      return null;
+    }
+    set({ sshDiscoveryLoading: true });
+    try {
+      const result = await bridge.discoverSshHosts();
+      set({
+        sshCandidates: Array.isArray(result.candidates) ? result.candidates : [],
+        sshAvailable: Boolean(result.sshAvailable),
+        sshConfigPath: result.configPath ?? '',
+        sshDiscoveryLoading: false,
+      });
+      return result;
+    } catch {
+      set({ sshDiscoveryLoading: false });
+      return null;
+    }
+  },
+
+  selectMachine: async (machineId, options) => {
+    const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+    if (!bridge?.selectMachine) return null;
+
+    const seq = ++machineSwitchSeq;
+    ++daemonConnectionAttempt;
+    const prev = get();
+    const switchingDifferentMachine =
+      prev.activeMachineId !== machineId || Boolean(prev.machineRuntime.envOverride);
+    pendingMachineSwitchTargetId = machineId;
+
+    if (switchingDifferentMachine) {
+      pendingModelRequests.clear();
+      wsClient.disconnect();
+      resetWorkspaceSync();
+      apiClient.setConfig('', '');
+      set((state) => ({
+        ...clearWorkspaceDisplay(state),
+        activeMachineId: machineId,
+        machineSwitching: true,
+        machineRuntime: {
+          machineId,
+          status: 'connecting',
+          reconnectAttempt: 0,
+        },
+        daemonUrl: '',
+        authToken: '',
+        daemonInfo: null,
+        health: null,
+        adapters: [],
+        adaptersLoading: false,
+        adaptersError: null,
+        templates: [...SQUAD_TEMPLATES],
+        adapterModels: new Map(),
+        _wsNeedsResync: false,
+        loadingWorkspaces: true,
+        workspaceListError: null,
+        loadingSnapshot: false,
+        workspaces: [],
+        workspaceSummaries: {},
+        paneStatusSince: {},
+        unseenCompletedPaneIds: [],
+        activeWorkspaceId: null,
+      }));
+    } else {
+      set({
+        machineSwitching: true,
+        machineRuntime: {
+          machineId,
+          status: 'connecting',
+          reconnectAttempt: 0,
+        },
+      });
+    }
+
+    try {
+      const res = await bridge.selectMachine(machineId);
+      if (seq !== machineSwitchSeq) return null;
+
+      const nextDaemonInfo = res.daemonInfo ?? null;
+      const nextUrl = (
+        nextDaemonInfo?.daemonUrl ||
+        nextDaemonInfo?.url ||
+        res.runtime.resolvedUrl ||
+        ''
+      )
+        .trim()
+        .replace(/\/+$/, '');
+      const nextToken = (nextDaemonInfo?.authToken ?? '').trim();
+      const canConnect = Boolean(nextUrl) && res.runtime.status === 'connected';
+      const current = get();
+      const endpointChanged = nextUrl !== current.daemonUrl || nextToken !== current.authToken;
+
+      if (!switchingDifferentMachine && (endpointChanged || !canConnect)) {
+        pendingModelRequests.clear();
+        wsClient.disconnect();
+        resetWorkspaceSync();
+      }
+
+      apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
+      set({
+        activeMachineId: res.activeMachineId,
+        machineRuntime: res.runtime,
+        daemonInfo: nextDaemonInfo,
+        daemonUrl: nextUrl,
+        authToken: nextToken,
+        machineSwitching: false,
+        ...(canConnect ? {} : { loadingWorkspaces: false, health: null }),
+      });
+
+      // Release IPC switch lock before async HTTP fetches so an SSH port-change push
+      // arriving during initial workspace hydration can immediately rebind and recover.
+      if (seq === machineSwitchSeq) {
+        pendingMachineSwitchTargetId = null;
+      }
+
+      if (canConnect) {
+        wsClient.connect(nextUrl, nextToken);
+        await Promise.all([
+          loadWorkspaceList(
+            switchingDifferentMachine || get().workspaces.length === 0 ? 'startup' : 'reconnect',
+          ),
+          get().fetchHealth(),
+          get().fetchAdapters(),
+        ]);
+        if (seq !== machineSwitchSeq) return null;
+
+        if (!options?.silent) {
+          const state = get();
+          const target = state.machines.find((m) => m.id === res.activeMachineId);
+          const displayName = getMachineDisplayName(
+            target,
+            (k, p) => translate(state.locale, k, p),
+            true,
+          );
+          state.pushToast({
+            title: translate(state.locale, 'machines.toast.switched', { name: displayName }),
+            tone: 'success',
+            dedupKey: `machine-switch:${res.activeMachineId}`,
+          });
+        }
+      } else {
+        wsClient.disconnect();
+        if (!options?.silent && res.runtime.status === 'error') {
+          const locale = get().locale;
+          const guidance = formatMachineErrorGuidance(
+            (k, p) => translate(locale, k, p),
+            res.runtime.errorCode,
+            res.runtime.errorMessage,
+          );
+          get().pushToast({
+            title: guidance.title,
+            description: guidance.detail,
+            tone: 'error',
+            dedupKey: `machine-error:${res.activeMachineId}`,
+          });
+        }
+      }
+
+      return res;
+    } catch (err) {
+      if (seq !== machineSwitchSeq) return null;
+      const errorMessage = getErrorMessage(err);
+      set({
+        machineSwitching: false,
+        loadingWorkspaces: false,
+        machineRuntime: {
+          machineId,
+          status: 'error',
+          errorCode: 'unknown',
+          errorMessage,
+          reconnectAttempt: 0,
+        },
+      });
+      if (!options?.silent) {
+        get().pushToast({
+          title: translate(get().locale, 'machines.error.unknown'),
+          description: errorMessage,
+          tone: 'error',
+        });
+      }
+      return null;
+    } finally {
+      if (seq === machineSwitchSeq) {
+        pendingMachineSwitchTargetId = null;
+      }
+    }
+  },
+
+  saveMachine: async (input, options) => {
+    const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+    if (!bridge?.saveMachine) return null;
+
+    const isUpdate = Boolean(input.id);
+    const editingActive = Boolean(input.id && input.id === get().activeMachineId);
+    const startSeq = editingActive ? ++machineSwitchSeq : machineSwitchSeq;
+    if (editingActive && input.id) {
+      ++daemonConnectionAttempt;
+      pendingMachineSwitchTargetId = input.id;
+    }
+
+    try {
+      const res = await bridge.saveMachine(input);
+      const machines =
+        res.machines && res.machines.length > 0 ? res.machines : get().machines;
+
+      // If another machine switch superseded this save while in flight, keep the saved
+      // profile list up to date without clobbering the newer active machine state.
+      if (startSeq !== machineSwitchSeq) {
+        set({ machines });
+        return {
+          machine: res.machine,
+          runtime: get().machineRuntime,
+          connected: false,
+          connectionAttempted: false,
+        };
+      }
+
+      if (editingActive) {
+        pendingMachineSwitchTargetId = null;
+      }
+
+      if (res.daemonInfo) {
+        const seq = ++machineSwitchSeq;
+        ++daemonConnectionAttempt;
+        const prev = get();
+        const nextUrl = (
+          res.daemonInfo.daemonUrl ||
+          res.daemonInfo.url ||
+          res.runtime.resolvedUrl ||
+          ''
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        const nextToken = (res.daemonInfo.authToken ?? '').trim();
+        const canConnect = Boolean(nextUrl) && res.runtime.status === 'connected';
+        const endpointChanged = nextUrl !== prev.daemonUrl || nextToken !== prev.authToken;
+
+        pendingModelRequests.clear();
+        wsClient.disconnect();
+        resetWorkspaceSync();
+        apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
+
+        set((state) => ({
+          ...(endpointChanged ? clearWorkspaceDisplay(state) : {}),
+          machines,
+          activeMachineId: res.activeMachineId,
+          machineRuntime: res.runtime,
+          daemonInfo: res.daemonInfo,
+          daemonUrl: nextUrl,
+          authToken: nextToken,
+          machineSwitching: false,
+          ...(endpointChanged
+            ? {
+                health: null,
+                adapters: [],
+                adaptersError: null,
+                templates: [...SQUAD_TEMPLATES],
+                adapterModels: new Map(),
+                _wsNeedsResync: false,
+                loadingWorkspaces: canConnect,
+                workspaceListError: null,
+                loadingSnapshot: false,
+                workspaces: [],
+                workspaceSummaries: {},
+                paneStatusSince: {},
+                unseenCompletedPaneIds: [],
+                activeWorkspaceId: null,
+              }
+            : canConnect
+              ? {}
+              : { health: null, loadingWorkspaces: false }),
+        }));
+
+        if (canConnect) {
+          wsClient.connect(nextUrl, nextToken);
+          await Promise.all([
+            loadWorkspaceList(
+              endpointChanged || get().workspaces.length === 0 ? 'startup' : 'reconnect',
+            ),
+            get().fetchHealth(),
+            get().fetchAdapters(),
+          ]);
+        } else {
+          wsClient.disconnect();
+        }
+        if (seq !== machineSwitchSeq) return null;
+
+        if (!options?.silent) {
+          const locale = get().locale;
+          if (canConnect) {
+            get().pushToast({
+              title: translate(locale, isUpdate ? 'machines.toast.updated' : 'machines.toast.saved', {
+                name: res.machine.name,
+              }),
+              tone: 'success',
+            });
+          } else if (res.runtime.status === 'error') {
+            const guidance = formatMachineErrorGuidance(
+              (k, p) => translate(locale, k, p),
+              res.runtime.errorCode,
+              res.runtime.errorMessage,
+            );
+            get().pushToast({
+              title: guidance.title,
+              description: guidance.detail,
+              tone: 'error',
+              dedupKey: `machine-error:${res.activeMachineId}`,
+            });
+          }
+        }
+
+        return {
+          machine: res.machine,
+          runtime: res.runtime,
+          connected: canConnect,
+          connectionAttempted: true,
+        };
+      }
+
+      set({
+        machines,
+        activeMachineId: res.activeMachineId,
+        machineRuntime: res.runtime,
+      });
+
+      if (
+        options?.connect &&
+        (res.machine.id !== res.activeMachineId || res.runtime.status !== 'connected')
+      ) {
+        const selected = await get().selectMachine(res.machine.id, {
+          silent: options?.silent ?? true,
+        });
+        const runtime = selected?.runtime ?? get().machineRuntime;
+        const connected = runtime.status === 'connected';
+        if (!options?.silent && connected) {
+          const locale = get().locale;
+          get().pushToast({
+            title: translate(locale, 'machines.toast.switched', { name: res.machine.name }),
+            tone: 'success',
+            dedupKey: `machine-switch:${res.machine.id}`,
+          });
+        }
+        return {
+          machine: res.machine,
+          runtime,
+          connected,
+          connectionAttempted: true,
+        };
+      }
+
+      if (!options?.silent) {
+        const locale = get().locale;
+        get().pushToast({
+          title: translate(locale, isUpdate ? 'machines.toast.updated' : 'machines.toast.saved', {
+            name: res.machine.name,
+          }),
+          tone: 'success',
+        });
+      }
+
+      return {
+        machine: res.machine,
+        runtime: res.runtime,
+        connected: res.machine.id === res.activeMachineId && res.runtime.status === 'connected',
+        connectionAttempted: false,
+      };
+    } finally {
+      if (editingActive && startSeq === machineSwitchSeq) {
+        pendingMachineSwitchTargetId = null;
+      }
+    }
+  },
+
+  removeMachine: async (machineId) => {
+    const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+    if (!bridge?.removeMachine || machineId === LOCAL_MACHINE_ID) return false;
+
+    const prev = get();
+    const removedProfile = prev.machines.find((m) => m.id === machineId);
+    const removingActive = prev.activeMachineId === machineId;
+    const seq = removingActive ? ++machineSwitchSeq : machineSwitchSeq;
+    if (removingActive) {
+      ++daemonConnectionAttempt;
+      pendingMachineSwitchTargetId = LOCAL_MACHINE_ID;
+      set({ machineSwitching: true });
+    }
+
+    try {
+      const res = await bridge.removeMachine(machineId);
+      const machines =
+        res.machines && res.machines.length > 0 ? res.machines : [DEFAULT_LOCAL_MACHINE];
+
+      if (removingActive) {
+        if (seq !== machineSwitchSeq) {
+          set({ machines });
+          return false;
+        }
+
+        const nextDaemonInfo = res.daemonInfo ?? null;
+        const nextUrl = (
+          nextDaemonInfo?.daemonUrl ||
+          nextDaemonInfo?.url ||
+          res.runtime.resolvedUrl ||
+          ''
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        const nextToken = (nextDaemonInfo?.authToken ?? '').trim();
+        const canConnect = Boolean(nextUrl) && res.runtime.status === 'connected';
+
+        pendingModelRequests.clear();
+        wsClient.disconnect();
+        resetWorkspaceSync();
+        apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
+
+        set((state) => ({
+          ...clearWorkspaceDisplay(state),
+          machines,
+          activeMachineId: res.activeMachineId,
+          machineRuntime: res.runtime,
+          daemonInfo: nextDaemonInfo,
+          daemonUrl: nextUrl,
+          authToken: nextToken,
+          machineSwitching: false,
+          health: null,
+          adapters: [],
+          adaptersError: null,
+          templates: [...SQUAD_TEMPLATES],
+          adapterModels: new Map(),
+          _wsNeedsResync: false,
+          loadingWorkspaces: canConnect,
+          workspaceListError: null,
+          loadingSnapshot: false,
+          workspaces: [],
+          workspaceSummaries: {},
+          paneStatusSince: {},
+          unseenCompletedPaneIds: [],
+          activeWorkspaceId: null,
+        }));
+
+        if (seq === machineSwitchSeq) {
+          pendingMachineSwitchTargetId = null;
+        }
+
+        if (canConnect) {
+          wsClient.connect(nextUrl, nextToken);
+          await Promise.all([get().fetchWorkspaces(), get().fetchHealth(), get().fetchAdapters()]);
+        } else {
+          wsClient.disconnect();
+        }
+      } else {
+        // Removing an inactive machine: never clobber concurrent machine switches or runtime state.
+        if (seq !== machineSwitchSeq || pendingMachineSwitchTargetId !== null) {
+          set({ machines });
+        } else {
+          set({
+            machines,
+            activeMachineId: res.activeMachineId,
+            machineRuntime: res.runtime,
+          });
+        }
+      }
+
+      const locale = get().locale;
+      get().pushToast({
+        title: translate(locale, 'machines.toast.removed', {
+          name: removedProfile?.name ?? machineId,
+        }),
+        tone: 'info',
+      });
+      return true;
+    } catch (err) {
+      if (removingActive && seq === machineSwitchSeq) {
+        set({ machineSwitching: false });
+      }
+      get().pushToast({
+        title: translate(get().locale, 'machines.error.unknown'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      return false;
+    } finally {
+      if (removingActive && seq === machineSwitchSeq) {
+        pendingMachineSwitchTargetId = null;
+      }
+    }
+  },
+
+  reconnectMachine: async (options) => {
+    const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
+    if (!bridge?.reconnectMachine) return null;
+
+    const activeId = get().activeMachineId;
+    const prevEnvOverride = get().machineRuntime.envOverride;
+    const seq = ++machineSwitchSeq;
+    ++daemonConnectionAttempt;
+    pendingMachineSwitchTargetId = activeId;
+    set({
+      machineSwitching: true,
+      machineRuntime: {
+        machineId: activeId,
+        status: 'connecting',
+        reconnectAttempt: 0,
+        ...(prevEnvOverride ? { envOverride: true } : {}),
+      },
+    });
+
+    try {
+      const res = await bridge.reconnectMachine();
+      if (seq !== machineSwitchSeq) return null;
+
+      const nextDaemonInfo = res.daemonInfo ?? null;
+      const nextUrl = (
+        nextDaemonInfo?.daemonUrl ||
+        nextDaemonInfo?.url ||
+        res.runtime.resolvedUrl ||
+        ''
+      )
+        .trim()
+        .replace(/\/+$/, '');
+      const nextToken = (nextDaemonInfo?.authToken ?? '').trim();
+      const canConnect = Boolean(nextUrl) && res.runtime.status === 'connected';
+      const current = get();
+      const endpointChanged = nextUrl !== current.daemonUrl || nextToken !== current.authToken;
+
+      if (endpointChanged || !canConnect) {
+        pendingModelRequests.clear();
+        wsClient.disconnect();
+        resetWorkspaceSync();
+      }
+
+      apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
+      set({
+        activeMachineId: res.activeMachineId,
+        machineRuntime: res.runtime,
+        daemonInfo: nextDaemonInfo,
+        daemonUrl: nextUrl,
+        authToken: nextToken,
+        machineSwitching: false,
+        ...(canConnect ? {} : { health: null, loadingWorkspaces: false }),
+      });
+
+      // Release IPC switch lock before awaiting HTTP refreshes so subsequent SSH port-change pushes recover cleanly.
+      if (seq === machineSwitchSeq) {
+        pendingMachineSwitchTargetId = null;
+      }
+
+      if (canConnect) {
+        wsClient.connect(nextUrl, nextToken);
+        await Promise.all([
+          loadWorkspaceList(get().workspaces.length === 0 ? 'startup' : 'reconnect'),
+          get().fetchHealth(),
+          get().fetchAdapters(),
+        ]);
+        if (seq !== machineSwitchSeq) return null;
+
+        if (!options?.silent) {
+          const state = get();
+          const target = resolveEffectiveActiveMachine({
+            machines: state.machines,
+            activeMachineId: res.activeMachineId,
+            daemonInfo: state.daemonInfo,
+            daemonUrl: state.daemonUrl,
+            isDesktop: true,
+            machineRuntime: res.runtime,
+          });
+          const displayName = getMachineDisplayName(
+            target,
+            (k, p) => translate(state.locale, k, p),
+            true,
+          );
+          state.pushToast({
+            title: translate(state.locale, 'machines.toast.reconnected', { name: displayName }),
+            tone: 'success',
+            dedupKey: `machine-reconnect:${res.activeMachineId}`,
+          });
+        }
+      } else {
+        wsClient.disconnect();
+        if (!options?.silent && res.runtime.status === 'error') {
+          const locale = get().locale;
+          const guidance = formatMachineErrorGuidance(
+            (k, p) => translate(locale, k, p),
+            res.runtime.errorCode,
+            res.runtime.errorMessage,
+          );
+          get().pushToast({
+            title: guidance.title,
+            description: guidance.detail,
+            tone: 'error',
+            dedupKey: `machine-error:${res.activeMachineId}`,
+          });
+        }
+      }
+
+      return res;
+    } catch (err) {
+      if (seq !== machineSwitchSeq) return null;
+      const errorMessage = getErrorMessage(err);
+      set({
+        machineSwitching: false,
+        machineRuntime: {
+          machineId: activeId,
+          status: 'error',
+          errorCode: 'unknown',
+          errorMessage,
+          reconnectAttempt: 0,
+        },
+      });
+      if (!options?.silent) {
+        get().pushToast({
+          title: translate(get().locale, 'machines.error.unknown'),
+          description: errorMessage,
+          tone: 'error',
+        });
+      }
+      return null;
+    } finally {
+      if (seq === machineSwitchSeq) {
+        pendingMachineSwitchTargetId = null;
+      }
+    }
+  },
+
+  handleMachineStateChange: (event) => {
+    if (!event || !event.activeMachineId || !event.runtime) return;
+
+    // Ignore stale pushes from an old machine while switching to another machine.
+    if (
+      pendingMachineSwitchTargetId !== null &&
+      event.activeMachineId !== pendingMachineSwitchTargetId
+    ) {
+      return;
+    }
+
+    // While selectMachine/reconnectMachine/saveMachine is awaiting IPC completion for this target,
+    // reflect live runtime/daemonInfo updates without firing duplicate fetches.
+    if (pendingMachineSwitchTargetId === event.activeMachineId) {
+      set({
+        machineRuntime: event.runtime,
+        ...(event.daemonInfo ? { daemonInfo: event.daemonInfo } : {}),
+      });
+      return;
+    }
+
+    const prev = get();
+    const machineChanged = prev.activeMachineId !== event.activeMachineId;
+    const nextDaemonInfo = event.daemonInfo ?? (machineChanged ? null : prev.daemonInfo);
+    const nextUrl = (
+      nextDaemonInfo?.daemonUrl ||
+      nextDaemonInfo?.url ||
+      event.runtime.resolvedUrl ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const nextToken = (nextDaemonInfo?.authToken ?? '').trim();
+    const endpointChanged = nextUrl !== prev.daemonUrl || nextToken !== prev.authToken;
+    const statusChanged = event.runtime.status !== prev.machineRuntime.status;
+    const canConnect = Boolean(nextUrl) && event.runtime.status === 'connected';
+
+    // Advance sequence whenever authoritative state moves so a slow cold-start syncMachines
+    // cannot overwrite an already-delivered SSH/machine push.
+    if (machineChanged || endpointChanged || statusChanged) {
+      ++machineSwitchSeq;
+    }
+
+    if (machineChanged) {
+      pendingModelRequests.clear();
+      wsClient.disconnect();
+      resetWorkspaceSync();
+      apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
+      set((state) => ({
+        ...clearWorkspaceDisplay(state),
+        activeMachineId: event.activeMachineId,
+        machineRuntime: event.runtime,
+        daemonInfo: nextDaemonInfo,
+        daemonUrl: nextUrl,
+        authToken: nextToken,
+        machineSwitching: false,
+        health: null,
+        adapters: [],
+        adaptersError: null,
+        templates: [...SQUAD_TEMPLATES],
+        adapterModels: new Map(),
+        _wsNeedsResync: false,
+        loadingWorkspaces: canConnect,
+        workspaceListError: null,
+        loadingSnapshot: false,
+        workspaces: [],
+        workspaceSummaries: {},
+        paneStatusSince: {},
+        unseenCompletedPaneIds: [],
+        activeWorkspaceId: null,
+      }));
+      if (canConnect) {
+        wsClient.connect(nextUrl, nextToken);
+        void Promise.all([get().fetchWorkspaces(), get().fetchHealth(), get().fetchAdapters()]);
+      }
+      return;
+    }
+
+    // Same machine (e.g., SSH tunnel auto-reconnect after sleep onto a new local ephemeral port)
+    if (endpointChanged) {
+      pendingModelRequests.clear();
+      wsClient.disconnect();
+      resetWorkspaceSync();
+    }
+
+    set({
+      machineRuntime: event.runtime,
+      daemonInfo: nextDaemonInfo,
+      daemonUrl: nextUrl,
+      authToken: nextToken,
+      ...(canConnect ? {} : { health: null, loadingWorkspaces: false }),
+    });
+
+    if (canConnect) {
+      apiClient.setConfig(nextUrl, nextToken);
+      if (endpointChanged || prev.wsStatus !== 'connected') {
+        wsClient.connect(nextUrl, nextToken);
+      }
+      if (endpointChanged || prev.machineRuntime.status !== 'connected') {
+        const syncMode = prev.workspaces.length === 0 ? 'startup' : 'reconnect';
+        void Promise.all([
+          loadWorkspaceList(syncMode),
+          get().fetchHealth(),
+          get().fetchAdapters(),
+        ]);
+      }
+    } else {
+      apiClient.setConfig('', '');
+      wsClient.disconnect();
+    }
+  },
+
   setWsStatus: (wsStatus) => {
     const prevStatus = get().wsStatus;
     const prevNeedsResync = get()._wsNeedsResync;
@@ -2480,6 +3418,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   fetchHealth: async () => {
+    const state = get();
+    if (!state.daemonUrl.trim() || isDesktopMachineDisconnected(state)) {
+      set({ health: null });
+      return null;
+    }
     const targetSeq = workspaceTargetSeq;
     try {
       const health = await apiClient.getHealth();
@@ -2493,6 +3436,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   fetchAdapters: async (refresh = false) => {
+    const state = get();
+    if (!state.daemonUrl.trim() || isDesktopMachineDisconnected(state)) {
+      set({ adapters: [], adaptersLoading: false, adaptersError: null });
+      return;
+    }
     const targetSeq = workspaceTargetSeq;
     set({ adaptersLoading: true });
     try {

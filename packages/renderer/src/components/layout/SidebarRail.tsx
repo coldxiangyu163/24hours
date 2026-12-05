@@ -45,6 +45,7 @@ import {
 } from '../../utils/windowChrome';
 import { BrandIcon } from '../common/BrandIcon';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SidebarMachineSwitcher } from './SidebarMachineSwitcher';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
 import {
   clampSidebarWidth,
@@ -1856,9 +1857,10 @@ export function SidebarRail({
                 ))}
             </button>
 
-            {/* Settings (+ frameless Palette sibling on expanded Row 3) */}
+            {/* Current Machine Switcher + Settings (+ frameless Palette sibling on expanded footer) */}
             {effectiveCollapsed ? (
               <>
+                <SidebarMachineSwitcher collapsed onCloseDrawer={closeDrawer} />
                 <button
                   type="button"
                   data-testid="nav-settings"
@@ -1901,6 +1903,7 @@ export function SidebarRail({
               </>
             ) : (
               <>
+                <SidebarMachineSwitcher onCloseDrawer={closeDrawer} />
                 <div data-testid="sidebar-settings-row" className="flex min-w-0 items-center gap-0">
                   <button
                     type="button"
