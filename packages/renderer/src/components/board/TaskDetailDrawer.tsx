@@ -1354,7 +1354,11 @@ export function TaskDetailDrawer({
               onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
                 void readNativeAttachmentsOnPaste(e).then((pasted) => {
                   if (pasted.length > 0) {
-                    const next = mergeAttachments(task.attachments ?? [], pasted);
+                    const latest =
+                      useAppStore.getState().tasks.find((item) => item.id === task.id)?.attachments ??
+                      task.attachments ??
+                      [];
+                    const next = mergeAttachments(latest, pasted);
                     void updateTask(task.id, { attachments: next });
                   }
                 });

@@ -876,6 +876,9 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
         inspectAttachmentPaths,
       },
     });
+    useAppStore.setState({
+      daemonInfo: { embedded: true, mode: 'embedded' },
+    });
 
     try {
       await act(async () => {

@@ -13,6 +13,7 @@ import {
   type OpenAttachmentResult,
   type PickAttachmentsOptions,
   type PickDirectoryOptions,
+  type ReadAttachmentBytesResult,
   type TwentyFourHoursBridge,
   type WindowThemePayload,
 } from '../shared/ipc.js';
@@ -55,6 +56,10 @@ const bridge: TwentyFourHoursBridge = {
 
   inspectAttachmentPaths(paths: string[]): Promise<TaskAttachment[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.ATTACHMENTS_INSPECT_PATHS, paths);
+  },
+
+  readAttachmentBytes(filePath: string): Promise<ReadAttachmentBytesResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.ATTACHMENTS_READ_BYTES, filePath);
   },
 
   getAttachmentThumbnail(filePath: string): Promise<AttachmentThumbnailResult> {

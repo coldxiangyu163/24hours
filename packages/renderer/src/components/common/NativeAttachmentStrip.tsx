@@ -1,5 +1,13 @@
 import { useEffect, useState, type DragEvent } from 'react';
-import { AlertTriangle, FileText, FolderOpen, Image as ImageIcon, Paperclip, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Copy,
+  FileText,
+  FolderOpen,
+  Image as ImageIcon,
+  Paperclip,
+  X,
+} from 'lucide-react';
 import type { TaskAttachment } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -9,8 +17,9 @@ import {
   inspectDroppedNativeAttachments,
   isFileDragEvent,
   mergeAttachments,
-  openNativeAttachment,
+  openOrDownloadAttachment,
   pickNativeAttachments,
+  type ResolvedAttachmentThumbnail,
 } from '../../utils/nativeAttachments';
 
 export interface NativeAttachmentStripProps {
@@ -27,28 +36,30 @@ interface AttachmentChipProps {
   attachment: TaskAttachment;
   compact: boolean;
   onRemove?: () => void;
-  onOpen: (revealInFolder?: boolean) => void;
+  onOpen: (revealInFolder?: boolean, isRemote?: boolean) => void;
 }
 
 function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChipProps) {
   const { t } = useI18n();
-  const [thumb, setThumb] = useState<{ exists: boolean; dataUrl: string | null }>({
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const [thumb, setThumb] = useState<ResolvedAttachmentThumbnail>({
     exists: true,
     dataUrl: null,
   });
 
   useEffect(() => {
     let active = true;
-    void getCachedAttachmentThumbnail(attachment.path).then((res) => {
+    void getCachedAttachmentThumbnail(attachment.path, attachment.kind).then((res) => {
       if (active) setThumb(res);
     });
     return () => {
       active = false;
     };
-  }, [attachment.path]);
+  }, [attachment.path, attachment.kind, daemonUrl]);
 
   const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
   const missing = !thumb.exists;
+  const isRemote = Boolean(thumb.remote);
 
   return (
     <div
@@ -63,11 +74,13 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
     >
       <button
         type="button"
-        onClick={() => onOpen(false)}
+        onClick={() => onOpen(false, isRemote)}
         title={
           missing
             ? t('board.attachments.missingTitle', { path: attachment.path })
-            : t('board.attachments.openTitle', { path: attachment.path })
+            : isRemote
+              ? t('board.attachments.openRemoteTitle', { path: attachment.path })
+              : t('board.attachments.openTitle', { path: attachment.path })
         }
         className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left focus-visible:outline-none"
       >
@@ -110,6 +123,7 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
                 : [
                     sizeLabel,
                     attachment.source === 'clipboard' ? t('board.attachments.clipboardTag') : '',
+                    isRemote ? t('board.attachments.remoteTag') : '',
                   ]
                     .filter(Boolean)
                     .join(' · ') || attachment.path}
@@ -124,13 +138,21 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onOpen(true);
+              onOpen(true, isRemote);
             }}
-            title={t('board.attachments.revealInFolder')}
-            aria-label={t('board.attachments.revealInFolder')}
+            title={
+              isRemote
+                ? t('board.attachments.copyRemotePath')
+                : t('board.attachments.revealInFolder')
+            }
+            aria-label={
+              isRemote
+                ? t('board.attachments.copyRemotePath')
+                : t('board.attachments.revealInFolder')
+            }
             className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus-visible:opacity-100"
           >
-            <FolderOpen className="h-3 w-3" />
+            {isRemote ? <Copy className="h-3 w-3" /> : <FolderOpen className="h-3 w-3" />}
           </button>
         )}
 
@@ -189,15 +211,39 @@ export function NativeAttachmentStrip({
     }
   };
 
-  const handleOpen = async (att: TaskAttachment, revealInFolder = false) => {
-    const res = await openNativeAttachment(att.path, { revealInFolder });
-    if (!res.ok) {
-      pushToast({
-        title: t('board.attachments.openFailed'),
-        description: res.error || att.path,
-        tone: 'warning',
-      });
+  const handleOpen = async (att: TaskAttachment, revealInFolder = false, isRemote = false) => {
+    const res = await openOrDownloadAttachment(att, { revealInFolder, isRemote });
+    if (res.ok) {
+      if (res.mode === 'downloaded') {
+        pushToast({
+          title: t('board.attachments.downloadedRemote'),
+          description: att.name,
+          tone: 'success',
+        });
+      } else if (res.mode === 'copied_path') {
+        pushToast({
+          title: t('board.attachments.copiedRemotePath'),
+          description: att.path,
+          tone: 'info',
+        });
+      } else if (res.mode === 'remote_host_path_copied') {
+        pushToast({
+          title: t('board.attachments.copiedRemotePath'),
+          description: t('board.attachments.remoteHostOnlyHint', { path: att.path }),
+          tone: 'info',
+        });
+      }
+      return;
     }
+
+    pushToast({
+      title: t('board.attachments.openFailed'),
+      description:
+        res.mode === 'unavailable_copied_path'
+          ? t('board.attachments.remoteUnavailableHint', { path: att.path })
+          : res.error || att.path,
+      tone: 'warning',
+    });
   };
 
   if (attachments.length === 0 && !showEmptyPicker) {
@@ -235,7 +281,7 @@ export function NativeAttachmentStrip({
           key={att.id || att.path}
           attachment={att}
           compact={compact}
-          onOpen={(reveal) => void handleOpen(att, reveal)}
+          onOpen={(reveal, isRemote) => void handleOpen(att, reveal, isRemote)}
           onRemove={
             canEdit && onChange
               ? () => onChange(attachments.filter((item) => item.path !== att.path))

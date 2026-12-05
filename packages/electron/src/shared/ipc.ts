@@ -5,6 +5,7 @@ export const IPC_CHANNELS = {
   ATTACHMENTS_PICK_FILES: 'attachments:pickFiles',
   ATTACHMENTS_READ_CLIPBOARD: 'attachments:readClipboard',
   ATTACHMENTS_INSPECT_PATHS: 'attachments:inspectPaths',
+  ATTACHMENTS_READ_BYTES: 'attachments:readBytes',
   ATTACHMENTS_GET_THUMBNAIL: 'attachments:getThumbnail',
   ATTACHMENTS_OPEN_PATH: 'attachments:openPath',
   DAEMON_GET_INFO: 'daemon:getInfo',
@@ -107,6 +108,23 @@ export interface OpenAttachmentResult {
   error?: string;
 }
 
+export type ReadAttachmentBytesErrorCode =
+  | 'EMPTY_PATH'
+  | 'NOT_FOUND'
+  | 'NOT_FILE'
+  | 'TOO_LARGE'
+  | 'READ_ERROR';
+
+export interface ReadAttachmentBytesResult {
+  ok: boolean;
+  bytes?: Uint8Array;
+  name?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  error?: string;
+  code?: ReadAttachmentBytesErrorCode;
+}
+
 export interface TwentyFourHoursBridge {
   readonly daemonUrl: string;
   readonly authToken: string | undefined;
@@ -123,6 +141,7 @@ export interface TwentyFourHoursBridge {
   pickAttachments(options?: PickAttachmentsOptions): Promise<TaskAttachment[]>;
   readClipboardAttachments(): Promise<TaskAttachment[]>;
   inspectAttachmentPaths(paths: string[]): Promise<TaskAttachment[]>;
+  readAttachmentBytes(filePath: string): Promise<ReadAttachmentBytesResult>;
   getAttachmentThumbnail(filePath: string): Promise<AttachmentThumbnailResult>;
   openAttachmentPath(
     filePath: string,

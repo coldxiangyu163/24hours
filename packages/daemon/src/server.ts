@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
@@ -17,6 +18,7 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   INSTALL_CONFLICT_ERROR_CODE,
   INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
+  MAX_ATTACHMENT_UPLOAD_BYTES,
   MAX_GIT_COMMITS_LIMIT,
   PANE_BUFFER_READ_MODES,
   SQUAD_TEMPLATES,
@@ -55,6 +57,8 @@ import {
   type PatrolUpdateAction,
   type ReportPaneStatusRequest,
   type Task,
+  type TaskAttachmentSource,
+  type UploadAttachmentResponse,
   type WorkspaceConfig,
   type WorkspaceGitCommitsScope,
   type WorkspaceRuntimeSummary,
@@ -66,6 +70,11 @@ import {
 } from '@24hours/shared';
 import { openDaemonDatabase, type DaemonDatabase } from './db.js';
 import { AdvisorWatchdog } from './advisorWatchdog.js';
+import {
+  buildAttachmentContentDisposition,
+  resolveAllowedAttachmentFile,
+  saveUploadedAttachment,
+} from './attachments.js';
 import { DaemonHttpError } from './errors.js';
 import { GitManager } from './gitManager.js';
 import { Orchestrator } from './orchestrator.js';
@@ -110,6 +119,8 @@ export interface DaemonServerOptions {
   worktreeSetupTimeoutMs?: number;
   /** Optional isolated overrides for `/api/install/*` inspection & installation (used in tests). */
   installOptions?: InspectCliAndSkillsOptions;
+  /** Optional override for binary attachment upload limit (defaults to `MAX_ATTACHMENT_UPLOAD_BYTES`). */
+  maxAttachmentUploadBytes?: number;
 }
 
 export interface DaemonServerHandle {
@@ -315,8 +326,10 @@ function buildCorsHeaders(
   originAllowed: boolean,
 ): Record<string, string> {
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hook-Token, X-Pane-Id, Idempotency-Key',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Authorization, X-Hook-Token, X-Pane-Id, Idempotency-Key, X-Attachment-Name, X-Attachment-Mime, X-Attachment-Source',
+    'Access-Control-Expose-Headers': 'Content-Disposition, Content-Type',
   };
   if (origin && origin.trim().length > 0 && originAllowed) {
     headers['Access-Control-Allow-Origin'] = origin.trim();
@@ -415,6 +428,56 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+async function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const rawLength = req.headers['content-length'];
+  if (typeof rawLength === 'string') {
+    const declared = Number(rawLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume();
+      throw new DaemonHttpError(
+        413,
+        'PAYLOAD_TOO_LARGE',
+        `Attachment exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.`,
+      );
+    }
+  }
+
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      req.resume();
+      throw new DaemonHttpError(
+        413,
+        'PAYLOAD_TOO_LARGE',
+        `Attachment exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.`,
+      );
+    }
+    chunks.push(buf);
+  }
+
+  if (total === 0) {
+    throw new DaemonHttpError(400, 'EMPTY_ATTACHMENT', 'Attachment upload body is empty.');
+  }
+
+  return Buffer.concat(chunks, total);
+}
+
+function decodeHeaderSegment(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
 function decodeSegment(seg: string): string {
   try {
     return decodeURIComponent(seg);
@@ -446,6 +509,12 @@ export async function startDaemonServer(
 
   const extraAllowedOrigins = parseAllowedOrigins(options.allowedOrigins);
   const enableAutoStartPanes = options.enableAutoStartPanes ?? true;
+  const maxAttachmentUploadBytes =
+    typeof options.maxAttachmentUploadBytes === 'number' &&
+    Number.isFinite(options.maxAttachmentUploadBytes) &&
+    options.maxAttachmentUploadBytes > 0
+      ? options.maxAttachmentUploadBytes
+      : MAX_ATTACHMENT_UPLOAD_BYTES;
 
   const startedAt = new Date().toISOString();
   const database = openDaemonDatabase(dbPath);
@@ -1017,6 +1086,66 @@ export async function startDaemonServer(
         }
         throw err;
       }
+    }
+
+    // 4c. Authenticated attachment upload & strictly scoped content streaming
+    if (method === 'POST' && pathname === API_ROUTES.ATTACHMENTS_UPLOAD) {
+      const body = await readBinaryBody(req, maxAttachmentUploadBytes);
+      const name = decodeHeaderSegment(req.headers['x-attachment-name']);
+      const explicitMime = decodeHeaderSegment(req.headers['x-attachment-mime']);
+      const contentTypeHeader =
+        typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined;
+      const rawSource = decodeHeaderSegment(req.headers['x-attachment-source']);
+      const source: TaskAttachmentSource = rawSource === 'clipboard' ? 'clipboard' : 'local';
+
+      const attachment = saveUploadedAttachment(dataDir, body, {
+        name,
+        mimeType: explicitMime || contentTypeHeader,
+        source,
+        maxBytes: maxAttachmentUploadBytes,
+      });
+      const payload: UploadAttachmentResponse = { attachment };
+      sendJson(res, 201, payload, corsHeaders);
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && pathname === API_ROUTES.ATTACHMENTS_CONTENT) {
+      const resolved = resolveAllowedAttachmentFile(dataDir, url.searchParams.get('path'));
+      const headers: Record<string, string> = {
+        'Content-Type': resolved.mimeType,
+        'Content-Length': String(resolved.sizeBytes),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=300',
+        ...corsHeaders,
+      };
+      if (!resolved.safeInline) {
+        headers['Content-Disposition'] = buildAttachmentContentDisposition(resolved.fileName);
+      }
+
+      res.writeHead(200, headers);
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+
+      await new Promise<void>((resolveStream, rejectStream) => {
+        const stream = createReadStream(resolved.realPath);
+        stream.on('error', (err) => {
+          if (!res.headersSent) {
+            rejectStream(err);
+          } else {
+            res.destroy(err);
+            resolveStream();
+          }
+        });
+        res.on('close', () => {
+          stream.destroy();
+          resolveStream();
+        });
+        res.on('finish', () => resolveStream());
+        stream.pipe(res);
+      });
+      return;
     }
 
     // 5a. Inspect repository before workspace creation (MUST precede /api/workspaces/:wid)
@@ -2361,7 +2490,9 @@ export async function startDaemonServer(
 
     handleApiRequest(req, res, url, corsHeaders).catch((err: unknown) => {
       if (err instanceof DaemonHttpError) {
-        sendError(res, err.statusCode, err.code, err.message, err.details, corsHeaders);
+        const extraHeaders =
+          err.statusCode === 413 ? { ...corsHeaders, Connection: 'close' } : corsHeaders;
+        sendError(res, err.statusCode, err.code, err.message, err.details, extraHeaders);
         return;
       }
       const message = err instanceof Error ? err.message : String(err);

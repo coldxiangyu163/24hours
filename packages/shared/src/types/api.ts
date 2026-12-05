@@ -48,6 +48,8 @@ export const API_ROUTES = {
   adapterModels: (adapterId: AdapterId) => `/api/adapters/${encodeURIComponent(adapterId)}/models`,
   CLI_INSTALL_STATUS: '/api/install/status',
   CLI_INSTALL: '/api/install',
+  ATTACHMENTS_UPLOAD: '/api/attachments/upload',
+  ATTACHMENTS_CONTENT: '/api/attachments/content',
   WORKSPACES: '/api/workspaces',
   WORKSPACES_INSPECT_REPO: '/api/workspaces/inspect-repo',
   HOOK_EVENT: '/api/hooks/event',
@@ -707,6 +709,10 @@ export interface ListTasksResponse {
 
 export interface TaskResponse {
   task: Task;
+}
+
+export interface UploadAttachmentResponse {
+  attachment: TaskAttachment;
 }
 
 export interface TaskDetailResponse {

@@ -107,7 +107,12 @@ beforeEach(async () => {
   handoffTask.mockReset().mockResolvedValue(true);
   activate(workspace);
   // Keep the real createTask action, including its null-on-error contract. Toast timers are unrelated.
-  useAppStore.setState({ locale: 'en', handoffTask, pushToast: vi.fn() });
+  useAppStore.setState({
+    locale: 'en',
+    daemonInfo: { embedded: true, mode: 'embedded' },
+    handoffTask,
+    pushToast: vi.fn(),
+  });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
