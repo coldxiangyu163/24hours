@@ -1310,4 +1310,168 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
       else process.env[HOOK_ENV_VARS.DAEMON_URL] = prevDaemonUrl;
     }
   });
+
+  it('reconnects TWENTYFOUR_REMOTE_URL env override directly on 503->401->200 without falling back to local until explicit selectMachine', async () => {
+    const prevRemoteUrl = process.env.TWENTYFOUR_REMOTE_URL;
+    const prevAuthToken = process.env.TWENTYFOUR_AUTH_TOKEN;
+    const remoteUrl = 'http://198.51.100.42:24042';
+    const remoteToken = 'env-remote-token-only';
+
+    process.env.TWENTYFOUR_REMOTE_URL = remoteUrl;
+    process.env.TWENTYFOUR_AUTH_TOKEN = remoteToken;
+
+    try {
+      let config: DesktopConfig = {
+        ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+        daemon: {
+          mode: 'local',
+          host: '127.0.0.1',
+          port: 24042,
+          authToken: 'local-only-secret-must-not-leak',
+        },
+        machines: [
+          {
+            id: LOCAL_MACHINE_ID,
+            name: 'Local',
+            kind: 'local',
+            host: '127.0.0.1',
+            port: 24042,
+            authToken: 'local-only-secret-must-not-leak',
+          },
+        ],
+        activeMachineId: LOCAL_MACHINE_ID,
+      };
+
+      const switchTargetSpy = vi.fn(async () => ({
+        url: 'http://127.0.0.1:24042',
+        mode: 'embedded' as const,
+        embedded: true,
+        connected: true,
+        dataDir: '',
+        dbPath: '',
+      }));
+
+      let bridgeInfo = {
+        url: remoteUrl,
+        mode: 'remote' as const,
+        embedded: false,
+        connected: false,
+        authToken: remoteToken,
+        error: 'Remote daemon at http://198.51.100.42:24042 is not reachable yet.',
+        dataDir: '',
+        dbPath: '',
+      };
+
+      const startOrConnectSpy = vi.fn(async () => ({ ...bridgeInfo }));
+      const setRemoteStateSpy = vi.fn(
+        (opts: { url?: string; authToken?: string; connected: boolean; error?: string }) => {
+          bridgeInfo = {
+            ...bridgeInfo,
+            url: opts.url ?? '',
+            mode: 'remote',
+            embedded: false,
+            connected: opts.connected,
+            authToken: opts.authToken ?? '',
+            error: opts.error ?? '',
+          };
+          return { ...bridgeInfo };
+        },
+      );
+
+      const probeCalls: Array<{ url: string; token?: string }> = [];
+      let probeIdx = 0;
+      const events: Array<{ activeMachineId: string; status: string; errorCode?: string }> = [];
+
+      const controller = new MachineController({
+        getConfig: () => config,
+        setConfig: (next) => {
+          config = next;
+        },
+        saveConfig: () => {},
+        daemonBridge: {
+          getInfo: () => ({ ...bridgeInfo }),
+          startOrConnect: startOrConnectSpy,
+          switchTarget: switchTargetSpy,
+          setRemoteState: setRemoteStateSpy,
+        },
+        probeHealth: async (url, authToken) => {
+          probeCalls.push({ url, token: authToken });
+          probeIdx += 1;
+          if (probeIdx === 1) {
+            return { status: 'auth_failed', httpStatus: 401, errorMessage: 'HTTP 401 Unauthorized' };
+          }
+          return { status: 'ok', httpStatus: 200 };
+        },
+        onStateChange: (ev) => {
+          events.push({
+            activeMachineId: ev.activeMachineId,
+            status: ev.runtime.status,
+            errorCode: ev.runtime.errorCode,
+          });
+        },
+      });
+
+      // 1. Cold start under TWENTYFOUR_REMOTE_URL when remote is 503
+      const initInfo = await controller.initialize();
+      expect(initInfo.connected).toBe(false);
+      expect(controller.listMachines().runtime).toMatchObject({
+        machineId: LOCAL_MACHINE_ID,
+        status: 'error',
+        resolvedUrl: remoteUrl,
+        errorCode: 'remote_daemon_unreachable',
+      });
+
+      // 2. First reconnect hits 401 -> classifies auth_failed against remoteUrl with isolated env token, NEVER switches local
+      const authErrRes = await controller.reconnectMachine();
+      expect(switchTargetSpy).not.toHaveBeenCalled();
+      expect(probeCalls[0]).toEqual({ url: remoteUrl, token: remoteToken });
+      expect(authErrRes.runtime).toMatchObject({
+        machineId: LOCAL_MACHINE_ID,
+        status: 'error',
+        resolvedUrl: remoteUrl,
+        errorCode: 'auth_failed',
+      });
+      expect(authErrRes.daemonInfo).toMatchObject({
+        mode: 'remote',
+        url: remoteUrl,
+        connected: false,
+      });
+
+      // 3. Remote recovers to 200 -> reconnectMachine succeeds against remoteUrl without switching to local
+      const okRes = await controller.reconnectMachine();
+      expect(switchTargetSpy).not.toHaveBeenCalled();
+      expect(probeCalls[1]).toEqual({ url: remoteUrl, token: remoteToken });
+      expect(okRes.runtime).toMatchObject({
+        machineId: LOCAL_MACHINE_ID,
+        status: 'connected',
+        resolvedUrl: remoteUrl,
+      });
+      expect(okRes.daemonInfo).toMatchObject({
+        mode: 'remote',
+        url: remoteUrl,
+        connected: true,
+      });
+      expect(events.some((e) => e.status === 'connected')).toBe(true);
+
+      // 4. Explicit selectMachine('local') clears envRemoteOverride so future reconnects target local
+      const localRes = await controller.selectMachine(LOCAL_MACHINE_ID);
+      expect(switchTargetSpy).toHaveBeenCalledTimes(1);
+      expect(localRes.daemonInfo).toMatchObject({
+        mode: 'embedded',
+        url: 'http://127.0.0.1:24042',
+        connected: true,
+      });
+
+      await controller.reconnectMachine();
+      expect(switchTargetSpy).toHaveBeenCalledTimes(2);
+      expect(probeCalls).toHaveLength(2);
+
+      await controller.dispose();
+    } finally {
+      if (prevRemoteUrl === undefined) delete process.env.TWENTYFOUR_REMOTE_URL;
+      else process.env.TWENTYFOUR_REMOTE_URL = prevRemoteUrl;
+      if (prevAuthToken === undefined) delete process.env.TWENTYFOUR_AUTH_TOKEN;
+      else process.env.TWENTYFOUR_AUTH_TOKEN = prevAuthToken;
+    }
+  });
 });

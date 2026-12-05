@@ -110,6 +110,7 @@ export class MachineController {
   private selectionEpoch = 0;
   private activeSshEpoch: number | null = null;
   private activeSshMachine: SshMachineProfile | null = null;
+  private envRemoteOverride: { url: string; authToken?: string } | null = null;
   private disposed = false;
   private runtime: MachineRuntimeState = {
     machineId: LOCAL_MACHINE_ID,
@@ -204,22 +205,46 @@ export class MachineController {
     const config = this.getConfig();
     const epoch = ++this.selectionEpoch;
 
-    if (process.env.TWENTYFOUR_REMOTE_URL?.trim()) {
+    const envRemoteUrl = process.env.TWENTYFOUR_REMOTE_URL?.trim();
+    if (envRemoteUrl) {
+      const normalizedEnvUrl = envRemoteUrl.replace(/\/+$/, '');
+      const envAuthToken = process.env.TWENTYFOUR_AUTH_TOKEN?.trim() || undefined;
+      this.envRemoteOverride = {
+        url: normalizedEnvUrl,
+        ...(envAuthToken ? { authToken: envAuthToken } : {}),
+      };
       const started = await this.daemonBridge.startOrConnect(config.daemon, {
         respectEnvOverrides: true,
       });
       const info = started ?? this.safeGetDaemonInfo();
+      const resolvedUrl = (info.url || normalizedEnvUrl).trim().replace(/\/+$/, '');
+      if (resolvedUrl) {
+        this.envRemoteOverride = {
+          url: resolvedUrl,
+          ...(envAuthToken ? { authToken: envAuthToken } : {}),
+        };
+      }
+      const isAuthError =
+        !info.connected &&
+        typeof info.error === 'string' &&
+        /auth|401|403|unauthorized|forbidden/i.test(info.error);
       this.runtime = {
         machineId: config.activeMachineId,
         status: info.connected ? 'connected' : 'error',
-        resolvedUrl: info.url || undefined,
+        resolvedUrl: resolvedUrl || undefined,
         ...(info.connected
           ? {}
-          : { errorCode: 'remote_daemon_unreachable' as const, errorMessage: info.error }),
+          : {
+              errorCode: isAuthError
+                ? ('auth_failed' as const)
+                : ('remote_daemon_unreachable' as const),
+              errorMessage: info.error,
+            }),
         reconnectAttempt: 0,
       };
       return info;
     }
+    this.envRemoteOverride = null;
 
     const activeMachine =
       findMachineById(config, config.activeMachineId) ??
@@ -350,6 +375,7 @@ export class MachineController {
     }
 
     const epoch = ++this.selectionEpoch;
+    this.envRemoteOverride = null;
 
     // Persist selection and keep legacy `daemon` synced for local/http profiles
     let nextDaemon = current.daemon;
@@ -381,12 +407,80 @@ export class MachineController {
   }
 
   async reconnectMachine(): Promise<SelectMachineResult> {
+    if (this.envRemoteOverride) {
+      return this.reconnectEnvRemoteOverride();
+    }
     const config = this.getConfig();
     const active = findMachineById(config, config.activeMachineId);
     if (!active) {
       return this.selectMachine(LOCAL_MACHINE_ID);
     }
     return this.selectMachine(active.id);
+  }
+
+  private async reconnectEnvRemoteOverride(): Promise<SelectMachineResult> {
+    const override = this.envRemoteOverride;
+    const config = this.getConfig();
+    const activeMachineId = config.activeMachineId || LOCAL_MACHINE_ID;
+    if (!override) {
+      return this.selectMachine(activeMachineId);
+    }
+
+    const epoch = ++this.selectionEpoch;
+    this.activeSshMachine = null;
+    this.activeSshEpoch = null;
+    await this.sshTunnelManager.stop();
+    if (epoch !== this.selectionEpoch || this.disposed) {
+      return {
+        activeMachineId: this.getConfig().activeMachineId,
+        runtime: { ...this.runtime },
+        daemonInfo: this.safeGetDaemonInfo(),
+      };
+    }
+
+    const connectingRuntime: MachineRuntimeState = {
+      machineId: activeMachineId,
+      status: 'connecting',
+      resolvedUrl: override.url,
+      reconnectAttempt: 0,
+    };
+    const connectingInfo = this.syncRemoteDaemonBridge({
+      url: override.url,
+      authToken: override.authToken,
+      connected: false,
+    });
+    this.emitStateChange(activeMachineId, connectingRuntime, connectingInfo);
+
+    // Strictly isolated env remote authToken (never inherit local config token)
+    const probe = await this.probeHealth(override.url, override.authToken, 2_500);
+    if (epoch !== this.selectionEpoch || this.disposed) {
+      return {
+        activeMachineId: this.getConfig().activeMachineId,
+        runtime: { ...this.runtime },
+        daemonInfo: this.safeGetDaemonInfo(),
+      };
+    }
+
+    const syntheticProfile: HttpMachineProfile = {
+      id: activeMachineId,
+      name: override.url,
+      kind: 'http',
+      url: override.url,
+      ...(override.authToken ? { authToken: override.authToken } : {}),
+    };
+    const runtime = this.probeResultToHttpRuntime(syntheticProfile, probe);
+    const daemonInfo = this.syncRemoteDaemonBridge({
+      url: override.url,
+      authToken: override.authToken,
+      connected: runtime.status === 'connected',
+      error: runtime.errorMessage,
+    });
+    this.emitStateChange(activeMachineId, runtime, daemonInfo);
+    return {
+      activeMachineId,
+      runtime,
+      daemonInfo,
+    };
   }
 
   /**
@@ -398,6 +492,7 @@ export class MachineController {
     // Validate incoming target synchronously before mutating tunnel or config state
     normalizeDaemonTargetConfig(target, this.getConfig().daemon);
     const epoch = ++this.selectionEpoch;
+    this.envRemoteOverride = null;
 
     this.activeSshMachine = null;
     this.activeSshEpoch = null;
@@ -453,6 +548,29 @@ export class MachineController {
    */
   async handleSystemResume(): Promise<void> {
     if (this.disposed) return;
+    if (this.envRemoteOverride) {
+      const override = this.envRemoteOverride;
+      const activeMachineId = this.getConfig().activeMachineId || LOCAL_MACHINE_ID;
+      const epoch = this.selectionEpoch;
+      const probe = await this.probeHealth(override.url, override.authToken, 2_000);
+      if (epoch !== this.selectionEpoch || this.disposed) return;
+      const syntheticProfile: HttpMachineProfile = {
+        id: activeMachineId,
+        name: override.url,
+        kind: 'http',
+        url: override.url,
+        ...(override.authToken ? { authToken: override.authToken } : {}),
+      };
+      const runtime = this.probeResultToHttpRuntime(syntheticProfile, probe);
+      const daemonInfo = this.syncRemoteDaemonBridge({
+        url: override.url,
+        authToken: override.authToken,
+        connected: runtime.status === 'connected',
+        error: runtime.errorMessage,
+      });
+      this.emitStateChange(activeMachineId, runtime, daemonInfo);
+      return;
+    }
     const config = this.getConfig();
     const active = findMachineById(config, config.activeMachineId);
     if (!active || active.kind === 'local') {
@@ -483,6 +601,7 @@ export class MachineController {
     this.selectionEpoch += 1;
     this.activeSshMachine = null;
     this.activeSshEpoch = null;
+    this.envRemoteOverride = null;
     this.unsubscribeTunnel();
     await this.sshTunnelManager.dispose();
   }

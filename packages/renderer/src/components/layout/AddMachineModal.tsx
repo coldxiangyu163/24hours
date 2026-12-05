@@ -56,7 +56,10 @@ export function AddMachineModal() {
   const isEditingExisting = Boolean(editingMachine && editingMachine.kind !== 'local');
 
   const [activeTab, setActiveTab] = useState<'ssh' | 'http'>('ssh');
-  const [persistedMachineId, setPersistedMachineId] = useState<string | null>(null);
+  const [persistedMachineIds, setPersistedMachineIds] = useState<{
+    ssh: string | null;
+    http: string | null;
+  }>({ ssh: null, http: null });
   const [sshTarget, setSshTarget] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [sshPort, setSshPort] = useState('');
@@ -111,7 +114,7 @@ export function AddMachineModal() {
 
     if (editingMachine && editingMachine.kind === 'ssh') {
       setActiveTab('ssh');
-      setPersistedMachineId(editingMachine.id);
+      setPersistedMachineIds({ ssh: editingMachine.id, http: null });
       setSshTarget(editingMachine.sshTarget);
       setDisplayName(editingMachine.name);
       setSshPort(editingMachine.sshPort ? String(editingMachine.sshPort) : '');
@@ -133,7 +136,7 @@ export function AddMachineModal() {
 
     if (editingMachine && editingMachine.kind === 'http') {
       setActiveTab('http');
-      setPersistedMachineId(editingMachine.id);
+      setPersistedMachineIds({ ssh: null, http: editingMachine.id });
       setHttpUrl(editingMachine.url);
       setDisplayName(editingMachine.name);
       setSshAuthToken('');
@@ -149,7 +152,7 @@ export function AddMachineModal() {
     // Fresh create mode
     const defaultKind = isDesktop ? 'ssh' : 'http';
     setActiveTab(defaultKind);
-    setPersistedMachineId(null);
+    setPersistedMachineIds({ ssh: null, http: null });
     setSshTarget('');
     setDisplayName('');
     setSshPort('');
@@ -193,7 +196,7 @@ export function AddMachineModal() {
       }
 
       // Saved but connection failed: keep modal open and switch to updating this saved profile
-      setPersistedMachineId(result.machine.id);
+      setPersistedMachineIds((prev) => ({ ...prev, ssh: result.machine.id }));
       setSshTarget(candidate.alias);
       setDisplayName(candidate.alias);
       setAdvancedOpen(true);
@@ -254,7 +257,7 @@ export function AddMachineModal() {
       }
 
       const payload: SaveMachineInput = {
-        ...(persistedMachineId ? { id: persistedMachineId } : {}),
+        ...(persistedMachineIds.ssh ? { id: persistedMachineIds.ssh } : {}),
         kind: 'ssh',
         name: displayName.trim() || targetCheck.value,
         sshTarget: targetCheck.value,
@@ -270,7 +273,7 @@ export function AddMachineModal() {
         if (!result) return;
 
         if (shouldConnect && !result.connected) {
-          setPersistedMachineId(result.machine.id);
+          setPersistedMachineIds((prev) => ({ ...prev, ssh: result.machine.id }));
           const guidance = formatMachineErrorGuidance(
             t,
             result.runtime.errorCode,
@@ -333,7 +336,7 @@ export function AddMachineModal() {
       }
 
       const payload: SaveMachineInput = {
-        ...(persistedMachineId ? { id: persistedMachineId } : {}),
+        ...(persistedMachineIds.http ? { id: persistedMachineIds.http } : {}),
         kind: 'http',
         name: displayName.trim() || deriveHttpDisplayName(normalizedUrl),
         url: normalizedUrl,
@@ -345,7 +348,7 @@ export function AddMachineModal() {
       if (!result) return;
 
       if (shouldConnect && !result.connected) {
-        setPersistedMachineId(result.machine.id);
+        setPersistedMachineIds((prev) => ({ ...prev, http: result.machine.id }));
         const guidance = formatMachineErrorGuidance(
           t,
           result.runtime.errorCode,
@@ -450,10 +453,7 @@ export function AddMachineModal() {
                 aria-selected={activeTab === 'ssh'}
                 disabled={isBusy}
                 onClick={() => {
-                  if (activeTab !== 'ssh') {
-                    setActiveTab('ssh');
-                    setPersistedMachineId(null);
-                  }
+                  setActiveTab('ssh');
                   setErrorState(null);
                 }}
                 className={`focus-ring-inset flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition sm:min-h-8 ${
@@ -472,10 +472,7 @@ export function AddMachineModal() {
                 aria-selected={activeTab === 'http'}
                 disabled={isBusy}
                 onClick={() => {
-                  if (activeTab !== 'http') {
-                    setActiveTab('http');
-                    setPersistedMachineId(null);
-                  }
+                  setActiveTab('http');
                   setErrorState(null);
                 }}
                 className={`focus-ring-inset flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition sm:min-h-8 ${

@@ -1319,4 +1319,115 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     expect(useAppStore.getState().activeMachineId).toBe(SSH_MACHINE.id);
     expect(useAppStore.getState().daemonInfo).toBeNull();
   });
+
+  it('preserves per-protocol persistedMachineId across HTTP->SSH->HTTP tab roundtrip so retrying does not duplicate records', async () => {
+    const savedList: MachineProfile[] = [DEFAULT_LOCAL_MACHINE];
+    let activeId: string = LOCAL_MACHINE_ID;
+    let runtime: MachineRuntimeState = {
+      machineId: LOCAL_MACHINE_ID,
+      status: 'connected',
+      resolvedUrl: 'http://127.0.0.1:24042',
+      reconnectAttempt: 0,
+    };
+
+    const saveMock = vi.fn(async (input: SaveMachineInput) => {
+      const id = input.id ?? `mach-${savedList.length + 1}`;
+      const saved: MachineProfile =
+        input.kind === 'http'
+          ? { id, kind: 'http', name: input.name || input.url, url: input.url }
+          : { id, kind: 'ssh', name: input.name || input.sshTarget, sshTarget: input.sshTarget, remotePort: input.remotePort ?? 24042 };
+      const idx = savedList.findIndex((m) => m.id === id);
+      if (idx >= 0) savedList[idx] = saved;
+      else savedList.push(saved);
+      return {
+        machine: { ...saved },
+        machines: savedList.map((m) => ({ ...m })),
+        activeMachineId: activeId,
+        runtime: { ...runtime },
+      };
+    });
+
+    const selectMock = vi
+      .fn<NonNullable<TwentyFourHoursBridge['selectMachine']>>()
+      .mockImplementationOnce(async (machineId) => {
+        activeId = machineId;
+        runtime = {
+          machineId,
+          status: 'error',
+          resolvedUrl: 'https://retry-http.example.com:24042',
+          errorCode: 'remote_daemon_unreachable',
+          errorMessage: '503 Service Unavailable',
+          reconnectAttempt: 0,
+        };
+        return {
+          activeMachineId: activeId,
+          runtime: { ...runtime },
+          daemonInfo: {
+            mode: 'remote',
+            embedded: false,
+            url: 'https://retry-http.example.com:24042',
+            daemonUrl: 'https://retry-http.example.com:24042',
+            connected: false,
+          },
+        };
+      })
+      .mockImplementationOnce(async (machineId) => {
+        activeId = machineId;
+        runtime = {
+          machineId,
+          status: 'connected',
+          resolvedUrl: 'https://retry-http.example.com:24042',
+          reconnectAttempt: 0,
+        };
+        return {
+          activeMachineId: activeId,
+          runtime: { ...runtime },
+          daemonInfo: {
+            mode: 'remote',
+            embedded: false,
+            url: 'https://retry-http.example.com:24042',
+            daemonUrl: 'https://retry-http.example.com:24042',
+            connected: true,
+          },
+        };
+      });
+
+    const { bridge } = createMockDesktopBridge({
+      saveMachine: saveMock,
+      selectMachine: selectMock,
+    });
+    window.twentyFourHours = bridge;
+
+    await act(async () => {
+      useAppStore.setState({
+        machines: savedList,
+        addMachineModalOpen: true,
+        editingMachine: null,
+      });
+      root.render(createElement(AddMachineModal));
+    });
+
+    // 1. Create HTTP machine -> saves mach-2, connect fails (503)
+    await act(async () => byTestId('machine-tab-http').click());
+    await setInputValue(byTestId<HTMLInputElement>('http-url-input'), 'https://retry-http.example.com:24042');
+    await act(async () => byTestId('save-machine-submit').click());
+    expect(savedList.filter((m) => m.kind === 'http')).toHaveLength(1);
+    expect(useAppStore.getState().addMachineModalOpen).toBe(true);
+
+    // 2. Switch to SSH tab, then switch BACK to HTTP tab and retry unchanged form
+    await act(async () => byTestId('machine-tab-ssh').click());
+    await act(async () => byTestId('machine-tab-http').click());
+    await act(async () => byTestId('save-machine-submit').click());
+
+    // Must reuse mach-2 in place instead of creating a duplicate HTTP record
+    expect(saveMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'mach-2',
+        kind: 'http',
+        url: 'https://retry-http.example.com:24042',
+      }),
+    );
+    expect(savedList.filter((m) => m.kind === 'http')).toHaveLength(1);
+    expect(useAppStore.getState().addMachineModalOpen).toBe(false);
+  });
 });
