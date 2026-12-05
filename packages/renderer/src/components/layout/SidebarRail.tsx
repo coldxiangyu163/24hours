@@ -476,6 +476,7 @@ export function SidebarRail({
   const panes = useAppStore((s) => s.panes);
   const tasks = useAppStore((s) => s.tasks);
   const patrols = useAppStore((s) => s.patrols);
+  const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const alerts = useAppStore((s) => s.alerts);
   const alertsPopoverOpen = useAppStore((s) => s.alertsPopoverOpen);
   const setAlertsPopoverOpen = useAppStore((s) => s.setAlertsPopoverOpen);
@@ -606,7 +607,16 @@ export function SidebarRail({
     workspaceSummaries,
   );
   const activeReadyCount = tasks.filter((item) => !item.archived && item.status === 'ready').length;
-  const enabledPatrolCount = patrols.filter((p) => p.enabled).length;
+  const enabledPatrolCount = (patrols ?? []).filter((p) => p.enabled).length;
+  const hasPatrolInboxTask = (tasks ?? []).some(
+    (item) => !item.archived && item.source === 'patrol' && item.status === 'inbox',
+  );
+  const showPatrolsNav =
+    Boolean(activeWorkspace) &&
+    ((patrols?.length ?? 0) > 0 ||
+      (recentPatrolRuns?.length ?? 0) > 0 ||
+      hasPatrolInboxTask ||
+      activeView === 'patrols');
 
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
@@ -1202,34 +1212,36 @@ export function SidebarRail({
               <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">
                 {t('shell.workspaces')}
               </span>
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  data-testid="new-workspace-button"
-                  onClick={() => {
-                    closeDrawer();
-                    setNewWorkspaceModalOpen(true);
-                  }}
-                  title={t('shell.newWorkspaceShort')}
-                  aria-label={t('shell.newWorkspaceShort')}
-                  className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
-                >
-                  <Plus className="size-3.5" strokeWidth={1.65} />
-                </button>
-                <button
-                  type="button"
-                  data-testid="manage-workspaces-button"
-                  onClick={() => {
-                    closeDrawer();
-                    openSettingsTab('workspaces');
-                  }}
-                  title={t('shell.manageWorkspacesShort')}
-                  aria-label={t('shell.manageWorkspacesShort')}
-                  className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
-                >
-                  <SlidersHorizontal className="size-[13px]" strokeWidth={1.6} />
-                </button>
-              </div>
+              {effectiveWorkspaces.length > 0 && (
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    data-testid="new-workspace-button"
+                    onClick={() => {
+                      closeDrawer();
+                      setNewWorkspaceModalOpen(true);
+                    }}
+                    title={t('shell.newWorkspaceShort')}
+                    aria-label={t('shell.newWorkspaceShort')}
+                    className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
+                  >
+                    <Plus className="size-3.5" strokeWidth={1.65} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="manage-workspaces-button"
+                    onClick={() => {
+                      closeDrawer();
+                      openSettingsTab('workspaces');
+                    }}
+                    title={t('shell.manageWorkspacesShort')}
+                    aria-label={t('shell.manageWorkspacesShort')}
+                    className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
+                  >
+                    <SlidersHorizontal className="size-[13px]" strokeWidth={1.6} />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1711,21 +1723,7 @@ export function SidebarRail({
               );
             })}
 
-            {effectiveWorkspaces.length === 0 && !effectiveCollapsed && (
-              <button
-                type="button"
-                onClick={() => {
-                  closeDrawer();
-                  setNewWorkspaceModalOpen(true);
-                }}
-                className="flex w-full items-center gap-2 rounded-md border border-dashed border-[var(--border-default)] px-2.5 py-2 text-xs text-[var(--text-muted)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent-fg)]"
-              >
-                <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{t('shell.newWorkspaceShort')}</span>
-              </button>
-            )}
-
-            {effectiveCollapsed && (
+            {effectiveCollapsed && effectiveWorkspaces.length > 0 && (
               <button
                 type="button"
                 data-testid="new-workspace-button"
@@ -1763,7 +1761,8 @@ export function SidebarRail({
               </button>
             )}
 
-            {/* 24h Patrols */}
+            {/* 24h Patrols (shown on demand for the active workspace) */}
+            {showPatrolsNav && (
             <button
               type="button"
               data-testid="nav-patrols"
@@ -1802,6 +1801,7 @@ export function SidebarRail({
                 </span>
               )}
             </button>
+            )}
 
             {/* Alerts trigger */}
             <button

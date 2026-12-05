@@ -319,9 +319,9 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       });
       expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
 
-      // Main view switch (nav-patrols) is intercepted
+      // Main view switch (Workspace settings -> 24h Patrols entry) is intercepted
       await act(async () => {
-        byId('nav-patrols').click();
+        byId('settings-workspace-patrols').click();
       });
       expect(byId('confirm-dialog')).toBeTruthy();
       expect(useAppStore.getState().activeView).toBe('settings');

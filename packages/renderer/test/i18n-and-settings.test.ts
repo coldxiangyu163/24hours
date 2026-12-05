@@ -247,12 +247,15 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).toContain('max-w-5xl');
     expect(generalHtml).toContain('data-testid="settings-tab-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-workspaces"');
-    expect(generalHtml).toContain('data-testid="settings-tab-adapters"');
-    expect(generalHtml).toContain('data-testid="settings-tab-daemon"');
+    expect(generalHtml).toContain('data-testid="settings-tools-toggle"');
+    expect(generalHtml).not.toContain('data-testid="settings-tab-adapters"');
+    expect(generalHtml).not.toContain('data-testid="settings-tab-daemon"');
     expect(generalHtml).toContain('data-testid="settings-tab-squad"');
     expect(generalHtml).toContain('data-testid="settings-tab-policy"');
+    expect(generalHtml).toContain('data-testid="settings-workspace-patrols"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-workspaces"');
+    expect(generalHtml).toContain('data-testid="settings-mobile-tools-toggle"');
     expect(generalHtml).toContain('PulseLedger Demo');
     expect(generalHtml).toContain('data-testid="general-section"');
     expect(generalHtml).not.toContain('data-testid="workspaces-section"');
@@ -286,10 +289,12 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(policyHtml).not.toContain('data-testid="daemon-connection-section"');
     expect(policyHtml).not.toContain('data-testid="squad-section"');
 
-    // Adapters tab renders ONLY AdaptersSection (table layout stays full width)
+    // Adapters tab renders ONLY AdaptersSection (table layout stays full width) and auto-expands Tools & connections
     const adaptersHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'adapters' }),
     );
+    expect(adaptersHtml).toContain('data-testid="settings-tab-adapters"');
+    expect(adaptersHtml).toContain('data-testid="settings-tab-daemon"');
     expect(adaptersHtml).toContain('w-full px-5 py-5 sm:px-6 sm:py-5');
     expect(adaptersHtml).not.toContain('mx-auto');
     expect(adaptersHtml).not.toContain('max-w-5xl');
@@ -297,10 +302,12 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(adaptersHtml).not.toContain('data-testid="general-section"');
     expect(adaptersHtml).not.toContain('data-testid="guardrails-section"');
 
-    // Daemon tab renders ONLY DaemonConnectionSection with max-w-5xl form constraint
+    // Daemon tab renders ONLY DaemonConnectionSection with max-w-5xl form constraint and auto-expands Tools & connections
     const daemonHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'daemon' }),
     );
+    expect(daemonHtml).toContain('data-testid="settings-tab-adapters"');
+    expect(daemonHtml).toContain('data-testid="settings-tab-daemon"');
     expect(daemonHtml).toContain('w-full px-5 py-5 sm:px-6 sm:py-5');
     expect(daemonHtml).not.toContain('mx-auto');
     expect(daemonHtml).toContain('max-w-5xl');
@@ -384,10 +391,18 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     );
     expect(zhSettingsHtml).toContain('应用');
     expect(zhSettingsHtml).toContain('通用');
-    expect(zhSettingsHtml).toContain('本地 CLI');
-    expect(zhSettingsHtml).toContain('服务与远程');
+    expect(zhSettingsHtml).toContain('工具与连接');
+    expect(zhSettingsHtml).not.toContain('本地 CLI');
+    expect(zhSettingsHtml).not.toContain('服务与远程');
     expect(zhSettingsHtml).toContain('团队与角色');
     expect(zhSettingsHtml).toContain('策略与合并');
+    expect(zhSettingsHtml).toContain('24h 巡检');
+
+    const zhAdaptersHtml = renderToStaticMarkup(
+      createElement(SettingsView, { activeTabOverride: 'adapters' }),
+    );
+    expect(zhAdaptersHtml).toContain('本地 CLI');
+    expect(zhAdaptersHtml).toContain('服务与远程');
     expect(zhSettingsHtml).toContain('外观与语言');
     expect(zhSettingsHtml).toContain('界面语言');
     expect(zhSettingsHtml).toContain('外观主题');

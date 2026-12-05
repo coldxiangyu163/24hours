@@ -3,6 +3,7 @@ export const SETTINGS_EN = {
   'settings.title': 'Settings',
   'settings.navAriaLabel': 'Settings sections',
   'settings.group.app': 'App',
+  'settings.group.toolsAndConnections': 'Tools & connections',
   'settings.group.workspace': 'Workspace',
   'settings.tab.general': 'General',
   'settings.tab.workspaces': 'Workspaces',

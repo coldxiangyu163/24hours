@@ -208,11 +208,23 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       root.render(createElement(SettingsView));
     });
 
-    // Narrow mobile nav separates App group (4 tabs) from Workspace group (2 tabs)
+    // Narrow mobile nav separates App group (General, Workspaces + collapsible Tools & connections) from Workspace group (Squad, Policy + Patrols entry)
     const appGroup = byTestId('settings-mobile-group-app');
     const workspaceGroup = byTestId('settings-mobile-group-workspace');
     expect(appGroup.getAttribute('role')).toBe('group');
     expect(workspaceGroup.getAttribute('role')).toBe('group');
+    expect(
+      Array.from(appGroup.querySelectorAll<HTMLElement>('[data-testid^="settings-tab-mobile-"]')).map(
+        (el) => el.dataset.testid,
+      ),
+    ).toEqual([
+      'settings-tab-mobile-general',
+      'settings-tab-mobile-workspaces',
+    ]);
+    const mobileToolsToggle = byTestId('settings-mobile-tools-toggle');
+    expect(mobileToolsToggle.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => mobileToolsToggle.click());
+    expect(mobileToolsToggle.getAttribute('aria-expanded')).toBe('true');
     expect(
       Array.from(appGroup.querySelectorAll<HTMLElement>('[data-testid^="settings-tab-mobile-"]')).map(
         (el) => el.dataset.testid,
@@ -228,6 +240,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
         workspaceGroup.querySelectorAll<HTMLElement>('[data-testid^="settings-tab-mobile-"]'),
       ).map((el) => el.dataset.testid),
     ).toEqual(['settings-tab-mobile-squad', 'settings-tab-mobile-policy']);
+    expect(byTestId('settings-mobile-workspace-patrols')).toBeTruthy();
 
     expect(byTestId('settings-mobile-workspace-name').textContent).toBe(wsA.name);
     expect(byTestId('policy-workspace-scope-badge').textContent).toContain(wsA.name);

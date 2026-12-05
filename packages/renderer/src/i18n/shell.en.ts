@@ -261,6 +261,7 @@ export const SHELL_EN = {
     'Custom template/roles selected — trusted repo pane command/args/env/systemPrompt/cwd will still merge onto matching panes.',
   'newWorkspace.useRepoPanes': 'Use repo panes',
   'newWorkspace.squadTemplate': 'Squad Template',
+  'newWorkspace.changeTeam': 'Change team',
   'newWorkspace.template.squad-3pane.name': 'Dev + Independent Review + Advisor',
   'newWorkspace.template.squad-3pane.description':
     'Dev writes code, Review checks independently, and Advisor coordinates tasks and disagreements.',

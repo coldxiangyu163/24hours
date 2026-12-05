@@ -459,7 +459,8 @@ describe('sidebar workspace tree', () => {
           });
           render();
           expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
-          expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
+          // With zero patrols on panes view, minimal healthy footer has 2 rows (Alerts + Settings)
+          expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(2);
           expect(item('theme-toggle')).toBeTruthy();
 
           act(() => useAppStore.setState({ railCollapsed: true }));
@@ -471,14 +472,14 @@ describe('sidebar workspace tree', () => {
       }
     }
 
-    // WS reconnecting reveals status as Row 4 and opens daemon settings on click
+    // WS reconnecting reveals status as an extra footer row and opens daemon settings on click
     act(() => useAppStore.setState({
       daemonUrl: 'http://10.0.0.8:24042',
       health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
       railCollapsed: false,
       wsStatus: 'reconnecting',
     }));
-    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(4);
+    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
     expect(item('daemon-status').textContent).toContain('WS reconnecting');
     click('daemon-status');
     expect(openSettingsTab).toHaveBeenCalledWith('daemon');
@@ -490,13 +491,13 @@ describe('sidebar workspace tree', () => {
     }));
     expect(item('daemon-status').textContent).toContain('Daemon offline');
 
-    // Recovering to healthy hides daemon-status back to the 3-row minimal footer even on remote URL
+    // Recovering to healthy hides daemon-status back to the 2-row minimal footer even on remote URL
     act(() => useAppStore.setState({
       health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
       wsStatus: 'connected',
     }));
     expect(host.querySelector('[data-testid="daemon-status"]')).toBeNull();
-    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(3);
+    expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(2);
   });
 
   it('provides fixed-slot 0px-shift workspace quick menu with inline rename, policy navigation, and ConfirmDialog delete', async () => {
@@ -682,14 +683,59 @@ describe('sidebar workspace tree', () => {
     expect(visited).toContain(brandBtn);
   });
 
-  it('keeps nav-patrols visible and accessible in SidebarRail even with zero patrols', () => {
+  it('reveals nav-patrols on demand for the active workspace and collapses it when leaving an empty patrols view', () => {
     render();
+    // 0 patrols, 0 runs, 0 patrol inbox tasks, activeView='panes' -> hidden
+    expect(host.querySelector('[data-testid="nav-patrols"]')).toBeNull();
+
+    // Entering empty patrols view shows nav-patrols; leaving collapses it again
+    act(() => useAppStore.setState({ activeView: 'patrols' }));
     const patrolNav = item('nav-patrols') as HTMLButtonElement;
     expect(patrolNav.disabled).toBe(false);
     expect(patrolNav.textContent).toContain('Patrols');
-
     act(() => useAppStore.setState({ locale: 'zh-CN' }));
     expect(item('nav-patrols').textContent).toContain('24h 巡检');
+    act(() => useAppStore.setState({ activeView: 'panes', locale: 'en' }));
+    expect(host.querySelector('[data-testid="nav-patrols"]')).toBeNull();
+
+    // Disabled patrol still shows nav-patrols without enabled badge count
+    act(() => useAppStore.setState({
+      patrols: [{
+        id: 'p-disabled',
+        workspaceId: 'alpha',
+        name: 'Disabled patrol',
+        kind: 'shell_check',
+        enabled: false,
+        intervalSec: 300,
+        command: 'echo ok',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      } as never],
+    }));
+    expect(item('nav-patrols')).toBeTruthy();
+    expect(host.querySelector('[data-testid="patrols-count"]')).toBeNull();
+
+    // Run history alone shows nav-patrols
+    act(() => useAppStore.setState({
+      patrols: [],
+      recentPatrolRuns: [{ id: 'run-1', patrolId: 'p-old', workspaceId: 'alpha', outcome: 'quiet', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z', durationMs: 1000 } as never],
+    }));
+    expect(item('nav-patrols')).toBeTruthy();
+
+    // Unarchived patrol inbox task alone shows nav-patrols (archived or non-inbox does not)
+    act(() => useAppStore.setState({
+      recentPatrolRuns: [],
+      tasks: [{ id: 't-p1', workspaceId: 'alpha', title: 'Archived patrol', description: '', status: 'inbox', priority: 'medium', source: 'patrol', labels: [], archived: true, reviewRound: 0, maxReviewRounds: 2, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }],
+    }));
+    expect(host.querySelector('[data-testid="nav-patrols"]')).toBeNull();
+    act(() => useAppStore.setState({
+      tasks: [{ id: 't-p2', workspaceId: 'alpha', title: 'Live patrol finding', description: '', status: 'inbox', priority: 'medium', source: 'patrol', labels: [], archived: false, reviewRound: 0, maxReviewRounds: 2, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }],
+    }));
+    expect(item('nav-patrols')).toBeTruthy();
+
+    // No activeWorkspace -> never shows nav-patrols even if activeView==='patrols'
+    act(() => useAppStore.setState({ activeWorkspace: null, activeWorkspaceId: null, activeView: 'patrols' }));
+    expect(host.querySelector('[data-testid="nav-patrols"]')).toBeNull();
   });
 
   it('renders unified workspace rows with permanent monogram, inline whisper chevron, crossfading metadata, tonal hierarchy, and math tree spine', () => {

@@ -896,49 +896,51 @@ function WorkspacePatrols({
               </span>
             </h3>
 
-            {/* Inline Outcome Filter Pills + Patrol Filter Select */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                role="group"
-                aria-label={t('patrols.runs.filterByOutcomeAria')}
-                className="inline-flex max-w-full flex-wrap items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-              >
-                {OUTCOME_FILTERS.map((filter) => {
-                  const active = outcomeFilter === filter.id;
-                  return (
-                    <button
-                      key={filter.id}
-                      type="button"
-                      data-testid={`patrol-runs-filter-${filter.id}`}
-                      aria-pressed={active}
-                      onClick={() => setOutcomeFilter(filter.id)}
-                      className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.6875rem] font-medium transition ${
-                        active
-                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {t(filter.labelKey)}
-                    </button>
-                  );
-                })}
-              </div>
+            {/* Inline Outcome Filter Pills + Patrol Filter Select (shown once runs exist) */}
+            {hasPatrolRuns && (
+              <div data-testid="patrol-runs-filters" className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label={t('patrols.runs.filterByOutcomeAria')}
+                  className="inline-flex max-w-full flex-wrap items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+                >
+                  {OUTCOME_FILTERS.map((filter) => {
+                    const active = outcomeFilter === filter.id;
+                    return (
+                      <button
+                        key={filter.id}
+                        type="button"
+                        data-testid={`patrol-runs-filter-${filter.id}`}
+                        aria-pressed={active}
+                        onClick={() => setOutcomeFilter(filter.id)}
+                        className={`cursor-pointer rounded-sm px-2 py-0.5 text-[0.6875rem] font-medium transition ${
+                          active
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {t(filter.labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <select
-                aria-label={t('patrols.runs.filterByPatrolAria')}
-                data-testid="patrol-runs-patrol-filter"
-                value={effectivePatrolFilter}
-                onChange={(e) => setPatrolFilter(e.target.value)}
-                className="h-7 min-w-0 max-w-[min(100%,11.875rem)] cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent-fg)] focus:outline-none"
-              >
-                <option value="all">{t('patrols.runs.allPatrols')}</option>
-                {patrolFilterOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <select
+                  aria-label={t('patrols.runs.filterByPatrolAria')}
+                  data-testid="patrol-runs-patrol-filter"
+                  value={effectivePatrolFilter}
+                  onChange={(e) => setPatrolFilter(e.target.value)}
+                  className="h-7 min-w-0 max-w-[min(100%,11.875rem)] cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] focus:border-[var(--accent-fg)] focus:outline-none"
+                >
+                  <option value="all">{t('patrols.runs.allPatrols')}</option>
+                  {patrolFilterOptions.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div

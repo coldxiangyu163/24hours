@@ -243,25 +243,26 @@ describe('workspace pane model overrides', () => {
     useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
     await mount(createElement(NewWorkspaceModal));
 
-    // Manual inspect button is removed and secondary controls stay collapsed in L0
+    // Manual inspect button is removed and template picker + secondary controls stay collapsed in L0
     expect(host.querySelector('[data-testid="workspace-inspect-repo-button"]')).toBeNull();
     expect(host.querySelector('[data-testid="workspace-name-input"]')).toBeNull();
     expect(host.querySelector('[data-testid="workspace-branch-input"]')).toBeNull();
     expect(host.querySelector('[data-testid="role-model-dev"]')).toBeNull();
     expect(host.querySelector('[data-testid="workspace-worktree-toggle"]')).toBeNull();
-    expect(field(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`)).toBeTruthy();
+    expect(host.querySelector(`[data-testid="squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}"]`)).toBeNull();
+    expect(field('workspace-selected-team-name').textContent).toBeTruthy();
+    expect(field('workspace-change-team-toggle').getAttribute('aria-expanded')).toBe('false');
 
     const toggle = field('workspace-customize-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(field('workspace-customize-summary').textContent).toContain('Worktree isolation');
+    // Default summary omits empty name, un-inspected branch, and default worktree/review settings
+    expect(field('workspace-customize-summary').textContent).toBe('');
 
-    await act(async () => {
-      useAppStore.setState({ locale: 'zh-CN' });
-    });
-    expect(field('workspace-customize-summary').textContent).toContain('Worktree 隔离');
-    await act(async () => {
-      useAppStore.setState({ locale: 'en' });
-    });
+    // Expanding Change team reveals template cards and selecting one closes & returns focus
+    await click('workspace-change-team-toggle');
+    expect(field(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`)).toBeTruthy();
+    await click('workspace-change-team-toggle');
+    expect(host.querySelector(`[data-testid="squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}"]`)).toBeNull();
 
     // Entering path + blur triggers automatic inspection indicator & auto-derives name from path segment
     await type('workspace-repo-input', '/repos/streamlined-app/');
@@ -285,7 +286,7 @@ describe('workspace pane model overrides', () => {
       await Promise.resolve();
     });
     expect(host.querySelector('[data-testid="repo-validating-status"]')).toBeNull();
-    expect(field('workspace-customize-summary').textContent).toContain('streamlined-app · trunk');
+    expect(field('workspace-customize-summary').textContent).toBe('streamlined-app · trunk');
 
     // Submit directly from L0 using derived name & auto-detected branch
     await click('create-workspace-submit');
@@ -499,6 +500,7 @@ describe('workspace pane model overrides', () => {
 
   it('submits independent model selections for duplicate review roles during onboarding', async () => {
     await mount(createElement(OnboardingEmptyState));
+    await click('workspace-change-team-toggle');
     await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
     await nameWorkspace();
     const first = field<HTMLInputElement>('role-model-review');
@@ -539,6 +541,7 @@ describe('workspace pane model overrides', () => {
   it.each(['en', 'zh-CN'] as const)('distinguishes the two review panes’ model actions in %s', async (locale) => {
     useAppStore.setState({ locale, newWorkspaceModalOpen: true });
     await mount(createElement(NewWorkspaceModal));
+    await click('workspace-change-team-toggle');
     await click(`squad-template-${SQUAD_DUAL_REVIEW_TEMPLATE.id}`);
     await expandCustomize();
     await commitTypedModel('role-model-review', 'private/a');
