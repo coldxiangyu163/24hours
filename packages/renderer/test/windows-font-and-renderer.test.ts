@@ -14,6 +14,7 @@ import {
   TerminalView,
   WINDOWS_TERMINAL_FONT_FAMILY,
   resolveTerminalFontFamily,
+  resolveTerminalFontWeights,
   shouldAttachWebgl,
 } from '../src/components/panes/TerminalView';
 import { GeneralSection } from '../src/components/settings/GeneralSection';
@@ -128,19 +129,38 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     }
   });
 
-  it('resolves platform terminal font stacks with CJK sans-serif fallbacks before monospace and preserves macOS/Linux CSS rules', () => {
+  it('resolves platform terminal font stacks, optical font weights, and DPI-aware Windows CSS without altering macOS/Linux', () => {
     const winFont = resolveTerminalFontFamily('win32');
     expect(winFont).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
-    expect(winFont.startsWith("'Cascadia Mono'")).toBe(true);
-    expect(winFont).toContain("'JetBrains Mono Variable'");
+    expect(winFont.startsWith("'JetBrains Mono Variable', 'JetBrains Mono'")).toBe(true);
+    expect(winFont).toContain("'Cascadia Mono'");
+    expect(winFont).toContain("'Consolas'");
     expect(winFont).toContain("'Symbols Nerd Font Mono'");
     expect(winFont).toContain("'Symbols Nerd Font'");
     expect(winFont).toContain("'Segoe UI Symbol'");
     expect(winFont).toContain("'Segoe UI Emoji'");
-    expect(winFont.indexOf("'Symbols Nerd Font Mono'")).toBeLessThan(winFont.indexOf("'Consolas'"));
-    expect(winFont).toContain("'Consolas'");
-    expect(winFont.indexOf("'Microsoft YaHei UI'")).toBeGreaterThan(-1);
-    expect(winFont.indexOf("'Microsoft YaHei UI'")).toBeLessThan(winFont.indexOf('ui-monospace'));
+    expect(winFont).toContain("'Sarasa Mono SC'");
+    expect(winFont).toContain("'Noto Sans Mono CJK SC'");
+    expect(winFont).toContain("'Noto Sans CJK SC'");
+    expect(winFont).toContain("'Source Han Sans SC'");
+    expect(winFont).toContain("'Source Han Sans CN'");
+    expect(winFont).toContain("'HarmonyOS Sans SC'");
+    expect(winFont).toContain("'MiSans'");
+    expect(winFont).toContain("'Microsoft YaHei'");
+    expect(winFont).not.toContain("'Microsoft YaHei UI'");
+    expect(winFont.indexOf("'JetBrains Mono Variable'")).toBeLessThan(winFont.indexOf("'Cascadia Mono'"));
+    expect(winFont.indexOf("'Cascadia Mono'")).toBeLessThan(winFont.indexOf("'Consolas'"));
+    expect(winFont.indexOf("'Consolas'")).toBeLessThan(winFont.indexOf("'Symbols Nerd Font Mono'"));
+    expect(winFont.indexOf("'Segoe UI Emoji'")).toBeLessThan(winFont.indexOf("'Sarasa Mono SC'"));
+    expect(winFont.indexOf("'Microsoft YaHei'")).toBeLessThan(winFont.indexOf('ui-monospace'));
+
+    // Optical weight compensation applies ONLY to Windows dark themes
+    expect(resolveTerminalFontWeights('win32', 'dark')).toEqual({ fontWeight: 500, fontWeightBold: 700 });
+    expect(resolveTerminalFontWeights('win32', 'light')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+    expect(resolveTerminalFontWeights('darwin', 'dark')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+    expect(resolveTerminalFontWeights('darwin', 'light')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+    expect(resolveTerminalFontWeights('linux', 'dark')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+    expect(resolveTerminalFontWeights('linux', 'light')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
 
     for (const platform of ['darwin', 'linux'] as const) {
       const nonWinFont = resolveTerminalFontFamily(platform);
@@ -160,18 +180,24 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     }
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
-    // Default macOS/Linux smoothing remains untouched
+    // Default macOS/Linux smoothing & .font-mono-code remain untouched
     expect(css).toContain('-webkit-font-smoothing: antialiased;');
-    // .font-mono-code prefers PingFang/Noto CJK before Microsoft YaHei and ui-monospace
+    expect(css).toMatch(
+      /html,\s*body,\s*#root\s*\{[\s\S]*'Inter Variable', 'Inter', -apple-system[\s\S]*-webkit-font-smoothing: antialiased;/,
+    );
     expect(css).toMatch(
       /\.font-mono-code\s*\{[\s\S]*'PingFang SC'[\s\S]*'Noto Sans Mono CJK SC'[\s\S]*'Microsoft YaHei UI'[\s\S]*ui-monospace/,
     );
-    // Windows-only ClearType & UI/mono font stack rules
-    expect(css).toContain("[data-platform='win32']");
-    expect(css).toContain('-webkit-font-smoothing: auto;');
-    expect(css).toContain("'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei'");
-    expect(css).toContain("[data-platform='win32'] .font-mono-code");
-    expect(css).toContain("'Cascadia Mono'");
+    // Windows-only UI & mono font stacks + low-DPI ClearType + HiDPI grayscale smoothing restoration
+    expect(css).toMatch(
+      /\[data-platform='win32'\],\s*\[data-platform='win32'\] body,\s*\[data-platform='win32'\] #root\s*\{[\s\S]*'Inter Variable', 'Inter', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC',[\s\S]*'Source Han Sans SC', 'Source Han Sans CN', 'Microsoft YaHei', 'Segoe UI',[\s\S]*'Microsoft YaHei UI', sans-serif;[\s\S]*-webkit-font-smoothing: auto;[\s\S]*-moz-osx-font-smoothing: auto;/,
+    );
+    expect(css).toMatch(
+      /@media \(min-resolution: 1\.25dppx\)\s*\{\s*\[data-platform='win32'\],\s*\[data-platform='win32'\] body,\s*\[data-platform='win32'\] #root\s*\{[\s\S]*-webkit-font-smoothing: antialiased;[\s\S]*-moz-osx-font-smoothing: grayscale;/,
+    );
+    expect(css).toMatch(
+      /\[data-platform='win32'\] \.font-mono-code\s*\{[\s\S]*'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'Consolas',[\s\S]*'Sarasa Mono SC'[\s\S]*'Microsoft YaHei',[\s\S]*ui-monospace, monospace;/,
+    );
   });
 
   it('enforces shouldAttachWebgl policy across auto, webgl, dom, platforms, and Windows DPI scaling', () => {
@@ -189,7 +215,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       ).toBe(false);
     }
 
-    // 'webgl' forces WebGL when visible and supported, even on Windows 1x/1.25x
+    // 'webgl' forces WebGL when visible and supported, even on Windows 1x low DPI
     expect(
       shouldAttachWebgl({
         isPaneVisible: true,
@@ -197,7 +223,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
         webglUnsupported: false,
         rendererMode: 'webgl',
         platform: 'win32',
-        devicePixelRatio: 1.25,
+        devicePixelRatio: 1,
       }),
     ).toBe(true);
     expect(
@@ -213,7 +239,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
 
     // 'auto' keeps WebGL on macOS and Linux across all DPRs
     for (const platform of ['darwin', 'linux'] as const) {
-      for (const dpr of [1, 1.25, 1.5, 2]) {
+      for (const dpr of [1, 1.25, 1.5, 1.75, 2]) {
         expect(
           shouldAttachWebgl({
             isPaneVisible: true,
@@ -227,8 +253,8 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       }
     }
 
-    // 'auto' on Windows prefers DOM ClearType at low DPI (< 2) or non-integer scaling
-    for (const lowOrFractionalDpr of [1, 1.25, 1.5, 1.75, 2.25]) {
+    // 'auto' on Windows retains DOM ClearType ONLY at low DPI (< 1.25)
+    for (const lowDpr of [1, 1.1]) {
       expect(
         shouldAttachWebgl({
           isPaneVisible: true,
@@ -236,13 +262,13 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
           webglUnsupported: false,
           rendererMode: 'auto',
           platform: 'win32',
-          devicePixelRatio: lowOrFractionalDpr,
+          devicePixelRatio: lowDpr,
         }),
       ).toBe(false);
     }
 
-    // 'auto' on Windows enables WebGL at integer HiDPI (>= 2)
-    for (const highIntegerDpr of [2, 3]) {
+    // 'auto' on Windows enables WebGL on HiDPI displays (>= 1.25: 125%/150%/175%/200%+)
+    for (const hiDpiDpr of [1.25, 1.5, 1.75, 2, 2.25, 3]) {
       expect(
         shouldAttachWebgl({
           isPaneVisible: true,
@@ -250,15 +276,15 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
           webglUnsupported: false,
           rendererMode: 'auto',
           platform: 'win32',
-          devicePixelRatio: highIntegerDpr,
+          devicePixelRatio: hiDpiDpr,
         }),
       ).toBe(true);
     }
   });
 
-  it('dynamically attaches/detaches WebglAddon on renderer & DPR changes without recreating PTY and preserves Windows font stack across refreshMetrics', async () => {
+  it('dynamically updates WebglAddon, customGlyphs, and dark/light optical fontWeight without recreating PTY', async () => {
     window.twentyFourHours = { isElectron: true, platform: 'win32' };
-    let currentDpr = 1.25;
+    let currentDpr = 1;
     Object.defineProperty(window, 'devicePixelRatio', {
       configurable: true,
       get: () => currentDpr,
@@ -318,7 +344,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       cols: 100,
       rows: 30,
     });
-    vi.spyOn(Terminal.prototype, 'clearTextureAtlas').mockImplementation(() => {});
+    const clearAtlasSpy = vi.spyOn(Terminal.prototype, 'clearTextureAtlas').mockImplementation(() => {});
     const refreshSpy = vi.spyOn(Terminal.prototype, 'refresh').mockImplementation(() => {});
     vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
     vi.spyOn(wsClient, 'setPaneVisibility').mockReturnValue(true);
@@ -327,6 +353,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
 
     try {
       act(() => {
+        useAppStore.setState({ themePreset: 'everforest-dark' });
         root.render(
           createElement(TerminalView, {
             paneId: 'pane-win',
@@ -346,14 +373,33 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Terminal uses Windows font stack, 14px default, 1.24 lineHeight, and keeps rescaleOverlappingGlyphs false in DOM mode
+      // Terminal uses Windows font stack, optical dark fontWeight 500, customGlyphs true, and DOM mode at DPR 1.0
       expect(terminal.options.fontFamily).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
       expect(terminal.options.fontSize).toBe(14);
+      expect(terminal.options.fontWeight).toBe(500);
+      expect(terminal.options.fontWeightBold).toBe(700);
       expect(terminal.options.lineHeight).toBe(1.24);
+      expect(terminal.options.customGlyphs).toBe(true);
       expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
 
-      // At Windows 1.25 DPR in 'auto' mode, WebGL is NOT attached
+      // At Windows 1.0 DPR in 'auto' mode, WebGL is NOT attached
       expect(webgl.activate).not.toHaveBeenCalled();
+
+      // Switching themePreset dark -> light -> dark updates fontWeight reactively and clears texture atlas
+      clearAtlasSpy.mockClear();
+      act(() => useAppStore.setState({ themePreset: 'light' }));
+      expect(terminal.options.fontWeight).toBe(400);
+      expect(terminal.options.fontWeightBold).toBe(700);
+      expect(clearAtlasSpy).toHaveBeenCalledTimes(1);
+
+      act(() => useAppStore.setState({ themePreset: 'everforest-light' }));
+      expect(terminal.options.fontWeight).toBe(400);
+      expect(clearAtlasSpy).toHaveBeenCalledTimes(1);
+
+      act(() => useAppStore.setState({ themePreset: 'tokyo-night' }));
+      expect(terminal.options.fontWeight).toBe(500);
+      expect(terminal.options.fontWeightBold).toBe(700);
+      expect(clearAtlasSpy).toHaveBeenCalledTimes(2);
 
       // Font loading refreshMetrics preserves resolved Windows font stack
       resolveFonts();
@@ -388,13 +434,13 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Switch back to 'auto' and change DPR 1.25 -> 2 -> dynamically attaches WebGL & enables rescaleOverlappingGlyphs
+      // Switch back to 'auto' at DPR 1.0 -> stays DOM, then move to 150% HiDPI (1.5) -> dynamically attaches WebGL
       act(() => useAppStore.getState().setTerminalRenderer('auto'));
       runFrames();
       expect(webgl.activate).toHaveBeenCalledTimes(1);
       expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
 
-      currentDpr = 2;
+      currentDpr = 1.5;
       act(() => {
         queries.at(-1)?.dispatchEvent(new Event('change'));
       });
@@ -402,16 +448,16 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(webgl.activate).toHaveBeenCalledTimes(2);
       expect(terminal.options.rescaleOverlappingGlyphs).toBe(true);
 
-      // Change DPR 2 -> 1.5 -> dynamically detaches WebGL & resets rescaleOverlappingGlyphs to false
-      currentDpr = 1.5;
+      // Move back to low-DPI 100% display (1.5 -> 1.0) -> dynamically detaches WebGL & resets rescaleOverlappingGlyphs
+      currentDpr = 1;
       act(() => {
         queries.at(-1)?.dispatchEvent(new Event('change'));
       });
       expect(webgl.dispose).toHaveBeenCalledTimes(2);
       expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
 
-      // WebGL context loss on Windows also resets rescaleOverlappingGlyphs back to false
-      currentDpr = 2;
+      // Move to 125% HiDPI display (1.0 -> 1.25) -> attaches WebGL; WebGL context loss resets rescaleOverlappingGlyphs
+      currentDpr = 1.25;
       act(() => {
         queries.at(-1)?.dispatchEvent(new Event('change'));
       });
@@ -427,12 +473,12 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Non-Windows platforms (Linux & macOS) keep rescaleOverlappingGlyphs false even when WebGL is attached
+      // Non-Windows platforms (Linux & macOS) keep default font stack, fontWeight 400 on dark themes, and rescaleOverlappingGlyphs false
       for (const nonWinPlatform of ['linux', 'darwin'] as const) {
         act(() => root.unmount());
         root = createRoot(host);
         window.twentyFourHours = { isElectron: true, platform: nonWinPlatform };
-        useAppStore.setState({ terminalRenderer: 'webgl' });
+        useAppStore.setState({ terminalRenderer: 'webgl', themePreset: 'everforest-dark' });
         act(() => {
           root.render(
             createElement(TerminalView, {
@@ -445,6 +491,9 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
         });
         runFrames();
         expect(terminal.options.fontFamily).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
+        expect(terminal.options.fontWeight).toBe(400);
+        expect(terminal.options.fontWeightBold).toBe(700);
+        expect(terminal.options.customGlyphs).toBe(true);
         expect(terminal.options.lineHeight).toBe(1.24);
         expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
       }
@@ -461,10 +510,14 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     expect(normalizeTerminalRendererMode('invalid')).toBe('auto');
     expect(normalizeTerminalRendererMode(null)).toBe('auto');
 
-    // Symmetric i18n keys exist in both EN and ZH-CN
+    // Symmetric i18n keys exist in both EN and ZH-CN and describe Windows HiDPI (>= 125%) WebGL vs 100% DOM ClearType
     expect(Object.keys(SETTINGS_ZH_CN).sort()).toEqual(Object.keys(SETTINGS_EN).sort());
     expect(SETTINGS_EN['settings.general.terminalRenderer']).toBe('Terminal Renderer');
     expect(SETTINGS_ZH_CN['settings.general.terminalRenderer']).toBe('终端渲染器');
+    expect(SETTINGS_EN['settings.general.terminalRendererHint']).toContain('125%');
+    expect(SETTINGS_EN['settings.general.terminalRendererHint']).toContain('100%');
+    expect(SETTINGS_ZH_CN['settings.general.terminalRendererHint']).toContain('125%');
+    expect(SETTINGS_ZH_CN['settings.general.terminalRendererHint']).toContain('100%');
 
     act(() => {
       root.render(createElement(GeneralSection));

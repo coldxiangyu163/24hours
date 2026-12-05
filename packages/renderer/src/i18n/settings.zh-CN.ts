@@ -103,7 +103,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.general.resetFontSize': '重置',
   'settings.general.terminalRenderer': '终端渲染器',
   'settings.general.terminalRendererHint':
-    '选择终端文字渲染方式。自动模式在 macOS/Linux 使用 WebGL，在 Windows 低 DPI 或非整数缩放下优先采用 ClearType DOM 以获得更锐利的字形。',
+    '选择终端文字渲染方式。自动模式在 macOS、Linux 与 Windows 高分屏（≥ 125%）下使用 WebGL，仅在 Windows 低 DPI（100%）屏幕回退为 ClearType DOM 渲染。',
   'settings.general.terminalRendererAuto': '自动',
   'settings.general.terminalRendererWebgl': 'WebGL',
   'settings.general.terminalRendererDom': 'DOM',
