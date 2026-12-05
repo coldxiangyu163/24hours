@@ -13,6 +13,7 @@ const {
   commandLineSwitches,
   nativeThemeState,
   createdTrays,
+  createdMenus,
 } = vi.hoisted(() => ({
   createFromPathMock: vi.fn(),
   createFromBufferMock: vi.fn(),
@@ -33,6 +34,13 @@ const {
     isDestroyed: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
   }>,
+  createdMenus: [] as Array<{
+    template: unknown;
+    on: ReturnType<typeof vi.fn>;
+    off: ReturnType<typeof vi.fn>;
+    listeners: Set<() => void>;
+    emitMenuWillShow: () => void;
+  }>,
 }));
 
 vi.mock('electron', () => ({
@@ -50,7 +58,24 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: vi.fn(),
   Menu: {
-    buildFromTemplate: vi.fn((template) => ({ template })),
+    buildFromTemplate: vi.fn((template) => {
+      const listeners = new Set<() => void>();
+      const menu = {
+        template,
+        listeners,
+        on: vi.fn((event: string, listener: () => void) => {
+          if (event === 'menu-will-show') listeners.add(listener);
+        }),
+        off: vi.fn((event: string, listener: () => void) => {
+          if (event === 'menu-will-show') listeners.delete(listener);
+        }),
+        emitMenuWillShow: () => {
+          for (const fn of [...listeners]) fn();
+        },
+      };
+      createdMenus.push(menu);
+      return menu;
+    }),
   },
   nativeImage: {
     createFromPath: createFromPathMock,
@@ -202,6 +227,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
     setTemplateImageMock.mockReset();
     dockSetIconMock.mockReset();
     createdTrays.length = 0;
+    createdMenus.length = 0;
     nativeThemeState.shouldUseDarkColors = true;
     nativeThemeState.shouldUseDarkColorsForSystemIntegratedUI = true;
     nativeThemeState.listeners.clear();
@@ -712,6 +738,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       linuxHandle!.bindWindow({ isDestroyed: () => false, hookWindowMessage: linuxWinHook });
       expect(linuxQuerySpy).not.toHaveBeenCalled();
       expect(linuxWinHook).not.toHaveBeenCalled();
+      expect(createdMenus.at(-1)!.on).not.toHaveBeenCalled();
       expect(linuxListeners.size).toBe(1);
       const linuxTray = createdTrays[1]!;
 
@@ -723,7 +750,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       linuxHandle!.destroy();
       expect(linuxListeners.size).toBe(0);
 
-      // macOS: native template image auto-inverts, zero nativeTheme/reg.exe/WM_SETTINGCHANGE overhead
+      // macOS: native template image auto-inverts, zero nativeTheme/reg.exe/WM_SETTINGCHANGE/menu-will-show overhead
       const macTheme = {
         shouldUseDarkColors: true,
         on: vi.fn(),
@@ -742,6 +769,7 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(macTheme.on).not.toHaveBeenCalled();
       expect(macQuerySpy).not.toHaveBeenCalled();
       expect(macWinHook).not.toHaveBeenCalled();
+      expect(createdMenus.at(-1)!.on).not.toHaveBeenCalled();
       macHandle!.destroy();
     } finally {
       vi.useRealTimers();
@@ -824,6 +852,9 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(handle).not.toBeNull();
       const tray = createdTrays[0]!;
 
+      // Never registers dead Windows tray.on('right-click') when a context menu is installed
+      expect(tray.on.mock.calls.some(([ev]) => ev === 'right-click')).toBe(false);
+
       // Initial synchronous creation used nativeTheme fallback ('dark'), then async cold-start sync corrects it to 'light'
       expect(createFromPathMock).toHaveBeenCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
       await vi.advanceTimersByTimeAsync(0);
@@ -831,10 +862,11 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(tray.setImage).toHaveBeenCalledTimes(1);
       expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
 
-      // 1. Bind live main window -> hooks WM_SETTINGCHANGE and pauses no-window fallback polling
+      // 1. Bind live main window -> hooks WM_SETTINGCHANGE, catches up immediately, and pauses no-window fallback polling
       const win1 = makeMockWin();
       handle!.bindWindow(win1);
       expect(win1.hooks.has(WINDOWS_WM_SETTINGCHANGE)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
       querySpy.mockClear();
       await vi.advanceTimersByTimeAsync(15_000);
       expect(querySpy).not.toHaveBeenCalled();
@@ -866,21 +898,55 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       expect(tray.setImage).toHaveBeenCalledTimes(4);
       expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
 
-      // 5. Tray right-click interaction while window suspended also refreshes immediately
-      const rightClickHandler = tray.on.mock.calls.find(([ev]) => ev === 'right-click')?.[1] as
-        | (() => void)
-        | undefined;
-      expect(rightClickHandler).toBeTypeOf('function');
+      // 5. While suspended, taskbar flips BEFORE next poll tick, then user reopens window -> bindWindow immediately syncs!
+      querySpy.mockClear();
       taskbarIsDark = true;
-      rightClickHandler!();
+      await vi.advanceTimersByTimeAsync(1_000); // still well before 5_000ms poll tick
+      expect(querySpy).not.toHaveBeenCalled();
+      const winReopened = makeMockWin();
+      handle!.bindWindow(winReopened);
       await vi.advanceTimersByTimeAsync(0);
+      expect(querySpy).toHaveBeenCalledTimes(1);
       expect(tray.setImage).toHaveBeenCalledTimes(5);
       expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
 
-      // 6. Single-flight serialization: overlapping trigger while query #1 is in flight queues 1 trailing rerun
+      // Close reopened window to return to suspended state and verify contextMenu 'menu-will-show' sync
+      winReopened.emitClosed();
+      querySpy.mockClear();
+
+      // 6. ContextMenu 'menu-will-show' triggers immediate sync (and setLocale cleanly swaps old -> new menu listener)
+      const initialMenu = createdMenus[0]!;
+      expect(initialMenu.listeners.size).toBe(1);
+      taskbarIsDark = false;
+      initialMenu.emitMenuWillShow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(tray.setImage).toHaveBeenCalledTimes(6);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
+
+      // Rebuilding menu via setLocale detaches old menu listener and attaches to new menu
+      handle!.setLocale('zh-CN');
+      const zhMenu = createdMenus[1]!;
+      expect(initialMenu.listeners.size).toBe(0);
+      expect(zhMenu.listeners.size).toBe(1);
+
+      querySpy.mockClear();
+      taskbarIsDark = true;
+      initialMenu.emitMenuWillShow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(querySpy).not.toHaveBeenCalled(); // stale menu listener is detached
+
+      zhMenu.emitMenuWillShow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(tray.setImage).toHaveBeenCalledTimes(7);
+      expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-light.png'));
+
+      // 7. Single-flight serialization: overlapping trigger while query #1 is in flight queues 1 trailing rerun
       const win2 = makeMockWin();
       handle!.bindWindow(win2);
       expect(win2.hooks.has(WINDOWS_WM_SETTINGCHANGE)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
 
       let resolveFirst!: (val: boolean | null) => void;
       querySpy.mockClear();
@@ -902,10 +968,10 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       resolveFirst(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(querySpy).toHaveBeenCalledTimes(2);
-      expect(tray.setImage).toHaveBeenCalledTimes(6);
+      expect(tray.setImage).toHaveBeenCalledTimes(8);
       expect(createFromPathMock).toHaveBeenLastCalledWith(join(repoRoot, 'build', 'tray-icon-dark.png'));
 
-      // 7. destroy() unhooks WM_SETTINGCHANGE, clears listeners & guards in-flight query race
+      // 8. destroy() unhooks WM_SETTINGCHANGE, detaches menu-will-show, clears listeners & guards in-flight query race
       let resolveDeferred!: (val: boolean | null) => void;
       const deferred = new Promise<boolean | null>((res) => {
         resolveDeferred = res;
@@ -918,9 +984,14 @@ describe('24hours Night Watch brand icon assets & Electron icon loading', () => 
       handle!.destroy();
       expect(win2.unhookSpy).toHaveBeenCalledWith(WINDOWS_WM_SETTINGCHANGE);
       expect(win2.closedListeners.size).toBe(0);
+      expect(zhMenu.listeners.size).toBe(0);
       expect(winTheme.off).toHaveBeenCalledTimes(1);
 
-      // Resolving the stale in-flight query after destroy MUST NOT call tray.setImage
+      // Post-destroy menu-will-show and stale in-flight resolution MUST NOT query or call tray.setImage
+      querySpy.mockClear();
+      zhMenu.emitMenuWillShow();
+      expect(querySpy).not.toHaveBeenCalled();
+
       const setImageCountAtDestroy = tray.setImage.mock.calls.length;
       resolveDeferred(true);
       await vi.advanceTimersByTimeAsync(10_000);

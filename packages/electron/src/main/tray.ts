@@ -600,12 +600,13 @@ export function refreshTrayMenu(
   tray: Tray,
   callbacks: TrayCallbacks,
   locale: DesktopLocale,
-): void {
-  if (tray.isDestroyed()) return;
+): Menu | null {
+  if (tray.isDestroyed()) return null;
   const strings = getTrayStrings(locale);
   tray.setToolTip(strings.tooltip);
   const contextMenu = Menu.buildFromTemplate(buildTrayMenuTemplate(callbacks, locale));
   tray.setContextMenu(contextMenu);
+  return contextMenu;
 }
 
 /**
@@ -797,6 +798,9 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
         } else if (typeof win.on === 'function') {
           win.on('closed', onClosed);
         }
+        // Catch up any taskbar theme switch that occurred while no window was bound
+        // before the next fallback poll tick (prior WM_SETTINGCHANGE is not replayed).
+        void runWindowsTaskbarSync();
       } catch {
         boundWindow = null;
         boundWindowHooked = false;
@@ -829,13 +833,38 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
       }
     };
 
-    refreshTrayMenu(tray, callbacks, currentLocale);
+    let currentContextMenu: Menu | null = null;
+    const handleMenuWillShow = () => {
+      if (destroyed || tray.isDestroyed()) return;
+      void runWindowsTaskbarSync();
+    };
+
+    const detachContextMenuListener = () => {
+      if (!isWin32 || !currentContextMenu) return;
+      const prevMenu = currentContextMenu;
+      currentContextMenu = null;
+      try {
+        if (typeof prevMenu.off === 'function') {
+          prevMenu.off('menu-will-show', handleMenuWillShow);
+        } else if (typeof prevMenu.removeListener === 'function') {
+          prevMenu.removeListener('menu-will-show', handleMenuWillShow);
+        }
+      } catch {
+        // Ignore menu cleanup errors
+      }
+    };
+
+    const applyTrayMenu = (locale: DesktopLocale) => {
+      detachContextMenuListener();
+      const nextMenu = refreshTrayMenu(tray, callbacks, locale);
+      if (isWin32 && nextMenu && typeof nextMenu.on === 'function') {
+        nextMenu.on('menu-will-show', handleMenuWillShow);
+        currentContextMenu = nextMenu;
+      }
+    };
+
+    applyTrayMenu(currentLocale);
     tray.on('click', toggleWindow);
-    if (isWin32) {
-      tray.on('right-click', () => {
-        void runWindowsTaskbarSync();
-      });
-    }
 
     const handleThemeUpdated = () => {
       if (destroyed || tray.isDestroyed()) return;
@@ -870,7 +899,9 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
         startWindowsNoWindowPoll();
       }
       // Async cold-start correction for Electron's uninitialized SystemUsesLightTheme cache.
-      void runWindowsTaskbarSync();
+      if (!winQueryInFlight) {
+        void runWindowsTaskbarSync();
+      }
     }
 
     return {
@@ -878,7 +909,7 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
       getLocale: () => currentLocale,
       setLocale: (nextLocale: DesktopLocale) => {
         currentLocale = nextLocale;
-        refreshTrayMenu(tray, callbacks, currentLocale);
+        applyTrayMenu(currentLocale);
       },
       bindWindow,
       isDestroyed: () => tray.isDestroyed(),
@@ -889,6 +920,7 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
         clearSettingChangeTimer();
         stopWindowsNoWindowPoll();
         unbindCurrentWindow(false);
+        detachContextMenuListener();
         unsubscribeTheme();
         if (!tray.isDestroyed()) {
           tray.destroy();
