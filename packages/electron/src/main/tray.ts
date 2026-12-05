@@ -1,7 +1,16 @@
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32 as win32Path } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { app, BrowserWindow, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  Tray,
+  type MenuItemConstructorOptions,
+} from 'electron';
 import { APP_NAME } from '@24hours/shared';
 import type { DesktopLocale, NavigateView } from '../shared/ipc.js';
 import { isHeadlessSession } from './headless.js';
@@ -135,35 +144,190 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
+export type TrayIconTone = 'template' | 'light' | 'dark';
+
+export interface TrayNativeThemeLike {
+  shouldUseDarkColors?: boolean;
+  shouldUseDarkColorsForSystemIntegratedUI?: boolean;
+  on?: (event: 'updated', listener: () => void) => unknown;
+  off?: (event: 'updated', listener: () => void) => unknown;
+  removeListener?: (event: 'updated', listener: () => void) => unknown;
+}
+
+export interface TrayIconOptions {
+  platform?: NodeJS.Platform;
+  theme?: TrayNativeThemeLike;
+}
+
+const TRAY_ICON_FILENAMES: Readonly<Record<TrayIconTone, string>> = {
+  template: 'tray-icon-Template.png',
+  light: 'tray-icon-light.png',
+  dark: 'tray-icon-dark.png',
+};
+
+const TRAY_ICON_TONE_RGB: Readonly<Record<TrayIconTone, readonly [number, number, number]>> = {
+  template: [0, 0, 0],
+  light: [243, 243, 244],
+  dark: [15, 15, 15],
+};
+
+export const WINDOWS_WM_SETTINGCHANGE = 0x001a;
+export const WINDOWS_SETTINGCHANGE_DEBOUNCE_MS = 120;
+export const WINDOWS_NO_WINDOW_POLL_INTERVAL_MS = 10_000;
+export const WINDOWS_REG_QUERY_TIMEOUT_MS = 2_000;
+
+const WINDOWS_PERSONALIZE_REG_KEY =
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize';
+const WINDOWS_SYSTEM_USES_LIGHT_THEME_VALUE = 'SystemUsesLightTheme';
+const WINDOWS_SYSTEM_USES_LIGHT_THEME_RE =
+  /\bSystemUsesLightTheme\s+REG_DWORD\s+(0x[0-9a-fA-F]+|\d+)\b/i;
+
+export type ExecFileTextRunner = (
+  file: string,
+  args: readonly string[],
+  options: { windowsHide: boolean; timeout: number; maxBuffer: number },
+) => Promise<{ stdout: string }>;
+
+function defaultExecFileText(
+  file: string,
+  args: readonly string[],
+  options: { windowsHide: boolean; timeout: number; maxBuffer: number },
+): Promise<{ stdout: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(file, [...args], { ...options, encoding: 'utf8' }, (error, stdout) => {
+      if (error) {
+        rejectPromise(error);
+        return;
+      }
+      resolvePromise({ stdout: typeof stdout === 'string' ? stdout : String(stdout ?? '') });
+    });
+  });
+}
+
 /**
- * 16x16 Night Watch fallback bitmap on a soft pearl-gray rounded squircle:
- * '.' = transparent rounded corner, 'L' = soft pearl-gray (#f3f3f4), '#' = near-black (#0f0f0f).
+ * Resolves `%SystemRoot%\System32\reg.exe` when available, falling back to `reg.exe` on PATH.
+ */
+export function resolveWindowsRegExePath(env: NodeJS.ProcessEnv = process.env): string {
+  const systemRoot = env.SystemRoot?.trim() || env.SYSTEMROOT?.trim() || env.WINDIR?.trim();
+  return systemRoot ? win32Path.join(systemRoot, 'System32', 'reg.exe') : 'reg.exe';
+}
+
+/**
+ * Parses `reg.exe query` stdout for `SystemUsesLightTheme` (`REG_DWORD`):
+ * - `0x0` -> `false` (dark Windows taskbar -> use `'light'` tray silhouette)
+ * - `0x1` -> `true` (light Windows taskbar -> use `'dark'` tray silhouette)
+ * - missing / unparseable -> `null` (caller falls back to Electron `nativeTheme`)
+ */
+export function parseWindowsSystemUsesLightTheme(stdout: string): boolean | null {
+  const match = WINDOWS_SYSTEM_USES_LIGHT_THEME_RE.exec(stdout);
+  if (!match) return null;
+  const raw = match[1]!;
+  const parsed = raw.toLowerCase().startsWith('0x')
+    ? Number.parseInt(raw.slice(2), 16)
+    : Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return null;
+  if (parsed === 0) return false;
+  if (parsed === 1) return true;
+  return null;
+}
+
+/**
+ * Queries the real Windows taskbar dark/light state via `SystemUsesLightTheme` in HKCU Personalize.
+ * Returns `true` when the Windows taskbar is dark (`0x0`), `false` when light (`0x1`),
+ * or `null` when unavailable/failed so callers can fall back to `nativeTheme`.
+ */
+export async function queryWindowsSystemTaskbarIsDark(options?: {
+  env?: NodeJS.ProcessEnv;
+  execFileText?: ExecFileTextRunner;
+  timeoutMs?: number;
+}): Promise<boolean | null> {
+  const runner = options?.execFileText ?? defaultExecFileText;
+  const regPath = resolveWindowsRegExePath(options?.env);
+  const args = ['query', WINDOWS_PERSONALIZE_REG_KEY, '/v', WINDOWS_SYSTEM_USES_LIGHT_THEME_VALUE];
+  const execOptions = {
+    windowsHide: true,
+    timeout: options?.timeoutMs ?? WINDOWS_REG_QUERY_TIMEOUT_MS,
+    maxBuffer: 64 * 1024,
+  };
+
+  const runOnce = async (executable: string): Promise<boolean | null> => {
+    const { stdout } = await runner(executable, args, execOptions);
+    const usesLight = parseWindowsSystemUsesLightTheme(stdout);
+    return usesLight === null ? null : !usesLight;
+  };
+
+  try {
+    return await runOnce(regPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (regPath !== 'reg.exe' && code === 'ENOENT') {
+      try {
+        return await runOnce('reg.exe');
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+/**
+ * Resolves the appropriate borderless tray silhouette tone for the host OS status bar:
+ * - macOS (`darwin`): `'template'` (monochrome template image auto-inverted by AppKit)
+ * - Windows (`win32`): inspects `shouldUseDarkColorsForSystemIntegratedUI` first (falling back
+ *   to `shouldUseDarkColors`) so syncing `nativeTheme.themeSource` to the App theme never
+ *   pollutes the OS taskbar icon contrast
+ * - Linux (`linux`) & others: inspects `shouldUseDarkColors`
+ */
+export function resolveTrayIconTone(options?: TrayIconOptions): TrayIconTone {
+  const platform = options?.platform ?? process.platform;
+  if (platform === 'darwin') {
+    return 'template';
+  }
+
+  const theme = options?.theme ?? nativeTheme;
+  const isDarkSystemBar =
+    platform === 'win32' && typeof theme?.shouldUseDarkColorsForSystemIntegratedUI === 'boolean'
+      ? theme.shouldUseDarkColorsForSystemIntegratedUI
+      : typeof theme?.shouldUseDarkColors === 'boolean'
+        ? theme.shouldUseDarkColors
+        : true;
+
+  return isDarkSystemBar ? 'light' : 'dark';
+}
+
+/**
+ * 16x16 borderless Night Watch fallback bitmap on a fully transparent canvas:
+ * '.' = transparent (outer margins, left eye sclera, right wink bar, beak),
+ * '#' = monochrome owl silhouette & solid left pupil.
  */
 const FALLBACK_TRAY_ICON_BITMAP = [
-  '..LLLLLLLLLLLL..',
-  '.LLLLLLLLLLLLLL.',
-  'LLLLLLLLLLLLLLLL',
-  'LL#LLLLLLLLLL#LL',
-  'LL###LLLLLL###LL',
-  'LL############LL',
-  'LLL##########LLL',
-  'LL##LLL#######LL',
-  'LL##L#L#######LL',
-  'LL##LLL##LLL##LL',
-  'LLL#LLL#######LL',
-  'LLL####LL####LLL',
-  'LLLL########LLLL',
-  'LLLLLL####LLLLLL',
-  '.LLLLLLLLLLLLLL.',
-  '..LLLLLLLLLLLL..',
+  '................',
+  '................',
+  '................',
+  '..#..........#..',
+  '..###......###..',
+  '..############..',
+  '...##########...',
+  '..##...#######..',
+  '..##.#.#######..',
+  '..##...##...##..',
+  '...#...#######..',
+  '...####..####...',
+  '....########....',
+  '......####......',
+  '................',
+  '................',
 ] as const;
 
 /**
- * Encodes the self-contained 16x16 RGBA PNG fallback icon in Night Watch
- * silhouette branding with transparent rounded corners.
+ * Encodes the self-contained 16x16 RGBA PNG fallback icon as a borderless
+ * Night Watch silhouette colored for `'template'` (`#000000`), `'light'` (`#f3f3f4`),
+ * or `'dark'` (`#0f0f0f`) on a transparent background.
  */
-export function createFallbackTrayIconPngBuffer(): Buffer {
+export function createFallbackTrayIconPngBuffer(tone: TrayIconTone = 'dark'): Buffer {
   const size = 16;
+  const [r, g, b] = TRAY_ICON_TONE_RGB[tone];
   const raw = Buffer.alloc((size * 4 + 1) * size);
   for (let y = 0; y < size; y += 1) {
     const row = FALLBACK_TRAY_ICON_BITMAP[y]!;
@@ -177,15 +341,10 @@ export function createFallbackTrayIconPngBuffer(): Buffer {
         raw[px + 1] = 0;
         raw[px + 2] = 0;
         raw[px + 3] = 0;
-      } else if (cell === 'L') {
-        raw[px] = 243;
-        raw[px + 1] = 243;
-        raw[px + 2] = 244;
-        raw[px + 3] = 255;
       } else {
-        raw[px] = 15;
-        raw[px + 1] = 15;
-        raw[px + 2] = 15;
+        raw[px] = r;
+        raw[px + 1] = g;
+        raw[px + 2] = b;
         raw[px + 3] = 255;
       }
     }
@@ -209,39 +368,40 @@ export function createFallbackTrayIconPngBuffer(): Buffer {
 }
 
 /**
- * Builds a crisp, self-contained 16x16 RGBA PNG fallback icon so system tray / window
+ * Builds a crisp, self-contained 16x16 borderless RGBA PNG fallback icon so system tray / window
  * icons never fail due to missing external asset paths across Linux, macOS, and Windows.
  */
-export function createFallbackTrayIconImage(): Electron.NativeImage {
-  const img = nativeImage.createFromBuffer(createFallbackTrayIconPngBuffer());
-  if (process.platform === 'darwin') {
-    img.setTemplateImage(false);
+export function createFallbackTrayIconImage(
+  tone?: TrayIconTone,
+  platform: NodeJS.Platform = process.platform,
+): Electron.NativeImage {
+  const resolvedTone = tone ?? resolveTrayIconTone({ platform });
+  const img = nativeImage.createFromBuffer(createFallbackTrayIconPngBuffer(resolvedTone));
+  if (platform === 'darwin' && resolvedTone === 'template') {
+    img.setTemplateImage(true);
   }
   return img;
 }
 
-/**
- * Resolves the repository/packaged `build/icon.png` asset if present on disk.
- */
-export function resolveAppIconPath(mainDir?: string): string | undefined {
+function resolveBuildAssetPath(filename: string, mainDir?: string): string | undefined {
   const candidates: string[] = [];
   if (app?.isPackaged) {
     if (process.resourcesPath) {
-      candidates.push(join(process.resourcesPath, 'build', 'icon.png'));
-      candidates.push(join(process.resourcesPath, 'icon.png'));
+      candidates.push(join(process.resourcesPath, 'build', filename));
+      candidates.push(join(process.resourcesPath, filename));
     }
     if (typeof app.getAppPath === 'function') {
-      candidates.push(join(app.getAppPath(), 'build', 'icon.png'));
+      candidates.push(join(app.getAppPath(), 'build', filename));
     }
   }
   if (mainDir) {
-    candidates.push(resolve(mainDir, '../../../../build/icon.png'));
-    candidates.push(resolve(mainDir, '../../../build/icon.png'));
+    candidates.push(resolve(mainDir, '../../../../build', filename));
+    candidates.push(resolve(mainDir, '../../../build', filename));
   }
   if (typeof app?.getAppPath === 'function') {
-    candidates.push(resolve(app.getAppPath(), 'build', 'icon.png'));
+    candidates.push(resolve(app.getAppPath(), 'build', filename));
   }
-  candidates.push(resolve(process.cwd(), 'build', 'icon.png'));
+  candidates.push(resolve(process.cwd(), 'build', filename));
 
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {
@@ -249,6 +409,20 @@ export function resolveAppIconPath(mainDir?: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Resolves the repository/packaged `build/icon.png` asset if present on disk.
+ */
+export function resolveAppIconPath(mainDir?: string): string | undefined {
+  return resolveBuildAssetPath('icon.png', mainDir);
+}
+
+/**
+ * Resolves the repository/packaged borderless tray icon PNG for the given tone.
+ */
+export function resolveTrayIconPath(tone: TrayIconTone, mainDir?: string): string | undefined {
+  return resolveBuildAssetPath(TRAY_ICON_FILENAMES[tone], mainDir);
 }
 
 /**
@@ -266,29 +440,43 @@ export function loadAppIconImage(mainDir?: string): Electron.NativeImage {
       // Fall back to embedded PNG below
     }
   }
-  return createFallbackTrayIconImage();
+  return createFallbackTrayIconImage('dark');
 }
 
-export function createTrayIconImage(mainDir?: string): Electron.NativeImage {
-  const appIcon = loadAppIconImage(mainDir);
-  if (!appIcon.isEmpty()) {
+export function createTrayIconImageForTone(
+  tone: TrayIconTone,
+  mainDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): Electron.NativeImage {
+  const iconPath = resolveTrayIconPath(tone, mainDir);
+  if (iconPath) {
     try {
-      const resized = appIcon.resize({ width: 16, height: 16, quality: 'best' });
-      if (!resized.isEmpty()) {
-        if (process.platform === 'darwin') {
-          resized.setTemplateImage(false);
+      const img = nativeImage.createFromPath(iconPath);
+      if (!img.isEmpty()) {
+        if (platform === 'darwin' && tone === 'template') {
+          img.setTemplateImage(true);
         }
-        return resized;
+        return img;
       }
     } catch {
-      // Fall back to full image or embedded PNG
+      // Fall back to borderless embedded PNG below
     }
-    if (process.platform === 'darwin') {
-      appIcon.setTemplateImage(false);
-    }
-    return appIcon;
   }
-  return createFallbackTrayIconImage();
+  return createFallbackTrayIconImage(tone, platform);
+}
+
+/**
+ * Loads the borderless system status bar / tray silhouette PNG tailored to the host OS:
+ * - macOS (`darwin`): 18x18 / @2x 36x36 monochrome template image (`setTemplateImage(true)`)
+ * - Windows / Linux: native 32x32 light (`#f3f3f4`) or dark (`#0f0f0f`) silhouette without downsampling
+ */
+export function createTrayIconImage(
+  mainDir?: string,
+  options?: TrayIconOptions,
+): Electron.NativeImage {
+  const platform = options?.platform ?? process.platform;
+  const tone = resolveTrayIconTone({ platform, theme: options?.theme });
+  return createTrayIconImageForTone(tone, mainDir, platform);
 }
 
 export interface ApplyMacDockIconOptions {
@@ -324,9 +512,28 @@ export function applyMacDockIcon(
   }
 }
 
+export interface TrayBindableWindow {
+  isDestroyed(): boolean;
+  hookWindowMessage?: (
+    message: number,
+    callback: (wParam: Buffer, lParam: Buffer) => void,
+  ) => void;
+  unhookWindowMessage?: (message: number) => void;
+  isWindowMessageHooked?: (message: number) => boolean;
+  once?: (event: 'closed', listener: () => void) => unknown;
+  on?: (event: 'closed', listener: () => void) => unknown;
+  off?: (event: 'closed', listener: () => void) => unknown;
+  removeListener?: (event: 'closed', listener: () => void) => unknown;
+}
+
 export interface TrayCallbacks {
   mainDir?: string;
   locale?: DesktopLocale;
+  platform?: NodeJS.Platform;
+  theme?: TrayNativeThemeLike;
+  queryWindowsTaskbarIsDark?: () => Promise<boolean | null>;
+  windowsSettingChangeDebounceMs?: number;
+  windowsNoWindowPollIntervalMs?: number;
   getMainWindow: () => BrowserWindow | null;
   ensureMainWindow: () => BrowserWindow;
   onNavigate: (view: NavigateView) => void;
@@ -337,6 +544,7 @@ export interface AppTrayHandle {
   tray: Tray;
   getLocale: () => DesktopLocale;
   setLocale: (locale: DesktopLocale) => void;
+  bindWindow: (win: TrayBindableWindow | null) => void;
   isDestroyed: () => boolean;
   destroy: () => void;
 }
@@ -392,12 +600,13 @@ export function refreshTrayMenu(
   tray: Tray,
   callbacks: TrayCallbacks,
   locale: DesktopLocale,
-): void {
-  if (tray.isDestroyed()) return;
+): Menu | null {
+  if (tray.isDestroyed()) return null;
   const strings = getTrayStrings(locale);
   tray.setToolTip(strings.tooltip);
   const contextMenu = Menu.buildFromTemplate(buildTrayMenuTemplate(callbacks, locale));
   tray.setContextMenu(contextMenu);
+  return contextMenu;
 }
 
 /**
@@ -408,13 +617,202 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
   if (isHeadlessSession({ commandLine: app.commandLine })) return null;
 
   try {
-    const icon = createTrayIconImage(callbacks.mainDir);
+    const platform = callbacks.platform ?? process.platform;
+    const theme = callbacks.theme ?? nativeTheme;
+    let currentTone = resolveTrayIconTone({ platform, theme });
+    const icon = createTrayIconImageForTone(currentTone, callbacks.mainDir, platform);
     if (icon.isEmpty()) return null;
 
     const tray = new Tray(icon);
     let currentLocale: DesktopLocale = callbacks.locale ?? 'en';
+    let destroyed = false;
+
+    const applyTone = (nextTone: TrayIconTone) => {
+      if (destroyed || tray.isDestroyed()) return;
+      if (nextTone === currentTone) return;
+      currentTone = nextTone;
+      const nextIcon = createTrayIconImageForTone(nextTone, callbacks.mainDir, platform);
+      if (!nextIcon.isEmpty() && typeof tray.setImage === 'function') {
+        tray.setImage(nextIcon);
+      }
+    };
+
+    // Windows 10/11 taskbar sync: Chromium ignores `SystemUsesLightTheme` and Electron
+    // leaves it uninitialized on cold start. Keep all Windows-specific polling/hooks strictly
+    // isolated to `win32` so macOS and Linux incur zero extra overhead.
+    const isWin32 = platform === 'win32';
+    const queryWinTaskbar =
+      callbacks.queryWindowsTaskbarIsDark ?? (() => queryWindowsSystemTaskbarIsDark());
+    const debounceMs = callbacks.windowsSettingChangeDebounceMs ?? WINDOWS_SETTINGCHANGE_DEBOUNCE_MS;
+    const pollIntervalMs =
+      callbacks.windowsNoWindowPollIntervalMs ?? WINDOWS_NO_WINDOW_POLL_INTERVAL_MS;
+
+    let winQueryInFlight = false;
+    let winQueryPendingRerun = false;
+    let winQueryEpoch = 0;
+    let settingChangeTimer: ReturnType<typeof setTimeout> | null = null;
+    let noWindowPollTimer: ReturnType<typeof setInterval> | null = null;
+    let boundWindow: TrayBindableWindow | null = null;
+    let boundWindowHooked = false;
+    let boundWindowClosedListener: (() => void) | null = null;
+
+    const clearSettingChangeTimer = () => {
+      if (settingChangeTimer === null) return;
+      clearTimeout(settingChangeTimer);
+      settingChangeTimer = null;
+    };
+
+    const stopWindowsNoWindowPoll = () => {
+      if (noWindowPollTimer === null) return;
+      clearInterval(noWindowPollTimer);
+      noWindowPollTimer = null;
+    };
+
+    const runWindowsTaskbarSync = async () => {
+      if (!isWin32 || destroyed || tray.isDestroyed()) return;
+      if (winQueryInFlight) {
+        winQueryPendingRerun = true;
+        return;
+      }
+      winQueryInFlight = true;
+      winQueryPendingRerun = false;
+      const epoch = ++winQueryEpoch;
+
+      try {
+        const taskbarIsDark = await queryWinTaskbar();
+        if (destroyed || tray.isDestroyed() || epoch !== winQueryEpoch) return;
+        const nextTone: TrayIconTone =
+          typeof taskbarIsDark === 'boolean'
+            ? taskbarIsDark
+              ? 'light'
+              : 'dark'
+            : resolveTrayIconTone({ platform, theme });
+        applyTone(nextTone);
+      } catch {
+        if (!destroyed && !tray.isDestroyed() && epoch === winQueryEpoch) {
+          applyTone(resolveTrayIconTone({ platform, theme }));
+        }
+      } finally {
+        winQueryInFlight = false;
+        if (winQueryPendingRerun && !destroyed && !tray.isDestroyed()) {
+          winQueryPendingRerun = false;
+          void runWindowsTaskbarSync();
+        }
+      }
+    };
+
+    const scheduleWindowsTaskbarSync = () => {
+      if (!isWin32 || destroyed || tray.isDestroyed()) return;
+      clearSettingChangeTimer();
+      settingChangeTimer = setTimeout(() => {
+        settingChangeTimer = null;
+        void runWindowsTaskbarSync();
+      }, debounceMs);
+      settingChangeTimer.unref?.();
+    };
+
+    const startWindowsNoWindowPoll = () => {
+      if (!isWin32 || destroyed || tray.isDestroyed()) return;
+      if (boundWindowHooked || noWindowPollTimer !== null) return;
+      noWindowPollTimer = setInterval(() => {
+        if (destroyed || tray.isDestroyed()) {
+          stopWindowsNoWindowPoll();
+          return;
+        }
+        void runWindowsTaskbarSync();
+      }, pollIntervalMs);
+      noWindowPollTimer.unref?.();
+    };
+
+    const unbindCurrentWindow = (resumeFallbackPoll: boolean) => {
+      if (!isWin32) return;
+      const prevWin = boundWindow;
+      const prevClosed = boundWindowClosedListener;
+      const wasHooked = boundWindowHooked;
+      boundWindow = null;
+      boundWindowClosedListener = null;
+      boundWindowHooked = false;
+
+      if (prevWin) {
+        if (prevClosed) {
+          try {
+            if (typeof prevWin.off === 'function') {
+              prevWin.off('closed', prevClosed);
+            } else if (typeof prevWin.removeListener === 'function') {
+              prevWin.removeListener('closed', prevClosed);
+            }
+          } catch {
+            // Ignore cleanup errors on closing window
+          }
+        }
+        if (wasHooked && !prevWin.isDestroyed() && typeof prevWin.unhookWindowMessage === 'function') {
+          try {
+            if (
+              typeof prevWin.isWindowMessageHooked !== 'function' ||
+              prevWin.isWindowMessageHooked(WINDOWS_WM_SETTINGCHANGE)
+            ) {
+              prevWin.unhookWindowMessage(WINDOWS_WM_SETTINGCHANGE);
+            }
+          } catch {
+            // Ignore platform unhook errors
+          }
+        }
+      }
+
+      if (resumeFallbackPoll && !destroyed && !tray.isDestroyed()) {
+        startWindowsNoWindowPoll();
+      }
+    };
+
+    const bindWindow = (win: TrayBindableWindow | null) => {
+      if (!isWin32 || destroyed || tray.isDestroyed()) return;
+      if (!win || win.isDestroyed()) {
+        unbindCurrentWindow(true);
+        return;
+      }
+      if (win === boundWindow) return;
+
+      unbindCurrentWindow(false);
+
+      if (typeof win.hookWindowMessage !== 'function') {
+        startWindowsNoWindowPoll();
+        return;
+      }
+
+      try {
+        win.hookWindowMessage(WINDOWS_WM_SETTINGCHANGE, () => {
+          scheduleWindowsTaskbarSync();
+        });
+        boundWindow = win;
+        boundWindowHooked = true;
+        stopWindowsNoWindowPoll();
+
+        const onClosed = () => {
+          if (boundWindow === win) {
+            unbindCurrentWindow(true);
+          }
+        };
+        boundWindowClosedListener = onClosed;
+        if (typeof win.once === 'function') {
+          win.once('closed', onClosed);
+        } else if (typeof win.on === 'function') {
+          win.on('closed', onClosed);
+        }
+        // Catch up any taskbar theme switch that occurred while no window was bound
+        // before the next fallback poll tick (prior WM_SETTINGCHANGE is not replayed).
+        void runWindowsTaskbarSync();
+      } catch {
+        boundWindow = null;
+        boundWindowHooked = false;
+        boundWindowClosedListener = null;
+        startWindowsNoWindowPoll();
+      }
+    };
 
     const toggleWindow = () => {
+      if (isWin32) {
+        void runWindowsTaskbarSync();
+      }
       const win = callbacks.getMainWindow();
       const isCrashed = Boolean(
         win && typeof win.webContents?.isCrashed === 'function' && win.webContents.isCrashed(),
@@ -435,18 +833,95 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
       }
     };
 
-    refreshTrayMenu(tray, callbacks, currentLocale);
+    let currentContextMenu: Menu | null = null;
+    const handleMenuWillShow = () => {
+      if (destroyed || tray.isDestroyed()) return;
+      void runWindowsTaskbarSync();
+    };
+
+    const detachContextMenuListener = () => {
+      if (!isWin32 || !currentContextMenu) return;
+      const prevMenu = currentContextMenu;
+      currentContextMenu = null;
+      try {
+        if (typeof prevMenu.off === 'function') {
+          prevMenu.off('menu-will-show', handleMenuWillShow);
+        } else if (typeof prevMenu.removeListener === 'function') {
+          prevMenu.removeListener('menu-will-show', handleMenuWillShow);
+        }
+      } catch {
+        // Ignore menu cleanup errors
+      }
+    };
+
+    const applyTrayMenu = (locale: DesktopLocale) => {
+      detachContextMenuListener();
+      const nextMenu = refreshTrayMenu(tray, callbacks, locale);
+      if (isWin32 && nextMenu && typeof nextMenu.on === 'function') {
+        nextMenu.on('menu-will-show', handleMenuWillShow);
+        currentContextMenu = nextMenu;
+      }
+    };
+
+    applyTrayMenu(currentLocale);
     tray.on('click', toggleWindow);
+
+    const handleThemeUpdated = () => {
+      if (destroyed || tray.isDestroyed()) return;
+      if (isWin32) {
+        scheduleWindowsTaskbarSync();
+        return;
+      }
+      applyTone(resolveTrayIconTone({ platform, theme }));
+    };
+
+    const subscribedToTheme = platform !== 'darwin' && typeof theme?.on === 'function';
+    if (subscribedToTheme) {
+      theme.on!('updated', handleThemeUpdated);
+    }
+
+    let unsubscribed = false;
+    const unsubscribeTheme = () => {
+      if (!subscribedToTheme || unsubscribed) return;
+      unsubscribed = true;
+      if (typeof theme?.off === 'function') {
+        theme.off('updated', handleThemeUpdated);
+      } else if (typeof theme?.removeListener === 'function') {
+        theme.removeListener('updated', handleThemeUpdated);
+      }
+    };
+
+    if (isWin32) {
+      const initialWin = callbacks.getMainWindow();
+      if (initialWin && !initialWin.isDestroyed()) {
+        bindWindow(initialWin);
+      } else {
+        startWindowsNoWindowPoll();
+      }
+      // Async cold-start correction for Electron's uninitialized SystemUsesLightTheme cache.
+      if (!winQueryInFlight) {
+        void runWindowsTaskbarSync();
+      }
+    }
 
     return {
       tray,
       getLocale: () => currentLocale,
       setLocale: (nextLocale: DesktopLocale) => {
         currentLocale = nextLocale;
-        refreshTrayMenu(tray, callbacks, currentLocale);
+        applyTrayMenu(currentLocale);
       },
+      bindWindow,
       isDestroyed: () => tray.isDestroyed(),
       destroy: () => {
+        destroyed = true;
+        winQueryEpoch += 1;
+        winQueryPendingRerun = false;
+        clearSettingChangeTimer();
+        stopWindowsNoWindowPoll();
+        unbindCurrentWindow(false);
+        detachContextMenuListener();
+        unsubscribeTheme();
         if (!tray.isDestroyed()) {
           tray.destroy();
         }

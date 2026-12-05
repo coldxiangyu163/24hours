@@ -94,9 +94,16 @@ vi.mock('electron', () => ({
       setTemplateImage: vi.fn(),
     })),
   },
+  nativeTheme: {
+    shouldUseDarkColors: true,
+    shouldUseDarkColorsForSystemIntegratedUI: true,
+    on: vi.fn(),
+    off: vi.fn(),
+  },
   Tray: vi.fn(function MockTray() {
     let destroyed = false;
     const instance = {
+      setImage: vi.fn(),
       setToolTip: vi.fn(),
       setContextMenu: vi.fn(),
       on: vi.fn(),

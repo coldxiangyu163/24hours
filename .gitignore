@@ -9,6 +9,7 @@ release/
 build/*
 !build/icon.png
 !build/icon.svg
+!build/tray-icon-*.png
 *.tsbuildinfo
 
 # Local runtime & database artifacts
